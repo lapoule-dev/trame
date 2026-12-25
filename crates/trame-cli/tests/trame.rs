@@ -618,8 +618,12 @@ fn a_format_that_is_carried_needs_no_description() {
     assert_eq!(!formats.is_empty(), named);
     let (code, out, err) = run(&["formats"]);
     assert_eq!(code, Some(0));
-    let line = |one: &Format| format!("{}\t{}\t{}\n", one.name, one.licence, one.source);
-    assert_eq!(out, formats.iter().map(line).collect::<String>());
+    let line = |one: &Format| format!("{}\t{}\t{}", one.name, one.licence, one.source);
+    let mut lines: Vec<String> = formats.iter().map(line).collect();
+    // Parquet needs no pack.
+    lines.push("parquet\tMIT\thttps://github.com/lapoule-dev/trame".into());
+    lines.sort();
+    assert_eq!(out.lines().collect::<Vec<_>>(), lines);
     assert_eq!(err.is_empty(), !formats.is_empty(), "{err}");
 
     let dir = directory("format_carried", &[("a.json", r#"{"a": [1, true]}"#)]);

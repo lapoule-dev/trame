@@ -2,11 +2,11 @@
 
 use trame_codec::{Codec, decode};
 
-use crate::Error;
-use crate::schema::Leaf;
-use crate::source::Source;
-use crate::thrift::{self, Fields, bad, list, text};
-use crate::values::{Values, hybrid, short};
+use super::Error;
+use super::schema::Leaf;
+use super::source::Source;
+use super::thrift::{self, Fields, bad, list, text};
+use super::values::{Values, hybrid, short};
 
 /// The most bytes a page may hold once decompressed.
 const MOST_PAGE: usize = 1 << 28;

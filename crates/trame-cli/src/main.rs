@@ -112,6 +112,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use trame_cli::formats::{Format, Formats};
+use trame_cli::parquet::{self, Selection};
 use trame_cli::{Engine, Error, LeftOut, Parser, Value, batch};
 
 const USAGE: &str = "\
@@ -123,6 +124,9 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
                    DESCRIPTION FILE...
        trame parse|check --format NAME [--engine NAME] [--jobs COUNT]
                    FILE...
+       trame parse|check --format parquet [--column NAME]
+                   [--column-index N] [--row-group N] [--jobs COUNT]
+                   FILE...
        trame formats [--licences]
 
 parse   prints what each file holds as JSON, one line for each file
@@ -132,6 +136,11 @@ formats lists the formats that need no description: the name, the licence
         and what the descriptions say of a copyright
 
 --format NAME   a format of that list, in place of DESCRIPTION
+--column NAME   of Parquet, whose every row and column is printed by default:
+                only the column of this name, a.b.c for one that is nested
+--column-index N
+                of Parquet: only the column of this number, from 0
+--row-group N   of Parquet: only the row group of this number, from 0
 --engine NAME   tiered (the default), compiled (the default with --format)
                 or reference
 --param NAME=VALUE
@@ -153,6 +162,8 @@ enum By {
     Description(PathBuf),
     /// The name of a format.
     Format(String),
+    /// What to read of files of Parquet.
+    Parquet(Selection),
 }
 
 struct Args {
@@ -171,6 +182,16 @@ struct Args {
     files: Vec<PathBuf>,
 }
 
+/// The number that is given to an option.
+fn number(option: &str, given: Option<OsString>) -> Result<usize, String> {
+    let given = given.ok_or(format!("{option}: no number"))?;
+    let known = given.to_str().and_then(|text| text.parse().ok());
+    known.ok_or(format!(
+        "{option}: not a number from 0: {}",
+        given.display()
+    ))
+}
+
 fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let command = given.next().ok_or("no command")?;
     let check = match command.to_str() {
@@ -181,7 +202,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     };
     let (mut engine, mut root, mut paths) = (None, None, Vec::new());
     let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
-    let (mut jobs, mut format) = (None, None);
+    let (mut jobs, mut format, mut selection) = (None, None, Selection::default());
     while let Some(arg) = given.next() {
         match arg.to_str() {
             Some("--engine") => {
@@ -193,6 +214,16 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some("--format") => {
                 let name = given.next().ok_or("--format: no name")?;
                 format = Some(name.to_string_lossy().into_owned());
+            }
+            Some("--column") => {
+                let name = given.next().ok_or("--column: no name")?;
+                selection.column = Some(name.to_string_lossy().into_owned());
+            }
+            Some("--column-index") => {
+                selection.index = Some(number("--column-index", given.next())?);
+            }
+            Some("--row-group") => {
+                selection.row_group = Some(number("--row-group", given.next())?);
             }
             Some("--root") => root = Some(given.next().ok_or("--root: no directory")?.into()),
             Some("-I") => dirs.push(given.next().ok_or("-I: no directory")?.into()),
@@ -228,10 +259,20 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 let why = "-I, --root, --param and --warnings are for a description";
                 return Err(format!("--format: {why}"));
             }
-            By::Format(name)
+            match &name[..] {
+                parquet::NAME if engine.is_some() => {
+                    return Err("--format parquet: it takes no --engine".into());
+                }
+                parquet::NAME => By::Parquet(std::mem::take(&mut selection)),
+                _ => By::Format(name),
+            }
         }
         None => By::Description(paths.next().ok_or("no description")?),
     };
+    if selection != Selection::default() {
+        let options = "--column, --column-index and --row-group";
+        return Err(format!("{options} are for --format parquet"));
+    }
     let files: Vec<PathBuf> = paths.collect();
     if files.is_empty() {
         return Err("no file".into());
@@ -257,7 +298,23 @@ const TAKES_NONE: &str = "this command takes no function: the library `trame-cli
 
 /// The line of a file and what is said of the instances that are not in
 /// it, or why it has none: one reason or more.
-fn line(parser: &Parser, check: bool, file: &Path) -> Result<(String, Vec<String>), Vec<String>> {
+type Line = Result<(String, Vec<String>), Vec<String>>;
+
+/// The line of a file of Parquet, of which only what is selected is read.
+fn selected(selection: &Selection, check: bool, file: &Path) -> Line {
+    let read = || {
+        let open = fs::File::open(file).map_err(|error| error.to_string())?;
+        parquet::extract(&open, selection).map_err(|error| error.to_string())
+    };
+    let groups = read().map_err(|why| vec![why])?;
+    let line = match check {
+        true => format!("{}: ok, {} row groups", file.display(), groups.len()),
+        false => parquet::to_json(&groups),
+    };
+    Ok((line, Vec::new()))
+}
+
+fn line(parser: &Parser, check: bool, file: &Path) -> Line {
     let one = |why: String| vec![why];
     let left = |left_out: Vec<LeftOut>| {
         let told = left_out.iter().map(|left| format!("left out: {left}"));
@@ -314,17 +371,8 @@ fn last(parser: &Parser, input: &[u8]) -> String {
     }
 }
 
-/// What reads the files.
-fn parser(args: &Args) -> Result<Parser, Error> {
-    let description = match &args.by {
-        By::Description(description) => description,
-        By::Format(name) => {
-            return match args.engine {
-                Some(engine) => Parser::known_with(name, engine),
-                None => Parser::known(name),
-            };
-        }
-    };
+/// The parser of a description.
+fn described(args: &Args, description: &Path) -> Result<Parser, Error> {
     let beside = || match description.parent() {
         Some(parent) if parent != Path::new("") => parent.to_path_buf(),
         _ => PathBuf::from("."),
@@ -355,15 +403,23 @@ fn formats(licences: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if formats.is_empty() {
-        eprintln!("trame: this program was built with no format");
+        eprintln!("trame: this program was built with no other format");
     }
     ExitCode::SUCCESS
 }
 
-/// One line for each format.
+/// One line for each format, in the order of their names: those of the pack,
+/// and Parquet.
 fn listed(formats: &[Format]) -> String {
-    let line = |one: &Format| format!("{}\t{}\t{}\n", one.name, one.licence, one.source);
-    formats.iter().map(line).collect()
+    let line = |name: &str, licence: &str, source: &str| format!("{name}\t{licence}\t{source}\n");
+    let of_pack = formats
+        .iter()
+        .map(|one| line(&one.name, &one.licence, &one.source));
+    let (licence, source) = (env!("CARGO_PKG_LICENSE"), env!("CARGO_PKG_REPOSITORY"));
+    let mut lines: Vec<String> = of_pack.collect();
+    lines.push(line(parquet::NAME, licence, source));
+    lines.sort();
+    lines.concat()
 }
 
 fn main() -> ExitCode {
@@ -378,7 +434,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let parser = match parser(&args) {
+    let parser = match &args.by {
+        By::Description(description) => described(&args, description),
+        By::Format(name) => Parser::known_with(name, args.engine.unwrap_or(Engine::Compiled)),
+        By::Parquet(selection) => {
+            return print(&args, |file| selected(selection, args.check, file));
+        }
+    };
+    let parser = match parser {
         Ok(parser) => parser,
         Err(error) => {
             eprintln!("trame: {error}");
@@ -390,6 +453,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    told_first(&args, &parser);
+    print(&args, |file| line(&parser, args.check, file))
+}
+
+/// What is said of a description before any file is read.
+fn told_first(args: &Args, parser: &Parser) {
     if args.warnings {
         for warning in parser.warnings() {
             eprintln!("trame: {warning}");
@@ -401,10 +470,13 @@ fn main() -> ExitCode {
     }
     let size = |file: &PathBuf| fs::metadata(file).map_or(0, |file| file.len());
     parser.expect(args.files.iter().map(size).sum());
+}
 
+/// Prints the line of each file, in the order they are given.
+fn print(args: &Args, line: impl Fn(&Path) -> Line + Sync) -> ExitCode {
     let mut out = io::stdout().lock();
     let (mut all, mut heard) = (true, true);
-    let read = |at: usize| line(&parser, args.check, &args.files[at]);
+    let read = |at: usize| line(&args.files[at]);
     batch::in_order(args.files.len(), args.jobs, read, |at, read| {
         let file = &args.files[at];
         let printed = match read {

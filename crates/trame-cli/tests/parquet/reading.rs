@@ -1,9 +1,7 @@
 //! Whatever is selected of whatever file, the values are those that the
 //! `parquet` crate reads.
 
-mod common;
-
-use common::{extract, properties, reference, selection, table};
+use crate::common::{extract, properties, reference, selection, table};
 use trame_testing::drawn::drawn;
 
 #[test]

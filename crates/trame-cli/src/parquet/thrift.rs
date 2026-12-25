@@ -3,10 +3,9 @@
 
 use std::sync::LazyLock;
 
-use trame_cli::{Engine, Item, Parser};
-use trame_core::model::Library;
+use crate::{Engine, Item, Parser};
 
-use crate::Error;
+use super::{Error, METADATA, metadata};
 
 pub fn bad(why: impl Into<String>) -> Error {
     Error(why.into())
@@ -16,11 +15,12 @@ fn missing() -> Error {
     bad("metadata of another shape than the format says")
 }
 
-/// Made once for the whole process. The format is known: it runs compiled.
+/// Made once for the whole process, from the formats that this program
+/// carries where they are there. The format is known: it runs compiled.
 static PARSER: LazyLock<Parser> = LazyLock::new(|| {
-    let description = trame_ksy::import::import(include_str!("../thrift_compact.ksy"));
-    let library = Library::alone(description.expect("the description of this crate"));
-    Parser::new(&library, Engine::Compiled).expect("the description of this crate")
+    Parser::known(METADATA)
+        .or_else(|_| Parser::new(&metadata(), Engine::Compiled))
+        .expect("the description beside this file")
 });
 
 /// Gives `to` the structure that `bytes` start with, and its length.

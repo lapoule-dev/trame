@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::Error;
-use crate::thrift::bad;
+use super::Error;
+use super::thrift::bad;
 
 /// The bytes of a file: in memory, or on disk, where only those asked for are
 /// read.

@@ -16,7 +16,7 @@ is worth. Then the search. The first of the three works today.
 | An engine that compiles a structure to machine code | **works, measured below** |
 | A language for structures, on the grammar of Kaitai Struct | in progress: the model holds all 194 descriptions of Kaitai's gallery, and all 339 of its test suite |
 | A native parser straight from a `.ksy` description | in progress: 191 of those 194 descriptions become plans the engine runs, and 332 of the 339: the others wait for values of their parameters; of the 320 specifications of Kaitai's test suite, 319 pass |
-| Known formats in the command, compiled ahead | **works**: 222 formats, no description to give, nothing to compile |
+| Known formats in the command, compiled ahead | **works**: 223 formats, no description to give, nothing to compile |
 | A demonstration: a selective reader of Parquet | **works, measured below** |
 | A judge that prices a structure in bits | planned |
 | Search: greedy assembly, tree search, evolution | planned |
@@ -138,20 +138,58 @@ cargo bench -p trame-bench --bench values
 
 ### A demonstration: Parquet, by column
 
-`trame-parquet` extracts columns of a Parquet file. Its metadata are read by
-a parser that trame makes from a description of 120 lines; the rest is a
-thousand lines of Rust, its tests aside, over the codecs of trame.
+`trame parse --format parquet` gives everything a file of Parquet holds: every
+row of every column, in every row group.
 
 ```sh
-trame-parquet file.parquet --column price --row-group 3
+trame parse --format parquet crates/trame-cli/tests/data/prices.parquet
 ```
 
-A column is chosen by its name or its index, a row group by its number, and
-only the footer and what is chosen are read from the disk. Next to it, the
+```json
+{"row_groups":[{"index":0,
+                "columns":[{"index":0,"name":"symbol","values":["ABC","DEF","ABC"]},
+                           {"index":1,"name":"price","values":[101.5,null,102.25]},
+                           {"index":2,"name":"volume","values":[300,120,80]}]},
+               {"index":1,
+                "columns":[{"index":0,"name":"symbol","values":["DEF","GHI","ABC"]},
+                           {"index":1,"name":"price","values":[47.1,9.75,103]},
+                           {"index":2,"name":"volume","values":[50,1000,210]}]}]}
+```
+
+Options choose less: a column by its name or by its number, and a row group by
+its number, each alone or together.
+
+```sh
+trame parse --format parquet --column price --row-group 1 crates/trame-cli/tests/data/prices.parquet
+```
+
+```json
+{"row_groups":[{"index":1,"columns":[{"index":1,"name":"price","values":[47.1,9.75,103]}]}]}
+```
+
+| Option | |
+|---|---|
+| `--column NAME` | the column of this name, `a.b.c` for one that is nested |
+| `--column-index N` | the column of this number, from 0 |
+| `--row-group N` | the row group of this number, from 0 |
+
+The JSON of a file is written on one line, whatever the number of its rows. A
+value that a row does not have is `null`, text is a string, and other bytes
+are in hexadecimal. When a file has no such column, the command says which
+ones it has, prints `null` for that file, goes on with the others and exits
+with 1. `trame check --format parquet` only says whether what is selected can
+be read.
+
+Its metadata are read by a parser that trame makes from a description of 120
+lines; the rest is a thousand lines of Rust, its tests aside, over the codecs
+of trame. Repeated columns, encryption, LZ4 and the encodings other than
+plain, run lengths and dictionaries are refused by name.
+
+Only the footer and what is chosen are read from the disk. Next to it, the
 `parquet` crate of Apache Arrow, on one thread, from bytes in memory to
 typed values, the same ones for both:
 
-| Compression | Selection | trame-parquet | `parquet` crate | |
+| Compression | Selection | trame | `parquet` crate | |
 |---|---|---:|---:|---|
 | none, 10.2 MB | the whole file | 12.7 ms | 23.2 ms | **1.8 times faster** |
 | | one column | 491 µs | 201 µs | 2.4 times slower |
@@ -168,7 +206,7 @@ Whole files go faster. A small selection does not: reading the footer costs
 there by the C library.
 
 ```sh
-cargo bench -p trame-parquet --bench extract
+cargo bench -p trame-cli --bench parquet
 ```
 
 ## Checked, not trusted
@@ -268,16 +306,21 @@ cargo run -q -p trame-cli -- parse \
   {"length":0,"type":{"name":"iend","value":1229278788},"body":"","crc":2923585666}]}
 ```
 
+The command prints it on one line, one line for each file: it is cut here to
+be read. Bytes that are not text are in hexadecimal, and a value that has a
+name in the description comes with it.
+
 A build that carries the known formats needs no description:
 
 ```sh
 cargo xtask formats kaitai/formats formats /tmp/formats.pack
 TRAME_FORMATS=/tmp/formats.pack cargo build --release -p trame-cli
 trame formats                          # the name, licence and source of each
+trame formats --licences               # the text of the licences, and the notices
 trame parse --format image/png file.png
 ```
 
-The command prints it on one line, one line for each file. The data is the
+The data is the
 same whichever engine read the file: compiled code once it pays, which is
 the default, the reference engine with `--engine reference`, compiled code
 from the first byte with `--engine compiled`. A test holds them to it.
@@ -388,8 +431,8 @@ crates/
   trame-codec   byte codecs behind one interface
   trame-jit     plans compiled to machine code with Cranelift
   trame-ksy     the only crate that reads .ksy files
-  trame-cli     a parser from a description, the known formats, the command
-  trame-parquet the selective reader of Parquet
+  trame-cli     a parser from a description, the known formats, Parquet by
+                column, the command
   trame-bench   the corpus and the benches
 reports/        dated reports, with the command behind every number
 ```

@@ -1679,9 +1679,12 @@ dependencies = [
 name = "trame-cli"
 version = "0.0.0"
 dependencies = [
+ "bytes",
+ "parquet",
  "postcard",
  "serde",
  "spdx",
+ "trame-codec",
  "trame-core",
  "trame-jit",
  "trame-ksy",
@@ -1755,19 +1758,6 @@ version = "0.0.0"
 dependencies = [
  "saphyr-parser",
  "trame-core",
- "trame-testing",
-]
-
-[[package]]
-name = "trame-parquet"
-version = "0.0.0"
-dependencies = [
- "bytes",
- "parquet",
- "trame-cli",
- "trame-codec",
- "trame-core",
- "trame-ksy",
  "trame-testing",
 ]
 

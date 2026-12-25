@@ -1,19 +1,19 @@
 //! What is not selected is not read; what selects nothing, what is spoilt and
 //! what is not read at all are errors.
 
-mod common;
-
 use std::sync::Arc;
 
+use crate::common::{
+    Kind, RowGroup, Table, Value, extract, properties, reference, selection, table,
+};
 use bytes::Bytes;
-use common::{Kind, RowGroup, Table, Value, extract, properties, reference, selection, table};
 use parquet::basic::{Compression, Encoding, Type as Physical};
 use parquet::data_type::Int32Type;
 use parquet::file::properties::{WriterProperties, WriterVersion};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
-use trame_parquet::{Selection, to_json};
+use trame_cli::parquet::{Selection, to_json};
 use trame_testing::command::directory;
 use trame_testing::drawn::drawn;
 
@@ -102,7 +102,7 @@ fn each_part_of_a_selection_narrows_it() {
     };
     assert_eq!(shape(&both), [(1, vec![2])]);
     let line = to_json(
-        &trame_parquet::extract(
+        &trame_cli::parquet::extract(
             &file[..],
             &Selection {
                 column: Some("c1".into()),
@@ -110,11 +110,11 @@ fn each_part_of_a_selection_narrows_it() {
                 row_group: Some(1),
             },
         )
-        .unwrap()[0],
+        .unwrap(),
     );
     assert_eq!(
         line,
-        r#"{"row_group":1,"columns":[{"index":1,"name":"c1","values":[null,"weft"]}]}"#
+        r#"{"row_groups":[{"index":1,"columns":[{"index":1,"name":"c1","values":[null,"weft"]}]}]}"#
     );
 }
 
@@ -180,8 +180,11 @@ fn a_file_on_disk_gives_the_same_data() {
     let dir = directory("parquet-on-disk", &[("f.parquet", bytes.clone())]);
     let file = std::fs::File::open(dir.join("f.parquet")).unwrap();
     for selection in [Selection::default(), column("c1")] {
-        let read = trame_parquet::extract(&file, &selection).unwrap();
-        assert_eq!(Ok(read), trame_parquet::extract(&bytes[..], &selection));
+        let read = trame_cli::parquet::extract(&file, &selection).unwrap();
+        assert_eq!(
+            Ok(read),
+            trame_cli::parquet::extract(&bytes[..], &selection)
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

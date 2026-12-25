@@ -313,11 +313,10 @@ crates/
                 out of a file, which checking keeps the fields of:
                 `marks`; a parser as what reads a type of another
                 description: `types`; the known formats that a build
-                carries, compiled: `formats`) and the `trame` command:
+                carries, compiled, with the texts of their licences:
+                `formats`; Parquet by column, its metadata by a description
+                and its values in Rust: `parquet`) and the `trame` command:
                 `parse`, `check`, `formats`
-  trame-parquet a selective reader of Parquet, the demonstration of trame
-                (brief, 11.2): its metadata by a description, its values in
-                Rust, and the `trame-parquet` command
   trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where

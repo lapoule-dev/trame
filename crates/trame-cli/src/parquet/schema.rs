@@ -1,9 +1,9 @@
 //! The columns of a file, from its schema.
 
-use trame_cli::Item;
+use crate::Item;
 
-use crate::Error;
-use crate::thrift::{Fields, bad, list, text};
+use super::Error;
+use super::thrift::{Fields, bad, list, text};
 
 /// The most groups that hold one another.
 const MOST_DEPTH: usize = 64;

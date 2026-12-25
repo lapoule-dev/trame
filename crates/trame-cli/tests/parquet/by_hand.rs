@@ -2,10 +2,8 @@
 //! fields in another order, fields of every type that are passed over, an
 //! index page, and what is refused.
 
-mod common;
-
-use common::{Value, extract};
-use trame_parquet::Selection;
+use crate::common::{Value, extract};
+use trame_cli::parquet::Selection;
 
 /// The types of the compact protocol.
 const I32: u8 = 5;
