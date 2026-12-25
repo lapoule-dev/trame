@@ -1,7 +1,7 @@
 //! The values of a file as text, on one line.
 
 use std::borrow::Cow;
-use std::fmt::{Result, Write};
+use std::fmt::{Error, Result, Write};
 
 use super::{Event, Item, Kind};
 
@@ -18,17 +18,13 @@ pub(super) enum Style {
 struct Printer<W> {
     out: W,
     style: Style,
-    /// The lists and the maps that are open.
-    open: Vec<Open>,
-    /// The key of what comes next was just written.
-    keyed: bool,
+    /// What closes the lists and the maps that are open.
+    open: Vec<char>,
+    /// What comes next is the first of a list or of a map, or has its key
+    /// before it.
+    first: bool,
     /// Nothing more is written once something could not be.
     written: Result,
-}
-
-struct Open {
-    map: bool,
-    empty: bool,
 }
 
 impl<W: Write> Printer<W> {
@@ -37,7 +33,7 @@ impl<W: Write> Printer<W> {
             out,
             style,
             open: Vec::new(),
-            keyed: false,
+            first: true,
             written: Ok(()),
         }
     }
@@ -50,28 +46,25 @@ impl<W: Write> Printer<W> {
     }
 
     fn event(&mut self, event: Event) -> Result {
+        let first = std::mem::replace(&mut self.first, false);
         if event == Event::Close {
-            let map = self.open.pop().is_some_and(|last| last.map);
-            return self.out.write_char(if map { '}' } else { ']' });
+            return self
+                .open
+                .pop()
+                .map_or(Ok(()), |end| self.out.write_char(end));
         }
-        let first = match self.open.last_mut() {
-            Some(last) => std::mem::take(&mut last.empty),
-            None => true,
-        };
-        if !(std::mem::take(&mut self.keyed) || first) {
+        if !first {
             self.out.write_char(',')?;
         }
-        let map = event == Event::Map;
         match event {
-            Event::Map | Event::List => {
-                self.open.push(Open { map, empty: true });
-                self.out.write_char(if map { '{' } else { '[' })
-            }
+            Event::Map => self.begin('{', '}'),
+            Event::List => self.begin('[', ']'),
             Event::Key(key) => {
-                self.keyed = true;
-                match self.style {
-                    Style::Json => string(&mut self.out, &name(key))?,
-                    Style::Debug => leaf(&mut self.out, key, self.style)?,
+                self.first = true;
+                match (self.style, key) {
+                    (Style::Json, Kind::Str(name)) => string(&mut self.out, name)?,
+                    (Style::Json, key) => string(&mut self.out, &name(key))?,
+                    (Style::Debug, key) => leaf(&mut self.out, key, self.style)?,
                 }
                 self.out.write_char(':')
             }
@@ -88,6 +81,12 @@ impl<W: Write> Printer<W> {
             Event::Value(kind) => leaf(&mut self.out, kind, self.style),
             Event::Close => Ok(()),
         }
+    }
+
+    fn begin(&mut self, begin: char, end: char) -> Result {
+        self.first = true;
+        self.open.push(end);
+        self.out.write_char(begin)
     }
 }
 
@@ -141,11 +140,7 @@ fn leaf(out: &mut impl Write, kind: Kind, style: Style) -> Result {
     match kind {
         Kind::Null => out.write_str("null"),
         Kind::Bool(value) => write!(out, "{value}"),
-        // Most are written many times faster as what they fit in.
-        Kind::Int(value) => match i64::try_from(value) {
-            Ok(value) => write!(out, "{value}"),
-            Err(_) => write!(out, "{value}"),
-        },
+        Kind::Int(value) => int(out, value),
         // With the digits that give it back and no more.
         Kind::Float(value) if json => match name_of(value) {
             Some(name) => string(out, name),
@@ -162,7 +157,9 @@ fn leaf(out: &mut impl Write, kind: Kind, style: Style) -> Result {
         Kind::Named { name, value } if json => {
             out.write_str("{\"name\":")?;
             string(out, name)?;
-            write!(out, ",\"value\":{value}}}")
+            out.write_str(",\"value\":")?;
+            int(out, value)?;
+            out.write_char('}')
         }
         Kind::Named { name, value } => write!(out, "{name}={value}"),
         Kind::Undecoded { encoding, bytes } => {
@@ -196,13 +193,27 @@ fn name_of(value: f64) -> Option<&'static str> {
     }
 }
 
+fn int(out: &mut impl Write, value: i128) -> Result {
+    let mut digits = itoa::Buffer::new();
+    // Most are written many times faster as what they fit in.
+    out.write_str(match i64::try_from(value) {
+        Ok(value) => digits.format(value),
+        Err(_) => digits.format(value),
+    })
+}
+
 /// Two digits for each byte.
 fn hex(out: &mut impl Write, bytes: &[u8], style: Style) -> Result {
     out.write_str(if style == Style::Json { "\"" } else { "x\"" })?;
-    for byte in bytes {
-        for digit in [byte >> 4, byte & 15] {
-            out.write_char(char::from(b"0123456789abcdef"[usize::from(digit)]))?;
+    // Without a table, so that many are worked out at once.
+    let digit = |half: u8| half + if half < 10 { b'0' } else { b'a' - 10 };
+    let mut digits = [0; 128];
+    for bytes in bytes.chunks(digits.len() / 2) {
+        let digits = &mut digits[..2 * bytes.len()];
+        for (pair, byte) in digits.chunks_exact_mut(2).zip(bytes) {
+            pair.copy_from_slice(&[digit(byte >> 4), digit(byte & 15)]);
         }
+        out.write_str(str::from_utf8(digits).map_err(|_| Error)?)?;
     }
     out.write_char('"')
 }
@@ -210,14 +221,10 @@ fn hex(out: &mut impl Write, bytes: &[u8], style: Style) -> Result {
 /// A string of JSON: quotes, backslashes and control characters escaped.
 fn string(out: &mut impl Write, text: &str) -> Result {
     out.write_char('"')?;
-    let mut start = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        if byte >= b' ' && byte != b'"' && byte != b'\\' {
-            continue;
-        }
-        out.write_str(&text[start..at])?;
-        start = at + 1;
-        match byte {
+    let mut left = text;
+    while let Some(at) = escaped(left.as_bytes()) {
+        out.write_str(&left[..at])?;
+        match left.as_bytes()[at] {
             b'"' => out.write_str("\\\"")?,
             b'\\' => out.write_str("\\\\")?,
             b'\n' => out.write_str("\\n")?,
@@ -225,9 +232,32 @@ fn string(out: &mut impl Write, text: &str) -> Result {
             b'\t' => out.write_str("\\t")?,
             byte => write!(out, "\\u{byte:04x}")?,
         }
+        left = &left[at + 1..];
     }
-    out.write_str(&text[start..])?;
+    out.write_str(left)?;
     out.write_char('"')
+}
+
+/// The first byte that a string of JSON does not hold as it is.
+fn escaped(bytes: &[u8]) -> Option<usize> {
+    let (words, last) = bytes.as_chunks();
+    let mut words = words.iter().map(|word| u64::from_le_bytes(*word));
+    let last = last
+        .iter()
+        .fold(0, |word, byte| word << 8 | u64::from(!byte));
+    if !words.any(some_escaped) && !some_escaped(!last) {
+        return None;
+    }
+    let is = |byte: &u8| *byte < b' ' || matches!(byte, b'"' | b'\\');
+    bytes.iter().position(is)
+}
+
+/// Whether one of eight bytes is such a byte.
+fn some_escaped(word: u64) -> bool {
+    const EACH: u64 = u64::MAX / 255;
+    let below = |word: u64, least: u8| word.wrapping_sub(EACH * u64::from(least)) & !word;
+    let same = |byte: u8| below(word ^ (EACH * u64::from(byte)), 1);
+    (below(word, b' ') | same(b'"') | same(b'\\')) & (EACH << 7) != 0
 }
 
 /// How many bytes were written.
@@ -255,10 +285,47 @@ impl Item<'_> {
 
 #[cfg(test)]
 mod tests {
+    use trame_testing::drawn::{Choices, drawn};
+
+    use super::{Kind, Style, leaf};
     use crate::contents::{Builder, Item};
 
+    fn json(kind: Kind) -> String {
+        let mut written = String::new();
+        leaf(&mut written, kind, Style::Json).unwrap();
+        written
+    }
+
+    /// What a string escapes, what stands next to it, and characters whose
+    /// bytes are those with their high bit set.
     #[test]
-    fn a_number_is_as_long_as_it_is_written() {
+    fn a_string_is_read_back_as_it_was() {
+        let edges = "\0\u{1}\t\n\r\u{1f} !\"#[\\]az\u{7f}\u{80}\u{a0}\u{a2}\u{dc}é€😀";
+        let edges: Vec<char> = edges.chars().collect();
+        drawn(2000, 60, |c: &mut Choices| {
+            let plain = c.below(12);
+            let text = (0..c.below(40)).map(|_| match c.below(12) < plain {
+                true => 'a',
+                false => c.pick(&edges),
+            });
+            let text: String = text.collect();
+            let written = json(Kind::Str(&text));
+            let read: String = serde_json::from_str(&written).expect(&written);
+            assert_eq!(read, text, "{written}");
+        });
+    }
+
+    #[test]
+    fn bytes_are_written_with_two_digits_each() {
+        let bytes: Vec<u8> = (0..=255).chain(0..=255).collect();
+        for len in 0..bytes.len() {
+            let digits: String = bytes[..len].iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(json(Kind::Bytes(&bytes[..len])), format!("\"{digits}\""));
+        }
+    }
+
+    #[test]
+    fn a_number_is_written_as_it_is_and_its_length_is_known_before() {
         let powers = (0..38).map(|power| 10i128.pow(power));
         let edges = [0, i128::MAX, i128::MIN, i64::MAX.into(), i64::MIN.into()];
         for number in powers.flat_map(|one| [one, one - 1, -one]).chain(edges) {
@@ -267,6 +334,7 @@ mod tests {
             let values = to.finish();
             let item: Item = values.root();
             assert_eq!(item.written(), number.to_string().len(), "{number}");
+            assert_eq!(json(item.kind()), number.to_string());
         }
     }
 }

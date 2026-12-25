@@ -11,6 +11,8 @@ repository.workspace = true
 blake3 = { version = "1.8.9", features = ["pure"] }
 # Shift_JIS, as the Encoding Standard decodes it.
 encoding_rs = "0.8.44"
+# Integers as text.
+itoa = "1.0.19"
 trame-codec = { path = "../trame-codec" }
 
 [dev-dependencies]
