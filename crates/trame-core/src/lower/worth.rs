@@ -107,6 +107,11 @@ impl Known<'_> {
             ..Known::default()
         }
     }
+
+    /// Whether no rule takes more than it did.
+    pub(super) fn fit(&self) -> bool {
+        self.over.is_empty()
+    }
 }
 
 /// The same plan with the numbers that it may record. Each of its rules is
@@ -118,7 +123,8 @@ pub(super) fn recorded(
     read: &Instances,
     (lowered, aside): (Lowered, Aside),
 ) -> (Lowered, Aside) {
-    let depths = Some(Rc::new(depths(&lowered.plan.rules)));
+    let rules: Vec<&Rule> = lowered.plan.rules.iter().collect();
+    let depths = Some(Rc::new(depths(&rules)));
     let mut without = Instances::new();
     for _ in 0..2 {
         let known = Known {
@@ -129,7 +135,7 @@ pub(super) fn recorded(
         let Ok(mut lowerer) = settled(source, read, &mut { MAX_TRY }, known) else {
             break;
         };
-        if lowerer.worths.over.is_empty() {
+        if lowerer.worths.fit() {
             return lowerer.finish().unwrap_or((lowered, aside));
         }
         without = lowerer.worths_too_many();
@@ -138,8 +144,8 @@ pub(super) fn recorded(
 }
 
 /// How deep each of the rules that nest in themselves goes, by its name.
-fn depths(rules: &[Rule]) -> HashMap<String, usize> {
-    let calls = |rule: &Rule| {
+fn depths(rules: &[&Rule]) -> HashMap<String, usize> {
+    let calls = |rule: &&Rule| {
         let mut calls = Vec::new();
         rule.body.each(&mut |op| {
             if let Op::Call { rule, .. } = op {
@@ -157,6 +163,14 @@ fn depths(rules: &[Rule]) -> HashMap<String, usize> {
 }
 
 impl<'a> Lowerer<'a> {
+    /// Has the numbers recorded the next time everything is written, but
+    /// for these, and each rule held to what it is now.
+    pub(super) fn records_from_here(&mut self, without: Instances) {
+        let rules: Vec<&Rule> = self.rules.iter().flatten().collect();
+        self.worths.depths = Some(Rc::new(depths(&rules)));
+        self.worths.without = without;
+    }
+
     fn computed_by(&mut self, ty: usize) -> Computed<'a> {
         if let Some(known) = self.worths.computed.get(&ty) {
             return Rc::clone(known);
@@ -223,7 +237,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Those of the types whose rules take more than they did.
-    fn worths_too_many(&mut self) -> Instances {
+    pub(super) fn worths_too_many(&mut self) -> Instances {
         let mut without = Instances::new();
         for ty in std::mem::take(&mut self.worths.over) {
             let computed = self.computed_by(ty);
