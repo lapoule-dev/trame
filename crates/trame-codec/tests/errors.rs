@@ -656,3 +656,33 @@ fn a_codec_is_a_number_and_what_is_wrong_is_told_in_words() {
         assert_eq!(refused.to_string(), told);
     }
 }
+
+/// A block of Snappy states its length first. No room is made for one that
+/// is more than accepted, or that its bytes cannot hold.
+#[test]
+fn a_block_of_snappy_that_claims_too_much_is_refused() {
+    // Four mebibytes, then nothing.
+    let claim = [0x80, 0x80, 0x80, 0x02];
+    for (max, wrong) in [(1000, Wrong::TooMuch), (1 << 30, Wrong::Corrupt)] {
+        let mut out = Vec::new();
+        let error = decode(Codec::Snappy, &claim, max, &mut out).unwrap_err();
+        assert_eq!((error.wrong, out.capacity()), (wrong, 0));
+    }
+    let zeros = encoded(Codec::Snappy, &vec![0; 4 << 20], &Settings::default());
+    let error = decoded(Codec::Snappy, &zeros, (4 << 20) - 1).unwrap_err();
+    assert_eq!(error.wrong, Wrong::TooMuch);
+    let back = decoded(Codec::Snappy, &zeros, 4 << 20).unwrap();
+    assert_eq!((back.0, back.1.len()), (zeros.len(), 4 << 20));
+    for (input, wrong) in [
+        (&b""[..], Wrong::Truncated),
+        (&[0xff; 12], Wrong::Header),
+        // Two bytes stated, one given.
+        (&[2, 0, b'a'], Wrong::Corrupt),
+    ] {
+        assert_eq!(error_of(input), wrong, "{input:?}");
+    }
+}
+
+fn error_of(input: &[u8]) -> Wrong {
+    decoded(Codec::Snappy, input, 1000).unwrap_err().wrong
+}

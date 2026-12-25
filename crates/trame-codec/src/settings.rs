@@ -70,8 +70,8 @@ impl fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 impl Codec {
-    /// What the encoder of this codec can be told. Those of LZ4 and
-    /// Zstandard have one way of working, and nothing to choose.
+    /// What the encoder of this codec can be told. Those of LZ4,
+    /// Zstandard and Snappy have one way of working, and nothing to choose.
     pub fn knobs(self) -> &'static [Knob] {
         match self {
             Codec::Base64 | Codec::Base64Url => &[Knob::Padding, Knob::LineWidth, Knob::LineEnd],
@@ -79,7 +79,7 @@ impl Codec {
             Codec::Zlib | Codec::Gzip | Codec::Deflate => {
                 &[Knob::Effort, Knob::Window, Knob::Memory, Knob::Strategy]
             }
-            Codec::Lz4 | Codec::Zstd => &[],
+            Codec::Lz4 | Codec::Zstd | Codec::Snappy => &[],
         }
     }
 }

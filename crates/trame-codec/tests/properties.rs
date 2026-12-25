@@ -29,7 +29,7 @@ fn settings(c: &mut Choices, codec: Codec) -> Settings<'static> {
             settings.memory = Some(1 + c.below(9) as i32);
             settings.strategy = Some(c.below(5) as i32);
         }
-        Codec::Lz4 | Codec::Zstd => {}
+        Codec::Lz4 | Codec::Zstd | Codec::Snappy => {}
     }
     settings
 }
@@ -54,7 +54,16 @@ fn decoding_what_was_encoded_gives_the_input_back() {
             assert_eq!(less.wrong, Wrong::TooMuch, "{}", what());
         }
         let text_alone = matches!(codec, Codec::Base64 | Codec::Base64Url | Codec::Hex);
-        if !text_alone {
+        // A block of Snappy has no mark of its end: cut, it is refused, for
+        // one reason or another.
+        if codec == Codec::Snappy {
+            let cut = c.below(text.len());
+            assert!(
+                decoded(codec, &text[..cut], input.len()).is_err(),
+                "{}",
+                what()
+            );
+        } else if !text_alone {
             let cut = c.below(text.len());
             let less = decoded(codec, &text[..cut], input.len()).unwrap_err();
             assert_eq!((less.wrong, less.at), (Wrong::Truncated, cut), "{}", what());
