@@ -16,6 +16,8 @@ is worth. Then the search. The first of the three works today.
 | An engine that compiles a structure to machine code | **works, measured below** |
 | A language for structures, on the grammar of Kaitai Struct | in progress: the model holds all 194 descriptions of Kaitai's gallery, and all 339 of its test suite |
 | A native parser straight from a `.ksy` description | in progress: 191 of those 194 descriptions become plans the engine runs, and 332 of the 339: the others wait for values of their parameters; of the 320 specifications of Kaitai's test suite, 319 pass |
+| Known formats in the command, compiled ahead | **works**: 222 formats, no description to give, nothing to compile |
+| A demonstration: a selective reader of Parquet | **works, measured below** |
 | A judge that prices a structure in bits | planned |
 | Search: greedy assembly, tree search, evolution | planned |
 
@@ -75,16 +77,16 @@ from the file. Next to each, a Rust parser that gives values too.
 
 | Input | trame, compiled | Next to it | | |
 |---|---:|---|---:|---|
-| JSON, compact | 7.19 ms | serde_json, `Value` | 7.85 ms | **1.1 times faster** |
-| JSON, compact | 7.19 ms | simd-json, `BorrowedValue` | 3.54 ms | 2.0 times slower |
-| JSON, indented | 4.73 ms | serde_json, `Value` | 5.89 ms | **1.2 times faster** |
-| YAML, block style | 7.46 ms | saphyr, `Yaml`, all of YAML | 35.76 ms | **4.8 times faster** |
-| PNG, its chunks and its header | 678 ns | img-parts, checksums verified | 28.0 µs | **41 times faster** |
-| PNG, its chunks and its header | 678 ns | png, `read_info`, the header only | 347 ns | 2.0 times slower |
-| JPEG, its segments | 1.3 µs | img-parts | 342 ns | 3.8 times slower |
-| WAV, every sample a number | 9.55 ms | hound | 4.52 ms | 2.1 times slower |
-| Lines of ASCII, a list | 844.9 µs | `is_ascii` and `str::lines` | 545.0 µs | 1.6 times slower |
-| Base64, decoded | 193.5 µs | base64-simd | 93.4 µs | 2.1 times slower |
+| JSON, compact | 4.95 ms | serde_json, `Value` | 7.44 ms | **1.5 times faster** |
+| JSON, compact | 4.95 ms | simd-json, `BorrowedValue` | 3.87 ms | 1.3 times slower |
+| JSON, indented | 4.36 ms | serde_json, `Value` | 6.25 ms | **1.4 times faster** |
+| YAML, block style | 5.87 ms | saphyr, `Yaml`, all of YAML | 36.46 ms | **6.2 times faster** |
+| PNG, its chunks and its header | 624 ns | img-parts, checksums verified | 27.0 µs | **43 times faster** |
+| PNG, its chunks and its header | 624 ns | png, `read_info`, the header only | 389 ns | 1.6 times slower |
+| JPEG, its segments | 1.2 µs | img-parts | 374 ns | 3.1 times slower |
+| WAV, every sample a number | 35.4 µs | hound, sample by sample | 4.62 ms | **130 times faster** |
+| Lines of ASCII, a list | 909.8 µs | `is_ascii` and `str::lines` | 539.1 µs | 1.7 times slower |
+| Base64, decoded | 96.6 µs | base64-simd | 93.9 µs | the same |
 
 Read it for what it is:
 
@@ -96,11 +98,11 @@ Read it for what it is:
 - **The description is the only thing written.** The parsers beside it are
   made for one format each. Those of trame are a description of the format,
   compiled when it is loaded.
-- **Where it loses**: against code vectorised by hand (simd-json, base64),
-  on a list of half a million samples that each become a value, and on
-  small files, where the values cost more than finding the fields. Each is
-  named as a next step in the
-  [report](reports/2026-12-24-values.md).
+- **Why WAV is so far ahead**: its samples are one column, converted at
+  once by a kernel. hound reads them one by one, each with its own error.
+- **Where it loses**: against JSON vectorised by hand (simd-json), on lines,
+  and on small files, where the values cost more than finding the fields
+  ([report](reports/2026-12-25-values.md)).
 - **Compiling pays early.** To find the fields, with no value made, the
   compiled program was 5 to 18 times faster than the reference interpreter
   on the plans written by hand, and the JSON plan earned its compilation
@@ -118,16 +120,55 @@ Read it for what it is:
   counts work and reads no clock, so a run is the same on every machine.
   [`reports/2026-12-22-jit-tiers.md`](reports/2026-12-22-jit-tiers.md) has
   the measure.
+- **A known format is always compiled.** A build of the command can carry
+  the formats that descriptions give, their machine code with them:
+  reading a small PNG takes 7 ms for the whole process, against 42 when it
+  starts from the description.
 - **Compiled once for every process.** Units can be kept in a directory:
   what one process compiled, the next takes up in tens of microseconds
   instead of compiling it in milliseconds
   ([report](reports/2026-12-22-jit-store.md)).
 
 Machine, versions, seeds and the command that gives every figure of the
-table are in [`reports/2026-12-24-values.md`](reports/2026-12-24-values.md):
+tables are in [`reports/2026-12-25-values.md`](reports/2026-12-25-values.md):
 
 ```sh
 cargo bench -p trame-bench --bench values
+```
+
+### A demonstration: Parquet, by column
+
+`trame-parquet` extracts columns of a Parquet file. Its metadata are read by
+a parser that trame makes from a description of 120 lines; the rest is a
+thousand lines of Rust, its tests aside, over the codecs of trame.
+
+```sh
+trame-parquet file.parquet --column price --row-group 3
+```
+
+A column is chosen by its name or its index, a row group by its number, and
+only the footer and what is chosen are read from the disk. Next to it, the
+`parquet` crate of Apache Arrow, on one thread, from bytes in memory to
+typed values, the same ones for both:
+
+| Compression | Selection | trame-parquet | `parquet` crate | |
+|---|---|---:|---:|---|
+| none, 10.2 MB | the whole file | 12.7 ms | 23.2 ms | **1.8 times faster** |
+| | one column | 491 µs | 201 µs | 2.4 times slower |
+| | one column of one row group | 215 µs | 51 µs | 4.2 times slower |
+| Snappy, 8.4 MB | the whole file | 14.4 ms | 26.1 ms | **1.8 times faster** |
+| | one column | 562 µs | 260 µs | 2.2 times slower |
+| | one column of one row group | 236 µs | 65 µs | 3.6 times slower |
+| Zstandard, 6.5 MB | the whole file | 49.2 ms | 30.6 ms | 1.6 times slower |
+| | one column | 6.86 ms | 1.55 ms | 4.4 times slower |
+| | one column of one row group | 1.81 ms | 397 µs | 4.6 times slower |
+
+Whole files go faster. A small selection does not: reading the footer costs
+0.2 ms whatever is chosen. Neither does Zstandard, decoded here in Rust and
+there by the C library.
+
+```sh
+cargo bench -p trame-parquet --bench extract
 ```
 
 ## Checked, not trusted
@@ -140,8 +181,8 @@ Generated machine code is easy to get wrong and hard to notice. So:
   compared on real files, on every beginning of every file, on damaged
   copies, and on plans and inputs drawn at random.
 - **The tests are tested.** [cargo-mutants](https://mutants.rs) breaks the
-  code generator in more than a hundred ways; every break is caught by a
-  test or stopped as a hang.
+  engines, one change at a time; every break is caught by a test or stopped
+  as a hang.
 - **`unsafe` lives in one crate**, the one that calls generated code, and
   each use says why it is sound.
 - **No number without the command, seed and budget that reproduce it.**
@@ -227,6 +268,15 @@ cargo run -q -p trame-cli -- parse \
   {"length":0,"type":{"name":"iend","value":1229278788},"body":"","crc":2923585666}]}
 ```
 
+A build that carries the known formats needs no description:
+
+```sh
+cargo xtask formats kaitai/formats formats /tmp/formats.pack
+TRAME_FORMATS=/tmp/formats.pack cargo build --release -p trame-cli
+trame formats                          # the name, licence and source of each
+trame parse --format image/png file.png
+```
+
 The command prints it on one line, one line for each file. The data is the
 same whichever engine read the file: compiled code once it pays, which is
 the default, the reference engine with `--engine reference`, compiled code
@@ -305,7 +355,7 @@ names when it meets one.
 
 | | |
 |---|---|
-| **M0** | Representation: the grammar, a `.ksy` importer, engines that parse real files; writing them back comes after discovery |
+| **M0** | Representation: the grammar, a `.ksy` importer, engines that parse real files, then write them back, then on several processes and hosts |
 | **M1** | Benchmark: generated formats with a label on every byte, real formats, a sealed set |
 | **M2** | Judge: hard gates, a cost in bits, held-out records |
 | **M3** | Base engines and greedy assembly |
@@ -324,7 +374,7 @@ decision to go on or stop.
 ## Try it
 
 ```sh
-cargo test                                  # both engines, on real files
+cargo xtask check                           # formatting, lints, every test (cargo-nextest)
 cargo run --release -p trame-jit --example png -- crates/trame-core/tests/data/tiny.png
 cargo bench -p trame-bench --bench values   # the table above
 ```
@@ -338,6 +388,9 @@ crates/
   trame-codec   byte codecs behind one interface
   trame-jit     plans compiled to machine code with Cranelift
   trame-ksy     the only crate that reads .ksy files
+  trame-cli     a parser from a description, the known formats, the command
+  trame-parquet the selective reader of Parquet
+  trame-bench   the corpus and the benches
 reports/        dated reports, with the command behind every number
 ```
 
