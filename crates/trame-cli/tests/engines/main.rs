@@ -6,6 +6,7 @@ mod asked;
 mod asked_at_last;
 mod asked_before;
 mod asked_from_bytes;
+mod asked_in_itself;
 mod asked_in_line;
 mod asked_in_the_run;
 mod asked_next;

@@ -645,6 +645,12 @@ impl Lowerer<'_> {
         let any = |values: &[Expr]| values.iter().any(waits);
         match value {
             Expr::Name(name) => self.waits_for(scope, name, inside, left),
+            // The first structure names itself so.
+            Expr::Member(base, name) if self.is_itself(scope.ty, base) => {
+                self.waits_for(scope, name, inside, left)
+            }
+            // A number that the description says.
+            Expr::Member(_, name) if name == "_sizeof" => false,
             Expr::Member(base, _) | Expr::Cast(base, _) | Expr::Unary(_, base) => waits(base),
             Expr::Index(a, b) | Expr::Binary(_, a, b) => waits(a) || waits(b),
             Expr::Ternary(a, b, c) => waits(a) || waits(b) || waits(c),
