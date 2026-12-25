@@ -311,9 +311,14 @@ impl<'a> Typing<'a> {
         while let (Kind::List(one), Kind::List(other)) = (a, b) {
             (a, b) = (one, other);
         }
+        // What bytes are compared with holds no float.
         match (a, b) {
-            (Kind::List(one), Kind::Bytes | Kind::Numbers) => (a, b) = (one, &Kind::Int),
-            (Kind::Bytes | Kind::Numbers, Kind::List(other)) => (a, b) = (&Kind::Int, other),
+            (Kind::List(of), Kind::Bytes | Kind::Numbers)
+            | (Kind::Bytes | Kind::Numbers, Kind::List(of))
+                if !matches!(**of, Kind::Float) =>
+            {
+                (a, b) = (of, &Kind::Int);
+            }
             _ => {}
         }
         match (a, b) {

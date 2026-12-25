@@ -95,13 +95,6 @@ fn list(c: &mut Choices, part: &mut dyn FnMut(&mut Choices) -> String) -> String
     parts.join(", ")
 }
 
-/// Whether the value of an enum is looked for from a type named `not`: after
-/// a `(` its text is read as the operator, before a name from the top.
-fn starts_at_not(expr: &Expr) -> bool {
-    matches!(expr, Expr::EnumLit { path, .. } if path[0] == "not")
-        || expr.parts().into_iter().any(starts_at_not)
-}
-
 /// How much of an expression there is.
 fn size(expr: &Expr) -> usize {
     1 + expr.parts().into_iter().map(size).sum::<usize>()
@@ -113,16 +106,17 @@ fn what_is_read_is_stored_and_read_again_the_same() {
     drawn(4000, 60, |c| {
         let text = written(c, 4);
         let Ok(tree) = parse(&text) else { return };
-        if starts_at_not(&tree) {
-            return;
-        }
         let stored = tree.to_string();
         assert_eq!(
             parse_stored(&stored).as_ref(),
             Ok(&tree),
             "{text}: {stored}"
         );
-        assert_eq!(parse(&stored).as_ref(), Ok(&tree), "{text}: {stored}");
+        // A description says otherwise than what is stored that an enum is
+        // looked for from a type named `not`: `+not::a::e::x`.
+        if !stored.contains("not::") {
+            assert_eq!(parse(&stored).as_ref(), Ok(&tree), "{text}: {stored}");
+        }
         read.set(read.get() + 1);
         long.set(long.get() + usize::from(size(&tree) > 6));
     });
@@ -144,7 +138,6 @@ fn whatever_is_written_is_read_or_refused_at_a_place_in_it() {
         }
         for read in [parse, parse_stored] {
             match read(&text) {
-                Ok(tree) if starts_at_not(&tree) => {}
                 Ok(tree) => {
                     let one = tree.to_string();
                     assert_eq!(parse_stored(&one), Ok(tree), "{text}: {one}");

@@ -330,14 +330,22 @@ impl Reader<'_> {
     /// The unary operator a `(` holds, taken, when it holds one. A `-`
     /// before a number is part of the number, unless something is done to
     /// the number first: `(-1.to_s)` negates what `to_s` gives. `(not)` is
-    /// the name `not`.
+    /// the name `not`, and so is `(not::e::a`, which is written with no
+    /// space.
     fn unary(&mut self) -> Option<UnOp> {
         let before = self.words;
         if self.eat("~") {
             return Some(UnOp::BitNot);
         }
-        if self.words.eat_word("not") && self.words.next() != Some(b')') {
-            return Some(UnOp::Not);
+        if self.words.eat_word("not") {
+            let named = match self.words.next() {
+                Some(b':') => self.words.touch(),
+                next => next == Some(b')'),
+            };
+            if !named {
+                return Some(UnOp::Not);
+            }
+            self.words = before;
         }
         if self.eat("-") {
             let mut after = self.words;

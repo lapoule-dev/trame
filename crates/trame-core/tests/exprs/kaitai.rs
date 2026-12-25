@@ -566,10 +566,13 @@ fn a_list_beside_bytes_is_compared_byte_by_byte() {
         ("[n + 254] > b", true),
         ("[n - 3] < none", false),
         ("none < [n]", true),
+        // A kind says before that bytes are not compared with floats.
+        ("b > [n, 1.5]", true),
+        ("[n, 3.0] == (n == 2 ? [2, 3] : [n])", true),
     ] {
         assert_eq!(holds(source), expected, "{source}");
     }
-    for source in [r#"["a", n] < b"#, "b > [n, 1.5]", "b < [[n]]"] {
+    for source in [r#"["a", n] < b"#, "b < [[n]]"] {
         let refused = matches!(of(source), Err(EvalError::Type { .. }));
         assert!(refused, "{source}: {:?}", of(source));
     }

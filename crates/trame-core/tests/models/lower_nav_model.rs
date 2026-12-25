@@ -2,10 +2,10 @@
 //! model says: text, and the uses of composites.
 
 use trame_core::expr::parse;
-use trame_core::model::{Attr, Library, Number, Switch, Text, Type, What};
+use trame_core::model::{Attr, Library, Number, Repeat, Switch, Text, Type, What};
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
-use trame_testing::model::{self, lowered, named, refused, user};
+use trame_testing::model::{self, expr, lowered, named, refused, user};
 
 use crate::written::{data, little, using};
 
@@ -137,4 +137,24 @@ fn the_parent_key_stays_refused_in_text_and_in_the_use_of_a_composite() {
     // A choice of types by their names is none of these: the key is read.
     let library = Library::alone(root(keyed(case(user("sub")))));
     assert_eq!(data(&library, &[5]).as_deref(), Some(r#"{"held":{"n":5}}"#));
+}
+
+#[test]
+fn an_element_of_a_type_that_nothing_defines_is_refused() {
+    let gone = Attr {
+        repeat: Some(Repeat::Times(expr("2"))),
+        ..named("gone", user("nowhere"))
+    };
+    for asked in ["gone[1].x", "gone[n].x", "gone.last.x", "gone.first.x"] {
+        let wanted = Attr {
+            cond: Some(expr(&format!("{asked} == 1"))),
+            ..named("wanted", byte())
+        };
+        let library = Library::alone(ty("t", vec![named("n", byte()), gone.clone(), wanted]));
+        let refused = refused(&library);
+        assert!(
+            refused.iter().any(|one| one.ends_with("type/not found")),
+            "{refused:?}"
+        );
+    }
 }
