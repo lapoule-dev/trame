@@ -73,6 +73,25 @@ impl<'a> Builder<'a> {
         self.made.nodes.push(node);
     }
 
+    /// A value that holds no other.
+    #[inline]
+    pub(super) fn alone(&mut self, kind: super::Kind<'a>) {
+        match kind {
+            super::Kind::Null => self.null(),
+            super::Kind::Bool(value) => self.bool(value),
+            super::Kind::Int(value) => self.int(value),
+            super::Kind::Float(value) => self.float(value),
+            super::Kind::Single(value) => self.single(value),
+            super::Kind::Str(text) => self.str(text),
+            super::Kind::Bytes(bytes) => self.bytes(bytes),
+            super::Kind::Named { name, value } => self.named(name, value),
+            super::Kind::Undecoded { encoding, bytes } => self.undecoded(encoding, bytes),
+            super::Kind::Path(path) => self.path(path),
+            // What is in them is given by itself.
+            super::Kind::List(_) | super::Kind::Map(_) => {}
+        }
+    }
+
     pub fn null(&mut self) {
         self.push(Node::Null);
     }

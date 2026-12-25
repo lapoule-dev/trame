@@ -1,65 +1,50 @@
 //! The values of a file for who holds them once the file is gone: as what a
 //! function found ([`Found`]), which borrows nothing.
 
-use super::{Item, Kind, List, Map, Node, print};
+use super::{Event, Item, Kind, Node, print};
 use crate::found::{Builder, Found, size_of_chunk, size_of_int};
 
 /// How many bytes say where a name is, for as many as memory holds, but for
 /// the one that is counted as the kind of its text.
 const PLACE: usize = 4;
 
-/// What is left of a list or of a map.
-enum Left<'c> {
-    List(List<'c>),
-    Map(Map<'c>),
-}
-
 /// The same value: written as JSON, both are the same. The key of a map is a
 /// name there, the one that JSON has for it.
 impl From<Item<'_>> for Found {
     fn from(item: Item) -> Found {
         let mut to = Builder::default();
-        let mut open = Vec::new();
-        let mut next = Some(item);
-        while let Some(item) = next {
-            match item.kind() {
-                Kind::Null => to.null(),
-                Kind::Bool(value) => to.bool(value),
-                Kind::Int(value) => to.int(value),
-                Kind::Float(value) => match item.node() {
-                    Node::Single(value) => to.single(value),
-                    _ => to.float(value),
-                },
-                Kind::Str(text) => to.text(text),
-                Kind::Bytes(bytes) => to.bytes(bytes),
-                Kind::Named { name, value } => to.named(name, value),
-                Kind::Undecoded { encoding, bytes } => to.undecoded(encoding, bytes),
-                Kind::Path(path) => to.path(path),
-                Kind::List(list) => {
-                    to.list();
-                    open.push(Left::List(list));
+        item.tell(|event| match event {
+            Event::Map => to.structure(),
+            Event::List => to.list(),
+            Event::Close => to.close(),
+            Event::Key(key) => to.key(&print::name(key)),
+            Event::Column(column) => {
+                to.list();
+                for index in 0..column.len() {
+                    leaf(&mut to, column.kind(index));
                 }
-                Kind::Map(map) => {
-                    to.structure();
-                    open.push(Left::Map(map));
-                }
+                to.close();
             }
-            next = None;
-            while let (None, Some(last)) = (next, open.last_mut()) {
-                next = match last {
-                    Left::List(list) => list.next(),
-                    Left::Map(map) => map.next().map(|(key, value)| {
-                        to.key(&print::name(key));
-                        value
-                    }),
-                };
-                if next.is_none() {
-                    to.close();
-                    open.pop();
-                }
-            }
-        }
+            Event::Value(kind) => leaf(&mut to, kind),
+        });
         to.finish()
+    }
+}
+
+fn leaf(to: &mut Builder, kind: Kind) {
+    match kind {
+        Kind::Null => to.null(),
+        Kind::Bool(value) => to.bool(value),
+        Kind::Int(value) => to.int(value),
+        Kind::Float(value) => to.float(value),
+        Kind::Single(value) => to.single(value),
+        Kind::Str(text) => to.text(text),
+        Kind::Bytes(bytes) => to.bytes(bytes),
+        Kind::Named { name, value } => to.named(name, value),
+        Kind::Undecoded { encoding, bytes } => to.undecoded(encoding, bytes),
+        Kind::Path(path) => to.path(path),
+        // Told by what is in them.
+        Kind::List(_) | Kind::Map(_) => {}
     }
 }
 

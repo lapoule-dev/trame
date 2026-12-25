@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::{Result, Write};
 
-use super::{Item, Kind, List, Map, Node};
+use super::{Event, Item, Kind};
 
 /// How values are written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,73 +14,119 @@ pub(super) enum Style {
     Debug,
 }
 
-/// A list or a map being written.
-struct Open<'c> {
-    /// What comes next in it, and how many are left.
-    next: Item<'c>,
-    left: usize,
+/// What writes a value as what it holds is told ([`Item::tell`]).
+struct Printer<W> {
+    out: W,
+    style: Style,
+    /// The lists and the maps that are open.
+    open: Vec<Open>,
+    /// The key of what comes next was just written.
+    keyed: bool,
+    /// Nothing more is written once something could not be.
+    written: Result,
+}
+
+struct Open {
     map: bool,
     empty: bool,
 }
 
-pub(super) fn print(out: &mut impl Write, item: Item, style: Style) -> Result {
-    let mut open: Vec<Open> = Vec::new();
-    let mut item = item;
-    loop {
-        let held = match item.kind() {
-            Kind::List(List { first, count }) => Some((first, count, false)),
-            Kind::Map(Map { first, count }) => Some((first, count, true)),
-            _ => None,
+impl<W: Write> Printer<W> {
+    fn new(out: W, style: Style) -> Printer<W> {
+        Printer {
+            out,
+            style,
+            open: Vec::new(),
+            keyed: false,
+            written: Ok(()),
+        }
+    }
+
+    #[inline]
+    fn write(&mut self, event: Event) {
+        if self.written.is_ok() {
+            self.written = self.event(event);
+        }
+    }
+
+    fn event(&mut self, event: Event) -> Result {
+        if event == Event::Close {
+            let map = self.open.pop().is_some_and(|last| last.map);
+            return self.out.write_char(if map { '}' } else { ']' });
+        }
+        let first = match self.open.last_mut() {
+            Some(last) => std::mem::take(&mut last.empty),
+            None => true,
         };
-        match held {
-            Some((next, left, map)) => {
-                out.write_char(if map { '{' } else { '[' })?;
-                open.push(Open {
-                    next,
-                    left,
-                    map,
-                    empty: true,
-                });
+        if !(std::mem::take(&mut self.keyed) || first) {
+            self.out.write_char(',')?;
+        }
+        let map = event == Event::Map;
+        match event {
+            Event::Map | Event::List => {
+                self.open.push(Open { map, empty: true });
+                self.out.write_char(if map { '{' } else { '[' })
             }
-            None => leaf(out, item, style)?,
+            Event::Key(key) => {
+                self.keyed = true;
+                match self.style {
+                    Style::Json => string(&mut self.out, &name(key))?,
+                    Style::Debug => leaf(&mut self.out, key, self.style)?,
+                }
+                self.out.write_char(':')
+            }
+            Event::Column(column) => {
+                self.out.write_char('[')?;
+                for index in 0..column.len() {
+                    if index > 0 {
+                        self.out.write_char(',')?;
+                    }
+                    leaf(&mut self.out, column.kind(index), self.style)?;
+                }
+                self.out.write_char(']')
+            }
+            Event::Value(kind) => leaf(&mut self.out, kind, self.style),
+            Event::Close => Ok(()),
         }
-        while let Some(done) = open.pop_if(|last| last.left == 0) {
-            out.write_char(if done.map { '}' } else { ']' })?;
-        }
-        let Some(last) = open.last_mut() else {
-            return Ok(());
-        };
-        if !last.empty {
-            out.write_char(',')?;
-        }
-        last.empty = false;
-        last.left -= 1;
-        item = last.next;
-        if last.map {
-            key(out, item, style)?;
-            out.write_char(':')?;
-            item = item.after();
-        }
-        last.next = item.after();
     }
 }
 
-/// The key of a map.
-fn key(out: &mut impl Write, item: Item, style: Style) -> Result {
-    match style {
-        Style::Json => string(out, &name(item)),
-        Style::Debug => leaf(out, item, style),
+/// The values of a file as JSON, on one line, from what is told of them: see
+/// [`crate::json`].
+pub struct Json(Printer<String>);
+
+impl Default for Json {
+    fn default() -> Json {
+        Json(Printer::new(String::new(), Style::Json))
     }
+}
+
+impl Json {
+    #[inline]
+    pub fn write(&mut self, event: Event) {
+        self.0.write(event);
+    }
+
+    pub fn finish(self) -> String {
+        self.0.written.expect("a string takes it all");
+        self.0.out
+    }
+}
+
+pub(super) fn print(out: &mut impl Write, item: Item, style: Style) -> Result {
+    let mut printer = Printer::new(out, style);
+    item.tell(|event| printer.write(event));
+    printer.written
 }
 
 /// The key of a map as text. JSON has none but strings: a number, a truth or
 /// a null is the text it is written as.
-pub(super) fn name(item: Item<'_>) -> Cow<'_, str> {
-    if let Some(text) = item.as_str() {
+pub(super) fn name(key: Kind<'_>) -> Cow<'_, str> {
+    if let Kind::Str(text) = key {
         return text.into();
     }
     let mut written = String::new();
-    leaf(&mut written, item, Style::Json).expect("a string takes it all");
+    leaf(&mut written, key, Style::Json).expect("a string takes it all");
     // Bytes and a float that is not finite are strings there too.
     let quoted = written.strip_prefix('"');
     match quoted.and_then(|rest| rest.strip_suffix('"')) {
@@ -90,52 +136,53 @@ pub(super) fn name(item: Item<'_>) -> Cow<'_, str> {
 }
 
 /// A value that holds no other.
-fn leaf(out: &mut impl Write, item: Item, style: Style) -> Result {
-    let (of, at, node) = (item.of, item.at, item.node());
+fn leaf(out: &mut impl Write, kind: Kind, style: Style) -> Result {
     let json = style == Style::Json;
-    match node {
-        Node::Null => out.write_str("null"),
-        Node::Bool(value) => write!(out, "{value}"),
-        Node::Int(value) => write!(out, "{value}"),
-        Node::Unsigned(value) => write!(out, "{value}"),
-        Node::Wide(at) => write!(out, "{}", of.wide[at]),
+    match kind {
+        Kind::Null => out.write_str("null"),
+        Kind::Bool(value) => write!(out, "{value}"),
+        // Most are written many times faster as what they fit in.
+        Kind::Int(value) => match i64::try_from(value) {
+            Ok(value) => write!(out, "{value}"),
+            Err(_) => write!(out, "{value}"),
+        },
         // With the digits that give it back and no more.
-        Node::Float(value) if json => match name_of(value) {
+        Kind::Float(value) if json => match name_of(value) {
             Some(name) => string(out, name),
             None => write!(out, "{value}"),
         },
-        Node::Single(value) if json => match name_of(value.into()) {
+        Kind::Single(value) if json => match name_of(value.into()) {
             Some(name) => string(out, name),
             None => write!(out, "{value}"),
         },
-        Node::Float(value) => write!(out, "{value:?}"),
-        Node::Single(value) => write!(out, "{value:?}f32"),
-        Node::Str(_) | Node::MadeStr(..) => string(out, of.text_of(node)),
-        Node::Bytes(_) | Node::MadeBytes(..) => hex(out, of.bytes_of(node), style),
-        Node::Named if json => {
+        Kind::Float(value) => write!(out, "{value:?}"),
+        Kind::Single(value) => write!(out, "{value:?}f32"),
+        Kind::Str(text) => string(out, text),
+        Kind::Bytes(bytes) => hex(out, bytes, style),
+        Kind::Named { name, value } if json => {
             out.write_str("{\"name\":")?;
-            string(out, of.text_at(at + 1))?;
-            write!(out, ",\"value\":{}}}", of.int_at(at + 2))
+            string(out, name)?;
+            write!(out, ",\"value\":{value}}}")
         }
-        Node::Named => write!(out, "{}={}", of.text_at(at + 1), of.int_at(at + 2)),
-        Node::Undecoded => {
+        Kind::Named { name, value } => write!(out, "{name}={value}"),
+        Kind::Undecoded { encoding, bytes } => {
             out.write_str("{\"encoding\":")?;
-            leaf(out, item.first(), style)?;
+            leaf(out, encoding.map_or(Kind::Null, Kind::Str), style)?;
             out.write_str(",\"bytes\":")?;
-            hex(out, of.bytes_at(at + 2), style)?;
+            hex(out, bytes, style)?;
             out.write_char('}')
         }
-        Node::Path if json => {
+        Kind::Path(path) if json => {
             out.write_str("{\"path\":")?;
-            string(out, of.text_at(at + 1))?;
+            string(out, path)?;
             out.write_char('}')
         }
-        Node::Path => {
+        Kind::Path(path) => {
             out.write_char('@')?;
-            string(out, of.text_at(at + 1))
+            string(out, path)
         }
-        // Written by what goes through them.
-        Node::List(_) | Node::Column(_) | Node::Map(_) => Ok(()),
+        // Told by what is in them.
+        Kind::List(_) | Kind::Map(_) => Ok(()),
     }
 }
 

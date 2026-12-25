@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use self::plain::{Frame, Step};
-use super::leaf::{integer, value_of};
+use super::leaf::{named, value_of, worth};
 use super::{Builder, Column, Contents, Opened};
 use crate::computed::{
     At, FIRST, Known, Needs, Quick, Scratch, Seen, Spans, TooMuch, Uncomputed, Values, brief,
@@ -26,7 +26,7 @@ use crate::computed::{
 };
 use crate::expr::{EvalError, Value};
 use crate::found;
-use crate::lower::{Field, Gathered, Lowered, Reading, Worth};
+use crate::lower::{Field, Gathered, Lowered, Reading};
 use crate::model::{Constant, Library, Meaning};
 use crate::plan::{MAX_DEPTH, Parsed, Recorded, Span};
 
@@ -1368,10 +1368,8 @@ impl<'a> Computing<'a> {
     ) -> Result<(), EvalError> {
         let start = to.here();
         let field = &self.lowered.fields[field as usize];
-        match field.reading {
-            Reading::Worth(Worth::Float) => to.float(f64::from_bits(number)),
-            Reading::Worth(Worth::Bool) => to.bool(number != 0),
-            _ => integer(to, self.lowered, field, number as i64, false),
+        if let Reading::Worth(kind) = field.reading {
+            to.alone(named(self.lowered, field, worth(kind, number)));
         }
         // A run finds so many fields at most: writing them needs no count.
         match self.holding {
