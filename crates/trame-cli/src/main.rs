@@ -38,6 +38,8 @@
 //! and a string as it is. The files are all read with these values. What
 //! has no value, or one that does not fit, is told before any file is read.
 //!
+//! A file given as `-` is the standard input. It is given once.
+//!
 //! `parse` prints the data of each file as JSON, one line for each file in
 //! the order they are given. A file that is not what the description says
 //! is the line `null`, with the reason on standard error.
@@ -160,6 +162,7 @@ parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says
 write   prints a file again with other values, or a file made from its values,
         with the sizes, counts and positions that follow from them
+        A FILE is the standard input when it is -
 formats lists the formats that need no description: the name, the licence
         and the source of each. With --licences: the text of each licence,
         and what the descriptions say of a copyright
@@ -321,7 +324,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some("--whole") => whole = true,
             Some("--set") => set.push(named("--set", given.next())?),
             // A file whose name starts with a dash is given as `./-name`.
-            Some(option) if option.starts_with('-') => {
+            Some(option) if option.starts_with('-') && option != STDIN => {
                 return Err(format!("unknown option: {option}"));
             }
             _ => paths.push(PathBuf::from(arg)),
@@ -358,6 +361,13 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         }
     } else if files.is_empty() {
         return Err("no file".into());
+    }
+    let given = files.iter().filter(|file| is_stdin(file)).count();
+    if given > 1 {
+        return Err("-: the standard input is one file".into());
+    }
+    if given > 0 && matches!(by, By::Parquet(_)) {
+        return Err("--format parquet: - is not taken, a file is read by parts".into());
     }
     if adjust && from.is_none() {
         return Err("--adjust is for write --from".into());
@@ -397,6 +407,22 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
 
 const NOT: &str = "not what the description says";
 
+/// What the standard input is given as.
+const STDIN: &str = "-";
+
+fn is_stdin(file: &Path) -> bool {
+    file == Path::new(STDIN)
+}
+
+/// The bytes of a file, or of the standard input.
+fn read(file: &Path) -> io::Result<Vec<u8>> {
+    if !is_stdin(file) {
+        return fs::read(file);
+    }
+    let mut bytes = Vec::new();
+    io::stdin().lock().read_to_end(&mut bytes).map(|_| bytes)
+}
+
 /// Said after the functions that are missing.
 const TAKES_NONE: &str = "this command takes no function: the library `trame-cli` takes them, \
                           written in Rust";
@@ -425,7 +451,7 @@ fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
         let told = left_out.iter().map(|left| format!("left out: {left}"));
         told.collect::<Vec<_>>()
     };
-    let input = fs::read(file).map_err(|error| one(error.to_string()))?;
+    let input = read(file).map_err(|error| one(error.to_string()))?;
     if !args.check() {
         let data = parser
             .data(&input)
@@ -613,7 +639,7 @@ fn written(args: &Args, parser: &Parser) -> ExitCode {
         .iter()
         .map(|(path, to)| (&path[..], &to[..]))
         .collect();
-    let read = fs::read(file).map_err(|error| error.to_string());
+    let read = read(file).map_err(|error| error.to_string());
     let written = read.and_then(|input| {
         let written = parser.write(&input, &set);
         written.map_err(|error| error.to_string())
@@ -638,12 +664,9 @@ fn written(args: &Args, parser: &Parser) -> ExitCode {
 
 /// Prints a file that is made from its values.
 fn made(from: &Path, adjust: bool, parser: &Parser) -> ExitCode {
-    let mut text = String::new();
-    let read = match from == Path::new("-") {
-        true => io::stdin().lock().read_to_string(&mut text).map(|_| ()),
-        false => fs::read_to_string(from).map(|read| text = read),
-    };
-    let made = read.map_err(|error| error.to_string()).and_then(|()| {
+    let read = read(from).map_err(|error| error.to_string());
+    let made = read.and_then(|text| {
+        let text = String::from_utf8(text).map_err(|_| "it is not text in UTF-8")?;
         let given = given::values(&text)?;
         let rest = given.rest.as_ref();
         let made = parser.make_with(&given.values, &Making { rest, adjust });

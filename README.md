@@ -214,6 +214,48 @@ there by the C library.
 cargo bench -p trame-cli --bench parquet
 ```
 
+### A poor man's Wireshark
+
+`trame parse` gives JSON, `trame write` takes it, and `jq` stands between the
+two. Here a question to a name server is read from a file, changed, written
+and sent, and what the server answers is read:
+
+```sh
+trame parse --format network/dns_packet crates/trame-cli/tests/data/query.dns |
+  jq '.queries[0].name.name = ("dns.google." | split(".") | map({name: .}))' |
+  trame write --format network/dns_packet --from - |
+  nc -u -w1 1.1.1.1 53 |
+  trame parse --format network/dns_packet - |
+  jq -c '.answers[] | [.type.name, .payload.ip]'
+```
+
+```
+["a","08080808"]
+["a","08080404"]
+```
+
+`jq` gave three names and no length: `trame write` worked the lengths out.
+
+A capture is read down to what its packets carry, and `jq` is the display
+filter:
+
+```sh
+trame parse --format network/pcap ipv4frags.pcap |
+  jq -r '.packets[] | [.incl_len, .body.ether_type.name, (.body.body |
+    .src_ip_addr, .dst_ip_addr, .ttl, (.body.body.icmp_type.name? // "-"))] | @tsv'
+```
+
+```
+1010	ipv4	02010102	02010101	64	echo
+466	ipv4	02010102	02010101	64	-
+1442	ipv4	02010101	02010102	64	echo_reply
+```
+
+What it is not: it reads a capture once that has ended, as from
+`tcpdump -c 100 -w -`, and does not follow one. It does not tell what a packet
+carries from its port, nor put the segments of a TCP stream together.
+`ipv4frags.pcap` is a file of the corpus, which `corpus/manifest.tsv` names.
+
 ## Checked, not trusted
 
 Generated machine code is easy to get wrong and hard to notice. So:
@@ -532,12 +574,21 @@ each chunk of a PNG, is not worked out again.
 
 What `trame parse` prints makes the file again, as JSON or as YAML. Sizes,
 numbers of elements and positions may be left out: they are worked out. Here
-is the same sound without them, and with two samples more:
+is the same sound without them, and with two samples more, by `jq`:
 
 ```sh
 trame parse --format media/wav crates/trame-cli/tests/data/tone.wav |
-  sed 's/"len":[0-9]*,//g; s/e803000018fc/e803000018fce803e803/' |
+  jq 'del(.. | .len?) | .subchunks[1].chunk_data.data += "e803e803"' |
   trame write --format media/wav --from - > longer.wav
+```
+
+An element is added to a list as `jq` adds one: here a second question to the
+name server, whose number of questions is left to be worked out.
+
+```sh
+trame parse --format network/dns_packet crates/trame-cli/tests/data/query.dns |
+  jq 'del(.qdcount) | .queries += [.queries[0] | .type = "aaaa"]' |
+  trame write --format network/dns_packet --from - > two.dns
 ```
 
 A value that is given is in the file, or there is no file. One that does not

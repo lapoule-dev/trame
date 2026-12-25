@@ -2,8 +2,9 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::{self, Command, Stdio};
 
 /// A directory of these files, for the test of this name alone.
 pub fn directory(test: &str, files: &[(&str, impl AsRef<[u8]>)]) -> PathBuf {
@@ -31,8 +32,26 @@ pub fn run_bytes(
     dir: &Path,
     args: &[impl AsRef<OsStr>],
 ) -> (Option<i32>, Vec<u8>, String) {
-    let ran = Command::new(program).args(args).current_dir(dir).output();
-    let ran = ran.unwrap();
+    run_with(program, dir, args, b"")
+}
+
+/// The same for one that is given a standard input.
+pub fn run_with(
+    program: &str,
+    dir: &Path,
+    args: &[impl AsRef<OsStr>],
+    input: &[u8],
+) -> (Option<i32>, Vec<u8>, String) {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(dir).stdin(Stdio::piped());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let ran = std::thread::scope(|scope| {
+        // One that reads nothing may be gone already.
+        scope.spawn(move || stdin.write_all(input).ok());
+        child.wait_with_output().unwrap()
+    });
     let told = String::from_utf8(ran.stderr).unwrap();
     (ran.status.code(), ran.stdout, told)
 }
