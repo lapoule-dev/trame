@@ -112,6 +112,10 @@ pub(super) struct Known {
     /// The instances of which it is told from one structure to another
     /// whether something asked for them.
     pub(super) followed: BTreeSet<One>,
+    /// The arrays, each by its type and its place there, of which an element
+    /// may start past a byte that was not finished: none is found by how
+    /// many bits those before it have.
+    pub(super) broken: BTreeSet<(usize, usize)>,
 }
 
 /// The name under which a rule keeps whether something asked for an
@@ -293,6 +297,10 @@ impl Lowerer<'_> {
             scope.moved = true;
             self.ends_known(scope);
             first.push(scope.forget_byte());
+            if scope.index.is_some() {
+                let array = (scope.ty, scope.place());
+                self.changed |= self.forgets.broken.insert(array);
+            }
         }
         let first = switch_or(slot(asked), [case(0, Op::Seq(first))], nothing());
         scope.before.push(first);
