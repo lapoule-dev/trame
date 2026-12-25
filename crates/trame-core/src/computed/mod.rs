@@ -68,6 +68,7 @@ mod loose;
 mod names;
 mod places;
 mod quick;
+mod related;
 mod spans;
 mod streams;
 mod told;
@@ -77,6 +78,7 @@ mod written;
 pub use names::Known;
 pub(crate) use names::Member;
 pub(crate) use quick::{Computes, Number, Quick, Scratch, computes};
+pub(crate) use related::{Related, Worth};
 pub use spans::Spans;
 pub(crate) use spans::same;
 pub(crate) use told::{Needs, Seen, brief, of_the_file};
@@ -206,6 +208,7 @@ const KEPT: u64 = 4;
 /// A part of what was found of a type that the description does not define,
 /// by its place among those that were handed out.
 const LOOSE: u64 = 5;
+// Six is what is measured for a relation (`names`).
 
 fn handle(kind: u64, at: At) -> Value {
     Value::Obj(kind << 32 | u64::from(at))
@@ -661,6 +664,11 @@ impl<'a, S: Source> Values<'a, S> {
 
     /// The value of an expression of the description, at a place.
     fn work_out(&self, expr: &'a Expr, at: Place) -> Evaluated {
+        self.work_out_in(expr, &names::Scope::new(self, at))
+    }
+
+    /// The same, where its names mean this.
+    fn work_out_in(&self, expr: &'a Expr, scope: &names::Scope<'_, 'a, S>) -> Evaluated {
         let address = std::ptr::from_ref(expr) as usize;
         let mut measures = self.measures.borrow_mut();
         let (deep, steps) = *measures.entry(address).or_insert_with(|| measure(expr));
@@ -675,7 +683,7 @@ impl<'a, S: Source> Values<'a, S> {
             return Err(EvalError::TooDeep);
         }
         self.depth.set(depth + deep);
-        let value = expr::eval(expr, &names::Scope::new(self, at));
+        let value = expr::eval(expr, scope);
         self.depth.set(depth);
         value
     }

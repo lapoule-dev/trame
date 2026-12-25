@@ -49,11 +49,13 @@ mod leaf;
 mod make;
 mod rest;
 mod same;
+mod sums;
 mod text;
 
 pub use given::DEEPEST;
 use layout::{Patch, Source};
 pub use rest::{Gap, Left, Piece, Rest, Run};
+pub use sums::Unheld;
 
 /// How many times what follows from a change is worked out at most: each
 /// time, something that the time before moved asks for another number.
@@ -830,31 +832,12 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A number in digits, as long as the text that says it in the file, and
-    /// with the zeros or the spaces that it starts with.
+    /// A number in digits, in the place of those that say it in the file.
     fn digits(&self, input: &[u8], parsed: &Parsed, field: Leaf, number: i128, base: u32) -> Put {
         let old = parsed.bytes(input, &parsed.spans[field.0]);
-        let old: String = old
-            .unwrap_or_default()
-            .iter()
-            .map(|byte| char::from(*byte))
-            .collect();
-        let mut digits = Vec::new();
-        let mut left = number.unsigned_abs();
-        while left > 0 || digits.is_empty() {
-            let digit = (left % u128::from(base)) as u32;
-            digits.push(char::from_digit(digit, base).unwrap_or('0'));
-            left /= u128::from(base);
-        }
-        if old.chars().any(|one| one.is_ascii_uppercase()) {
-            digits.iter_mut().for_each(|one| one.make_ascii_uppercase());
-        }
-        let first = if old.starts_with(' ') { ' ' } else { '0' };
-        let long = old.trim_end_matches(['\0', ' ']).len();
-        while digits.len() < long {
-            digits.push(first);
-        }
-        Put::Str(digits.into_iter().rev().collect())
+        let old = old.unwrap_or_default().iter();
+        let old: String = old.map(|byte| char::from(*byte)).collect();
+        Put::Str(digits_like(&old, number, base))
     }
 
     /// The bytes of padding whose size is not what is said: as many of the
@@ -1003,6 +986,27 @@ impl<'a> Writer<'a> {
         }
         keys
     }
+}
+
+/// A number in digits, as long as those of a text, and with the zeros or the
+/// spaces that it starts with.
+fn digits_like(old: &str, number: i128, base: u32) -> String {
+    let mut digits = Vec::new();
+    let mut left = number.unsigned_abs();
+    while left > 0 || digits.is_empty() {
+        let digit = (left % u128::from(base)) as u32;
+        digits.push(char::from_digit(digit, base).unwrap_or('0'));
+        left /= u128::from(base);
+    }
+    if old.chars().any(|one| one.is_ascii_uppercase()) {
+        digits.iter_mut().for_each(|one| one.make_ascii_uppercase());
+    }
+    let first = if old.starts_with(' ') { ' ' } else { '0' };
+    let long = old.trim_end_matches(['\0', ' ']).len();
+    while digits.len() < long {
+        digits.push(first);
+    }
+    digits.into_iter().rev().collect()
 }
 
 /// A step of a path.

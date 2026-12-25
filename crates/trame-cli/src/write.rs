@@ -1,6 +1,5 @@
 //! Writing a file back with other values.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use trame_core::lower::Lowered;
@@ -8,6 +7,7 @@ use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
 use trame_core::write::{Change, Dropped, Other, Put, Refused, Rest, Said, Unmade, Unsaid, Writer};
 
+use crate::formats::Damaged;
 use crate::given::REST;
 use crate::{Failed, Parser, why};
 
@@ -43,7 +43,7 @@ impl fmt::Display for NotWritten {
             NotWritten::Failed(error) => error.fmt(f),
             NotWritten::Change(path, why) => write!(f, "{path}: {why}"),
             NotWritten::Refused(why) => f.write_str(why),
-            NotWritten::Damaged => crate::formats::Damaged.fmt(f),
+            NotWritten::Damaged => Damaged.fmt(f),
             NotWritten::NotSo(why) => write!(
                 f,
                 "with these values the file would not be what the description says: {why}"
@@ -76,6 +76,12 @@ impl fmt::Display for NotWritten {
 }
 
 impl std::error::Error for NotWritten {}
+
+impl From<Damaged> for NotWritten {
+    fn from(_: Damaged) -> NotWritten {
+        NotWritten::Damaged
+    }
+}
 
 /// A file that was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,7 +151,7 @@ impl Parser {
         let parsed = self.fields(input).map_err(failed)?;
         let parsed = parsed.ok_or(NotWritten::NoMatch)?;
         let library = self.described()?;
-        let writer = self.writer(&library);
+        let writer = self.writer(library);
         let mut all: Vec<Change> = Vec::with_capacity(changes.len());
         for (path, value) in changes {
             let wrong = |why: String| NotWritten::Change(path.to_string(), why);
@@ -171,7 +177,7 @@ impl Parser {
         changes: &[Change],
     ) -> Result<Rewritten, NotWritten> {
         let library = self.described()?;
-        self.written(&self.writer(&library), input, parsed, changes)
+        self.written(&self.writer(library), input, parsed, changes)
     }
 
     /// The path in the data of a field that was found, by its place among
@@ -212,7 +218,7 @@ impl Parser {
     /// The same, as it is said to be made.
     pub fn make_with(&self, data: &Put, how: &Making<'_>) -> Result<Made, NotWritten> {
         let library = self.described()?;
-        let writer = self.writer(&library);
+        let writer = self.writer(library);
         let mut made = writer.make(data, how.rest);
         let mut dropped = Vec::new();
         if let (Err(why), Some(rest), true) = (&made, how.rest, how.adjust)
@@ -260,7 +266,7 @@ impl Parser {
         let values = self.values(input, parsed).map_err(NotWritten::Failed)?;
         let data = Put::from(values.contents.root());
         let library = self.described()?;
-        let rest = self.writer(&library).rest(input, parsed, &data);
+        let rest = self.writer(library).rest(input, parsed, &data);
         rest.map_err(|why| self.unmade(&why))
     }
 
@@ -276,15 +282,16 @@ impl Parser {
     }
 
     /// The description, which one of the program is not read for before.
-    pub(crate) fn described(&self) -> Result<Cow<'_, Library>, NotWritten> {
-        Ok(match self.stored {
-            // What is in the program was checked when it was put there.
-            Some(stored) => Cow::Owned(store::parse(stored).map_err(|_| NotWritten::Damaged)?),
-            None => Cow::Borrowed(&*self.library),
-        })
+    pub(crate) fn described(&self) -> Result<&Library, Damaged> {
+        let Some(stored) = self.stored else {
+            return Ok(&self.library);
+        };
+        // What is in the program was checked when it was put there.
+        let read = self.described.get_or_init(|| store::parse(stored).ok());
+        read.as_ref().ok_or(Damaged)
     }
 
-    fn writer<'a>(&'a self, library: &'a Library) -> Writer<'a> {
+    pub(crate) fn writer<'a>(&'a self, library: &'a Library) -> Writer<'a> {
         Writer::new(library, &self.lowered, self.given.clone()).with_functions(&self.functions)
     }
 
@@ -317,7 +324,7 @@ fn failed(error: plan::Error) -> NotWritten {
 
 /// The path of a field, as a change says it, or what stands for the end of
 /// the file.
-fn path(lowered: &Lowered, parsed: &Parsed, field: usize) -> String {
+pub(crate) fn path(lowered: &Lowered, parsed: &Parsed, field: usize) -> String {
     if field >= parsed.spans.len() {
         return "its end".into();
     }

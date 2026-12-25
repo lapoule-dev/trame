@@ -67,7 +67,7 @@ const INSIDE: usize = DEPTH - MAX_DEPTH;
 #[derive(Clone, Copy)]
 pub(super) struct Stand {
     /// The address of the next byte.
-    at: u64,
+    pub(super) at: u64,
     /// Whether bits of the byte before it are left. Kaitai says until the
     /// next read that a stream is not at its end then.
     bits_left: bool,
@@ -117,7 +117,7 @@ impl<'a, S: Source> Values<'a, S> {
 
     /// What the key `io` says of what is held, when it is an instance that
     /// has one.
-    fn elsewhere(&self, held: Holding<'a>) -> Option<&'a Expr> {
+    pub(super) fn elsewhere(&self, held: Holding<'a>) -> Option<&'a Expr> {
         let ty = self.ty(self.structure(held.by).ty);
         let one = ty.instances.get(held.place.checked_sub(ty.seq.len())?)?;
         match &one.body {
@@ -739,7 +739,12 @@ impl<'a, S: Source> Values<'a, S> {
 
     /// Where a stream stands once a field is read from it, that is no
     /// structure which shares it.
-    fn past(&self, spans: &Spans, at: At, held: Holding<'a>) -> Result<Stand, EvalError> {
+    pub(super) fn past(
+        &self,
+        spans: &Spans,
+        at: At,
+        held: Holding<'a>,
+    ) -> Result<Stand, EvalError> {
         let range = taken_from(spans, at, held.attr);
         let (Some(std::ops::Range { start, mut end }), Some(field)) = (range, spans.field(at))
         else {

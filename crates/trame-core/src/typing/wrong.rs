@@ -15,7 +15,7 @@ pub struct Fault {
 impl Fault {
     /// Where it is, as a path of keys: `/types/header/seq/0/if`.
     pub fn path(&self) -> String {
-        written(&self.at)
+        path(&self.at)
     }
 
     /// Whether the library means something all the same: it is told and
@@ -50,7 +50,7 @@ pub enum Step {
 }
 
 /// Steps as a path. The path of nothing is `/`.
-pub(super) fn written(steps: &[Step]) -> String {
+pub fn path(steps: &[Step]) -> String {
     let mut path = String::new();
     for step in steps {
         path.push('/');

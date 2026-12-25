@@ -91,11 +91,13 @@ pub mod formats;
 pub mod given;
 mod marks;
 pub mod parquet;
+mod relations;
 mod told;
 mod types;
 mod why;
 mod write;
 
+pub use relations::Unheld;
 pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
 pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
@@ -117,7 +119,7 @@ use trame_core::contents::{
     self, Filled, Json, Malformed, Pass, Shown, Unwritten, contents, with_computed,
 };
 use trame_core::lower::{Field, Given, Lowered, Reading, Unsupported, lower_given};
-use trame_core::model::{Library, Meaning};
+use trame_core::model::{Library, Meaning, tree::Tree};
 use trame_core::plan::{self, Parsed, Plan, Ready, Span, Trees};
 use trame_core::typing;
 use trame_jit::tier::Tiered;
@@ -216,15 +218,27 @@ impl fmt::Display for NotGiven {
 /// What is wrong in a library that comes from no file: a description is
 /// named by its first type.
 fn faults(library: &Library) -> Vec<Fault> {
-    let fault = |one: typing::Fault| Fault {
-        file: PathBuf::from(&library.roots[one.file].id),
+    let fault = |file: usize, at: String, warning: bool, said: String| Fault {
+        file: PathBuf::from(&library.roots[file].id),
         line: 0,
         column: 0,
-        at: Some(one.path()),
-        warning: one.is_warning(),
-        said: one.wrong.to_string(),
+        at: Some(at),
+        warning,
+        said,
     };
-    typing::faults(library).into_iter().map(fault).collect()
+    let types = typing::faults(library).into_iter();
+    let types = types.map(|one| {
+        fault(
+            one.file,
+            one.path(),
+            one.is_warning(),
+            one.wrong.to_string(),
+        )
+    });
+    let tree = Tree::new(library);
+    let relations = trame_ksy::relations::faults(&tree);
+    let relations = relations.map(|one| fault(one.file, one.path(), false, one.said));
+    types.chain(relations).collect()
 }
 
 /// Every plan that a parser of a description may run: the one that finds the
@@ -452,6 +466,8 @@ pub struct Parser {
     /// The same as it is stored, when `library` may be empty because
     /// nothing is computed with it.
     stored: Option<&'static [u8]>,
+    /// The description, read from there when something first needs it.
+    described: OnceLock<Option<Library>>,
     /// What each parameter of its first type was given, and by what name.
     given: Vec<trame_core::expr::Value>,
     params: Vec<(String, Value)>,
@@ -620,6 +636,7 @@ impl Parser {
         Ok(Parser {
             library,
             stored: None,
+            described: OnceLock::new(),
             given,
             params: Vec::new(),
             warnings: Vec::new(),

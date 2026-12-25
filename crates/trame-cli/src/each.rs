@@ -121,7 +121,7 @@ impl Parser {
     /// field, which has to be `field` when one is given.
     pub fn each(&self, field: Option<&str>) -> Result<Each<'_>, NotEach> {
         let described = self.described().map_err(|_| NotEach::Damaged)?;
-        let elements = elements(&described).map_err(NotEach::Whole)?;
+        let elements = elements(described).map_err(NotEach::Whole)?;
         if field.is_some_and(|field| field != elements.field) {
             return Err(NotEach::Other { is: elements.field });
         }
