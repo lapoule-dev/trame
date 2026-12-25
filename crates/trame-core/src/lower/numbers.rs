@@ -18,6 +18,7 @@ use super::lists_handed::{AS_FLOATS, HANDED, TREE};
 use super::names::Found;
 use super::noted::NOTED;
 use super::once::either;
+use super::params::MOVING;
 use super::paths::{END, PAST_START, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::reached::{as_it_was, of_first_asked};
 use super::refusals::{NEVER, NOT_YET};
@@ -436,6 +437,9 @@ impl Lowerer<'_> {
         if name == "size" && self.found_again(scope, base) {
             self.is_so_far(scope);
             return self.name(scope, "_index");
+        }
+        if is_where(base, name) && self.is_asked_inside(scope, base) {
+            return self.bad(scope, MOVING);
         }
         if self.pick(scope, whole).is_some() {
             return self.element_of(scope, whole);

@@ -103,7 +103,7 @@ types: {p: {seq: [{id: n, type: u1}, {id: z, type: u1, if: n > 2 and i > 2}], in
         i: {value: _parent._io.pos}, l: {pos: i % 6, type: u1} => t::p/l <- t::p/l: instance/that depends on where the stream is, asked for before by a field that may not ask
         i: {value: j + 1}, j: {value: _parent._io.pos}, l: {pos: j % 6, type: u1} => t::p/l <- t::p/l: instance/that depends on where the stream is, asked for before by a field that may not ask
         i: {value: n}, l: {pos: _parent._io.pos % 6, type: u1} => all read
-        i: {value: n}, l: {io: _root._io, pos: 1, size: _parent._io.pos} => t::p/l <- t::p/l: instance/that depends on where the stream is, asked for from another structure once it moved
+        i: {value: n}, l: {io: _root._io, pos: 1, size: _parent._io.pos} => t::p/l <- t::p/l: expr/place in a stream that is still read, asked from another structure
         ",
     );
 }

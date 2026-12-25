@@ -130,13 +130,15 @@ types: {part: {seq: [{id: a, type: u1}]}}
 ",
     );
     let stream = "instance/io that is not the stream of a structure";
+    let moving = "expr/place in a stream that is still read, asked from another structure";
     let cases = [
         ("io: part._io, size: part.a", ""),
         ("io: one._io, size: 1", ""),
         ("io: 'part.a == 1 ? _io : part._io', size: 1", ""),
         ("io: 'many[0]._io', size: 1", ""),
         ("io: part._io, size: _io.size", ""),
-        ("io: part._io, size: _io.size - _io.pos", ""),
+        // It went to a place of `_io`, by the name of what is read there.
+        ("io: part._io, size: _io.size - _io.pos", moving),
         ("io: part._io, size: 1, if: _io.eof", ""),
         ("io: part, size: 1", stream),
         ("io: nope, size: 1", stream),

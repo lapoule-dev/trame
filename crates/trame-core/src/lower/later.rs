@@ -550,6 +550,16 @@ impl Lowerer<'_> {
         self.later.handing.replace(Handing { reading, when, to })
     }
 
+    /// Whether what is being worked out is handed to a type that asks for it
+    /// later than where its sequence is read.
+    pub(super) fn is_handed_for_later(&self, scope: &Scope) -> bool {
+        let handing = self.later.handing.as_ref();
+        let handing = handing.filter(|handing| handing.reading == scope.reading);
+        handing.is_some_and(|Handing { to, .. }| {
+            !(self.later.eager.contains(to) || self.later.eager_again.contains_key(to))
+        })
+    }
+
     pub(super) fn handed_on(&mut self, before: Option<Handing>) {
         self.later.handing = before;
     }

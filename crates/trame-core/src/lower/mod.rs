@@ -380,6 +380,7 @@ mod simpler;
 mod sized;
 mod sizes;
 mod skipped;
+mod stands_inside;
 pub mod stored;
 mod streams;
 mod streams_around;
@@ -1025,6 +1026,8 @@ struct Lowerer<'a> {
     /// The fields that hand structures to functions, and where these are not
     /// called.
     not_called: not_called::NotCalled,
+    /// Where instances go to places of streams that others ask about.
+    gone_to: stands_inside::Inside,
     changed: bool,
     /// The steps this try may still take, and where it stood when it had
     /// none left: see `work`.
@@ -1162,6 +1165,7 @@ impl<'a> Lowerer<'a> {
             by_run: by_run::ByRun::new(),
             at_last: at_last::AtLast::default(),
             not_called: not_called::NotCalled::default(),
+            gone_to: stands_inside::Inside::default(),
             changed: false,
             left: MAX_TRY,
             stopped: None,

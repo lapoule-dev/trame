@@ -13,7 +13,9 @@
 //! - the stream of a structure that has one of its own, asked for from
 //!   outside that structure (`part._io.pos`), stands where the sequence of
 //!   the structure ended: a parser that reads each structure whole hands it
-//!   over once it is read. What is read at a position puts the stream back.
+//!   over once it is read. What is read at a position puts the stream back,
+//!   and is refused where it may be the first to ask: the stream is where it
+//!   went by then.
 //!   Asked for from inside, by an instance that nothing asks for while
 //!   anything is read, it stands there too;
 //! - the arguments of a type that is read where its field is, and what a
@@ -307,22 +309,28 @@ impl<'a, S: Source> Values<'a, S> {
     /// Whether a structure was read whole when an expression is worked out
     /// in another stream than its own.
     fn is_read(&self, owner: At, from: Place) -> Result<bool, EvalError> {
-        let mut at = from.within;
-        while at != owner {
+        let (mut at, mut inside) = (from.within, true);
+        while inside && at != owner {
             self.spend(1)?;
             match self.structure(at).held {
                 Some(held) => at = held.by,
-                None => return Ok(true),
+                None => inside = false,
             }
         }
-        // What asks stands in it: it is read once everything is.
         let When::Asked(index) = from.when else {
-            return Ok(false);
+            return Ok(!inside);
         };
         let ty = self.ty(self.structure(from.within).ty);
         let naming = self.naming(&ty.instances[index].id);
         let mut names = naming.keys();
-        Ok(!names.any(|name| self.known.asked(name).is_some() || self.known.asked_midway(name)))
+        Ok(match inside {
+            // What asks stands in it: it is read once everything is.
+            true => {
+                !names.any(|name| self.known.asked(name).is_some() || self.known.asked_midway(name))
+            }
+            // An instance that went to a place of it may be the first to ask.
+            false => !names.any(|name| self.known.asked_apart(name)),
+        })
     }
 
     /// Where the stream of a structure stands once it is read
