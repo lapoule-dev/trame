@@ -412,7 +412,8 @@ pub struct Checked {
     pub left_out: Result<Vec<LeftOut>, plan::Error>,
 }
 
-/// The parser of one description.
+/// The parser of one description. What it compiles, it compiles on as many
+/// threads as there are cores: files wait for it.
 pub struct Parser {
     lowered: Arc<Lowered>,
     /// The description as it was given.
@@ -553,7 +554,7 @@ impl Parser {
                 .telling(Arc::clone(&shown) as Arc<dyn Trees>),
             false => functions.clone(),
         };
-        let units = Arc::new(Units::new());
+        let units = Arc::new(Units::new().side_by_side(batch::cores()));
         let fields = Runner::new(lowered.plan.clone(), engine, &units, &functions);
         let fields = fields.map_err(Error::Compile)?;
         let mark = |field: &Field| matches!(field.reading, Reading::LeftOut(_));

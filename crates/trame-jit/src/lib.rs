@@ -49,12 +49,16 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, default_libcall_names};
 use emit::{Context, decoding, record};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::mem::MaybeUninit;
+use std::num::NonZero;
+use std::panic::resume_unwind;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread;
 use std::time::Duration;
 use store::{Found, Loose, Maker, Store};
 use trame_core::hash::Hash;
@@ -270,6 +274,8 @@ pub struct Units {
     /// compiled works its cost out again when this moves.
     changes: AtomicU64,
     store: Option<Store>,
+    /// How many threads compile a plan: one when it was not said.
+    threads: Option<NonZero<usize>>,
     compiled: AtomicU64,
     taken: AtomicU64,
     damaged: AtomicU64,
@@ -323,6 +329,13 @@ impl Units {
             store: Some(store),
             ..Units::default()
         })
+    }
+
+    /// The same, that compile a plan on so many threads at most, the one
+    /// that calls among them. Without this, that one works alone.
+    pub fn side_by_side(self, threads: NonZero<usize>) -> Units {
+        let threads = Some(threads);
+        Units { threads, ..self }
     }
 
     /// What was compiled and what was taken from the store since this
@@ -399,15 +412,43 @@ impl Units {
     /// store are compiled, the others reuse the code there is.
     pub fn compile(&self, plan: &Plan) -> Result<Program, CompileError> {
         let units = units(plan)?;
-        let mut codes = Vec::with_capacity(units.len());
-        for (rule, unit) in plan.rules.iter().zip(&units) {
-            let kept = self.known().get(&unit.key).cloned();
-            codes.push(match kept {
-                Some(code) => code,
+        let kept = |unit: &Unit| self.known().get(&unit.key).cloned();
+        let all = units.iter();
+        let mut codes: HashMap<Hash, Arc<Code>> = all
+            .filter_map(|unit| Some((unit.key, kept(unit)?)))
+            .collect();
+        // Each unit once, the longest first: threads that take the next one
+        // when they are done then end about together.
+        let mut left: Vec<_> = (plan.rules.iter().zip(&units))
+            .filter(|(_, unit)| !codes.contains_key(&unit.key))
+            .collect();
+        left.sort_by_key(|(_, unit)| (Reverse(unit.size), unit.key));
+        left.dedup_by_key(|(_, unit)| unit.key);
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut made = Vec::new();
+            while let Some((rule, unit)) = left.get(next.fetch_add(1, Ordering::Relaxed)) {
                 // Made outside the lock: other threads go on meanwhile.
-                None => self.keep(unit.key, self.make(rule, unit)?),
-            });
-        }
+                let code = match kept(unit) {
+                    Some(code) => code,
+                    None => self.keep(unit.key, self.make(rule, unit)?),
+                };
+                made.push((unit.key, code));
+            }
+            Ok(made)
+        };
+        let threads = self.threads.map_or(1, NonZero::get).min(left.len());
+        thread::scope(|scope| {
+            // Where the system gives no thread, the others do its work.
+            let start = |_| thread::Builder::new().spawn_scoped(scope, work).ok();
+            let others: Vec<_> = (1..threads).filter_map(start).collect();
+            codes.extend(work()?);
+            for other in others {
+                codes.extend(other.join().unwrap_or_else(|panic| resume_unwind(panic))?);
+            }
+            Ok(())
+        })?;
+        let codes = units.iter().map(|unit| codes[&unit.key].clone()).collect();
         Ok(Program::link(plan, &units, codes))
     }
 
