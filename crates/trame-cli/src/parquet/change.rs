@@ -664,8 +664,8 @@ impl<'f> Old<'f> {
     }
 
     /// Holds a file to be this one with what changes: the columns that were
-    /// written again are read, and the bytes of the others are where the
-    /// footer says that they are.
+    /// written again are read, and the parts of the others are where the
+    /// footer and the page index say that they are.
     fn again(&self, groups: &[Group], new: Option<&[Held]>, file: &[u8]) -> Result<(), Error> {
         let left: Vec<&Group> = groups.iter().filter(|group| !group.is_removed).collect();
         let footer = footer(file)?;
@@ -691,14 +691,42 @@ impl<'f> Old<'f> {
         for (old, new) in left.iter().zip(footer.list(4)) {
             let both = old.meta.list(1).zip(new.list(1)).zip(&old.columns);
             for (at, ((old, new), fate)) in both.enumerate() {
-                let [was, is] = [(self.file, old), (file, new)]
-                    .map(|(file, chunk)| moves::pages(file, chunk).map(|place| &file[place]));
-                if matches!(fate, Fate::Stays) && was? != is? {
+                if matches!(fate, Fate::Stays)
+                    && Copied::of(self.file, old)? != Copied::of(file, new)?
+                {
                     return Err(other(&self.schema.leaves[at].name));
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// What a column that is copied has, wherever it is in its file.
+#[derive(PartialEq)]
+struct Copied<'f> {
+    pages: &'f [u8],
+    filter: Option<&'f [u8]>,
+    /// How far each page is from the first one, by the page index.
+    places: Vec<Option<i64>>,
+}
+
+impl Copied<'_> {
+    fn of<'f>(file: &'f [u8], chunk: &Struct) -> Result<Copied<'f>, Error> {
+        let pages = moves::pages(file, chunk)?;
+        let start = pages.start as i64;
+        let places = match moves::index(file, chunk, 4)? {
+            None => Vec::new(),
+            Some(index) => thrift::structure(&file[index], |index, _| {
+                let far = |page: &Struct| page.int(1)?.checked_sub(start);
+                Ok(Struct::of(&index)?.list(1).map(far).collect())
+            })?,
+        };
+        Ok(Copied {
+            pages: &file[pages],
+            filter: moves::filter(file, chunk)?.map(|filter| &file[filter]),
+            places,
+        })
     }
 }
 
@@ -725,6 +753,12 @@ fn chunk_start(chunk: &Struct) -> Option<i64> {
 /// Without a change, the file is given as it is. With some, what it gives is
 /// read again before it is given.
 pub fn change(file: &[u8], changes: &Changes) -> Result<File, Error> {
+    changed(file, changes, |_| ())
+}
+
+/// The same. `fault` is what a test does to the bytes before they are read
+/// again.
+fn changed(file: &[u8], changes: &Changes, fault: impl FnOnce(&mut [u8])) -> Result<File, Error> {
     let (start, _) = last(file)?;
     let footer = footer(file)?;
     if footer.has(8) {
@@ -787,7 +821,8 @@ pub fn change(file: &[u8], changes: &Changes) -> Result<File, Error> {
             ),
         );
     }
-    let bytes = old.write(&groups, new.as_deref(), start as usize, &mut told)?;
+    let mut bytes = old.write(&groups, new.as_deref(), start as usize, &mut told)?;
+    fault(&mut bytes);
     old.again(&groups, new.as_deref(), &bytes)?;
     Ok(File {
         bytes,
@@ -908,6 +943,27 @@ mod tests {
         // What was told once is not there any more.
         told.truncate(1);
         assert_eq!(change(&made.bytes, &set(6)).unwrap().told, told);
+    }
+
+    /// A column that was written again is read, and the bytes of one that
+    /// was copied are compared.
+    #[test]
+    fn a_changed_file_that_does_not_have_its_values_is_not_given() {
+        let file = file(|_, _| {});
+        // The pages of the two columns, and the last byte of each.
+        let ends = |file: &[u8]| {
+            let footer = footer(file).unwrap();
+            let chunks = footer.list(4).next().unwrap().list(1);
+            let ends = chunks.map(|chunk| moves::pages(file, chunk).unwrap().end - 1);
+            ends.collect::<Vec<usize>>()
+        };
+        for (column, name) in [(0, "a"), (1, "b")] {
+            let fault = |bytes: &mut [u8]| bytes[ends(bytes)[column]] ^= 1;
+            let error = changed(&file, &set(5), fault).unwrap_err().0;
+            let why = "what is read again is not what was written: no file is given";
+            assert_eq!(error, format!("{name}: {why}"));
+        }
+        assert!(changed(&file, &set(5), |_| ()).is_ok());
     }
 
     /// A codec that is not written, which may be one that is not read.

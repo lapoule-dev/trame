@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use parquet::basic::{Compression, Repetition};
 use parquet::file::metadata::{KeyValue, ParquetMetaData, SortingColumn};
-use parquet::file::properties::WriterProperties;
+use parquet::file::properties::{BloomFilterPosition, WriterProperties};
 use trame_cli::parquet::{
     Added, Cell, Changes, Codec, Column, Dictionaries, Encoding, Field, File, Logical, Pages,
     Physical, Schema, Selection, Set, Settings, Values, change, write,
@@ -167,7 +167,6 @@ fn a_file_that_changes_has_the_rows_that_it_is_given_and_the_others() {
         let file = table.write(properties(c, &table));
         let (changes, groups) = changes(c, &table);
         let what = || format!("{table:?}\n{changes:?}");
-        common::extract(&file, &all).expect("before");
         let made = change(&file, &changes).unwrap_or_else(|error| panic!("{error}\n{}", what()));
         let made = made.bytes;
         let expected = Table {
@@ -460,7 +459,7 @@ fn what_a_file_loses_when_it_changes_is_told() {
 }
 
 /// A file of the `parquet` crate that has what this one does not write.
-fn rich() -> (Table, Vec<u8>) {
+fn rich(filters: BloomFilterPosition) -> (Table, Vec<u8>) {
     let kind = |physical| Kind {
         physical,
         text: false,
@@ -488,6 +487,7 @@ fn rich() -> (Table, Vec<u8>) {
     let properties = WriterProperties::builder()
         .set_bloom_filter_enabled(true)
         .set_bloom_filter_max_ndv(100)
+        .set_bloom_filter_position(filters)
         .set_compression(Compression::SNAPPY)
         .set_sorting_columns(Some(vec![sorted]))
         .set_created_by("a writer".into())
@@ -498,9 +498,15 @@ fn rich() -> (Table, Vec<u8>) {
     (table, file)
 }
 
+/// Wherever they are: after their row group, or after all of them.
 #[test]
 fn filters_and_the_order_of_rows_are_lost_where_values_change() {
-    let (table, file) = rich();
+    filters_are_lost(BloomFilterPosition::AfterRowGroup);
+    filters_are_lost(BloomFilterPosition::End);
+}
+
+fn filters_are_lost(position: BloomFilterPosition) {
+    let (table, file) = rich(position);
     let count = |file: &[u8]| {
         let of = metadata(file);
         let columns = of.row_groups().iter().flat_map(|group| group.columns());
@@ -510,8 +516,22 @@ fn filters_and_the_order_of_rows_are_lost_where_values_change() {
         (filters.count(), sorted.count())
     };
     assert_eq!(count(&file), (4, 2));
+    let filters = |file: &[u8]| -> Vec<Option<Vec<u8>>> {
+        let of = metadata(file);
+        let columns = of.row_groups().iter().flat_map(|group| group.columns());
+        let filter = |column: &parquet::file::metadata::ColumnChunkMetaData| {
+            let start = column.bloom_filter_offset()? as usize;
+            let length = column.bloom_filter_length().unwrap() as usize;
+            Some(file[start..start + length].to_vec())
+        };
+        columns.map(filter).collect()
+    };
+    let before = filters(&file);
     let made = |changes: &Changes| {
         let File { bytes, told } = change(&file, changes).unwrap();
+        for (was, is) in before.iter().zip(filters(&bytes)) {
+            assert!(is.is_none() || is == *was, "a filter is not where it was");
+        }
         let columns = common::extract(&bytes, &Selection::default()).unwrap();
         assert_eq!(columns, reference(&table, &bytes, &Selection::default()));
         (count(&bytes), told)
