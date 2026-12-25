@@ -1449,6 +1449,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "encoding_rs",
+ "itoa",
  "serde_json",
  "trame-codec",
  "trame-testing",
