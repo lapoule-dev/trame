@@ -686,3 +686,28 @@ fn a_block_of_snappy_that_claims_too_much_is_refused() {
 fn error_of(input: &[u8]) -> Wrong {
     decoded(Codec::Snappy, input, 1000).unwrap_err().wrong
 }
+
+/// No room is made for more than the bytes of a block of LZ4 can hold.
+#[test]
+fn a_block_of_lz4_takes_the_room_it_can_fill() {
+    let zeros = encoded(Codec::Lz4Block, &vec![0; 4 << 20], &Settings::default());
+    let error = decoded(Codec::Lz4Block, &zeros, (4 << 20) - 1).unwrap_err();
+    assert_eq!(error.wrong, Wrong::TooMuch);
+    let back = decoded(Codec::Lz4Block, &zeros, 4 << 20).unwrap();
+    assert_eq!((back.0, back.1.len()), (zeros.len(), 4 << 20));
+    let mut out = Vec::new();
+    // Two bytes with no copy.
+    let read = decode(Codec::Lz4Block, b"\x20ab", 1 << 30, &mut out);
+    assert_eq!((read, &out[..]), (Ok(3), &b"ab"[..]));
+    assert!(out.capacity() < 1 << 12, "{}", out.capacity());
+    for (input, wrong) in [
+        (&b""[..], Wrong::Truncated),
+        // Two bytes said, one given.
+        (b"\x20a", Wrong::Corrupt),
+        // A copy from before the start.
+        (b"\x10a\x05\x00", Wrong::Corrupt),
+    ] {
+        let error = decoded(Codec::Lz4Block, input, 1000).unwrap_err();
+        assert_eq!(error.wrong, wrong, "{input:?}");
+    }
+}

@@ -29,7 +29,7 @@ fn settings(c: &mut Choices, codec: Codec) -> Settings<'static> {
             settings.memory = Some(1 + c.below(9) as i32);
             settings.strategy = Some(c.below(5) as i32);
         }
-        Codec::Lz4 | Codec::Zstd | Codec::Snappy => {}
+        Codec::Lz4 | Codec::Zstd | Codec::Snappy | Codec::Lz4Block => {}
     }
     settings
 }
@@ -63,6 +63,13 @@ fn decoding_what_was_encoded_gives_the_input_back() {
                 "{}",
                 what()
             );
+        } else if codec == Codec::Lz4Block {
+            // Cut between two of its copies, it is a block of less.
+            let cut = c.below(text.len());
+            if let Ok((_, less)) = decoded(codec, &text[..cut], input.len()) {
+                let start = less.len() < input.len() && input.starts_with(&less);
+                assert!(start, "{}", what());
+            }
         } else if !text_alone {
             let cut = c.below(text.len());
             let less = decoded(codec, &text[..cut], input.len()).unwrap_err();

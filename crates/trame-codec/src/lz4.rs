@@ -1,8 +1,36 @@
-//! The frame format of LZ4, by the crate `lz4_flex`.
+//! The frame format of LZ4, and a block of it with no frame around it, by the
+//! crate `lz4_flex`.
 
 use crate::{Error, Wrong, error, number, skippable};
+use lz4_flex::block::{DecompressError, compress, decompress_into};
 use lz4_flex::frame::{BlockSize, Error as Lz4Error, FrameDecoder, FrameEncoder, FrameInfo};
 use std::io::{BufRead, ErrorKind, Write};
+
+/// More than what a byte of a block can stand for: one that makes a copy
+/// longer adds 255 to it.
+const MOST_PER_BYTE: usize = 256;
+
+/// A block says neither how long it is nor how long its data are: the whole
+/// input is one block.
+pub fn decode_block(input: &[u8], max: usize, out: &mut Vec<u8>) -> Result<usize, Error> {
+    if input.is_empty() {
+        return error(Wrong::Truncated, 0);
+    }
+    // No room is made for more than the input can hold.
+    out.resize(max.min(input.len().saturating_mul(MOST_PER_BYTE)), 0);
+    match decompress_into(input, out) {
+        Ok(written) => {
+            out.truncate(written);
+            Ok(input.len())
+        }
+        Err(DecompressError::OutputTooSmall { .. }) => error(Wrong::TooMuch, 0),
+        Err(_) => error(Wrong::Corrupt, 0),
+    }
+}
+
+pub fn encode_block(input: &[u8], out: &mut Vec<u8>) {
+    *out = compress(input);
+}
 
 const MAGIC: u64 = 0x184d_2204;
 const CONTENT_SIZE: u8 = 1 << 3;

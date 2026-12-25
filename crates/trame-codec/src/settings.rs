@@ -79,7 +79,7 @@ impl Codec {
             Codec::Zlib | Codec::Gzip | Codec::Deflate => {
                 &[Knob::Effort, Knob::Window, Knob::Memory, Knob::Strategy]
             }
-            Codec::Lz4 | Codec::Zstd | Codec::Snappy => &[],
+            Codec::Lz4 | Codec::Zstd | Codec::Snappy | Codec::Lz4Block => &[],
         }
     }
 }
