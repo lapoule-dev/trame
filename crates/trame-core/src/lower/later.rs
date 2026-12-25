@@ -997,18 +997,6 @@ pub(super) fn is_told(need: &Expr) -> bool {
 fn calls(op: &Op, own: Option<(usize, i64)>, told: &[Option<usize>], found: &mut Vec<Call>) {
     let mut inside = |op: &Op| calls(op, own, told, found);
     match op {
-        Op::Seq(items) | Op::Choice(items) => items.iter().for_each(inside),
-        Op::Tried { ways, past } => ways.iter().chain(&past[..]).for_each(inside),
-        Op::Many { body, .. }
-        | Op::Times { body, .. }
-        | Op::Sub { body, .. }
-        | Op::At { body, .. }
-        | Op::Decode { body, .. }
-        | Op::Field { body, .. }
-        | Op::Open { body, .. }
-        | Op::Ahead(body)
-        | Op::Not(body)
-        | Op::Also(body) => inside(body),
         Op::Switch { on, cases, default } => {
             let known = own.filter(|(slot, _)| *on == Num::Slot(*slot));
             let run = |case: &&Case| known.is_none_or(|(_, is)| (case.lo..=case.hi).contains(&is));
@@ -1038,16 +1026,7 @@ fn calls(op: &Op, own: Option<(usize, i64)>, told: &[Option<usize>], found: &mut
                 again,
             });
         }
-        Op::Lit(_)
-        | Op::Byte(_)
-        | Op::Run { .. }
-        | Op::Prim { .. }
-        | Op::Skip(_)
-        | Op::Let { .. }
-        | Op::Make { .. }
-        | Op::Again { .. }
-        | Op::Check(_)
-        | Op::End => {}
+        _ => op.parts().for_each(inside),
     }
 }
 
