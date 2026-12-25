@@ -92,7 +92,7 @@ impl Lowerer<'_> {
         {
             return Some(self.written_arg(scope, &on, written));
         }
-        self.hands_trees(scope.ty, of);
+        self.hands_trees((scope.ty, scope.place()), of);
         let (first, second) = self.numbers_of(scope, arg, of);
         Some(match (of.lists, of.each) {
             (0, Every::Int) => Given::Int(first),

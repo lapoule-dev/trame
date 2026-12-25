@@ -47,9 +47,10 @@
 //! was the first time either. So an array of which an element would be read
 //! again for a structure inside it, or for a value of a type that hands
 //! structures, is written down as it is read (`noted`): each element then
-//! gives its places and its values once. A structure that is read later than
-//! it is named, and a value that a rule which hands structures would read
-//! itself ahead for, are refused by name.
+//! gives its places and its values once. A rule that reads itself ahead does
+//! not call the functions that it hands structures to ([`super::not_called`]).
+//! A structure that is read later than it is named, and a value that such a
+//! rule cannot have without calling them, are refused by name.
 //!
 //! While an array is read, a function is handed the elements that were read
 //! before: Kaitai adds each to the array as it is read.
@@ -686,8 +687,8 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Why a value of a type cannot be had by reading that type for its
-    /// values alone, when that is for what a function is handed.
+    /// Why a value of a type cannot be had by reading that type again, when
+    /// that is for what a function is handed.
     pub(super) fn not_read_for(&mut self, ty: usize, value: &Expr) -> Option<&'static str> {
         if self.is_place(ty, value) {
             return Some(DROPPED);
@@ -695,28 +696,44 @@ impl Lowerer<'_> {
         self.hands_structures(ty).then_some(HANDS)
     }
 
+    /// The same for a rule that reads itself ahead: functions are not called
+    /// then where nothing needs what they make ([`super::not_called`]).
+    pub(super) fn not_read_ahead_for(&mut self, ty: usize, value: &Expr) -> Option<&'static str> {
+        let construct = self.not_read_for(ty, value)?;
+        let hands = construct == HANDS && !self.may_change(ty, value);
+        (!(hands && self.gives_without_calling(ty))).then_some(construct)
+    }
+
+    /// The types of the structures that a type may read.
+    pub(super) fn structures_in(&self, ty: usize) -> Vec<usize> {
+        let all = read(self.nodes[ty].ty).into_iter();
+        all.filter_map(|(what, _)| self.structure_of(ty, what))
+            .collect()
+    }
+
     /// Whether a type hands a structure to a function, or reads one that
     /// does, as far as was seen.
     fn hands_structures(&self, ty: usize) -> bool {
-        if self.hand.is_empty() {
+        let hand = &self.not_called.hand;
+        if hand.is_empty() {
             return false;
         }
         let (mut left, mut seen) = (vec![ty], BTreeSet::from([ty]));
         while let Some(ty) = left.pop() {
-            if self.hand.contains(&ty) {
+            if hand.range((ty, 0)..=(ty, usize::MAX)).next().is_some() {
                 return true;
             }
-            for (what, _) in read(self.nodes[ty].ty) {
-                left.extend(self.structure_of(ty, what).filter(|ty| seen.insert(*ty)));
-            }
+            let more = self.structures_in(ty).into_iter();
+            left.extend(more.filter(|ty| seen.insert(*ty)));
         }
         false
     }
 
-    /// Notes that a type hands a structure to a function, or several.
-    pub(super) fn hands_trees(&mut self, ty: usize, of: Held) {
+    /// Notes that a field of a type hands a structure to a function, or
+    /// several.
+    pub(super) fn hands_trees(&mut self, field: (usize, usize), of: Held) {
         if of.each == Each::Tree {
-            self.changed |= self.hand.insert(ty);
+            self.changed |= self.not_called.hand.insert(field);
         }
     }
 

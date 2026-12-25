@@ -188,8 +188,9 @@ impl Lowerer<'_> {
         });
         // A key and where the bytes end are only for this: a rule has few
         // slots.
+        let read = self.called_for_good(scope, attr, before);
         scope.give_back(since, &[]);
-        before
+        read
     }
 
     /// What a rule that is called in decoded bytes is handed. Where the

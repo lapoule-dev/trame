@@ -1,7 +1,6 @@
 # expr/a value of what hands a structure to a function, read ahead or again (by an instance)
-# What a function is handed ahead has not the instances that are read later.
+# The function is not called where the structure is read ahead for the instance.
 # gives k: {"b":122,"x":98}
-# missing
 seq:
   - {id: k, type: kid}
   - {id: z, type: nest}

@@ -356,6 +356,7 @@ mod made;
 mod meanings;
 mod moved;
 mod names;
+mod not_called;
 mod noted;
 mod numbers;
 mod once;
@@ -1021,8 +1022,9 @@ struct Lowerer<'a> {
     by_run: by_run::ByRun,
     /// What fields ask of the structures they read, right where these end.
     at_last: at_last::AtLast,
-    /// Types that hand a structure, or several, to a function.
-    hand: BTreeSet<usize>,
+    /// The fields that hand structures to functions, and where these are not
+    /// called.
+    not_called: not_called::NotCalled,
     changed: bool,
     /// The steps this try may still take, and where it stood when it had
     /// none left: see `work`.
@@ -1159,7 +1161,7 @@ impl<'a> Lowerer<'a> {
             wandering,
             by_run: by_run::ByRun::new(),
             at_last: at_last::AtLast::default(),
-            hand: BTreeSet::new(),
+            not_called: not_called::NotCalled::default(),
             changed: false,
             left: MAX_TRY,
             stopped: None,

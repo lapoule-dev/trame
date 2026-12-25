@@ -93,7 +93,7 @@ use super::{Key, Lowerer, ReadAgain, unsupported};
 pub(super) const FOR_VALUES: &str = "whether it is read for its values alone";
 
 /// What [`FOR_VALUES`] is for a rule that is read for good.
-const FOR_GOOD: i64 = 0;
+pub(super) const FOR_GOOD: i64 = 0;
 
 /// The same for a rule that is read ahead, by itself or by a rule around
 /// it that is: for what whoever calls it keeps of it.
@@ -717,7 +717,7 @@ impl Lowerer<'_> {
     /// there in that run itself.
     pub(super) fn ahead_of_itself(&mut self, scope: &mut Scope, value: &Expr) -> (Num, Num) {
         let ty = scope.key.0;
-        if let Some(construct) = self.not_read_for(ty, value) {
+        if let Some(construct) = self.not_read_ahead_for(ty, value) {
             return (self.bad(scope, construct), num(1));
         }
         // It is as nothing asked for it before the end, and not as it is for
