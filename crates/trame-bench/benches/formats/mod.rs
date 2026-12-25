@@ -8,9 +8,9 @@
 use std::hint::black_box;
 
 use trame_cli::{Engine, Event, Parser};
-use trame_codec::{Codec, decode};
+use trame_codec::{Codec, Settings, decode, encode};
 use trame_core::model::{Attr, Library, Meaning, Repeat, Text, Type, What, known};
-use trame_core::plan::{ByteSet, Functions};
+use trame_core::plan::{BothWays, ByteSet, Functions};
 use trame_ksy::import::import;
 
 use super::inputs::{
@@ -162,8 +162,8 @@ fn lines() -> Library {
 /// A format, and bytes that follow it.
 pub struct Format {
     pub title: &'static str,
-    library: Library,
-    functions: Functions,
+    pub library: Library,
+    pub functions: Functions,
     pub input: Vec<u8>,
     /// What the values are.
     pub gives: &'static str,
@@ -176,11 +176,17 @@ impl Format {
         input: Vec<u8>,
         gives: &'static str,
     ) -> Format {
-        let base64 = |bytes: &[u8]| {
+        let from_text = |bytes: &[u8]| {
             let mut out = Vec::new();
             let used = decode(Codec::Base64, bytes, bytes.len(), &mut out);
             used.map(|_| out).map_err(|error| error.to_string())
         };
+        let to_text = |bytes: &[u8]| {
+            let mut out = Vec::new();
+            let made = encode(Codec::Base64, bytes, &Settings::default(), &mut out);
+            made.map(|()| out).map_err(|error| error.to_string())
+        };
+        let base64 = BothWays(from_text, to_text);
         Format {
             title,
             library,
