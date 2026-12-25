@@ -8,7 +8,8 @@
 //! A line of this repository is the whole of the way: the fields found by
 //! the engine, then the values made from them ([`Parser::values`]), in
 //! memory, text and bytes borrowed from the file where they stand in it.
-//! Nothing is written as JSON. One more line gives the engine's part alone.
+//! Nothing is written as JSON. One line has each value told and read, and none
+//! kept ([`Told::each`]), and the last gives the engine's part alone.
 //! Making the parser, which is done once for all files, is not in a time.
 //!
 //! What each side gives is written next to its name: not all give the same.
@@ -19,6 +20,7 @@
 //! same here.
 //!
 //! [`Parser::values`]: trame_cli::Parser::values
+//! [`Told::each`]: trame_cli::Told::each
 
 use std::io::Cursor;
 
@@ -34,7 +36,7 @@ mod table;
 #[allow(dead_code)]
 #[path = "../../trame-jit/benches/timer/mod.rs"]
 mod timer;
-use formats::Format;
+use formats::{Format, told};
 use table::Table;
 use timer::Timer;
 
@@ -156,6 +158,12 @@ fn main() {
                 (values.len(), samples(&values))
             });
         }
+        let parser = &compiled;
+        table.row(
+            "**trame, compiled**, value by value",
+            "the same, each told and read, none kept",
+            move || told(parser, input),
+        );
         others(&mut table, format);
         let compiled = &compiled;
         table.row(

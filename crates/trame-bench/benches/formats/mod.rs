@@ -5,7 +5,9 @@
 //! JSON and YAML are structures of the model. The others are descriptions
 //! written here, for what each other parser gives.
 
-use trame_cli::{Engine, Parser};
+use std::hint::black_box;
+
+use trame_cli::{Engine, Event, Parser};
 use trame_codec::{Codec, decode};
 use trame_core::model::{Attr, Library, Meaning, Repeat, Text, Type, What, known};
 use trame_core::plan::{ByteSet, Functions};
@@ -248,4 +250,22 @@ pub fn all(quick: bool) -> Vec<Format> {
             "the bytes decoded",
         ),
     ]
+}
+
+/// Reads each value of a file, one after the other, and gives how many parts
+/// they are told in: none is kept.
+pub fn told(parser: &Parser, input: &[u8]) -> usize {
+    let fields = parser.fields(input).unwrap().expect("a match");
+    let mut count = 0;
+    let told = parser.told(input, &fields);
+    let read = told.each(|event| {
+        count += 1;
+        match event {
+            // They are told where they are: those of a sound are read here.
+            Event::Column(column) => drop(black_box(column.numbers::<i16>())),
+            event => drop(black_box(event)),
+        }
+    });
+    assert!(read.unwrap().is_empty(), "some value is not told");
+    count
 }
