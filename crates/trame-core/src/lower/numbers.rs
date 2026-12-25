@@ -10,6 +10,8 @@ use super::Lowerer;
 use super::absent::{TOO_LONG, UNSAID};
 use super::arrays::Array;
 use super::at_last;
+use crate::typing::IS_READ;
+
 use super::awaited::said_there;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
@@ -23,7 +25,7 @@ use super::once::either;
 use super::params::MOVING;
 use super::paths::{END, PAST_START, PLACE, START, WHICH, anchor, chain, of_stream, strip};
 use super::reached::{as_it_was, of_first_asked};
-use super::refusals::{NEVER, NOT_YET};
+use super::refusals::NEVER;
 use super::scope::{It, Scope};
 use super::sides::spread;
 use super::unplaced::MOVED;
@@ -100,6 +102,14 @@ impl Lowerer<'_> {
             let it = read.then(|| self.attr_at(scope.ty, scope.place()));
             let bits = self.bits_of(scope.ty, it, of);
             return self.sized(scope, bits, name);
+        }
+        if let Expr::Member(of, name) = expr
+            && name == IS_READ
+            && let Expr::Name(field) = &**of
+        {
+            let fields = &self.nodes[scope.ty].ty.seq[scope.known()..];
+            let later = fields.iter().any(|attr| attr.id.as_ref() == Some(field));
+            return if later { self.not_yet(scope) } else { num(1) };
         }
         if let Some((there, value)) = said_there(expr) {
             let there = self.num(scope, there);
@@ -354,10 +364,7 @@ impl Lowerer<'_> {
         if index >= after {
             self.reach(scope, index - after);
         } else if index >= scope.known() {
-            return match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            };
+            return self.not_yet(scope);
         }
         if self.kept.insert((scope.ty, name.to_string())) {
             self.changed = true;
@@ -542,10 +549,7 @@ impl Lowerer<'_> {
                 if first != "_" && field >= ty.seq.len() {
                     self.reach(scope, field - ty.seq.len());
                 } else if first != "_" && field >= scope.known() {
-                    return match self.later(scope) {
-                        Some(later) => later,
-                        None => self.bad(scope, NOT_YET),
-                    };
+                    return self.not_yet(scope);
                 }
                 return self.given(scope, field, rest);
             }

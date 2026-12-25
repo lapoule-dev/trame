@@ -75,7 +75,6 @@ use super::later::IN_THE_END;
 use super::names::Found;
 use super::once::either;
 use super::paths::{PAST_START, THERE, chain};
-use super::refusals::NOT_YET;
 use super::scope::Scope;
 use super::sides::{computed, under};
 use super::strings::Measure;
@@ -954,10 +953,7 @@ impl Lowerer<'_> {
             Some(_) => self.in_the_end(scope),
         };
         if late {
-            return match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            };
+            return self.not_yet(scope);
         }
         match sort(&attr.what) {
             Some("bytes" | "a string") => {

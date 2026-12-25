@@ -210,10 +210,7 @@ impl Lowerer<'_> {
         // No structure is read while an array of integers is: what is
         // handed later than it is asked for is of an array that is read.
         if self.arrive(scope, array).is_none() {
-            return match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            };
+            return self.not_yet(scope);
         }
         let element = self.name_at(array.owner, array.field);
         self.changed |= self.kept.insert((scope.ty, element.to_string()));
