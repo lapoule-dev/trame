@@ -11,10 +11,22 @@ pub fn sample(name: &str) -> Vec<u8> {
 
 /// The suite of tests of Kaitai Struct, when its submodule is there.
 pub fn kaitai() -> Option<PathBuf> {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    if !suite.join("formats").is_dir() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return None;
+    submodule("tests", "formats")
+}
+
+/// The gallery of Kaitai Struct, when its submodule is there.
+pub fn gallery() -> Option<PathBuf> {
+    submodule("formats", "common")
+}
+
+/// A submodule of Kaitai Struct, when it holds this directory.
+fn submodule(name: &str, holds: &str) -> Option<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../kaitai")
+        .join(name);
+    let there = root.join(holds).is_dir();
+    if !there {
+        eprintln!("skipped: nothing in kaitai/{name} (git submodule update --init kaitai/{name})");
     }
-    Some(suite)
+    there.then_some(root)
 }

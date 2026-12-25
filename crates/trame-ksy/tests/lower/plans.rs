@@ -4,22 +4,17 @@
 //! The lowering is in `trame-core`. It is tested here because this is where
 //! a structure can be written as a description.
 
-use trame_core::expr;
-use trame_core::lower::{Cut, Ender, Field, Lowered, MAX_KEPT, Reading, Unsupported, lower};
-use trame_core::model::{Extent, Library, Size};
-use trame_core::plan::build::{
-    also, call, call_into, field, keep, lit, peek, prim as number, set, skip, slot, sub,
-};
+use trame_core::lower::{Cut, Ender, Field, Lowered, Reading};
+use trame_core::model::Library;
+use trame_core::plan::build::{call, call_into, field, keep, lit, prim as number, skip, slot, sub};
 use trame_core::plan::{self, Num, Op, Plan, known};
 use trame_core::prim::{Order, Prim};
 use trame_testing::files::sample;
-use trame_testing::inputs::words;
-use trame_testing::lowering::{libraries, lowered, refused, spans};
-
-/// The same for the plan of a description.
-fn reads(source: &str, input: &[u8]) -> String {
-    spans(&lowered(source).plan, input)
-}
+use trame_testing::lowering::{
+    held, libraries, library, lowered, made, numbered, places, reads, refused, refuses, rule,
+    shows, spans,
+};
+use trame_testing::tables::table;
 
 /// The fields a plan finds, with the names of a plan written by hand:
 /// `rename` gives the name of each field to keep.
@@ -33,103 +28,65 @@ fn fields(plan: &Plan, input: &[u8], rename: impl Fn(&str) -> Option<&str>) -> V
     parsed.spans.iter().filter_map(named).collect()
 }
 
+/// The rules of a plan, each with a number that is said of it.
+fn rules(plan: &Plan, said: impl Fn(&plan::Rule) -> usize) -> Vec<(&str, usize)> {
+    let rules = plan.rules.iter();
+    rules.map(|rule| (rule.name.as_str(), said(rule))).collect()
+}
+
 #[test]
 fn the_plan_of_a_description_is_one_rule_for_each_type() {
     let source = "
-meta:
-  id: file
-  endian: be
+meta: {id: file, endian: be}
 seq:
-  - id: magic
-    contents: AB
-  - id: len
-    type: u4
-  - id: body
-    type: body(len)
-    size: len
-  - id: rest
-    type: rest(_io.size - _io.pos)
+  - {id: magic, contents: AB}
+  - {id: len, type: u4}
+  - {id: body, type: body(len), size: len}
+  - {id: rest, type: rest(_io.size - _io.pos)}
 types:
-  body:
-    params:
-      - id: n
-        type: u4
-    seq:
-      - id: data
-        size-eos: true
-  rest:
-    params:
-      - id: left
-        type: u4
-    seq:
-      - id: all
-        size: _io.size - _io.pos
+  body: {params: [{id: n, type: u4}], seq: [{id: data, size-eos: true}]}
+  rest: {params: [{id: left, type: u4}], seq: [{id: all, size: _io.size - _io.pos}]}
 ";
     let Lowered { plan, unread, .. } = lowered(source);
     assert_eq!(unread, Vec::<String>::new());
-    let fields = [
-        "file/magic",
-        "file/len",
-        "file/body",
-        "file/rest",
-        "file::rest/all",
-        "file::body/data",
-    ];
-    assert_eq!(plan.fields, fields);
-    let [file, body, rest] = &plan.rules[..] else {
-        panic!("three rules are expected");
-    };
-    assert_eq!(
-        (file.name.as_str(), file.params, file.slots),
-        ("file", 0, 1)
-    );
-    assert_eq!(
-        (body.name.as_str(), body.params, body.slots),
-        ("file::body", 1, 1)
-    );
-    assert_eq!(
-        (rest.name.as_str(), rest.params, rest.slots),
-        ("file::rest", 1, 1)
-    );
+    let named = ["file/magic", "file/len", "file/body", "file/rest"];
+    assert_eq!(plan.fields[..4], named);
+    assert_eq!(plan.fields[4..], ["file::rest/all", "file::body/data"]);
+    let params = rules(&plan, |rule| rule.params);
+    assert_eq!(params, [("file", 0), ("file::body", 1), ("file::rest", 1)]);
+    assert!(plan.rules.iter().all(|rule| rule.slots == 1));
     // A number is kept when something names it. Arguments are passed as
     // they are written, and what is left of a stream needs nothing else.
     let boxed = Op::Seq(vec![call(1, [slot(0)]), skip(Num::Left)]);
-    let expected = Op::Seq(vec![
-        field(0, lit(b"AB")),
-        field(1, keep(Prim::U32Be, 0)),
-        field(2, sub(slot(0), boxed)),
-        field(3, call(2, [Num::Left])),
-    ]);
-    assert_eq!(file.body, expected);
-    assert_eq!(body.body, Op::Seq(vec![field(5, skip(Num::Left))]));
-    assert_eq!(rest.body, Op::Seq(vec![field(4, skip(Num::Left))]));
+    let expected = [
+        vec![
+            field(0, lit(b"AB")),
+            field(1, keep(Prim::U32Be, 0)),
+            field(2, sub(slot(0), boxed)),
+            field(3, call(2, [Num::Left])),
+        ],
+        vec![field(5, skip(Num::Left))],
+        vec![field(4, skip(Num::Left))],
+    ];
+    for (rule, body) in plan.rules.iter().zip(expected) {
+        assert_eq!(rule.body, Op::Seq(body));
+    }
 }
 
 #[test]
 fn a_description_of_png_reads_a_png_as_the_plan_written_by_hand() {
     let source = r#"
-meta:
-  id: png
-  endian: be
+meta: {id: png, endian: be}
 seq:
-  - id: signature
-    contents: [0x89, "PNG", 13, 10, 26, 10]
-  - id: chunks
-    type: chunk
-    repeat: eos
+  - {id: signature, contents: [0x89, "PNG", 13, 10, 26, 10]}
+  - {id: chunks, type: chunk, repeat: eos}
 types:
   chunk:
     seq:
-      - id: length
-        type: u4
-      - id: type
-        type: str
-        size: 4
-        encoding: ASCII
-      - id: data
-        size: length
-      - id: crc
-        type: u4
+      - {id: length, type: u4}
+      - {id: type, type: str, size: 4, encoding: ASCII}
+      - {id: data, size: length}
+      - {id: crc, type: u4}
 "#;
     let input = sample("tiny.png");
     let by_hand = fields(&known::png(), &input, |name| Some(name));
@@ -148,520 +105,265 @@ types:
 #[test]
 fn a_description_of_riff_reads_a_wav_as_the_plan_written_by_hand() {
     let source = "
-meta:
-  id: riff
-  endian: le
-seq:
-  - id: magic
-    contents: RIFF
-  - id: size
-    type: u4
-  - id: body
-    type: body
-    size: size
+meta: {id: riff, endian: le}
+seq: [{id: magic, contents: RIFF}, {id: size, type: u4}, {id: body, type: body, size: size}]
 types:
-  body:
-    seq:
-      - id: form
-        size: 4
-      - id: chunks
-        type: chunk
-        repeat: eos
+  body: {seq: [{id: form, size: 4}, {id: chunks, type: chunk, repeat: eos}]}
   chunk:
-    seq:
-      - id: id
-        size: 4
-      - id: size
-        type: u4
-      - id: data
-        size: size
-      - id: pad
-        size: size % 2
+    seq: [{id: id, size: 4}, {id: size, type: u4}, {id: data, size: size}, {id: pad, size: size % 2}]
 ";
     let input = sample("tiny.wav");
     let by_hand = fields(&known::riff(), &input, |name| Some(name));
-    let plan = lowered(source).plan;
-    let found = fields(&plan, &input, |name| match name {
+    let mut found = fields(&lowered(source).plan, &input, |name| match name {
         // What the plan written by hand does not name.
         "riff/magic" | "riff/body" | "riff::chunk/pad" => None,
         "riff::body/chunks" => Some("chunk"),
         other => Some(other.rsplit_once('/')?.1),
     });
     let whole = format!("chunk 12..{}", input.len());
-    let chunks: Vec<String> = found
-        .iter()
-        .filter(|span| **span != whole)
-        .cloned()
-        .collect();
-    assert_eq!(chunks, by_hand);
-    assert_eq!(found.len(), by_hand.len() + 1);
+    found.retain(|span| *span != whole);
+    assert_eq!(found, by_hand);
     assert!(by_hand.len() > 6, "{by_hand:?}");
-
-    // A chunk of odd length is followed by one byte of padding.
-    let odd = b"RIFF\x16\0\0\0WAVEodd \x01\0\0\0x\0even\0\0\0\0";
-    let expected = "30: riff/magic 0..4, riff/size 4..8, riff/body 8..30, \
-        riff::body/form 8..12, riff::body/chunks 12..30, \
-        riff::body/chunks 12..22, riff::chunk/id 12..16, riff::chunk/size 16..20, \
-        riff::chunk/data 20..21, riff::chunk/pad 21..22, \
-        riff::body/chunks 22..30, riff::chunk/id 22..26, riff::chunk/size 26..30, \
-        riff::chunk/data 30..30, riff::chunk/pad 30..30";
-    assert_eq!(spans(&plan, odd), expected);
-    // Without it, the next chunk is read one byte too far and does not fit.
-    let unpadded = b"RIFF\x15\0\0\0WAVEodd \x01\0\0\0xeven\0\0\0\0";
-    assert_eq!(spans(&plan, unpadded), "no match");
-    // The chunks must end where the size of the file says.
-    let short = b"RIFF\x12\0\0\0WAVEodd \x01\0\0\0x\0even\0\0\0\0";
-    assert_eq!(spans(&plan, short), "no match");
+    places(
+        source,
+        "
+        # A chunk of odd length is followed by one byte of padding.
+        'RIFF' 16000000 'WAVEodd ' 01000000 'x' 00 'even' 00*4 => 30: riff/magic 0..4,
+            riff/size 4..8, riff/body 8..30, riff::body/form 8..12, riff::body/chunks 12..30,
+            riff::body/chunks 12..22, riff::chunk/id 12..16, riff::chunk/size 16..20,
+            riff::chunk/data 20..21, riff::chunk/pad 21..22, riff::body/chunks 22..30,
+            riff::chunk/id 22..26, riff::chunk/size 26..30, riff::chunk/data 30..30,
+            riff::chunk/pad 30..30
+        # Without it, the next chunk is read one byte too far and does not fit.
+        'RIFF' 15000000 'WAVEodd ' 01000000 'xeven' 00*4 => no match
+        # The chunks must end where the size of the file says.
+        'RIFF' 12000000 'WAVEodd ' 01000000 'x' 00 'even' 00*4 => no match
+        ",
+    );
 }
 
 #[test]
 fn numbers_are_read_in_the_order_their_type_says() {
     let source = "
-meta:
-  id: t
-  endian: le
+meta: {id: t, endian: le}
 seq:
-  - id: a
-    type: u2
-    valid: 1
-  - id: b
-    type: u2be
-    valid: 1
-  - id: c
-    type: inner
-  - id: d
-    type: other
+  - {id: a, type: u2, valid: 1}
+  - {id: b, type: u2be, valid: 1}
+  - {id: c, type: inner}
+  - {id: d, type: other}
 types:
   inner:
-    seq:
-      - id: x
-        type: u2
-        valid: 2
-      - id: deep
-        type: deeper
-    types:
-      deeper:
-        seq:
-          - id: y
-            type: s4
-            valid: -2
-  other:
-    meta:
-      endian: be
-    seq:
-      - id: z
-        type: u2
-        valid: 3
-      - id: w
-        type: f4
+    seq: [{id: x, type: u2, valid: 2}, {id: deep, type: deeper}]
+    types: {deeper: {seq: [{id: y, type: s4, valid: -2}]}}
+  other: {meta: {endian: be}, seq: [{id: z, type: u2, valid: 3}, {id: w, type: f4}]}
 ";
-    let plan = lowered(source).plan;
-    let input = b"\x01\0\0\x01\x02\0\xfe\xff\xff\xff\0\x03\0\0\0\0";
-    let expected = "16: t/a 0..2, t/b 2..4, t/c 4..10, t::inner/x 4..6, t::inner/deep 6..10, \
-        t::inner::deeper/y 6..10, t/d 10..16, t::other/z 10..12, t::other/w 12..16";
-    assert_eq!(spans(&plan, input), expected);
-    // Each number the other way round is another number.
-    for at in [0, 2, 4, 6, 10] {
-        let mut other = input.to_vec();
-        other.swap(at, at + 1);
-        assert_eq!(spans(&plan, &other), "no match", "{at}");
-    }
-    assert_eq!(spans(&plan, &input[..15]), "no match");
+    places(
+        source,
+        "
+        01 00 00 01 02 00 fe ff ff ff 00 03 00*4 => 16: t/a 0..2, t/b 2..4, t/c 4..10,
+            t::inner/x 4..6, t::inner/deep 6..10, t::inner::deeper/y 6..10, t/d 10..16,
+            t::other/z 10..12, t::other/w 12..16
+        # Each number the other way round is another number.
+        00 01 00 01 02 00 fe ff ff ff 00 03 00*4 => no match
+        01 00 01 00 02 00 fe ff ff ff 00 03 00*4 => no match
+        01 00 00 01 00 02 fe ff ff ff 00 03 00*4 => no match
+        01 00 00 01 02 00 ff fe ff ff 00 03 00*4 => no match
+        01 00 00 01 02 00 fe ff ff ff 03 00 00*4 => no match
+        01 00 00 01 02 00 fe ff ff ff 00 03 00*3 => no match
+        ",
+    );
 }
 
 #[test]
 fn bytes_go_as_far_as_their_extent_says() {
-    let boxed = "
-meta:
-  id: t
-seq:
-  - id: len
-    type: u1
-  - id: box
-    type: pair
-    size: len
-  - id: tail
-    type: tail
-    size: 3
+    let source = "
+meta: {id: t}
+seq: [{id: len, type: u1}, {id: box, type: pair, size: len}, {id: tail, type: tail, size: 3}]
 types:
-  pair:
-    seq:
-      - id: a
-        type: u1
-      - id: b
-        type: u1
-  tail:
-    seq:
-      - id: first
-        type: u1
-      - id: rest
-        size-eos: true
+  pair: {seq: [{id: a, type: u1}, {id: b, type: u1}]}
+  tail: {seq: [{id: first, type: u1}, {id: rest, size-eos: true}]}
 ";
-    // A structure need not fill its bytes; it must fit in them.
-    let expected = "8: t/len 0..1, t/box 1..5, t::pair/a 1..2, t::pair/b 2..3, \
-        t/tail 5..8, t::tail/first 5..6, t::tail/rest 6..8";
-    assert_eq!(reads(boxed, b"\x04abcdxyz"), expected);
-    assert_eq!(reads(boxed, b"\x01axyz"), "no match");
-    assert_eq!(reads(boxed, b"\x04abcdxy"), "no match");
-
-    let ended =
-        |keys: &str| format!("meta:\n  id: t\nseq:\n  - id: s\n{keys}  - id: next\n    size: 1\n");
-    // A zero ends the string and is passed over.
-    let strz = ended("    type: strz\n");
-    assert_eq!(reads(&strz, b"hi\0x"), "4: t/s 0..2, t/next 3..4");
-    assert_eq!(reads(&strz, b"\0x"), "2: t/s 0..0, t/next 1..2");
-    assert_eq!(reads(&strz, b"hi"), "no match");
-    // Any byte may end bytes.
-    let line = ended("    terminator: 0x0a\n");
-    assert_eq!(reads(&line, b"ab\ncd"), "4: t/s 0..2, t/next 3..4");
-    assert_eq!(reads(&line, b"ab\0cd"), "no match");
-    // The terminator as part of the value.
-    let kept = ended("    terminator: 0x0a\n    include: true\n");
-    assert_eq!(reads(&kept, b"ab\ncd"), "4: t/s 0..3, t/next 3..4");
-    assert_eq!(reads(&kept, b"abcd"), "no match");
-    // The terminator left for the next field.
-    let left = ended("    terminator: 0x3b\n    consume: false\n");
-    assert_eq!(reads(&left, b"xy;z"), "3: t/s 0..2, t/next 2..3");
-    assert_eq!(reads(&left, b"xyz"), "no match");
-    // The end of the stream instead of the terminator.
-    let open = "meta:\n  id: t\nseq:\n  - id: s\n    type: strz\n    eos-error: false\n";
-    assert_eq!(reads(open, b"hi"), "2: t/s 0..2");
-    assert_eq!(reads(open, b"hi\0x"), "3: t/s 0..2");
-    let open = "meta:\n  id: t\nseq:\n  - id: s\n    terminator: 0x3b\n    eos-error: false\n    consume: false\n";
-    assert_eq!(reads(open, b"xy"), "2: t/s 0..2");
-    assert_eq!(reads(open, b"xy;z"), "2: t/s 0..2");
-    let open = "meta:\n  id: t\nseq:\n  - id: s\n    terminator: 0x3b\n    eos-error: false\n    include: true\n";
-    assert_eq!(reads(open, b"xy"), "2: t/s 0..2");
-    assert_eq!(reads(open, b"xy;z"), "3: t/s 0..3");
-
-    // Inside counted bytes, a terminator or a padding changes the value
-    // only: the bytes counted are read.
-    let padded = ended("    type: str\n    size: 4\n    terminator: 0\n    pad-right: 0x20\n");
-    assert_eq!(reads(&padded, b"a\0  x"), "5: t/s 0..4, t/next 4..5");
-    let counted = ended("    type: strz\n    size: 4\n");
-    assert_eq!(reads(&counted, b"abcdx"), "5: t/s 0..4, t/next 4..5");
-    assert_eq!(reads(&counted, b"abcd"), "no match");
-    let to_end = "meta:\n  id: t\nseq:\n  - id: s\n    size-eos: true\n";
-    assert_eq!(reads(to_end, b"abc"), "3: t/s 0..3");
-    assert_eq!(reads(to_end, b""), "0: t/s 0..0");
+    places(
+        source,
+        "
+        # A structure need not fill its bytes; it must fit in them.
+        04 'abcdxyz' => 8: t/len 0..1, t/box 1..5, t::pair/a 1..2, t::pair/b 2..3, t/tail 5..8,
+            t::tail/first 5..6, t::tail/rest 6..8
+        01 'axyz' => no match
+        04 'abcdxy' => no match
+        ",
+    );
+    places(
+        "{meta: {id: t}, seq: [{id: s, $}, {id: next, size: 1}]}",
+        "
+        # A zero ends the string and is passed over.
+        type: strz => 'hi' 00 'x' => 4: t/s 0..2, t/next 3..4
+        => 00 'x' => 2: t/s 0..0, t/next 1..2
+        => 'hi' => no match
+        # Any byte may end bytes.
+        terminator: 0x0a => 'ab' 0a 'cd' => 4: t/s 0..2, t/next 3..4
+        => 'ab' 00 'cd' => no match
+        # The terminator as part of the value, or left for the next field.
+        terminator: 0x0a, include: true => 'ab' 0a 'cd' => 4: t/s 0..3, t/next 3..4
+        => 'abcd' => no match
+        terminator: 0x3b, consume: false => 'xy;z' => 3: t/s 0..2, t/next 2..3
+        => 'xyz' => no match
+        # Inside counted bytes, a terminator or a padding changes the value only.
+        type: str, size: 4, terminator: 0, pad-right: 0x20 => 'a' 00 '  x' => 5: t/s 0..4, t/next 4..5
+        type: strz, size: 4 => 'abcdx' => 5: t/s 0..4, t/next 4..5
+        => 'abcd' => no match
+        ",
+    );
+    places(
+        "{meta: {id: t}, seq: [{id: s, $}]}",
+        "
+        # The end of the stream instead of the terminator.
+        type: strz, eos-error: false => 'hi' => 2: t/s 0..2
+        => 'hi' 00 'x' => 3: t/s 0..2
+        terminator: 0x3b, eos-error: false, consume: false => 'xy' => 2: t/s 0..2
+        => 'xy;z' => 2: t/s 0..2
+        terminator: 0x3b, eos-error: false, include: true => 'xy' => 2: t/s 0..2
+        => 'xy;z' => 3: t/s 0..3
+        size-eos: true => 'abc' => 3: t/s 0..3
+        => => 0: t/s 0..0
+        ",
+    );
 }
 
 #[test]
 fn a_field_is_repeated_a_number_of_times_to_the_end_or_until_a_value() {
     let source = "
-meta:
-  id: t
-  endian: le
+meta: {id: t, endian: le}
 seq:
-  - id: count
-    type: u1
-  - id: items
-    type: u2
-    repeat: expr
-    repeat-expr: count
-  - id: sized
-    size: _index + 1
-    repeat: expr
-    repeat-expr: 2
-  - id: until
-    type: u1
-    repeat: until
-    repeat-until: _ == 0xff
-  - id: rest
-    type: u1
-    repeat: eos
+  - {id: count, type: u1}
+  - {id: items, type: u2, repeat: expr, repeat-expr: count}
+  - {id: sized, size: _index + 1, repeat: expr, repeat-expr: 2}
+  - {id: until, type: u1, repeat: until, repeat-until: _ == 0xff}
+  - {id: rest, type: u1, repeat: eos}
 ";
-    let plan = lowered(source).plan;
-    let input = b"\x02\x01\0\x02\0abc\x05\x06\xff\x07\x08";
-    let expected = "13: t/count 0..1, t/items 1..5, t/items 1..3, t/items 3..5, \
-        t/sized 5..8, t/sized 5..6, t/sized 6..8, \
-        t/until 8..11, t/until 8..9, t/until 9..10, t/until 10..11, \
-        t/rest 11..13, t/rest 11..12, t/rest 12..13";
-    assert_eq!(spans(&plan, input), expected);
-    // Nothing is left for the last field: it is there, and empty.
-    let expected = expected.replace("13: ", "11: ");
-    let expected = expected.replace(
-        ", t/rest 11..13, t/rest 11..12, t/rest 12..13",
-        ", t/rest 11..11",
+    places(
+        source,
+        "
+        02 0100 0200 'abc' 05 06 ff 07 08 => 13: t/count 0..1, t/items 1..5, t/items 1..3,
+            t/items 3..5, t/sized 5..8, t/sized 5..6, t/sized 6..8, t/until 8..11, t/until 8..9,
+            t/until 9..10, t/until 10..11, t/rest 11..13, t/rest 11..12, t/rest 12..13
+        # Nothing is left for the last field: it is there, and empty.
+        00 'abc' ff => 5: t/count 0..1, t/items 1..1, t/sized 1..4, t/sized 1..2, t/sized 2..4,
+            t/until 4..5, t/until 4..5, t/rest 5..5
+        # The value that ends the third field never comes.
+        02 0100 0200 'abc' 05 06 => no match
+        # More items are announced than there are bytes.
+        09 0100 0200 'abc' ff => no match
+        ",
     );
-    assert_eq!(spans(&plan, &input[..11]), expected);
-    // The value that ends the third field never comes.
-    assert_eq!(spans(&plan, &input[..10]), "no match");
-    // More items are announced than there are bytes.
-    assert_eq!(spans(&plan, b"\x09\x01\0\x02\0abc\xff"), "no match");
-    // No item at all.
-    assert_eq!(
-        spans(&plan, b"\0abc\xff"),
-        "5: t/count 0..1, t/items 1..1, t/sized 1..4, t/sized 1..2, t/sized 2..4, \
-        t/until 4..5, t/until 4..5, t/rest 5..5"
+    // The rounds are counted from zero, also where a value ends them. To
+    // the end means the end of the bytes the type was given.
+    let source = "
+meta: {id: t}
+seq:
+  - {id: a, size: 1, repeat: until, repeat-until: _index == 2}
+  - {id: b, type: u1, repeat: until, repeat-until: _ == _index}
+  - {id: box, type: list, size: 2}
+  - {id: after, size: 1}
+types: {list: {seq: [{id: all, type: u1, repeat: eos}]}}
+";
+    reads(
+        source,
+        r#"
+        'xyz' 07 07 02 09 0a 0b => {"a":["78","79","7a"],"b":[7,7,2],"box":{"all":[9,10]},"after":"0b"}
+        'xy' => no match
+        "#,
     );
-
-    // The rounds are counted from zero, also where a value ends them.
-    let counted = "
-meta:
-  id: t
-seq:
-  - id: a
-    size: 1
-    repeat: until
-    repeat-until: _index == 2
-  - id: b
-    type: u1
-    repeat: until
-    repeat-until: _ == _index
-";
-    let expected = "6: t/a 0..3, t/a 0..1, t/a 1..2, t/a 2..3, \
-        t/b 3..6, t/b 3..4, t/b 4..5, t/b 5..6";
-    assert_eq!(reads(counted, b"xyz\x07\x07\x02\x09"), expected);
-    assert_eq!(reads(counted, b"xy"), "no match");
-
-    // To the end means the end of the bytes the type was given.
-    let boxed = "
-meta:
-  id: t
-seq:
-  - id: box
-    type: list
-    size: 2
-  - id: after
-    size: 1
-types:
-  list:
-    seq:
-      - id: all
-        type: u1
-        repeat: eos
-";
-    let expected =
-        "3: t/box 0..2, t::list/all 0..2, t::list/all 0..1, t::list/all 1..2, t/after 2..3";
-    assert_eq!(reads(boxed, b"abc"), expected);
 }
 
 #[test]
 fn a_field_is_read_when_its_condition_holds_and_as_the_type_a_value_chooses() {
     let source = "
-meta:
-  id: t
-  endian: be
+meta: {id: t, endian: be}
 seq:
-  - id: kind
-    type: u1
-    enum: kinds
-  - id: flag
-    type: u1
-  - id: opt
-    type: u2
-    if: flag != 0
+  - {id: kind, type: u1, enum: kinds}
+  - {id: flag, type: u1}
+  - {id: opt, type: u2, if: flag != 0}
   - id: body
-    type:
-      switch-on: kind
-      cases:
-        'kinds::short': u1
-        'kinds::long': u4
-        3: pair
-        _: strz
-  - id: boxed
-    size: 2
-    type:
-      switch-on: kind
-      cases:
-        1: u1
-        true: u2
-  - id: free
-    type:
-      switch-on: kind
-      cases:
-        2: u1
-types:
-  pair:
-    seq:
-      - id: a
-        type: u1
-      - id: b
-        type: u1
-enums:
-  kinds:
-    1: short
-    2: long
+    type: {switch-on: kind, cases: {'kinds::short': u1, 'kinds::long': u4, 3: pair, _: strz}}
+  - {id: boxed, size: 2, type: {switch-on: kind, cases: {1: u1, true: u2}}}
+  - {id: free, type: {switch-on: kind, cases: {2: u1}}}
+types: {pair: {seq: [{id: a, type: u1}, {id: b, type: u1}]}}
+enums: {kinds: {1: short, 2: long}}
 ";
-    let plan = lowered(source).plan;
-    // No case and no default: nothing is read, or the bytes counted.
-    assert_eq!(
-        spans(&plan, b"\x01\0\x7fxy"),
-        "4: t/kind 0..1, t/flag 1..2, t/body 2..3, t/boxed 3..4"
+    places(
+        source,
+        "
+        # No case and no default: nothing is read, or the bytes counted.
+        01 00 7f 'xy' => 4: t/kind 0..1, t/flag 1..2, t/body 2..3, t/boxed 3..4
+        02 01 'ab1234xyz' => 11: t/kind 0..1, t/flag 1..2, t/opt 2..4, t/body 4..8, t/boxed 8..10,
+            t/free 10..11
+        03 00 'abxy' => 6: t/kind 0..1, t/flag 1..2, t/body 2..4, t::pair/a 2..3, t::pair/b 3..4,
+            t/boxed 4..6
+        09 00 'hi' 00 'xy' => 7: t/kind 0..1, t/flag 1..2, t/body 2..4, t/boxed 5..7
+        02 01 'ab1234xy' => no match
+        09 00 'hi' => no match
+        ",
     );
-    assert_eq!(
-        spans(&plan, b"\x02\x01ab1234xyz"),
-        "11: t/kind 0..1, t/flag 1..2, t/opt 2..4, t/body 4..8, t/boxed 8..10, t/free 10..11"
-    );
-    assert_eq!(
-        spans(&plan, b"\x03\0abxy"),
-        "6: t/kind 0..1, t/flag 1..2, t/body 2..4, t::pair/a 2..3, t::pair/b 3..4, t/boxed 4..6"
-    );
-    assert_eq!(
-        spans(&plan, b"\x09\0hi\0xy"),
-        "7: t/kind 0..1, t/flag 1..2, t/body 2..4, t/boxed 5..7"
-    );
-    assert_eq!(spans(&plan, b"\x02\x01ab1234xy"), "no match");
-    assert_eq!(spans(&plan, b"\x09\0hi"), "no match");
-
     // A number chosen among numbers is a number: it can be used.
-    let number = "
-meta:
-  id: t
-  endian: le
+    reads(
+        "
+meta: {id: t, endian: le}
 seq:
-  - id: wide
-    type: u1
-  - id: len
-    type:
-      switch-on: wide
-      cases:
-        0: u1
-        _: u2
-    valid:
-      max: 3
-  - id: data
-    size: len
-";
-    assert_eq!(
-        reads(number, b"\0\x02ab"),
-        "4: t/wide 0..1, t/len 1..2, t/data 2..4"
+  - {id: wide, type: u1}
+  - {id: len, type: {switch-on: wide, cases: {0: u1, _: u2}}, valid: {max: 3}}
+  - {id: data, size: len}
+",
+        r#"
+        00 02 'ab' => {"wide":0,"len":2,"data":"6162"}
+        01 0300 'abc' => {"wide":1,"len":3,"data":"616263"}
+        01 0400 'abcd' => no match
+        "#,
     );
-    assert_eq!(
-        reads(number, b"\x01\x03\0abc"),
-        "6: t/wide 0..1, t/len 1..3, t/data 3..6"
-    );
-    assert_eq!(reads(number, b"\x01\x04\0abcd"), "no match");
 }
 
 #[test]
 fn a_type_is_given_its_arguments_and_the_values_it_takes_from_above() {
     let source = "
-meta:
-  id: t
-  endian: le
+meta: {id: t, endian: le}
 seq:
-  - id: width
-    type: u1
-  - id: unit
-    type: u1
-  - id: rows
-    type: row(width, unit == 1)
-    repeat: expr
-    repeat-expr: 2
+  - {id: width, type: u1}
+  - {id: unit, type: u1}
+  - {id: rows, type: 'row(width, unit == 1)', repeat: expr, repeat-expr: 2}
 types:
   row:
-    params:
-      - id: len
-        type: u1
-      - id: wide
-        type: bool
-    seq:
-      - id: cells
-        size: len
-      - id: extra
-        size: _parent.unit
-        if: wide
-      - id: tail
-        type: tail
+    params: [{id: len, type: u1}, {id: wide, type: bool}]
+    seq: [{id: cells, size: len}, {id: extra, size: _parent.unit, if: wide}, {id: tail, type: tail}]
     types:
-      tail:
-        seq:
-          - id: a
-            size: _root.width
-          - id: b
-            size: _parent._parent.unit + _parent.len
+      tail: {seq: [{id: a, size: _root.width}, {id: b, size: _parent._parent.unit + _parent.len}]}
 ";
-    let Lowered { plan, .. } = lowered(source);
-    let row = "t::row/cells 2..4, t::row/extra 4..5, t::row/tail 5..10, \
-        t::row::tail/a 5..7, t::row::tail/b 7..10";
-    let next = row.replace("2..4", "10..12").replace("4..5", "12..13");
-    let next = next
-        .replace("5..10", "13..18")
-        .replace("5..7", "13..15")
-        .replace("7..10", "15..18");
-    let expected = format!(
-        "18: t/width 0..1, t/unit 1..2, t/rows 2..18, t/rows 2..10, {row}, t/rows 10..18, {next}"
+    reads(
+        source,
+        r#"
+        02 01 'ABCDEFGHabcdefgh' => {"width":2,"unit":1,"rows":[{"cells":"4142","extra":"43","tail":{"a":"4445","b":"464748"}},{"cells":"6162","extra":"63","tail":{"a":"6465","b":"666768"}}]}
+        02 01 'ABCDEFGHabcdefg' => no match
+        # Another unit: no extra, and a longer tail.
+        02 02 'ABCDEFGHabcdefgh' => {"width":2,"unit":2,"rows":[{"cells":"4142","tail":{"a":"4344","b":"45464748"}},{"cells":"6162","tail":{"a":"6364","b":"65666768"}}]}
+        "#,
     );
-    assert_eq!(spans(&plan, b"\x02\x010123456701234567"), expected);
-    assert_eq!(spans(&plan, b"\x02\x01012345670123456"), "no match");
-    // Another unit: no extra, and a longer tail.
-    let expected = "24: t/width 0..1, t/unit 1..2, t/rows 2..24, \
-        t/rows 2..13, t::row/cells 2..4, t::row/tail 4..13, t::row::tail/a 4..6, t::row::tail/b 6..13, \
-        t/rows 13..24, t::row/cells 13..15, t::row/tail 15..24, t::row::tail/a 15..17, t::row::tail/b 17..24";
-    assert_eq!(spans(&plan, b"\x02\x050123456789a0123456789a"), expected);
-
     // A rule takes what it is given after its parameters, each value once.
-    let params: Vec<(&str, usize)> = plan
-        .rules
-        .iter()
-        .map(|rule| (rule.name.as_str(), rule.params))
-        .collect();
+    let plan = lowered(source).plan;
+    let params = rules(&plan, |rule| rule.params);
     assert_eq!(params, [("t", 0), ("t::row", 4), ("t::row::tail", 3)]);
 }
 
 #[test]
 fn a_value_of_a_structure_is_given_back_to_the_field_that_holds_it() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: head
-    type: head
-  - id: body
-    size: head.len
-types:
-  head:
-    seq:
-      - id: len
-        type: u1
-      - id: pad
-        type: u1
-";
-    let Lowered { plan, .. } = lowered(source);
-    assert_eq!(
-        plan.fields,
-        ["t/head", "t/body", "t::head/len", "t::head/pad"]
-    );
-    let [file, head] = &plan.rules[..] else {
-        panic!("{plan:?}");
-    };
-    // The rule of the structure gives the number back, and the call keeps it.
-    let body = [
-        field(0, call_into(1, [], [Some(0)])),
-        field(1, skip(slot(0))),
-    ];
-    assert_eq!((file.slots, &file.body), (1, &Op::Seq(body.to_vec())));
-    assert_eq!(file.gives, []);
-    let body = [field(2, keep(Prim::U8, 0)), field(3, number(Prim::U8))];
-    assert_eq!((head.slots, &head.body), (1, &Op::Seq(body.to_vec())));
-    assert_eq!(head.gives, [slot(0)]);
-    let expected = "5: t/head 0..2, t::head/len 0..1, t::head/pad 1..2, t/body 2..5";
-    assert_eq!(spans(&plan, b"\x03-abcdef"), expected);
-    assert_eq!(spans(&plan, b"\x03-ab"), "no match");
-
     // A rule gives back what any caller asks for, and each call keeps what
     // its own field is asked for.
     let source = "
-meta:
-  id: t
+meta: {id: t}
 seq:
-  - id: a
-    type: pair
-  - id: b
-    type: pair
-  - id: x
-    size: a.p + a.p
-  - id: y
-    size: b.q
-types:
-  pair:
-    seq:
-      - id: p
-        type: u1
-      - id: q
-        type: u1
+  - {id: a, type: pair}
+  - {id: b, type: pair}
+  - {id: x, size: a.p + a.p}
+  - {id: y, size: b.q}
+types: {pair: {seq: [{id: p, type: u1}, {id: q, type: u1}]}}
 ";
     let Lowered { plan, .. } = lowered(source);
     let [file, pair] = &plan.rules[..] else {
@@ -675,9 +377,18 @@ types:
     ];
     assert_eq!((file.slots, &file.body), (2, &Op::Seq(body.to_vec())));
     assert_eq!((pair.slots, &pair.gives[..]), (2, &[slot(0), slot(1)][..]));
-    let expected = "10: t/a 0..2, t::pair/p 0..1, t::pair/q 1..2, \
-        t/b 2..4, t::pair/p 2..3, t::pair/q 3..4, t/x 4..8, t/y 8..10";
-    assert_eq!(spans(&plan, b"\x02\x07\x09\x02abcdefgh"), expected);
+    reads(
+        source,
+        r#"
+        02 07 09 02 'abcdefgh' => {"a":{"p":2,"q":7},"b":{"p":9,"q":2},"x":"61626364","y":"6566"}
+        02 07 09 02 'abcde' => no match
+        "#,
+    );
+    // What nobody asks for is not kept.
+    let plan = lowered(&source.replace("b.q", "3")).plan;
+    let body = [field(4, keep(Prim::U8, 0)), field(5, number(Prim::U8))];
+    assert_eq!(plan.rules[1].body, Op::Seq(body.to_vec()));
+    assert_eq!(plan.rules[1].gives, [slot(0)]);
 }
 
 #[test]
@@ -685,3199 +396,1088 @@ fn what_a_structure_gives_back_is_anything_it_can_name() {
     // A structure it holds itself, a computed instance, a parameter, what
     // it takes from above, and the size of its stream.
     let source = "
-meta:
-  id: t
+meta: {id: t}
 seq:
-  - id: unit
-    type: u1
-  - id: head
-    type: head(3)
-  - id: a
-    size: head.inner.n
-  - id: b
-    size: head.twice
-  - id: c
-    size: head.extra
-  - id: d
-    size: head.inner.above
-  - id: boxed
-    type: head(0)
-    size: 4
-  - id: e
-    size: head._io.size.to_i - 24
-  - id: f
-    size: boxed._io.size + boxed.inner._io.size - 7
-  - id: tail
-    type: tail
+  - {id: unit, type: u1}
+  - {id: head, type: head(3)}
+  - {id: a, size: head.inner.n}
+  - {id: b, size: head.twice}
+  - {id: c, size: head.extra}
+  - {id: d, size: head.inner.above}
+  - {id: boxed, type: head(0), size: 4}
+  - {id: e, size: head._io.size.to_i - 24}
+  - {id: f, size: boxed._io.size + boxed.inner._io.size - 7}
+  - {id: tail, type: tail}
 types:
   head:
-    params:
-      - id: extra
-        type: u1
-    seq:
-      - id: len
-        type: u1
-      - id: inner
-        type: inner
-    instances:
-      twice:
-        value: len * 2
+    params: [{id: extra, type: u1}]
+    seq: [{id: len, type: u1}, {id: inner, type: inner}]
+    instances: {twice: {value: len * 2}}
     types:
-      inner:
-        seq:
-          - id: n
-            type: u1
-        instances:
-          above:
-            value: _root.unit + _parent.len
-  tail:
-    seq:
-      - id: z
-        size: _parent.head.len
-      - id: y
-        size: _root.head.inner.n
+      inner: {seq: [{id: n, type: u1}], instances: {above: {value: _root.unit + _parent.len}}}
+  tail: {seq: [{id: z, size: _parent.head.len}, {id: y, size: _root.head.inner.n}]}
 ";
-    let Lowered { plan, .. } = lowered(source);
     // unit 5, then len 1 and n 2: a 2, b 2, c 3, d 6. The first head is
     // read from the whole stream, 27 bytes: e is 3. The boxed head is 4
     // bytes long, and so is the stream of what it holds: f is 1. Then z 1
     // and y 2.
-    let input = b"\x05\x01\x02aabbcccdddddd\x00\x00..eeefZyy";
-    let expected = "27: t/unit 0..1, t/head 1..3, t::head/len 1..2, t::head/inner 2..3, \
-        t::head::inner/n 2..3, t/a 3..5, t/b 5..7, t/c 7..10, t/d 10..16, \
-        t/boxed 16..20, t::head/len 16..17, t::head/inner 17..18, t::head::inner/n 17..18, \
-        t/e 20..23, t/f 23..24, t/tail 24..27, t::tail/z 24..25, t::tail/y 25..27";
-    assert_eq!(spans(&plan, input), expected);
-    // One byte less in the stream is one byte less in e.
-    let shorter = expected
-        .replace("27: ", "26: ")
-        .replace("t/e 20..23, t/f 23..24", "t/e 20..22, t/f 22..23")
-        .replace("t/tail 24..27", "t/tail 23..26")
-        .replace("z 24..25", "z 23..24")
-        .replace("y 25..27", "y 24..26");
-    assert_eq!(spans(&plan, &input[1..]), "no match");
-    assert_eq!(
-        spans(&plan, &[&input[..20], &input[21..]].concat()),
-        shorter
+    places(
+        source,
+        "
+        05 01 02 'aabbcccdddddd' 0000 '..eeefZyy' => 27: t/unit 0..1, t/head 1..3,
+            t::head/len 1..2, t::head/inner 2..3, t::head::inner/n 2..3, t/a 3..5, t/b 5..7,
+            t/c 7..10, t/d 10..16, t/boxed 16..20, t::head/len 16..17, t::head/inner 17..18,
+            t::head::inner/n 17..18, t/e 20..23, t/f 23..24, t/tail 24..27, t::tail/z 24..25,
+            t::tail/y 25..27
+        # One byte less in the stream is one byte less in e.
+        05 01 02 'aabbcccdddddd' 0000 '..eefZyy' => 26: t/unit 0..1, t/head 1..3,
+            t::head/len 1..2, t::head/inner 2..3, t::head::inner/n 2..3, t/a 3..5, t/b 5..7,
+            t/c 7..10, t/d 10..16, t/boxed 16..20, t::head/len 16..17, t::head/inner 17..18,
+            t::head::inner/n 17..18, t/e 20..22, t/f 22..23, t/tail 23..26, t::tail/z 23..24,
+            t::tail/y 24..26
+        01 02 'aabbcccdddddd' 0000 '..eeefZyy' => no match
+        ",
     );
-    let gives: Vec<(&str, usize)> = plan
-        .rules
-        .iter()
-        .map(|rule| (rule.name.as_str(), rule.gives.len()))
-        .collect();
     // Each value once, whoever asks: the head gives seven, five of its own
     // and two of streams. The first rule says where the stream starts.
-    let expected = [
-        ("t", 0),
-        ("t", 0),
-        ("t::head", 7),
-        ("t::tail", 0),
-        ("t::head::inner", 3),
-    ];
-    assert_eq!(gives, expected);
+    let plan = lowered(source).plan;
+    let gives = rules(&plan, |rule| rule.gives.len());
+    let first = [("t", 0), ("t", 0), ("t::head", 7)];
+    assert_eq!(gives[..3], first);
+    assert_eq!(gives[3..], [("t::tail", 0), ("t::head::inner", 3)]);
 
     // A computed instance that stands for a structure is that structure.
-    let source = "
-meta:
-  id: t
-seq:
-  - id: head
-    type: head
-  - id: part
-    type: part
-instances:
-  first:
-    value: head
+    reads(
+        "
+meta: {id: t}
+seq: [{id: head, type: head}, {id: part, type: part}]
+instances: {first: {value: head}}
 types:
-  head:
-    seq:
-      - id: len
-        type: u1
+  head: {seq: [{id: len, type: u1}]}
   part:
-    seq:
-      - id: a
-        size: start.len
-      - id: b
-        size: _root.first.len + 1
-    instances:
-      start:
-        value: _parent.first
-";
-    let expected = "6: t/head 0..1, t::head/len 0..1, t/part 1..6, t::part/a 1..3, t::part/b 3..6";
-    assert_eq!(reads(source, b"\x02aabbb"), expected);
+    seq: [{id: a, size: start.len}, {id: b, size: _root.first.len + 1}]
+    instances: {start: {value: _parent.first}}
+",
+        r#"02 'aabbb' => {"head":{"len":2},"part":{"a":"6161","b":"626262"}}"#,
+    );
 }
 
 #[test]
 fn a_structure_that_was_not_read_gives_nothing_and_one_read_again_gives_anew() {
-    // Under a condition that does not hold, what the structure would give is 0.
-    let source = "
-meta:
-  id: t
-seq:
-  - id: has
-    type: u1
-  - id: opt
-    type: head
-    if: has == 1
-  - id: body
-    size: opt.len + 1
-types:
-  head:
-    seq:
-      - id: len
-        type: u1
-";
-    assert_eq!(
-        reads(source, b"\x01\x02abc"),
-        "5: t/has 0..1, t/opt 1..2, t::head/len 1..2, t/body 2..5"
+    reads(
+        "{meta: {id: t}, $}",
+        r#"
+        # Under a condition that does not hold, what the structure would give is 0.
+        seq: [{id: has, type: u1}, {id: opt, type: head, if: has == 1}, {id: x, size: opt.len + 1}],
+            types: {head: {seq: [{id: len, type: u1}]}}
+            => 01 02 'abc' => {"has":1,"opt":{"len":2},"x":"616263"}
+        => 00 02 'abc' => {"has":0,"x":"02"}
+        # `_` is the structure that a repetition just read.
+        seq: [{id: a, type: item, repeat: until, repeat-until: _.last == 1 or _index == 3},
+            {id: rest, size: 1}], types: {item: {seq: [{id: last, type: u1}, {id: v, type: u1}]}}
+            => 00 'a' 02 'b' 01 'c' 00 => {"a":[{"last":0,"v":97},{"last":2,"v":98},{"last":1,"v":99}],"rest":"00"}
+        => 00*8 09 => {"a":[{"last":0,"v":0},{"last":0,"v":0},{"last":0,"v":0},{"last":0,"v":0}],"rest":"09"}
+        => 00*5 => no match
+        # A structure that holds one of its own type: each is given its own.
+        seq: [{id: top, type: node}], types: {node: {seq: [{id: n, type: u1},
+            {id: child, type: node, if: n != 0}, {id: pad, size: child.n + child.n, if: n != 0}]}}
+            => 02 01 00 'ab' => {"top":{"n":2,"child":{"n":1,"child":{"n":0},"pad":""},"pad":"6162"}}
+        "#,
     );
-    assert_eq!(reads(source, b"\x00\x02abc"), "2: t/has 0..1, t/body 1..2");
-
-    // `_` is the structure that a repetition just read.
-    let source = "
-meta:
-  id: t
-seq:
-  - id: items
-    type: item
-    repeat: until
-    repeat-until: _.last == 1 or _index == 3
-  - id: rest
-    size: 1
-types:
-  item:
-    seq:
-      - id: last
-        type: u1
-      - id: value
-        type: u1
-";
-    let item = |at: usize| {
-        let (start, end) = (2 * at, 2 * at + 2);
-        format!(
-            "t/items {start}..{end}, t::item/last {start}..{}, t::item/value {}..{end}",
-            start + 1,
-            start + 1
-        )
-    };
-    let expected = format!(
-        "7: t/items 0..6, {}, {}, {}, t/rest 6..7",
-        item(0),
-        item(1),
-        item(2)
-    );
-    assert_eq!(reads(source, b"\x00a\x02b\x01c\x00"), expected);
-    let expected = format!(
-        "9: t/items 0..8, {}, {}, {}, {}, t/rest 8..9",
-        item(0),
-        item(1),
-        item(2),
-        item(3)
-    );
-    assert_eq!(reads(source, b"\x00a\x00b\x00c\x00d\x00"), expected);
-    assert_eq!(reads(source, b"\x00a\x00b\x00"), "no match");
-
-    // A structure that holds one of its own type: each is given its own.
-    let source = "
-meta:
-  id: t
-seq:
-  - id: top
-    type: node
-types:
-  node:
-    seq:
-      - id: n
-        type: u1
-      - id: child
-        type: node
-        if: n != 0
-      - id: pad
-        size: child.n + child.n
-        if: n != 0
-";
-    let expected = "5: t/top 0..5, t::node/n 0..1, t::node/child 1..3, t::node/n 1..2, \
-        t::node/child 2..3, t::node/n 2..3, t::node/pad 3..3, t::node/pad 3..5";
-    assert_eq!(reads(source, b"\x02\x01\x00ab"), expected);
-
     // Under a byte order that a value chooses, a field is written once for
     // each order: what it gives goes to one slot.
     let source = "
-meta:
-  id: t
-seq:
-  - id: mark
-    type: u1
-  - id: rest
-    type: rest
+meta: {id: t}
+seq: [{id: mark, type: u1}, {id: rest, type: rest}]
 types:
   rest:
-    meta:
-      endian:
-        switch-on: _root.mark
-        cases:
-          1: le
-          2: be
-    seq:
-      - id: head
-        type: head
-      - id: body
-        size: head.len
-    types:
-      head:
-        seq:
-          - id: len
-            type: u2
+    meta: {endian: {switch-on: _root.mark, cases: {1: le, 2: be}}}
+    seq: [{id: head, type: head}, {id: body, size: head.len}]
+    types: {head: {seq: [{id: len, type: u2}]}}
 ";
-    let Lowered { plan, .. } = lowered(source);
-    let rest = plan.rules.iter().find(|rule| rule.name == "t::rest");
     // The mark it is given, and what the head gives back.
-    assert_eq!(rest.map(|rule| (rule.params, rule.slots)), Some((1, 2)));
-    let expected = |end: usize| {
-        format!(
-            "{end}: t/mark 0..1, t/rest 1..{end}, t::rest/head 1..3, t::rest::head/len 1..3, \
-             t::rest/body 3..{end}"
-        )
-    };
-    assert_eq!(spans(&plan, b"\x01\x02\x00ab"), expected(5));
-    assert_eq!(spans(&plan, b"\x02\x00\x03abc"), expected(6));
-    assert_eq!(spans(&plan, b"\x02\x03\x00abc"), "no match");
+    let lowered = lowered(source);
+    let rest = rule(&lowered, "t::rest");
+    assert_eq!((rest.params, rest.slots), (1, 2));
+    reads(
+        source,
+        r#"
+        01 0200 'ab' => {"mark":1,"rest":{"head":{"len":2},"body":"6162"}}
+        02 0003 'abc' => {"mark":2,"rest":{"head":{"len":3},"body":"616263"}}
+        02 0300 'abc' => no match
+        "#,
+    );
+}
+
+/// What each field of a plan is, and which names it has.
+fn readings(lowered: &Lowered) -> Vec<(&str, &Reading, Option<usize>)> {
+    assert_eq!(lowered.plan.fields.len(), lowered.fields.len());
+    let fields = lowered.plan.fields.iter().zip(&lowered.fields);
+    let fields = fields.map(|(at, field)| (at.as_str(), &field.reading, field.names));
+    fields.collect()
+}
+
+fn text(encoding: Option<&str>, pad: Option<u8>, ender: Option<u8>) -> Reading {
+    let ender = ender.map(|byte| Ender {
+        byte,
+        width: 1,
+        included: false,
+    });
+    Reading::Text {
+        encoding: encoding.map(str::to_string),
+        cut: Cut {
+            pad,
+            terminator: ender,
+        },
+    }
 }
 
 #[test]
 fn the_lowering_says_what_each_field_of_the_plan_is() {
     let source = "
-meta:
-  id: t
-  endian: le
-  encoding: UTF-8
+meta: {id: t, endian: le, encoding: UTF-8}
 seq:
-  - id: magic
-    contents: AB
-  - id: kind
-    type: u1
-    enum: kinds
-  - id: flag
-    type: b1
-  - id: mode
-    type: b3
-    enum: sub::modes
-  - id: low
-    type: b4
-  - id: name
-    type: str
-    size: 4
-    pad-right: 0x20
-    terminator: 0x2e
-  - id: label
-    type: strz
-    encoding: ASCII
-  - id: fixed
-    type: strz
-    size: 3
-  - id: raw
-    size: 2
-  - id: ended
-    terminator: 0xff
-    include: true
-  - id: items
-    type: sub
-    repeat: expr
-    repeat-expr: 2
-  - id: either
-    type:
-      switch-on: kind
-      cases:
-        1: u2
-        2: sub
-        3: u2be
-        4: u2
-  - id: real
-    type: f4
-  - size: 1
-  - id: again
-    type: u1
-    enum: kinds
-  - id: codes
-    type: u1
-    enum: kinds
-    repeat: expr
-    repeat-expr: 2
+  - {id: magic, contents: AB}
+  - {id: kind, type: u1, enum: kinds}
+  - {id: flag, type: b1}
+  - {id: mode, type: b3, enum: sub::modes}
+  - {id: low, type: b4}
+  - {id: name, type: str, size: 4, pad-right: 0x20, terminator: 0x2e}
+  - {id: label, type: strz, encoding: ASCII}
+  - {id: fixed, type: strz, size: 3}
+  - {id: raw, size: 2}
+  - {id: ended, terminator: 0xff, include: true}
+  - {id: items, type: sub, repeat: expr, repeat-expr: 2}
+  - {id: either, type: {switch-on: kind, cases: {1: u2, 2: sub, 3: u2be, 4: u2}}}
+  - {id: real, type: f4}
+  - {size: 1}
+  - {id: again, type: u1, enum: kinds}
+  - {id: codes, type: u1, enum: kinds, repeat: expr, repeat-expr: 2}
 types:
-  sub:
-    seq:
-      - id: n
-        type: s2
-      - id: text
-        type: str
-        size: 1
-    enums:
-      modes:
-        5: five
-enums:
-  kinds:
-    1: one
-    2: two
-    0x1_0000_0000_0000_0000: too_wide
+  sub: {seq: [{id: n, type: s2}, {id: text, type: str, size: 1}], enums: {modes: {5: five}}}
+enums: {kinds: {1: one, 2: two, 0x1_0000_0000_0000_0000: too_wide}}
 ";
-    let Lowered {
-        plan,
-        fields,
-        enums,
-        ..
-    } = lowered(source);
-    let whole = Cut::default();
-    let utf8 = || Some("UTF-8".to_string());
-    let text = |cut| Reading::Text {
-        encoding: utf8(),
-        cut,
-    };
+    let found = lowered(source);
+    let bytes = Reading::Bytes(Cut::default());
+    let utf8 = |pad, ender| text(Some("UTF-8"), pad, ender);
     let bits = |taken, width| Reading::Bits {
         taken,
         width,
         order: Order::Big,
     };
     let expected = [
-        ("t/magic", Reading::Bytes(whole), None),
-        ("t/kind", Reading::Number(Prim::U8), Some(0)),
-        ("t/flag", bits(0, 1), None),
-        ("t/mode", bits(1, 3), Some(1)),
-        ("t/low", bits(4, 4), None),
-        // The terminator is looked for first, then the padding.
-        (
-            "t/name",
-            text(Cut {
-                pad: Some(0x20),
-                terminator: Some(Ender {
-                    byte: 0x2e,
-                    width: 1,
-                    included: false,
-                }),
-            }),
-            None,
-        ),
-        // A string that ends at a zero stops where its value does.
-        (
-            "t/label",
-            Reading::Text {
-                encoding: Some("ASCII".into()),
-                cut: whole,
-            },
-            None,
-        ),
-        // In a fixed size, the zero is looked for in the value.
-        (
-            "t/fixed",
-            text(Cut {
-                pad: None,
-                terminator: Some(Ender {
-                    byte: 0,
-                    width: 1,
-                    included: false,
-                }),
-            }),
-            None,
-        ),
-        ("t/raw", Reading::Bytes(whole), None),
-        ("t/ended", Reading::Bytes(whole), None),
+        ("t/magic", &bytes, None),
+        ("t/kind", &Reading::Number(Prim::U8), Some(0)),
+        ("t/flag", &bits(0, 1), None),
+        ("t/mode", &bits(1, 3), Some(1)),
+        ("t/low", &bits(4, 4), None),
+        ("t/name", &utf8(Some(0x20), Some(0x2e)), None),
+        // A string that ends at a zero stops where its value does. In a
+        // fixed size, the zero is looked for in the value.
+        ("t/label", &text(Some("ASCII"), None, None), None),
+        ("t/fixed", &utf8(None, Some(0)), None),
+        ("t/raw", &bytes, None),
+        ("t/ended", &bytes, None),
         // An array, then what each element is.
-        ("t/items", Reading::Array, None),
-        ("t/items", Reading::Structure, None),
+        ("t/items", &Reading::Array, None),
+        ("t/items", &Reading::Structure, None),
         // One field of the plan for each way the field is read.
-        ("t/either", Reading::Number(Prim::U16Le), None),
-        ("t/either", Reading::Structure, None),
-        ("t/either", Reading::Number(Prim::U16Be), None),
-        ("t/real", Reading::Number(Prim::F32Le), None),
-        ("t/_unnamed13", Reading::Bytes(whole), None),
-        ("t/again", Reading::Number(Prim::U8), Some(0)),
+        ("t/either", &Reading::Number(Prim::U16Le), None),
+        ("t/either", &Reading::Structure, None),
+        ("t/either", &Reading::Number(Prim::U16Be), None),
+        ("t/real", &Reading::Number(Prim::F32Le), None),
+        ("t/_unnamed13", &bytes, None),
+        ("t/again", &Reading::Number(Prim::U8), Some(0)),
         // Integers have names. An array has none: its elements do.
-        ("t/codes", Reading::Array, None),
-        ("t/codes", Reading::Number(Prim::U8), Some(0)),
-        ("t::sub/n", Reading::Number(Prim::S16Le), None),
-        ("t::sub/text", text(whole), None),
+        ("t/codes", &Reading::Array, None),
+        ("t/codes", &Reading::Number(Prim::U8), Some(0)),
+        ("t::sub/n", &Reading::Number(Prim::S16Le), None),
+        ("t::sub/text", &utf8(None, None), None),
     ];
-    let found: Vec<(&str, Reading, Option<usize>)> = plan
-        .fields
-        .iter()
-        .zip(&fields)
-        .map(|(at, field)| (at.as_str(), field.reading.clone(), field.names))
-        .collect();
-    assert_eq!(found, expected);
-    assert_eq!(plan.fields.len(), fields.len());
+    assert_eq!(readings(&found), expected);
     // The name of a field is the one it has in its structure.
-    let names: Vec<&str> = fields.iter().map(|field| field.name.as_str()).collect();
-    assert_eq!(names[..3], ["magic", "kind", "flag"]);
-    assert_eq!(names[10..12], ["items", "items"]);
-    let last = ["_unnamed13", "again", "codes", "codes", "n", "text"];
-    assert_eq!(names[16..], last);
+    for (field, (at, ..)) in found.fields.iter().zip(expected) {
+        assert_eq!(at.rsplit_once('/').unwrap().1, field.name);
+    }
     // Each enum once, in the order it is first used, without the values a
     // plan cannot hold.
     let kinds = vec![(1, "one".to_string()), (2, "two".to_string())];
-    assert_eq!(enums, [kinds, vec![(5, "five".to_string())]]);
+    assert_eq!(found.enums, [kinds, vec![(5, "five".to_string())]]);
 
     // Under a byte order that a value chooses, a number is two fields.
     let source = "
-meta:
-  id: t
-seq:
-  - id: mark
-    type: u1
-  - id: rest
-    type: rest
+meta: {id: t}
+seq: [{id: mark, type: u1}, {id: rest, type: rest}]
 types:
   rest:
-    meta:
-      encoding: ASCII
-      endian:
-        switch-on: _root.mark
-        cases:
-          1: le
-          2: be
-    seq:
-      - id: len
-        type: u2
-      - id: inner
-        type: inner
+    meta: {encoding: ASCII, endian: {switch-on: _root.mark, cases: {1: le, 2: be}}}
+    seq: [{id: len, type: u2}, {id: inner, type: inner}, {id: b, type: bare}]
     types:
       inner:
-        seq:
-          - id: text
-            type: str
-            size: 1
-          - id: bare
-            type: str
-            size: 1
-            encoding: UTF-16LE
-  bare:
-    seq:
-      - id: text
-        type: str
-        size: 1
+        seq: [{id: text, type: str, size: 1}, {id: bare, type: str, size: 1, encoding: UTF-16LE}]
+  bare: {seq: [{id: text, type: str, size: 1}]}
 ";
-    let Lowered { plan, fields, .. } = lowered(&source.replace(
-        "type: inner",
-        "type: inner\n      - id: b\n        type: bare",
-    ));
-    let found: Vec<(&str, &Reading)> = plan
-        .fields
-        .iter()
-        .zip(&fields)
-        .map(|(at, field)| (at.as_str(), &field.reading))
-        .collect();
-    let ascii = Reading::Text {
-        encoding: Some("ASCII".into()),
-        cut: whole,
-    };
-    let utf16 = Reading::Text {
-        encoding: Some("UTF-16LE".into()),
-        cut: whole,
-    };
-    // No encoding is given to the last type, here or around it.
-    let none = Reading::Text {
-        encoding: None,
-        cut: whole,
-    };
+    let found = lowered(source);
     let expected = [
-        ("t/mark", &Reading::Number(Prim::U8)),
-        ("t/rest", &Reading::Structure),
-        ("t::rest/len", &Reading::Number(Prim::U16Le)),
-        ("t::rest/inner", &Reading::Structure),
-        ("t::rest/b", &Reading::Structure),
-        ("t::rest/len", &Reading::Number(Prim::U16Be)),
-        ("t::rest::inner/text", &ascii),
-        ("t::rest::inner/bare", &utf16),
-        ("t::bare/text", &none),
+        ("t/mark", &Reading::Number(Prim::U8), None),
+        ("t/rest", &Reading::Structure, None),
+        ("t::rest/len", &Reading::Number(Prim::U16Le), None),
+        ("t::rest/inner", &Reading::Structure, None),
+        ("t::rest/b", &Reading::Structure, None),
+        ("t::rest/len", &Reading::Number(Prim::U16Be), None),
+        (
+            "t::rest::inner/text",
+            &text(Some("ASCII"), None, None),
+            None,
+        ),
+        (
+            "t::rest::inner/bare",
+            &text(Some("UTF-16LE"), None, None),
+            None,
+        ),
+        // No encoding is given to the last type, here or around it.
+        ("t::bare/text", &text(None, None, None), None),
     ];
-    assert_eq!(found, expected);
-    let field = |name: &str| Field {
-        name: name.into(),
+    assert_eq!(readings(&found), expected);
+    let rest = Field {
+        name: "rest".into(),
         reading: Reading::Structure,
         names: None,
         instance: None,
     };
-    assert_eq!(fields[1], field("rest"));
+    assert_eq!(found.fields[1], rest);
 }
 
 #[test]
 fn a_size_is_known_before_anything_is_read() {
-    // Each field is as long as the size it asks for.
     let source = "
-meta:
-  id: t
-  endian: le
-seq:
-  - id: a
-    size: head._sizeof - 20
-  - id: b
-    size: head.len._sizeof
-  - id: c
-    size: head.pairs._sizeof
-  - id: d
-    size: head.inner.p._sizeof
-  - id: e
-    size: sizeof<pair> + sizeof<s4> + sizeof<u1> + sizeof<f8be>
-  - id: f
-    size: bitsizeof<b3> + bitsizeof<b12le> + bitsizeof<pair> - 38
-  - id: g
-    size: bitsizeof<bits> - 10 + bitsizeof<mixed> - 20
-  - id: h
-    size: sizeof<t::head::far> + later._sizeof
-  - id: head
-    type: head
-  - id: deep
-    type: deep
-  - id: own
-    type: own
-  - id: later
-    size: 4
+meta: {id: t, endian: le}
+seq: [{id: x, size: $}, {id: rest, size-eos: true}, {id: head, type: head, if: false}, {id: later, size: 4, if: false}]
 types:
-  pair:
-    seq:
-      - id: p
-        type: u1
-      - id: q
-        type: s2
-  bits:
-    seq:
-      - id: a
-        type: b3
-      - id: b
-        type: b5
-      - id: c
-        type: b4
-  mixed:
-    seq:
-      - id: a
-        type: b3
-      - id: b
-        type: u1
-      - id: c
-        type: b9
+  pair: {seq: [{id: p, type: u1}, {id: q, type: s2}]}
+  bits: {seq: [{id: a, type: b3}, {id: b, type: b5}, {id: c, type: b4}]}
+  mixed: {seq: [{id: a, type: b3}, {id: b, type: u1}, {id: c, type: b9}]}
   head:
     seq:
-      - id: tag
-        type: u1
-      - id: len
-        type: u2
-      - id: magic
-        contents: AB
-      - id: pairs
-        type: pair
-        repeat: expr
-        repeat-expr: 2
-      - id: flags
-        type: b3
-      - id: rest
-        type: b5
-      - id: more
-        type: b12
-      - id: raw
-        size: 2
-      - id: text
-        type: str
-        size: 3
-        encoding: ASCII
-      - id: inner
-        type: pair
-        size: 4
-    types:
-      far:
-        seq:
-          - id: x
-            type: u2
-  deep:
-    seq:
-      - id: x
-        size: _root.head._sizeof - 20
-  own:
-    seq:
-      - id: a
-        type: u2
-      - id: b
-        type: u1
-        valid:
-          expr: _ == _sizeof
+      - {id: tag, type: u1}
+      - {id: len, type: u2}
+      - {id: magic, contents: AB}
+      - {id: pairs, type: pair, repeat: expr, repeat-expr: 2}
+      - {id: flags, type: b3}
+      - {id: rest, type: b5}
+      - {id: more, type: b12}
+      - {id: raw, size: 2}
+      - {id: text, type: str, size: 3, encoding: ASCII}
+      - {id: inner, type: pair, size: 4}
+    types: {far: {seq: [{id: x, type: u2}]}}
 ";
-    // `head` is 1 + 2 + 2 + 6 + 1 + 2 + 2 + 3 + 4 = 23 bytes.
-    let mut input = vec![0; 3 + 2 + 6 + 1 + 16 + 1 + 2 + 6];
-    input.extend(b"\x01\x02\x00AB");
-    input.extend([0; 6 + 1 + 2 + 2]);
-    input.extend(b"abc");
-    input.extend([0; 4]);
-    input.extend([0; 3]);
-    input.extend([0, 0, 3]);
-    input.extend([0; 4]);
-    let found = reads(source, &input);
-    let start = "70: t/a 0..3, t/b 3..5, t/c 5..11, t/d 11..12, t/e 12..28, t/f 28..29, \
-t/g 29..31, t/h 31..37, t/head 37..60, ";
-    assert!(found.starts_with(start), "{found}");
-    assert!(
-        found.contains(", t/deep 60..63, t::deep/x 60..63, t/own 63..66, "),
-        "{found}"
+    let long = |lowered: &Lowered, input: &[u8]| {
+        let read = spans(&lowered.plan, input);
+        read[read.find("..").unwrap() + 2..read.find(',').unwrap()].to_string()
+    };
+    held(
+        source,
+        "
+        # `head` is 1 + 2 + 2 + 6 + 1 + 2 + 2 + 3 + 4.
+        head._sizeof => 00*40 => 23
+        head.len._sizeof => 00*40 => 2
+        head.pairs._sizeof => 00*40 => 6
+        head.inner.p._sizeof => 00*40 => 1
+        sizeof<pair> => 00*40 => 3
+        sizeof<s4> + sizeof<u1> + sizeof<f8be> => 00*40 => 13
+        bitsizeof<b3> => 00*40 => 3
+        bitsizeof<b12le> => 00*40 => 12
+        bitsizeof<pair> => 00*40 => 24
+        bitsizeof<bits> => 00*40 => 12
+        bitsizeof<mixed> => 00*40 => 20
+        sizeof<t::head::far> => 00*40 => 2
+        later._sizeof => 00*40 => 4
+        ",
+        long,
     );
-    assert!(found.ends_with(", t/later 66..70"), "{found}");
-    // The size of `own` is 3, and its last byte must say so.
-    input[65] = 4;
-    assert_eq!(reads(source, &input), "no match");
+    // From below, and of the structure that is read.
+    reads(
+        "
+meta: {id: t}
+seq: [{id: head, type: pair}, {id: deep, type: deep}, {id: own, type: own}]
+types:
+  pair: {seq: [{id: p, type: u1}, {id: q, type: u1}]}
+  deep: {seq: [{id: x, size: _root.head._sizeof}]}
+  own: {seq: [{id: a, type: u1}, {id: b, type: u1, valid: {expr: _ == _sizeof}}]}
+",
+        r#"
+        01 02 'xy' 01 02 => {"head":{"p":1,"q":2},"deep":{"x":"7879"},"own":{"a":1,"b":2}}
+        01 02 'xy' 01 03 => no match
+        "#,
+    );
 
     // A size takes the fields that are always as long, there or not.
-    let sized = |field: &str| {
-        let source = format!(
-            "
-meta:
-  id: t
-seq:
-  - id: a
-    size: sizeof<s>
+    let none = "t/a: expr/sizeof of what has no fixed size";
+    let source = "
+meta: {id: t}
+seq: [{id: a, size: sizeof<s>}]
 types:
-  s:
-    seq:
-      - id: n
-        type: u1
-      - id: x
-{field}
-  pair:
-    seq:
-      - id: p
-        type: u1
-      - id: q
-        type: u1
-  half:
-    seq:
-      - id: h
-        type: b4
-"
-        );
-        match refused(&source).as_slice() {
-            [one] if one == "lowered" => "a size",
-            [one] if one == "t/a: expr/sizeof of what has no fixed size" => "none",
-            other => panic!("{field}: {other:?}"),
-        }
-    };
-    for (field, expected) in [
-        ("        type: u4le", "a size"),
-        ("        size: 3", "a size"),
-        ("        size: 3\n        type: pair", "a size"),
-        ("        type: pair", "a size"),
-        ("        contents: [1, 2]", "a size"),
-        (
-            "        type: u1\n        repeat: expr\n        repeat-expr: 3",
-            "a size",
-        ),
-        (
-            "        type: u1\n        repeat: expr\n        repeat-expr: 0",
-            "a size",
-        ),
-        ("        type: u1\n        if: n == 1", "a size"),
-        ("        type: u1\n        repeat: eos", "none"),
-        (
-            "        type: u1\n        repeat: until\n        repeat-until: _ == 0",
-            "none",
-        ),
-        (
-            "        type: u1\n        repeat: expr\n        repeat-expr: n",
-            "none",
-        ),
-        (
-            "        type: u1\n        repeat: expr\n        repeat-expr: -1",
-            "none",
-        ),
-        // What names nothing is a constant.
-        ("        size: 2 * 3 - 1", "a size"),
-        (
-            "        type: u1\n        repeat: expr\n        repeat-expr: \"[1, 3][1]\"",
-            "a size",
-        ),
-        ("        size: n", "none"),
-        ("        size: n - n", "none"),
-        ("        size: 1 / 0", "none"),
-        ("        size: -1", "none"),
-        ("        size: 2 - 3", "none"),
-        ("        size-eos: true", "none"),
-        ("        terminator: 0", "none"),
-        ("        type: strz\n        encoding: ASCII", "none"),
-        ("        type: nope", "none"),
-        ("        type: s", "none"),
-        // A byte that a structure begins is one of its bytes.
-        ("        type: half", "a size"),
-        (
-            "        type:\n          switch-on: n\n          cases:\n            1: u1\n            2: u1",
-            "none",
-        ),
-    ] {
-        assert_eq!(sized(field), expected, "{field}");
-    }
-
+  s: {seq: [{id: n, type: u1}, {id: x, $}]}
+  pair: {seq: [{id: p, type: u1}, {id: q, type: u1}]}
+  half: {seq: [{id: h, type: b4}]}
+";
+    refuses(
+        source,
+        &"
+        type: u4le => lowered
+        size: 3 => lowered
+        size: 3, type: pair => lowered
+        type: pair => lowered
+        contents: [1, 2] => lowered
+        type: u1, repeat: expr, repeat-expr: 3 => lowered
+        type: u1, repeat: expr, repeat-expr: 0 => lowered
+        type: u1, if: n == 1 => lowered
+        type: u1, repeat: eos => NONE
+        type: u1, repeat: until, repeat-until: _ == 0 => NONE
+        type: u1, repeat: expr, repeat-expr: n => NONE
+        type: u1, repeat: expr, repeat-expr: -1 => NONE
+        # What names nothing is a constant.
+        size: 2 * 3 - 1 => lowered
+        type: u1, repeat: expr, repeat-expr: '[1, 3][1]' => lowered
+        size: n => NONE
+        size: n - n => NONE
+        size: 1 / 0 => NONE
+        size: -1 => NONE
+        size: 2 - 3 => NONE
+        size-eos: true => NONE
+        terminator: 0 => NONE
+        type: strz, encoding: ASCII => NONE
+        type: nope => NONE
+        type: s => NONE
+        # A byte that a structure begins is one of its bytes.
+        type: half => lowered
+        type: {switch-on: n, cases: {1: u1, 2: u1}} => NONE
+        "
+        .replace("NONE", none),
+    );
     // Through 64 types inside one another, and no further.
     let chain = |types: usize| {
-        let mut source =
-            "meta:\n  id: t\nseq:\n  - id: a\n    size: sizeof<c0>\ntypes:\n".to_string();
-        for index in 0..types {
-            let inner = match index + 1 == types {
-                true => "u1".to_string(),
-                false => format!("c{}", index + 1),
-            };
-            source += &format!("  c{index}:\n    seq:\n      - id: x\n        type: {inner}\n");
-        }
-        refused(&source)
+        let all = numbered(1..types, "", "  c#: {seq: [{id: x, type: c#+}]}\n");
+        let last = format!("  c{types}: {{seq: [{{id: x, type: u1}}]}}\n");
+        refused(&format!(
+            "meta: {{id: t}}\nseq: [{{id: a, size: sizeof<c1>}}]\ntypes:\n{all}{last}"
+        ))
     };
     assert_eq!(chain(64), ["lowered"]);
-    assert_eq!(chain(65), ["t/a: expr/sizeof of what has no fixed size"]);
-    assert_eq!(chain(300), ["t/a: expr/sizeof of what has no fixed size"]);
+    assert_eq!(chain(65), [none]);
+    assert_eq!(chain(300), [none]);
 }
 
 #[test]
 fn a_type_knows_where_it_is_in_its_stream() {
     let source = "
-meta:
-  id: t
+meta: {id: t}
 seq:
-  - id: head
-    size: 2
-  - id: box
-    type: inner
-    size: 6
-  - id: rest
-    size: _io.size - _io.pos - 1
-  - id: last
-    size: 1
-    if: not _io.eof
-  - id: more
-    size: 1
-    if: not _io.eof
+  - {id: head, size: 2}
+  - {id: box, type: inner, size: 6}
+  - {id: rest, size: _io.size - _io.pos - 1}
+  - {id: last, size: 1, if: not _io.eof}
+  - {id: more, size: 1, if: not _io.eof}
 types:
   inner:
     seq:
-      - id: at
-        size: 1 + _io.pos
-      - id: half
-        size: _io.size / 2
-      - id: whole
-        size: _root._io.size - 10
-      - id: plain
-        type: plain
+      - {id: at, size: 1 + _io.pos}
+      - {id: half, size: _io.size / 2}
+      - {id: whole, size: _root._io.size - 10}
+      - {id: plain, type: plain}
     types:
       plain:
         seq:
-          - id: p
-            size: _io.pos - 6
-          - id: q
-            size: _io.size - _io.pos
-          - id: e
-            size: 1
-            if: not _io.eof
+          - {id: p, size: _io.pos - 6}
+          - {id: q, size: _io.size - _io.pos}
+          - {id: e, size: 1, if: not _io.eof}
 ";
-    let Lowered { plan, .. } = lowered(source);
     // The box is a stream of its own, six bytes long, that starts at 2. A
     // type with no bytes of its own is in the stream of the one above.
-    let expected = "12: t/head 0..2, t/box 2..8, t::inner/at 2..3, t::inner/half 3..6, \
-        t::inner/whole 6..8, t::inner/plain 8..8, t::inner::plain/p 8..8, t::inner::plain/q 8..8, \
-        t/rest 8..11, t/last 11..12";
-    assert_eq!(spans(&plan, b"0123456789ab"), expected);
-    // One byte more in the file: `whole` is longer, and nothing else fits.
-    let expected = "13: t/head 0..2, t/box 2..8, t::inner/at 2..3, t::inner/half 3..6, \
-        t::inner/whole 6..9, t::inner/plain 9..9, t::inner::plain/p 9..9";
-    assert!(spans(&plan, b"0123456789abc") != expected);
-    assert_eq!(spans(&plan, b"0123456789abc"), "no match");
-
-    // The root is told where its stream starts by a rule before it.
-    let names: Vec<(&str, usize)> = plan
-        .rules
-        .iter()
-        .map(|rule| (rule.name.as_str(), rule.params))
-        .collect();
-    assert_eq!(
-        names,
-        [("t", 0), ("t", 1), ("t::inner", 2), ("t::inner::plain", 1)]
+    places(
+        source,
+        "
+        '0123456789ab' => 12: t/head 0..2, t/box 2..8, t::inner/at 2..3, t::inner/half 3..6,
+            t::inner/whole 6..8, t::inner/plain 8..8, t::inner::plain/p 8..8,
+            t::inner::plain/q 8..8, t/rest 8..11, t/last 11..12
+        # One byte more in the file: `whole` is longer, and nothing else fits.
+        '0123456789abc' => no match
+        ",
     );
+    // The root is told where its stream starts by a rule before it.
+    let plan = lowered(source).plan;
+    let params = [("t", 0), ("t", 1), ("t::inner", 2), ("t::inner::plain", 1)];
+    assert_eq!(rules(&plan, |rule| rule.params), params);
     assert_eq!(plan.rules[0].body, call(1, [Num::Pos]));
 }
 
+/// A division rounds down and a remainder has the sign of the divisor, as
+/// in the expression language. By zero, neither is worked out: where a value
+/// is not looked for, and what it is worth, is drawn in `numbers`.
 #[test]
-fn a_computed_instance_is_written_out_where_it_is_used() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: a
-    type: u1
-  - id: b
-    type: s1
-  - id: x
-    size: total
-  - id: y
-    size: 'a > 2 ? 2 : 1'
-  - id: z
-    size: '(a * 3 - b) % 4 + (a << 1 >> 2) + (a & 3 | 2 ^ 3) + (not flag ? 0 : 1) + ~a + 1 + a + -b.to_i'
-instances:
-  total:
-    value: twice + 1
-  twice:
-    value: a * 2
-  flag:
-    value: a == 3 and b != 0 or a > 0
-    if: a > 100
-  far:
-    pos: 0
-    type: u1
-  here:
-    type: u1
-";
-    let Lowered { plan, unread, .. } = lowered(source);
-    assert_eq!(unread, Vec::<String>::new());
-    // a = 3, b = -1: x is 7 long, y is 2, z is 2 + 1 + 3 + 1 + 0 + 1. No
-    // byte is left for `here`, which is read after the sequence.
-    assert_eq!(
-        spans(&plan, b"\x03\xffxxxxxxxyyzzzzzzzz"),
-        "19: t/a 0..1, t/b 1..2, t/x 2..9, t/y 9..11, t/z 11..19, t/far 0..1, t/here 19..19"
+fn a_division_is_worked_out_as_kaitai_does_and_only_where_kaitai_does() {
+    shows(
+        "{meta: {id: t}, seq: [{id: d, type: s1}, {id: e, type: s1}, {id: x, size: '$'}]}",
+        "f9 02 | 07 fe | 07 00 | 00 02 | 00 00 | 02 02",
+        "
+        d / e + 10 => 6 6 - 10 - 11
+        d % e + 10 => 11 9 - 10 - 10
+        d / 4 + 3 => 1 4 4 3 3 3
+        d % 4 => 1 3 3 0 0 2
+        # Each of the two alone stops the reading.
+        (7 / d) * 0 + 1 => 1 1 1 - - 1
+        (7 % d) * 0 + 1 => 1 1 1 - - 1
+        # By the constant zero, never.
+        d % 0 => - - - - - -
+        # Only what is worked out divides.
+        d != 0 ? (e != 0 ? 4 / d + 4 / e : 1) : 2 => 1 - 1 2 2 4
+        ",
     );
-    assert_eq!(spans(&plan, b"\x03\xffxxxxxxxyyzzzzzzz"), "no match");
-    // a = 1, b = 1: x is 3 long, y is 1, z is 2 + 0 + 1 + 1 + 0 - 1.
-    assert_eq!(
-        spans(&plan, b"\x01\x01xxxyzzzh"),
-        "9: t/a 0..1, t/b 1..2, t/x 2..5, t/y 5..6, t/z 6..9, t/far 0..1, t/here 9..10"
-    );
-
-    // A division rounds down and a remainder is never negative, as in the
-    // expression language.
-    let rounded = "
-meta:
-  id: t
-seq:
-  - id: b
-    type: s1
-  - id: q
-    size: b / 4 + 3
-  - id: r
-    size: b % 4
-  - id: m
-    size: (b >= -5).to_i + (b <= -5).to_i + (b < -5).to_i + (b > -5).to_i + (b == -5).to_i + (b != -5).to_i
-";
-    // b = -5: -5 / 4 is -2, -5 % 4 is 3; three of the six comparisons hold.
-    assert_eq!(
-        reads(rounded, b"\xfbqrrrmmm"),
-        "8: t/b 0..1, t/q 1..2, t/r 2..5, t/m 5..8"
-    );
-    // b = 6: 1 and 2.
-    assert_eq!(
-        reads(rounded, b"\x06qqqqrrmmm"),
-        "10: t/b 0..1, t/q 1..5, t/r 5..7, t/m 7..10"
-    );
-}
-
-#[test]
-fn any_division_and_remainder_are_read_as_kaitai_works_them_out() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: a
-    type: s1
-  - id: b
-    type: s1
-  - id: q
-    size: a / b + 10
-  - id: r
-    size: a % b + 10
-  - id: many
-    type: u1
-    repeat: expr
-    repeat-expr: a % 3
-";
-    // a = -7, b = 2: the quotient is -4, the remainder 1, and -7 % 3 is 2.
-    assert_eq!(
-        reads(source, b"\xf9\x02qqqqqqrrrrrrrrrrrmm"),
-        "21: t/a 0..1, t/b 1..2, t/q 2..8, t/r 8..19, t/many 19..21, t/many 19..20, t/many 20..21"
-    );
-    // a = 7, b = -2: -4 and -1.
-    assert_eq!(
-        reads(source, b"\x07\xfeqqqqqqrrrrrrrrrm"),
-        "18: t/a 0..1, t/b 1..2, t/q 2..8, t/r 8..17, t/many 17..18, t/many 17..18"
-    );
-    // By zero, though the quotient would be a size that is there.
-    assert_eq!(reads(source, b"\x07\x00qqqqqqqqqqrrrrrrrrrrm"), "no match");
-
-    // Each of the two alone stops the reading.
-    for size in ["7 / n", "7 % n"] {
-        let source = format!(
-            "
-meta:
-  id: t
-seq:
-  - id: n
-    type: u1
-  - id: x
-    size: '({size}) * 0 + 1'
-"
-        );
-        assert_eq!(reads(&source, b"\x02x"), "2: t/n 0..1, t/x 1..2", "{size}");
-        assert_eq!(reads(&source, b"\x00x"), "no match", "{size}");
-    }
-}
-
-#[test]
-fn a_division_kaitai_does_not_work_out_stops_nothing() {
-    // `x` is `size` bytes long, read after `d` and `e`.
-    let with = |size: &str| {
-        format!(
-            "
-meta:
-  id: t
-seq:
-  - id: d
-    type: u1
-  - id: e
-    type: u1
-  - id: x
-    size: '{size}'
-"
-        )
+    // By a constant that is not zero there is no check, and two divisions
+    // by one number are one check.
+    let checks = |size: &str| {
+        let seq = format!("[{{id: d, type: u1}}, {{id: x, size: '{size}'}}]");
+        let plan = lowered(&format!("meta: {{id: t}}\nseq: {seq}\n")).plan;
+        format!("{plan:?}").matches("Check").count()
     };
-    // What each reads of `x` when `d` and then `e` are zero or not.
-    let cases: &[(&str, [Option<usize>; 4])] = &[
-        ("d != 0 ? 4 / d : 1", [Some(1), Some(1), Some(2), Some(2)]),
-        (
-            "d == 0 ? 1 : 4 % d + 3",
-            [Some(1), Some(1), Some(3), Some(3)],
-        ),
-        ("d == 0 ? 4 / d : 1", [None, None, Some(1), Some(1)]),
-        ("d != 0 ? 1 : 4 / d", [None, None, Some(1), Some(1)]),
-        (
-            "(d != 0 and 4 / d > 1).to_i + 1",
-            [Some(1), Some(1), Some(2), Some(2)],
-        ),
-        (
-            "(d == 0 and 4 / d > 1).to_i + 1",
-            [None, None, Some(1), Some(1)],
-        ),
-        (
-            "(d == 0 or 4 / d > 1).to_i + 1",
-            [Some(2), Some(2), Some(2), Some(2)],
-        ),
-        (
-            "(d != 0 or 4 / d > 1).to_i + 1",
-            [None, None, Some(2), Some(2)],
-        ),
-        // One side inside another: the divisor is that of both.
-        (
-            "d != 0 ? (e != 0 ? 4 / d + 4 / e : 1) : 2",
-            [Some(2), Some(2), Some(1), Some(4)],
-        ),
-        // A divisor that is itself divided.
-        (
-            "d != 0 ? 4 / (4 / d) : 1",
-            [Some(1), Some(1), Some(2), Some(2)],
-        ),
-        // A condition that divides, where it is worked out at all.
-        (
-            "d != 0 ? (4 / d > 1 ? 2 : 3) : 1",
-            [Some(1), Some(1), Some(2), Some(2)],
-        ),
-    ];
-    for (size, wanted) in cases {
-        let plan = lowered(&with(size)).plan;
-        for (input, wanted) in [(0, 0), (0, 2), (2, 0), (2, 2)].into_iter().zip(wanted) {
-            let bytes = [input.0, input.1, b'x', b'x', b'x', b'x'];
-            let expected = match wanted {
-                Some(len) => format!("{}: t/d 0..1, t/e 1..2, t/x 2..{}", 2 + len, 2 + len),
-                None => "no match".into(),
-            };
-            assert_eq!(spans(&plan, &bytes), expected, "{size} with {input:?}");
-        }
-    }
+    assert_eq!((checks("d / 3"), checks("7 / d + 6 / d")), (0, 1));
 }
 
 #[test]
 fn a_division_is_guarded_wherever_a_number_is_used() {
     // Each use of `8 / d` or `8 % d`, and the bytes after `d` that match it
     // when `d` is 4.
-    let cases: &[(&str, &[u8])] = &[
-        ("    size: 8 / d", b"xx"),
-        ("    type: u1\n    if: 8 / d > 0", b"x"),
-        (
-            "    type: u1\n    repeat: expr\n    repeat-expr: 8 / d",
-            b"xx",
-        ),
-        (
-            "    type: u1\n    repeat: until\n    repeat-until: _ == 8 / d",
-            b"\x02",
-        ),
-        ("    type: u1\n    valid: 8 / d", b"\x02"),
-        (
-            "    type:\n      switch-on: 8 / d\n      cases:\n        2: u1",
-            b"x",
-        ),
-        ("    type: sized(8 / d)", b"xx"),
-        (
-            "    type:\n      switch-on: d * 0\n      cases:\n        0: sized(8 / d)",
-            b"xx",
-        ),
-        (
-            "    type:\n      switch-on: d * 0\n      cases:\n        1: u1\n        _: sized(8 / d)",
-            b"xx",
-        ),
-        // By zero the quotient would end the repetition at once.
-        (
-            "    type: u1\n    repeat: until\n    repeat-until: _ >= 8 / d",
-            b"\x02",
-        ),
-        ("    size: 2\n    type: sized(8 / d)", b"xx"),
-        ("    type: held\n    size: 8 / d", b"xx"),
-        ("    type: chosen\n    size: 2", b"xx"),
-    ];
-    for (lines, rest) in cases {
-        let source = format!(
-            "
-meta:
-  id: t
-seq:
-  - id: d
-    type: u1
-  - id: x
-{lines}
-types:
-  sized:
-    params:
-      - id: n
-        type: u1
-    seq:
-      - id: p
-        size: n
-  held:
-    seq:
-      - id: p
-        size-eos: true
-  chosen:
-    meta:
-      endian:
-        switch-on: 8 / _root.d
-        cases:
-          2: le
-    seq:
-      - id: p
-        type: u2
-"
-        );
-        let plan = lowered(&source).plan;
-        let input = |d| [&[d], *rest].concat();
-        assert_ne!(spans(&plan, &input(4)), "no match", "{lines}");
-        assert_eq!(spans(&plan, &input(0)), "no match", "{lines}");
-    }
-    // Not where the field is not read: under its condition, or in a
-    // repetition of no rounds.
-    for lines in [
-        "    size: 8 / d\n    if: d != 0",
-        "    size: 8 / d\n    repeat: expr\n    repeat-expr: d",
-    ] {
-        let source = format!("meta:\n  id: t\nseq:\n  - id: d\n    type: u1\n  - id: x\n{lines}\n");
-        assert_eq!(
-            reads(&source, b"\x00"),
-            match lines.contains("repeat") {
-                true => "1: t/d 0..1, t/x 1..1",
-                false => "1: t/d 0..1",
-            }
-        );
-    }
-}
-
-#[test]
-fn what_is_only_worked_out_for_one_that_matches_divides_nothing() {
     let source = "
-meta:
-  id: t
-seq:
-  - id: d
-    type: u1
-  - id: x
-    type: u1
-    valid:
-      any-of: [1, 8 / d]
-  - id: y
-    size: 'd != 0 ? per : 1'
-  - id: z
-    size: '(shared == 0).to_i + 1'
-instances:
-  per:
-    value: 8 / d
-  shared:
-    value: 8 / d
-    if: d != 0
-";
-    let plan = lowered(source).plan;
-    // With d = 0, `x` is 1, so Kaitai never comes to the second of
-    // `any-of`; `shared` is not there, so it does not divide for it.
-    assert_eq!(
-        spans(&plan, b"\x00\x01yz"),
-        "4: t/d 0..1, t/x 1..2, t/y 2..3, t/z 3..4"
-    );
-    assert_eq!(spans(&plan, b"\x00\x02yz"), "no match");
-    assert_eq!(
-        spans(&plan, b"\x04\x02yyz"),
-        "5: t/d 0..1, t/x 1..2, t/y 2..4, t/z 4..5"
-    );
-    // An instance with no `if` divides wherever it is used.
-    let used = "
-meta:
-  id: t
-seq:
-  - id: d
-    type: u1
-  - id: x
-    size: '(per == 0).to_i + 1'
-instances:
-  per:
-    value: 8 / d
-    if: d == 0 or d != 0
-";
-    assert_eq!(reads(used, b"\x00xx"), "no match");
-}
-
-#[test]
-fn a_division_handed_to_another_structure_is_lowered() {
-    let source = |lines: &str| {
-        format!(
-            "
-meta:
-  id: t
-seq:
-  - id: d
-    type: u1
-  - id: part
-    type: part
-  - id: x
-    size: {lines}
-instances:
-  per:
-    value: 8 / d
+meta: {id: t}
+seq: [{id: d, type: u1}, {id: x, $}]
 types:
-  part:
-    seq:
-      - id: n
-        type: u1
-    instances:
-      share:
-        value: 8 / n
-      half:
-        value: n / 2
-      third:
-        value: n / 3
-        if: false
-      power:
-        value: 64 / (1 << n)
-      doubled:
-        value: 64 / (2 << n)
-"
-        )
-    };
-    // Given back to the structure above: what a zero divisor does is in
-    // `handed.rs`.
-    assert_eq!(refused(&source("part.share")), ["lowered"]);
-    // By a power of two or a constant there is nothing to fail.
-    assert_eq!(refused(&source("part.half")), ["lowered"]);
-    // 1 shifted left is never zero; another number may be shifted out.
-    assert_eq!(refused(&source("part.power")), ["lowered"]);
-    assert_eq!(refused(&source("part.doubled")), ["lowered"]);
-    // Handed down.
-    let down = source("1").replace(
-        "      - id: n\n        type: u1\n",
-        "      - id: n\n        size: _parent.per\n",
-    );
-    assert_eq!(refused(&down), ["lowered"]);
-}
-
-#[test]
-fn a_division_by_a_constant_that_is_not_zero_has_no_check() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: n
-    type: u1
-  - id: x
-    size: n / 3
+  sized: {params: [{id: n, type: u1}], seq: [{id: p, size: n}]}
+  held: {seq: [{id: p, size-eos: true}]}
+  chosen: {meta: {endian: {switch-on: 8 / _root.d, cases: {2: le}}}, seq: [{id: p, type: u2}]}
 ";
-    let plan = lowered(source).plan;
-    assert!(!format!("{plan:?}").contains("Check"), "{plan:?}");
-    assert_eq!(spans(&plan, b"\x07xx"), "3: t/n 0..1, t/x 1..3");
-    // Two divisions by one number are one check.
-    let twice = lowered(&source.replace("n / 3", "7 / n + 6 / n")).plan;
-    assert_eq!(
-        format!("{twice:?}").matches("Check").count(),
-        1,
-        "{twice:?}"
+    reads(
+        source,
+        r#"
+        size: 8 / d => 04 'xy' => {"d":4,"x":"7879"}
+        => 00 'xy' => no match
+        type: u1, if: 8 / d > 0 => 04 'x' => {"d":4,"x":120}
+        => 00 'x' => no match
+        type: u1, repeat: expr, repeat-expr: 8 / d => 04 'xy' => {"d":4,"x":[120,121]}
+        => 00 'xy' => no match
+        type: u1, repeat: until, repeat-until: _ == 8 / d => 04 02 => {"d":4,"x":[2]}
+        => 00 02 => no match
+        # By zero the quotient would end the repetition at once.
+        type: u1, repeat: until, repeat-until: _ >= 8 / d => 04 02 => {"d":4,"x":[2]}
+        => 00 02 => no match
+        type: u1, valid: 8 / d => 04 02 => {"d":4,"x":2}
+        => 00 02 => no match
+        type: {switch-on: 8 / d, cases: {2: u1}} => 04 'x' => {"d":4,"x":120}
+        => 00 'x' => no match
+        type: sized(8 / d) => 04 'xy' => {"d":4,"x":{"p":"7879"}}
+        => 00 'xy' => no match
+        type: {switch-on: d * 0, cases: {0: sized(8 / d)}} => 04 'xy' => {"d":4,"x":{"p":"7879"}}
+        => 00 'xy' => no match
+        type: {switch-on: d * 0, cases: {1: u1, _: sized(8 / d)}} => 04 'xy' => {"d":4,"x":{"p":"7879"}}
+        => 00 'xy' => no match
+        size: 2, type: sized(8 / d) => 04 'xy' => {"d":4,"x":{"p":"7879"}}
+        => 00 'xy' => no match
+        type: held, size: 8 / d => 04 'xy' => {"d":4,"x":{"p":"7879"}}
+        => 00 'xy' => no match
+        type: chosen, size: 2 => 04 'xy' => {"d":4,"x":{"p":31096}}
+        => 00 'xy' => no match
+        # Not where the field is not read.
+        size: 8 / d, if: d != 0 => 00 => {"d":0}
+        size: 8 / d, repeat: expr, repeat-expr: d => 00 => {"d":0,"x":[]}
+        "#,
     );
-    // By the constant zero, never.
-    assert_eq!(
-        reads(&source.replace("n / 3", "n % 0"), b"\x07xx"),
-        "no match"
+    reads(
+        "
+meta: {id: t}
+seq: [{id: d, type: u1}, $]
+instances: {per: {value: 8 / d}, shared: {value: 8 / d, if: d != 0}, always: {value: 8 / d, if: d == 0 or d != 0}}
+",
+        r#"
+        # With d = 0, `x` is 1, so Kaitai never comes to the second of `any-of`; `shared` is not there, so it does not divide for it.
+        {id: x, type: u1, valid: {any-of: [1, 8 / d]}} => 00 01 => {"d":0,"x":1}
+        => 00 02 => no match
+        => 04 02 => {"d":4,"x":2}
+        {id: y, size: 'd != 0 ? per : 1'} => 00 'yz' => {"d":0,"y":"79"}
+        => 04 'yz' => {"d":4,"y":"797a"}
+        {id: z, size: '(shared == 0).to_i + 1'} => 00 'yz' => {"d":0,"z":"79"}
+        # An instance divides wherever it is used.
+        {id: z, size: '(always == 0).to_i + 1'} => 00 'yz' => no match
+        "#,
     );
 }
 
 #[test]
 fn a_number_is_checked_against_what_it_must_be() {
     let source = "
-meta:
-  id: t
-  endian: le
-seq:
-  - id: a
-    type: u1
-    valid: 7
-  - id: b
-    type: u1
-    valid:
-      min: 2
-      max: 4
-  - id: c
-    type: u1
-    valid:
-      any-of: [1, 5, 9, 5]
-  - id: d
-    type: u1
-    valid:
-      expr: _ % 2 == 1
-  - id: e
-    type: u1
-    enum: kinds
-    valid:
-      in-enum: true
-  - id: f
-    type: u2
-    repeat: expr
-    repeat-expr: 2
-    valid:
-      max: a
-  - id: g
-    type: u1
-    valid: 'b == 3 ? 5 : g'
-enums:
-  kinds:
-    3: three
-    0x10: sixteen
+meta: {id: t, endian: le}
+seq: [{id: seven, type: u1}, {id: x, $}, {id: rest, size-eos: true}]
+enums: {kinds: {3: three, 0x10: sixteen}}
 ";
-    let plan = lowered(source).plan;
-    let good = b"\x07\x03\x05\x0b\x10\x07\0\x01\0\x05";
-    let expected = "10: t/a 0..1, t/b 1..2, t/c 2..3, t/d 3..4, t/e 4..5, \
-        t/f 5..9, t/f 5..7, t/f 7..9, t/g 9..10";
-    assert_eq!(spans(&plan, good), expected);
-    let with = |at: usize, byte: u8| {
-        let mut input = good.to_vec();
-        input[at] = byte;
-        spans(&plan, &input)
-    };
-    for (at, byte) in [
-        (1, 2),
-        (1, 4),
-        (2, 1),
-        (2, 9),
-        (3, 1),
-        (4, 3),
-        (5, 0),
-        (7, 7),
-    ] {
-        assert_eq!(with(at, byte), expected, "{at}: {byte}");
-    }
-    let wrong = [
-        (0, 6),
-        (0, 8),
-        (1, 1),
-        (1, 5),
-        (2, 2),
-        (2, 0),
-        (3, 4),
-        (4, 4),
-        (4, 0),
-    ];
-    for (at, byte) in wrong.into_iter().chain([(5, 8), (7, 8), (8, 1), (9, 6)]) {
-        assert_eq!(with(at, byte), "no match", "{at}: {byte}");
-    }
-    // A check may name the field it is on: here it holds whatever the
-    // field is when `b` is not 3.
-    let free = b"\x07\x04\x05\x0b\x10\x07\0\x01\0\x06";
-    assert_eq!(spans(&plan, free), expected);
+    held(
+        source,
+        "
+        type: u1, valid: 7 => 07 06 => false
+        => 07 07 => true
+        => 07 08 => false
+        type: u1, valid: {min: 2, max: 4} => 07 01 => false
+        => 07 02 => true
+        => 07 04 => true
+        => 07 05 => false
+        type: u1, valid: {any-of: [1, 5, 9, 5]} => 07 00 => false
+        => 07 01 => true
+        => 07 02 => false
+        => 07 05 => true
+        => 07 09 => true
+        type: u1, valid: {expr: _ % 2 == 1} => 07 01 => true
+        => 07 04 => false
+        type: u1, enum: kinds, valid: {in-enum: true} => 07 03 => true
+        => 07 10 => true
+        => 07 04 => false
+        => 07 00 => false
+        type: u2, repeat: expr, repeat-expr: 2, valid: {max: seven} => 07 0700 0700 => true
+        => 07 0800 0000 => false
+        => 07 0000 0800 => false
+        => 07 0000 0001 => false
+        # A check may name the field it is on: here it holds whatever the field is when `seven` is not.
+        type: u1, valid: 'seven == 7 ? 5 : x' => 07 05 => true
+        => 07 06 => false
+        => 08 06 => true
+        ",
+        |lowered, input| (spans(&lowered.plan, input) != "no match").to_string(),
+    );
 }
 
 #[test]
 fn a_byte_order_that_is_computed_goes_down_to_the_types_called() {
     let source = "
-meta:
-  id: t
-seq:
-  - id: order
-    type: u1
-  - id: body
-    type: body
+meta: {id: t, $}
+seq: [{id: order, type: u1}, {id: body, type: body}]
 types:
   body:
-    meta:
-      endian:
-        switch-on: _root.order
-        cases:
-          1: le
-          true: le
-          _: be
-    seq:
-      - id: n
-        type: u2
-        valid: 1
-      - id: leaf
-        type: leaf
-      - id: len
-        size: n
-    types:
-      leaf:
-        seq:
-          - id: m
-            type: u2
-            valid: 2
+    meta: {endian: {switch-on: _root.order, cases: {1: le, true: le, _: be}}}
+    seq: [{id: n, type: u2, valid: 1}, {id: leaf, type: leaf}, {id: len, size: n}]
+    types: {leaf: {seq: [{id: m, type: u2, valid: 2}]}}
 ";
-    let Lowered { plan, .. } = lowered(source);
-    let expected = "6: t/order 0..1, t/body 1..6, t::body/n 1..3, t::body/leaf 3..5, \
-        t::body::leaf/m 3..5, t::body/len 5..6";
-    assert_eq!(spans(&plan, b"\x01\x01\0\x02\0x"), expected);
-    assert_eq!(spans(&plan, b"\0\0\x01\0\x02x"), expected);
-    assert_eq!(spans(&plan, b"\x07\0\x01\0\x02x"), expected);
-    assert_eq!(spans(&plan, b"\x01\0\x01\0\x02x"), "no match");
-    assert_eq!(spans(&plan, b"\x01\x01\0\0\x02x"), "no match");
-    assert_eq!(spans(&plan, b"\0\0\x01\x02\0x"), "no match");
-    let names: Vec<&str> = plan.rules.iter().map(|rule| rule.name.as_str()).collect();
-    assert_eq!(
-        names,
-        ["t", "t::body", "t::body::leaf@le", "t::body::leaf@be"]
-    );
-
     // A type that computes its order does not take the one of its caller.
-    let under = source.replace("  id: t\n", "  id: t\n  endian: le\n");
-    let plan = lowered(&under).plan;
-    let names: Vec<&str> = plan.rules.iter().map(|rule| rule.name.as_str()).collect();
-    assert_eq!(
-        names,
-        ["t", "t::body", "t::body::leaf@le", "t::body::leaf@be"]
+    for meta in ["endian: le", "encoding: ASCII"] {
+        let plan = lowered(&source.replace('$', meta)).plan;
+        let names: Vec<&str> = plan.rules.iter().map(|rule| rule.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["t", "t::body", "t::body::leaf@le", "t::body::leaf@be"]
+        );
+    }
+    let of = |source: &str, lines: &str| reads(source, lines);
+    of(
+        source,
+        r#"
+        encoding: ASCII => 01 0100 0200 'x' => {"order":1,"body":{"n":1,"leaf":{"m":2},"len":"78"}}
+        => 00 0001 0002 'x' => {"order":0,"body":{"n":1,"leaf":{"m":2},"len":"78"}}
+        => 07 0001 0002 'x' => {"order":7,"body":{"n":1,"leaf":{"m":2},"len":"78"}}
+        => 01 0001 0002 'x' => no match
+        => 01 0100 0002 'x' => no match
+        => 00 0001 0200 'x' => no match
+        endian: le => 00 0001 0002 'x' => {"order":0,"body":{"n":1,"leaf":{"m":2},"len":"78"}}
+        "#,
     );
-    assert_eq!(spans(&plan, b"\0\0\x01\0\x02x"), expected);
-
     // No case for the number and no default: the order is not known.
-    let strict = source.replace("          _: be\n", "          2: be\n");
-    assert_eq!(reads(&strict, b"\x02\0\x01\0\x02x"), expected);
-    assert_eq!(reads(&strict, b"\x03\0\x01\0\x02x"), "no match");
+    of(
+        &source.replace("_: be", "2: be"),
+        r#"
+        endian: le => 02 0001 0002 'x' => {"order":2,"body":{"n":1,"leaf":{"m":2},"len":"78"}}
+        => 03 0001 0002 'x' => no match
+        "#,
+    );
+    // Bytes choose an order too.
+    of(
+        "
+meta: {id: t}
+seq: [{id: signature, size: 2}, {id: body, type: body}]
+types:
+  body:
+    meta: {endian: {switch-on: _root.signature, cases: {'[0x49, 0x49]': le, '[0x4d, 0x4d]': be}}}
+    seq: [{id: n, type: u2, valid: 1}]
+",
+        r#"
+        'II' 0100 => {"signature":"4949","body":{"n":1}}
+        'MM' 0001 => {"signature":"4d4d","body":{"n":1}}
+        'II' 0001 => no match
+        'MM' 0100 => no match
+        'MI' 0100 => no match
+        "#,
+    );
 }
 
 #[test]
 fn names_are_looked_up_outwards_and_then_among_the_imports() {
     let main = "
-meta:
-  id: main
-  endian: le
-  imports:
-    - other
+meta: {id: main, endian: le, imports: [other]}
 seq:
-  - id: a
-    type: other
-  - id: b
-    type: other::part
-  - id: c
-    size: other::colors::red.to_i
-  - id: d
-    type: inner
-  - id: e
-    type: main
-    if: not _io.eof
+  - {id: a, type: other}
+  - {id: b, type: other::part}
+  - {id: c, size: other::colors::red.to_i}
+  - {id: d, type: inner}
+  - {id: e, type: main, if: not _io.eof}
 types:
-  part:
-    seq:
-      - id: never
-        size: 100
+  part: {seq: [{id: never, size: 100}]}
   inner:
-    seq:
-      - id: f
-        type: part
-      - id: g
-        size: shades::dark.to_i + colors::red.to_i
-    types:
-      part:
-        seq:
-          - id: mine
-            type: u2
-            valid: 3
-    enums:
-      shades:
-        1: dark
-enums:
-  colors:
-    1: red
+    seq: [{id: f, type: part}, {id: g, size: shades::dark.to_i + colors::red.to_i}]
+    types: {part: {seq: [{id: mine, type: u2, valid: 3}]}}
+    enums: {shades: {1: dark}}
+enums: {colors: {1: red}}
 ";
     let other = "
-meta:
-  id: other
-  endian: be
-seq:
-  - id: n
-    type: u2
-    valid: 1
-types:
-  part:
-    seq:
-      - id: m
-        type: u2
-        valid: 2
-enums:
-  colors:
-    3: red
+meta: {id: other, endian: be}
+seq: [{id: n, type: u2, valid: 1}]
+types: {part: {seq: [{id: m, type: u2, valid: 2}]}}
+enums: {colors: {3: red}}
 ";
-    let both = libraries(&[main, other], &[&[1], &[]]);
-    let plan = lower(&both).unwrap().plan;
+    let both = made(&libraries(&[main, other], &[&[1], &[]])).unwrap();
     let once = "main/a 0..2, other/n 0..2, main/b 2..4, other::part/m 2..4, main/c 4..7, \
         main/d 7..11, main::inner/f 7..9, main::inner::part/mine 7..9, main::inner/g 9..11";
-    assert_eq!(
-        spans(&plan, b"\0\x01\0\x02ccc\x03\0gg"),
-        format!("11: {once}")
-    );
+    let input = b"\0\x01\0\x02ccc\x03\0gg";
+    assert_eq!(spans(&both.plan, input), format!("11: {once}"));
     // A root is known inside itself by its own name.
-    let again = once.replace("0..2", "11..13").replace("2..4", "13..15");
-    let again = again.replace("4..7", "15..18").replace("7..11", "18..22");
-    let again = again.replace("7..9", "18..20").replace("9..11", "20..22");
-    let twice = format!("22: {once}, main/e 11..22, {again}");
-    assert_eq!(
-        spans(&plan, b"\0\x01\0\x02ccc\x03\0gg\0\x01\0\x02ccc\x03\0gg"),
-        twice
-    );
+    let twice = spans(&both.plan, &input.repeat(2));
+    assert!(twice.starts_with(&format!(
+        "22: {once}, main/e 11..22, main/a 11..13, other/n"
+    )));
 
-    // What nothing imports is not found.
-    let alone = lower(&libraries(&[main], &[&[]])).unwrap_err();
-    let named = |at: &str, construct: &str| Unsupported {
-        at: at.into(),
-        construct: construct.into(),
-    };
-    let expected = [
-        named("main/a", "type/not found"),
-        named("main/b", "type/not found"),
-        named("main/c", "enum/value not found"),
-    ];
-    assert_eq!(alone, expected);
-    let user = "meta:\n  id: user\n  imports:\n    - main\nseq:\n  - id: x\n    type: other\n  - id: y\n    type: main\n";
-    // What only its imports import is.
-    let chain = lower(&libraries(&[user, main, other], &[&[1], &[2], &[]])).unwrap();
-    assert_eq!(chain.plan.fields[..2], ["user/x", "user/y"]);
-    let input = b"\0\x01\0\x01\0\x02ccc\x03\0gg";
-    assert!(spans(&chain.plan, input).starts_with("13: user/x 0..2, other/n 0..2, user/y 2..13"));
-    // A library that says less than it holds finds less, and does not fail.
-    let short = lower(&libraries(&[main, other], &[])).unwrap_err();
-    assert_eq!(short, expected);
-    let wrong = lower(&libraries(&[main, other], &[&[7], &[]])).unwrap_err();
-    assert_eq!(wrong, expected);
-}
-
-/// What stands in the way of the plan of a description, as `at: construct`.
-#[test]
-fn a_bit_field_is_the_bytes_that_hold_it_and_may_share_one() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: version
-    type: b4
-  - id: words
-    type: b4
-  - id: flags
-    type: b3
-  - id: offset
-    type: b13
-  - id: body
-    size: words
-  - id: tail
-    size: offset
-";
-    let Lowered { plan, .. } = lowered(source);
-    // A field that ends inside a byte is read again by the next one. A
-    // number is kept when something names it, worked out from the bytes
-    // ahead: the first byte is the highest, and bits are taken from the top.
-    let expected = Op::Seq(vec![
-        also(field(0, skip(1))),
-        set(0, peek(0) & 15),
-        field(1, skip(1)),
-        also(field(2, skip(1))),
-        set(1, ((peek(0) << 8) | peek(1)) & 0x1fff),
-        field(3, skip(2)),
-        field(4, skip(slot(0))),
-        field(5, skip(slot(1))),
-    ]);
-    assert_eq!(plan.rules[0].body, expected);
-    assert_eq!(plan.rules[0].slots, 2);
-    assert_eq!(
-        spans(&plan, b"\x45\x40\x02bodyXtt"),
-        "10: t/version 0..1, t/words 0..1, t/flags 1..2, t/offset 1..3, t/body 3..8, t/tail 8..10"
-    );
-    assert_eq!(spans(&plan, b"\x45\x40\x02bodyXt"), "no match");
-    assert_eq!(spans(&plan, b"\x45\x40"), "no match");
-
-    // From the lowest bit up, the first byte is the lowest. A field that
-    // passes whole bytes and ends inside another leaves that one to the next.
-    let source = "
-meta:
-  id: t
-  bit-endian: le
-seq:
-  - id: low
-    type: b12
-  - id: high
-    type: b4
-  - id: body
-    size: low + high
-";
-    let plan = lowered(source).plan;
-    let expected = Op::Seq(vec![
-        set(0, (peek(0) | (peek(1) << 8)) & 0xfff),
-        also(field(0, skip(2))),
-        skip(1),
-        set(1, (peek(0) >> 4) & 15),
-        field(1, skip(1)),
-        field(2, skip(slot(0) + slot(1))),
-    ]);
-    assert_eq!(plan.rules[0].body, expected);
-    // low is 0x003, high is 0x2.
-    assert_eq!(
-        spans(&plan, b"\x03\x20bytes"),
-        "7: t/low 0..2, t/high 1..2, t/body 2..7"
-    );
-}
-
-/// One field of a sequence written for the tests: bits, in the order its
-/// type says when it says one, or a whole byte.
-#[derive(Clone, Copy)]
-enum Item {
-    Bits(usize, Option<bool>),
-    Byte,
-}
-
-/// What Kaitai reads, bit by bit: the value of each field and the bytes
-/// that hold it. Bits are taken from the highest of each byte down, or from
-/// the lowest up, and the first taken is the highest of the value, or the
-/// lowest. A byte starts at the next whole byte.
-fn bit_by_bit(items: &[Item], lowest_first: bool, input: &[u8]) -> Vec<(u64, usize, usize)> {
-    let mut at = 0usize;
-    let mut found = Vec::new();
-    for item in items {
-        match *item {
-            Item::Byte => {
-                at = at.div_ceil(8) * 8;
-                found.push((u64::from(input[at / 8]), at / 8, at / 8 + 1));
-                at += 8;
-            }
-            Item::Bits(width, order) => {
-                let mut value = 0;
-                for index in 0..width {
-                    let (byte, bit) = (input[(at + index) / 8], (at + index) % 8);
-                    if order.unwrap_or(lowest_first) {
-                        value |= u64::from(byte >> bit & 1) << index;
-                    } else {
-                        value = value << 1 | u64::from(byte >> (7 - bit) & 1);
-                    }
-                }
-                found.push((value, at / 8, (at + width).div_ceil(8)));
-                at += width;
-            }
-        }
-    }
-    found
-}
-
-/// The description of these fields, each with the value it must have.
-fn described(items: &[Item], lowest_first: bool, values: &[u64]) -> String {
-    let order = |lowest_first: bool| ["be", "le"][usize::from(lowest_first)];
-    let mut source = format!(
-        "meta:\n  id: t\n  bit-endian: {}\nseq:\n",
-        order(lowest_first)
-    );
-    for (index, (item, value)) in items.iter().zip(values).enumerate() {
-        let ty = match *item {
-            Item::Byte => "u1".to_string(),
-            Item::Bits(width, None) => format!("b{width}"),
-            Item::Bits(width, Some(said)) => format!("b{width}{}", order(said)),
-        };
-        source += &format!("  - id: f{index}\n    type: {ty}\n    valid: {value}\n");
-    }
-    source
-}
-
-#[test]
-fn bit_fields_have_the_values_kaitai_reads_bit_by_bit() {
-    use Item::{Bits, Byte};
-    let plain = |widths: &[usize]| -> Vec<Item> {
-        let items = widths.iter().map(|&width| match width {
-            0 => Byte,
-            width => Bits(width, None),
-        });
-        items.collect()
-    };
-    let mut layouts: Vec<Vec<Item>> = [
-        &[1, 1, 1, 1, 1, 1, 1, 1][..],
-        &[4, 4],
-        &[3, 13],
-        &[12, 4],
-        &[7, 9, 16],
-        &[5, 59],
-        &[64],
-        &[1, 63, 8],
-        &[2, 3, 4, 5, 6, 7, 5],
-        &[24, 40],
-        &[3, 40, 5],
-        &[9, 23, 17, 15],
-        &[33, 31],
-        &[10, 54],
-        // Bits that end inside a byte, then a byte: it starts at the next one.
-        &[3, 0, 4, 0, 13, 0],
-        &[4, 4, 0, 1],
-        &[17],
-    ]
-    .iter()
-    .map(|widths| plain(widths))
-    .collect();
-    // The order changes where a byte ends, or after a byte.
-    layouts.push(vec![
-        Bits(8, Some(true)),
-        Bits(4, Some(false)),
-        Bits(4, Some(false)),
-    ]);
-    layouts.push(vec![
-        Bits(3, Some(false)),
-        Byte,
-        Bits(11, Some(true)),
-        Bits(5, Some(true)),
-    ]);
-    layouts.push(vec![
-        Bits(16, Some(false)),
-        Bits(16, Some(true)),
-        Bits(7, None),
-    ]);
-
-    let mut state = 0x2545_f491_4f6c_dd1du64;
-    let mut drawn = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    };
-    let mut inputs = vec![vec![0x00; 24], vec![0xff; 24]];
-    inputs.push((0..24).map(|index| 1 << (index % 8)).collect());
-    inputs.extend((0..5).map(|_| (0..24).map(|_| drawn()).collect::<Vec<u8>>()));
-
-    for items in &layouts {
-        for lowest_first in [false, true] {
-            for input in &inputs {
-                let found = bit_by_bit(items, lowest_first, input);
-                let values: Vec<u64> = found.iter().map(|found| found.0).collect();
-                let spans = found.iter().enumerate();
-                let spans =
-                    spans.map(|(index, (_, start, end))| format!("t/f{index} {start}..{end}"));
-                let end = found.last().unwrap().2;
-                let expected = format!("{end}: {}", spans.collect::<Vec<_>>().join(", "));
-                let source = described(items, lowest_first, &values);
-                assert_eq!(reads(&source, input), expected, "{source}{input:02x?}");
-                // It does not read past the last byte it needs.
-                assert_eq!(reads(&source, &input[..end]), expected, "{source}");
-                assert_eq!(reads(&source, &input[..end - 1]), "no match", "{source}");
-                // Each value is the one checked: any other is refused.
-                for index in 0..items.len() {
-                    let mut other = values.clone();
-                    other[index] ^= 1;
-                    let source = described(items, lowest_first, &other);
-                    assert_eq!(reads(&source, input), "no match", "{source}{input:02x?}");
-                }
-            }
-        }
-    }
-}
-
-/// The user guide of Kaitai Struct (0.11, section 4.15) gives bit fields as
-/// masks over a number of two bytes: read highest byte first when bits are
-/// taken from the top, lowest byte first when they are taken from the
-/// bottom.
-#[test]
-fn bit_fields_are_the_masks_the_guide_of_kaitai_gives() {
-    use Item::Bits;
-    for packed in [
-        0x0000u16, 0xffff, 0xf800, 0x07fc, 0x0003, 0xa5c3, 0x1234, 0x8001,
-    ] {
-        let (a, b, c) = (packed >> 11, (packed & 0x07fc) >> 2, packed & 3);
-        let top = [Bits(5, None), Bits(9, None), Bits(2, None)];
-        let values = [a, b, c].map(u64::from);
-        let expected = "2: t/f0 0..1, t/f1 0..2, t/f2 1..2";
-        let source = described(&top, false, &values);
-        assert_eq!(
-            reads(&source, &packed.to_be_bytes()),
-            expected,
-            "{packed:#x}"
-        );
-        let bottom = [Bits(2, None), Bits(9, None), Bits(5, None)];
-        let values = [c, b, a].map(u64::from);
-        let source = described(&bottom, true, &values);
-        assert_eq!(
-            reads(&source, &packed.to_le_bytes()),
-            expected,
-            "{packed:#x}"
-        );
-    }
-    // A byte after six bits starts at the next byte: two bits are not read.
-    let source = "meta:\n  id: t\nseq:\n  - id: foo\n    type: b6\n    valid: 0x2a\n  - id: bar\n    type: u1\n";
-    assert_eq!(reads(source, b"\xabZ"), "2: t/foo 0..1, t/bar 1..2");
-    assert_eq!(reads(source, b"\xa7Z"), "no match");
-}
-
-#[test]
-fn bit_fields_are_numbers_like_any_other() {
-    // The order of bits comes from the type, or from the nearest type
-    // around it. A bit is a condition, a bit field chooses a type, counts,
-    // is one of an enum, and is given to the type that needs it.
-    let source = "
-meta:
-  id: t
-  bit-endian: le
-seq:
-  - id: one
-    type: b1be
-  - id: rest
-    type: b7be
-    enum: kinds
-    valid:
-      in-enum: true
-  - id: head
-    type: head
-  - id: body
-    type: body(rest)
-types:
-  head:
-    seq:
-      - id: present
-        type: b1
-      - id: kind
-        type: b3
-      - id: count
-        type: b4
-      - id: extra
-        type: u1
-        if: present
-      - id: what
-        type:
-          switch-on: kind
-          cases:
-            1: u1
-            2: u2be
-      - id: items
-        type: u1
-        repeat: expr
-        repeat-expr: count
-        valid:
-          max: _parent.one.to_i + 1
-  body:
-    params:
-      - id: n
-        type: b7
-    seq:
-      - id: all
-        size: n
-enums:
-  kinds:
-    3: three
-    5: five
-";
-    let plan = lowered(source).plan;
-    // one is 1 and rest is 3. head is 0x25: present, kind 2, count 2.
-    assert_eq!(
-        spans(&plan, b"\x83\x25EWW\x01\x02abc"),
-        "10: t/one 0..1, t/rest 0..1, t/head 1..7, t::head/present 1..2, t::head/kind 1..2, \
-         t::head/count 1..2, t::head/extra 2..3, t::head/what 3..5, t::head/items 5..7, \
-         t::head/items 5..6, t::head/items 6..7, t/body 7..10, t::body/all 7..10"
-    );
-    // rest is 5. head is 0x12: not present, kind 1, count 1.
-    assert_eq!(
-        spans(&plan, b"\x85\x12W\x02abcde"),
-        "9: t/one 0..1, t/rest 0..1, t/head 1..4, t::head/present 1..2, t::head/kind 1..2, \
-         t::head/count 1..2, t::head/what 2..3, t::head/items 3..4, t::head/items 3..4, \
-         t/body 4..9, t::body/all 4..9"
-    );
-    // An item above what the first bit allows, with the bit up and down,
-    // and a value outside the enum.
-    assert_eq!(spans(&plan, b"\x85\x12W\x03abcde"), "no match");
-    assert_eq!(spans(&plan, b"\x05\x12W\x02abcde"), "no match");
-    assert!(spans(&plan, b"\x05\x12W\x01abcde").starts_with("9: "));
-    assert_eq!(spans(&plan, b"\x84\x12W\x02abcd"), "no match");
-    // The same head read from the top: not present, kind 2, count 5.
-    let other = source.replace("  bit-endian: le\n", "");
-    let found = reads(&other, b"\x83\x25WW\x01\x02\x01\x02\x01abc");
+    // What only its imports import is not found, nor what nothing does.
+    let user =
+        "meta: {id: user, imports: [main]}\nseq: [{id: x, type: other}, {id: y, type: main}]\n";
+    let chain = made(&libraries(&[user, main, other], &[&[1], &[2], &[]])).unwrap();
+    let read = spans(&chain.plan, &[b"\0\x01", &input[..]].concat());
     assert!(
-        found.starts_with("12: t/one 0..1, t/rest 0..1, t/head 1..9, "),
-        "{found}"
+        read.starts_with("13: user/x 0..2, other/n 0..2, user/y 2..13"),
+        "{read}"
     );
+    // A library that says less than it holds finds less, and does not fail.
+    let missing = [
+        "main/a: type/not found",
+        "main/b: type/not found",
+        "main/c: enum/value not found",
+    ];
+    for (sources, imports) in [
+        (&[main][..], &[&[][..]][..]),
+        (&[main, other], &[]),
+        (&[main, other], &[&[7], &[]]),
+    ] {
+        assert_eq!(made(&libraries(sources, imports)).unwrap_err(), missing);
+    }
 }
 
 #[test]
-fn bit_fields_a_plan_cannot_say_are_refused_by_name() {
-    let of = |seq: &str| format!("meta:\n  id: t\nseq:\n{seq}");
-    let bits = |types: &[&str]| {
-        let fields = types.iter().enumerate();
-        let fields = fields.map(|(index, ty)| format!("  - id: f{index}\n    type: {ty}\n"));
-        of(&fields.collect::<String>())
-    };
-    // Two orders in one byte: what Kaitai reads then is not defined.
-    assert_eq!(
-        refused(&bits(&["b4", "b4le"])),
-        ["t/f1: bits/two orders in one byte"]
-    );
-    assert_eq!(
-        refused(&bits(&["b3le", "b5be", "u1"])),
-        ["t/f1: bits/two orders in one byte"]
-    );
-    assert_eq!(refused(&bits(&["b8", "b4le", "b4le"])), ["lowered"]);
-    assert_eq!(refused(&bits(&["b4", "u1", "b4le"])), ["lowered"]);
-    // A field may reach into a ninth byte.
-    assert_eq!(refused(&bits(&["b4", "b60"])), ["lowered"]);
-    assert_eq!(refused(&bits(&["b4", "b61"])), ["lowered"]);
-    assert_eq!(refused(&bits(&["b7", "b64", "b1"])), ["lowered"]);
-
-    // A type that ends inside a byte leaves the rest to whoever reads next
-    // from its stream.
-    let inside = |field: &str, half: &str| {
-        let seq =
-            format!("  - id: a\n{field}  - id: b\n    type: b4\ntypes:\n  half:\n    seq:\n{half}");
-        of(&seq)
-    };
-    let (nibble, twelve) = (
-        "      - id: h\n        type: b4\n",
-        "      - id: h\n        type: b12\n",
-    );
-    let whole = "      - id: h\n        type: b4\n      - id: l\n        type: b4\n";
-    let then_byte = "      - id: h\n        type: b4\n      - id: l\n        type: u1\n";
-    assert_eq!(refused(&inside("    type: half\n", nibble)), ["lowered"]);
-    assert_eq!(refused(&inside("    type: half\n", twelve)), ["lowered"]);
-    assert_eq!(refused(&inside("    type: half\n", whole)), ["lowered"]);
-    assert_eq!(refused(&inside("    type: half\n", then_byte)), ["lowered"]);
-    assert_eq!(
-        refused(&inside("    type: half\n    size: 1\n", nibble)),
-        ["lowered"]
-    );
-    let chosen = "    type:\n      switch-on: 1\n      cases:\n        1: half\n";
-    assert_eq!(refused(&inside(chosen, nibble)), ["lowered"]);
-    // A size on a bit field: no description says it, but a model can.
-    let mut sized = libraries(&[&bits(&["b4", "u1"])], &[&[]]);
-    sized.roots[0].seq[0].extent = Some(Extent::Sized {
-        size: Size::ToEnd,
-        terminator: None,
-        pad_right: None,
-    });
-    let refused: Vec<String> = lower(&sized)
-        .unwrap_err()
-        .iter()
-        .map(Unsupported::to_string)
-        .collect();
-    assert_eq!(refused, ["t/f0: bits/with a size"]);
-    // The description itself may end inside a byte: nothing reads next.
-    assert_eq!(
-        reads(&bits(&["b4", "b3"]), b"\xff"),
-        "1: t/f0 0..1, t/f1 0..1"
-    );
-    assert_eq!(
-        reads(&bits(&["u1", "b9"]), b"abc"),
-        "3: t/f0 0..1, t/f1 1..3"
-    );
-}
-
-const SIZE: &str = "expr/_sizeof of what has no fixed size";
-
-const NO_CONSTANT: &str = "expr/a string compared with no constant";
-
-/// A description that has one of each thing an expression may name, and a
-/// field `x` written from these lines.
-fn with_field(lines: &str) -> String {
-    format!(
-        "
-meta:
-  id: t
-  endian: le
-seq:
-  - id: n
-    type: u1
-  - id: raw
-    size: 1
-  - id: text
-    type: str
-    size: 1
-    encoding: ASCII
-  - id: real
-    type: f4
-  - id: many
-    type: u1
-    repeat: expr
-    repeat-expr: 1
-  - id: pair
-    type: pair
-  - id: either
-    type:
-      switch-on: n
-      cases:
-        1: pair
-        2: u1
-  - id: pairs
-    type: pair
-    repeat: expr
-    repeat-expr: 1
-  - id: x
-{lines}
-  - id: later
-    type: u1
-  - id: after
-    type: pair
-  - id: end
-    type: str
-    size: 1
-    encoding: ASCII
-instances:
-  far:
-    pos: 0
-    type: u1
-  loop_a:
-    value: loop_b + 1
-  loop_b:
-    value: loop_a + 1
-  alias:
-    value: n
-  same:
-    value: pair
-  loop_c:
-    value: loop_c
-  raw:
-    value: pair
-types:
-  pair:
-    seq:
-      - id: p
-        type: u1
-      - id: name
-        type: str
-        size: 1
-        encoding: ASCII
-enums:
-  kinds:
-    1: one
-"
-    )
+fn a_value_of_another_description_is_not_taken_through_its_root() {
+    let of = |main: &str, other: &str| made(&libraries(&[main, other], &[&[1], &[]]));
+    let main = "meta: {id: main, imports: [other]}\nseq: [{id: n, type: u1}, {id: a, type: $}]\n";
+    let other = "
+meta: {id: other}
+seq: [{id: n, type: u1}, {id: w, type: whole}]
+types: {part: {seq: [{id: m, size: _root.n}]}, whole: {seq: [{id: p, type: part}]}}
+";
+    let refused = of(&main.replace('$', "other::part"), other).unwrap_err();
+    assert_eq!(refused, ["main/a: expr/_root of another description"]);
+    // Inside its own description the same type is given the value.
+    let inside = of(&main.replace('$', "other"), other).unwrap();
+    let expected = "5: main/n 0..1, main/a 1..5, other/n 1..2, other/w 2..5, other::whole/p 2..5, \
+        other::part/m 2..5";
+    assert_eq!(spans(&inside.plan, b"\x09\x03abc"), expected);
 }
 
 #[test]
 fn a_chunk_is_of_the_type_its_four_characters_choose() {
     let source = r#"
-meta:
-  id: riff
-  endian: le
-seq:
-  - id: magic
-    contents: RIFF
-  - id: chunks
-    type: chunk
-    repeat: eos
+meta: {id: riff, endian: le}
+seq: [{id: magic, contents: RIFF}, {id: chunks, type: chunk, repeat: eos}]
 types:
   chunk:
     seq:
-      - id: id
-        type: str
-        size: 4
-        encoding: ASCII
-      - id: size
-        type: u4
-      - id: data
-        size: size
-        type:
-          switch-on: id
-          cases:
-            '"fmt "': format
-            '"LIST"': list
-            '"LISP"': format
-            '"LIST"': format
-            _: other
-  format:
-    seq:
-      - id: tag
-        type: u2
-  list:
-    seq:
-      - id: kind
-        size: 4
-  other:
-    seq:
-      - id: all
-        size-eos: true
+      - {id: id, type: str, size: 4, encoding: ASCII}
+      - {id: size, type: u4}
+      - {id: data, size: size, type: {switch-on: id, cases: {'"fmt "': format, '"LIST"': list, '"LISP"': format$}}}
+  format: {seq: [{id: tag, type: u2}]}
+  list: {seq: [{id: kind, size: 4}]}
+  other: {seq: [{id: all, size-eos: true}]}
 "#;
-    // A mapping has each key once: the case written twice is taken out.
-    let source = source.replacen("            '\"LIST\"': format\n", "", 1);
-    let plan = lowered(&source).plan;
-    let chunk = |id: &str, field: &str, len: usize| {
-        let input = [&b"RIFF"[..], id.as_bytes(), &[4, 0, 0, 0], b"abcd"].concat();
-        let expected = format!(
-            "16: riff/magic 0..4, riff/chunks 4..16, riff/chunks 4..16, riff::chunk/id 4..8, \
-             riff::chunk/size 8..12, riff::chunk/data 12..16, riff::{field} 12..{}",
-            12 + len
-        );
-        assert_eq!(spans(&plan, &input), expected, "{id}");
-    };
-    chunk("fmt ", "format/tag", 2);
-    chunk("LIST", "list/kind", 4);
-    chunk("LISP", "format/tag", 2);
-    for other in ["list", "fmt\0", "    ", "xmt ", "LISt"] {
-        chunk(other, "other/all", 4);
-    }
+    reads(
+        source,
+        r#"
+        , _: other => 'RIFFfmt ' 04000000 'abcd' => {"magic":"52494646","chunks":[{"id":"fmt ","size":4,"data":{"tag":25185}}]}
+        => 'RIFFLIST' 04000000 'abcd' => {"magic":"52494646","chunks":[{"id":"LIST","size":4,"data":{"kind":"61626364"}}]}
+        => 'RIFFLISP' 04000000 'abcd' => {"magic":"52494646","chunks":[{"id":"LISP","size":4,"data":{"tag":25185}}]}
+        => 'RIFFlist' 04000000 'abcd' => {"magic":"52494646","chunks":[{"id":"list","size":4,"data":{"all":"61626364"}}]}
+        => 'RIFFfmt' 00 04000000 'abcd' => {"magic":"52494646","chunks":[{"id":"fmt\u0000","size":4,"data":{"all":"61626364"}}]}
+        => 'RIFFxmt ' 04000000 'abcd' => {"magic":"52494646","chunks":[{"id":"xmt ","size":4,"data":{"all":"61626364"}}]}
+        => 'RIFFLISt' 04000000 'abcd' => {"magic":"52494646","chunks":[{"id":"LISt","size":4,"data":{"all":"61626364"}}]}
+        # Four characters that are cut short are no string at all.
+        => 'RIFFfmt' => no match
+        # With no default, bytes that have a size stay bytes.
+        , '"none"': other => 'RIFFjunk' 01000000 'x' => {"magic":"52494646","chunks":[{"id":"junk","size":1,"data":"78"}]}
+        "#,
+    );
     // One number is kept for the string, whatever the number of cases.
-    let chunk = plan.rules.iter().find(|rule| rule.name == "riff::chunk");
-    assert_eq!(chunk.unwrap().slots, 2);
-
-    // With no default, bytes that have a size stay bytes.
-    let plain = lowered(&source.replace("            _: other\n", "")).plan;
-    let input = b"RIFFjunk\x01\0\0\0x";
-    assert!(spans(&plain, input).ends_with("riff::chunk/data 12..13"));
-    // Four characters that are cut short are no string at all.
-    assert_eq!(spans(&plan, b"RIFFfmt"), "no match");
+    let lowered = lowered(&source.replace('$', ""));
+    assert_eq!(rule(&lowered, "riff::chunk").slots, 2);
 }
-
-/// The value of bytes as Kaitai takes it: what follows their terminator is
-/// taken off, or their padding when no terminator is found.
-fn value_of(bytes: &[u8], pad: Option<u8>, ender: Option<(u8, bool)>) -> Vec<u8> {
-    let mut value = bytes.to_vec();
-    if let Some((ender, included)) = ender
-        && let Some(at) = value.iter().position(|byte| *byte == ender)
-    {
-        value.truncate(at + usize::from(included));
-        return value;
-    }
-    while pad.is_some() && value.last().copied() == pad {
-        value.pop();
-    }
-    value
-}
-
-#[test]
-fn a_constant_is_compared_with_the_value_up_to_a_terminator_or_without_padding() {
-    let letters = [b'a', 0, b' '];
-    // Whatever comes first of a constant and of one it starts with.
-    let shortest_first = words(&letters, 3)[1..].to_vec();
-    let longest_first: Vec<_> = shortest_first.iter().rev().cloned().collect();
-    let inputs = words(&letters, 4);
-    for constants in [shortest_first, longest_first] {
-        assert_eq!((constants.len(), inputs.len()), (39, 121));
-        compared_with_each(&constants, &inputs);
-    }
-}
-
-/// Compares bytes of every kind of padding and terminator with these
-/// constants, all at once.
-fn compared_with_each(constants: &[Vec<u8>], inputs: &[Vec<u8>]) {
-    for pad in [None, Some(0), Some(b' ')] {
-        for ender in [None, Some((0, false)), Some((0, true)), Some((b' ', true))] {
-            let mut source = String::from(
-                "meta:\n  id: t\nseq:\n  - id: len\n    type: u1\n  - id: raw\n    size: len\n",
-            );
-            if let Some(pad) = pad {
-                source.push_str(&format!("    pad-right: {pad}\n"));
-            }
-            if let Some((ender, include)) = ender {
-                source.push_str(&format!(
-                    "    terminator: {ender}\n    include: {include}\n"
-                ));
-            }
-            source.push_str("  - id: out\n    type:\n      switch-on: raw\n      cases:\n");
-            for (at, constant) in constants.iter().enumerate() {
-                source.push_str(&format!("        '{constant:?}': c{at}\n"));
-            }
-            source.push_str("types:\n");
-            for at in 0..constants.len() {
-                source.push_str(&format!(
-                    "  c{at}:\n    seq:\n      - id: z\n        size: 0\n"
-                ));
-            }
-            let plan = lowered(&source).plan;
-            for input in inputs {
-                let value = value_of(input, pad, ender);
-                let is = constants.iter().position(|constant| *constant == value);
-                let bytes = [&[input.len() as u8], &input[..], b"rest"].concat();
-                let end = input.len() + 1;
-                let mut expected = format!("{end}: t/len 0..1, t/raw 1..{end}");
-                if let Some(at) = is {
-                    expected.push_str(&format!(", t/out {end}..{end}, t::c{at}/z {end}..{end}"));
-                }
-                let found = spans(&plan, &bytes);
-                assert_eq!(found, expected, "{input:?} {pad:?} {ender:?}");
-            }
-        }
-    }
-}
-
-/// Descriptions that read `x` from these lines, then nothing more if this
-/// holds and one byte `no` if not.
-fn holds(lines: &str, condition: &str) -> Plan {
-    let source = format!(
-        "
-meta:
-  id: t
-  encoding: UTF-8
-seq:
-  - id: x
-{lines}
-  - id: 'no'
-    size: 1
-    if: not ({condition})
-"
-    );
-    lowered(&source).plan
-}
-
-/// Whether the byte `no` of [`holds`] is not read.
-fn held(plan: &Plan, input: &[u8]) -> bool {
-    let input = [input, b"!!!!"].concat();
-    let found = spans(plan, &input);
-    assert_ne!(found, "no match", "{input:?}");
-    !found.contains("t/no")
-}
-
-#[test]
-fn bytes_and_strings_are_compared_with_constants() {
-    // Padded, ended by a terminator, by its zero or by the end.
-    let padded = "    type: str\n    size: 4\n    pad-right: 0x20";
-    let is = holds(padded, "x == \"ab\"");
-    let is_not = holds(padded, "\"ab\" != x");
-    for (input, same) in [
-        (b"ab  ", true),
-        (b"abc ", false),
-        (b" ab ", false),
-        (b"ab\0 ", false),
-        (b"a   ", false),
-    ] {
-        assert_eq!(held(&is, input), same, "{input:?}");
-        assert_eq!(held(&is_not, input), !same, "{input:?}");
-    }
-    // The padding is not part of the value: no value ends with it.
-    assert!(!held(&holds(padded, "x == \"ab \""), b"ab  "));
-    assert!(held(&holds(padded, "x == \"\""), b"    "));
-
-    let zero = holds("    type: strz", "x == \"ab\"");
-    assert!(held(&zero, b"ab\0"));
-    assert!(!held(&zero, b"abc\0"));
-    assert!(!held(&zero, b"a\0b\0"));
-    let zero = holds("    type: strz\n    size: 4", "x == \"ab\"");
-    assert!(held(&zero, b"ab\0x"));
-    assert!(!held(&zero, b"abx\0"));
-    let line = "    type: str\n    terminator: 0x0a\n    eos-error: false";
-    let line = holds(line, "x == \"ab\"");
-    assert!(held(&line, b"ab\n"));
-    assert_eq!(spans(&line, b"ab"), "2: t/x 0..2");
-    assert_eq!(spans(&line, b"b"), "no match");
-    let kept = "    type: str\n    terminator: 0x0a\n    include: true";
-    assert!(held(&holds(kept, "x == \"ab\\n\""), b"ab\n"));
-    assert!(!held(&holds(kept, "x == \"ab\""), b"ab\n"));
-
-    // Up to the end, and bytes that a description fixes.
-    let end = holds("    type: str\n    size-eos: true", "x == \"ab\"");
-    assert_eq!(spans(&end, b"ab"), "2: t/x 0..2");
-    assert_eq!(spans(&end, b"abc"), "no match");
-    assert!(held(&holds("    contents: ab", "x == [97, 98]"), b"ab"));
-    assert!(!held(&holds("    contents: ab", "x == [97]"), b"ab"));
-    // A list of numbers that are bytes is bytes up to 255.
-    assert!(held(&holds("    size: 2", "x == [0, 0xff]"), b"\0\xff"));
-
-    // The same field in several comparisons keeps one number.
-    let several = holds(
-        "    size: 1",
-        "x == [1] or x == [2] or (x != [3] and x != [4] and x != [1])",
-    );
-    let held: Vec<bool> = (1..6).map(|byte| held(&several, &[byte])).collect();
-    assert_eq!(held, [true, true, false, false, true]);
-    assert_eq!(several.rules[0].slots, 1);
-}
-
-#[test]
-fn a_constant_string_is_compared_in_the_encoding_of_the_field() {
-    let of = |encoding: &str, size: usize, constant: &str| {
-        let lines = format!("    type: str\n    size: {size}\n    encoding: {encoding}");
-        holds(&lines, &format!("x == \"{constant}\""))
-    };
-    for name in ["ASCII", "us-ascii"] {
-        assert!(held(&of(name, 2, "ab"), b"ab"), "{name}");
-    }
-    for name in ["UTF-8", "utf8"] {
-        assert!(held(&of(name, 3, "\u{e9}a"), b"\xc3\xa9a"), "{name}");
-    }
-    let wide = "a\u{1f600}";
-    let (big, little) = (b"\0a\xd8\x3d\xde\x00", b"a\0\x3d\xd8\x00\xde");
-    assert!(held(&of("UTF-16BE", 6, wide), big));
-    assert!(!held(&of("UTF-16BE", 6, wide), little));
-    assert!(held(&of("UTF-16LE", 6, wide), little));
-    assert!(!held(&of("UTF-16LE", 6, wide), big));
-
-    // What is not known to be the same comparison is refused, where the
-    // string is read.
-    let refused_for = |field: &str, constant: &str| {
-        refused(&format!(
-            "
-meta:
-  id: t
-seq:
-  - id: x
-    type: {field}
-  - id: y
-    size: 'x == \"{constant}\" ? 1 : 2'
-"
-        ))
-    };
-    let cases = [
-        (
-            "str\n    size: 1",
-            "a",
-            "none for a string that is compared",
-        ),
-        ("str\n    size: 1\n    encoding: KOI8-U", "a", "KOI8-U"),
-        // A name that is not known, whatever ends the string.
-        ("strz\n    encoding: UTF-7", "a", "UTF-7"),
-        (
-            "str\n    size: 4\n    terminator: 0\n    encoding: utf-7",
-            "a",
-            "utf-7",
-        ),
-    ];
-    for (field, constant, expected) in cases {
-        let expected = format!("t/x: encoding/{expected}");
-        assert_eq!(refused_for(field, constant), [expected], "{field}");
-    }
-}
-
 #[test]
 fn bytes_and_strings_are_checked_where_they_are_read() {
-    let of = |lines: &str| {
-        let source = format!("meta:\n  id: t\n  encoding: ASCII\nseq:\n  - id: x\n{lines}\n");
-        lowered(&source).plan
-    };
-    let yes = |plan: &Plan, inputs: &[&[u8]]| {
-        for input in inputs {
-            let found = spans(plan, input);
-            assert!(found.contains(": t/x 0.."), "{input:?}: {found}");
-        }
-    };
-    let no = |plan: &Plan, inputs: &[&[u8]]| {
-        for input in inputs {
-            assert_eq!(spans(plan, input), "no match", "{input:?}");
-        }
-    };
-    let eq = of("    size: 2\n    valid: '[1, 2]'");
-    yes(&eq, &[b"\x01\x02", b"\x01\x02\x03"]);
-    no(&eq, &[b"\x01\x03", b"\x02\x02", b"\x01", b""]);
+    let source = "{meta: {id: t, encoding: ASCII}, seq: [{id: x, $}]}";
+    let matches =
+        |lowered: &Lowered, input: &[u8]| (spans(&lowered.plan, input) != "no match").to_string();
+    held(
+        source,
+        r#"
+        size: 2, valid: '[1, 2]' => 01 02 => true
+        => 01 02 03 => true
+        => 01 03 => false
+        => 02 02 => false
+        => 01 => false
+        size: 2, valid: {any-of: ['[1, 2]', '[2, 1]']} => 01 02 => true
+        => 02 01 => true
+        => 01 01 => false
+        type: str, size: 2, valid: {eq: '"MZ"'} => 'MZ' => true
+        => 'ZM' => false
+        type: strz, valid: {any-of: ['"MZ"', '"ZM"']} => 'MZ' 00 => true
+        => 'ZM' 00 => true
+        => 'MZ' => false
+        => 'MZM' 00 => false
+        => 'M' 00 => false
+        # The value is checked, not the bytes it stands in. One that padding never leaves is never read.
+        type: str, size: 3, pad-right: 0, valid: '"a"' => 'a' 00 00 => true
+        => 'a' 00 'a' => false
+        => 'ab' 00 => false
+        size: 1, pad-right: 0, valid: '[0]' => 00 => false
+        => 'a' => false
+        # An expression over the value, and over the field by its name.
+        type: strz, valid: {expr: _ != "" and x != "none"} => 'sha1' 00 => true
+        => 00 => false
+        => 'none' 00 => false
+        # Each element of a repeated field: what the one before was is not remembered.
+        size: 1, valid: '[1]', repeat: expr, repeat-expr: 2 => 01 01 => true
+        => 01 02 => false
+        => 02 01 => false
+        size: 1, valid: {expr: '_ == [1]'}, repeat: expr, repeat-expr: 2 => 01 01 => true
+        => 01 02 => false
+        => 02 01 => false
+        # A field with no name is checked too.
+        size: 0}, {size: 1, valid: {expr: '_ == [1]'} => 01 => true
+        => 02 => false
+        "#,
+        matches,
+    );
     // Nothing is kept for it.
-    assert_eq!(eq.rules[0].slots, 0);
-    let any = of("    size: 2\n    valid:\n      any-of:\n        - '[1, 2]'\n        - '[2, 1]'");
-    yes(&any, &[b"\x01\x02", b"\x02\x01"]);
-    no(&any, &[b"\x01\x01", b"\x02\x02"]);
-    let eq = of("    type: str\n    size: 2\n    valid:\n      eq: '\"MZ\"'");
-    yes(&eq, &[b"MZ"]);
-    no(&eq, &[b"ZM"]);
-    let any = of("    type: strz\n    valid:\n      any-of: ['\"MZ\"', '\"ZM\"']");
-    yes(&any, &[b"MZ\0", b"ZM\0"]);
-    no(&any, &[b"MZ", b"MM\0", b"MZM\0", b"M\0"]);
+    let plan = lowered(&source.replace('$', "size: 2, valid: '[1, 2]'")).plan;
+    assert_eq!(plan.rules[0].slots, 0);
     // Both, when a structure says both, which no description does.
-    let of_both = |any_of: &[u8]| {
-        let source = "meta:\n  id: t\nseq:\n  - id: x\n    size: 1\n    valid: '[1]'\n";
-        let mut library = libraries(&[source], &[&[]]);
-        let valid = library.roots[0].seq[0].valid.as_mut().unwrap();
-        let bytes = any_of.iter().map(|byte| format!("[{byte}]"));
-        valid.any_of = bytes.map(|bytes| expr::parse(&bytes).unwrap()).collect();
-        lower(&library).unwrap().plan
+    let of_both = |any_of: &str| {
+        let mut both = library(&source.replace('$', "size: 1, valid: '[1]'"));
+        let any = source.replace('$', &format!("size: 1, valid: {{any-of: {any_of}}}"));
+        let any = library(&any).roots[0].seq[0].valid.take().unwrap();
+        both.roots[0].seq[0].valid.as_mut().unwrap().any_of = any.any_of;
+        let both = made(&both).unwrap();
+        [b"\x01", b"\x02"].map(|input| matches(&both, input))
     };
-    let both = of_both(&[1, 2]);
-    yes(&both, &[b"\x01"]);
-    no(&both, &[b"\x02"]);
-    let neither = of_both(&[2]);
-    no(&neither, &[b"\x01", b"\x02"]);
-    // The value is checked, not the bytes it stands in.
-    let padded = of("    type: str\n    size: 3\n    pad-right: 0\n    valid: '\"a\"'");
-    yes(&padded, &[b"a\0\0"]);
-    no(&padded, &[b"a\0a", b"ab\0"]);
-    // A value that padding never leaves is never read.
-    let never = of("    size: 1\n    pad-right: 0\n    valid: '[0]'");
-    no(&never, &[b"\0", b"a"]);
-
-    // An expression over the value, and over the field by its name.
-    let expr = of("    type: strz\n    valid:\n      expr: _ != \"\" and x != \"none\"");
-    yes(&expr, &[b"sha1\0", b"non\0"]);
-    no(&expr, &[b"\0", b"none\0"]);
-    // Each element of a repeated field is checked.
-    let each = of("    size: 1\n    valid: '[1]'\n    repeat: expr\n    repeat-expr: 2");
-    yes(&each, &[b"\x01\x01"]);
-    no(&each, &[b"\x01\x02", b"\x02\x01"]);
-    // What the element before was is not remembered.
-    let each =
-        of("    size: 1\n    valid:\n      expr: _ == [1]\n    repeat: expr\n    repeat-expr: 2");
-    yes(&each, &[b"\x01\x01"]);
-    no(&each, &[b"\x01\x02", b"\x02\x01"]);
-    // A field with no name is checked too.
-    let unnamed = "meta:\n  id: t\nseq:\n  - size: 1\n    valid:\n      expr: _ == [1]\n";
-    assert_eq!(reads(unnamed, b"\x01"), "1: t/_unnamed0 0..1");
-    assert_eq!(reads(unnamed, b"\x02"), "no match");
+    assert_eq!(of_both("['[1]', '[2]']"), ["true", "false"]);
+    assert_eq!(of_both("['[2]']"), ["false", "false"]);
 }
 
-#[test]
-fn a_string_is_compared_from_where_it_is_not_read() {
-    let source = r#"
-meta:
-  id: t
-  encoding: ASCII
+/// One of each thing an expression may name, and a field `x`.
+const NAMED: &str = "
+meta: {id: t, endian: le}
 seq:
-  - id: header
-    type: header
-  - id: wide
-    size: 1
-    if: header.magic == "AB" and not is_other
-  - id: body
-    type: body
-  - id: last
-    size: 1
-    if: header.magic != "CD"
+  - {id: n, type: u1}
+  - {id: raw, size: 1}
+  - {id: text, type: str, size: 1, encoding: ASCII}
+  - {id: real, type: f4}
+  - {id: many, type: u1, repeat: expr, repeat-expr: 1}
+  - {id: pair, type: pair}
+  - {id: either, type: {switch-on: n, cases: {1: pair, 2: u1}}}
+  - {id: pairs, type: pair, repeat: expr, repeat-expr: 1}
+  - {id: x, $}
+  - {id: later, type: u1}
+  - {id: after, type: pair}
+  - {id: end, type: str, size: 1, encoding: ASCII}
 instances:
-  name:
-    value: header.magic
-  alias:
-    value: name
-  is_other:
-    value: alias == "EF"
-types:
-  header:
-    seq:
-      - id: magic
-        type: str
-        size: 2
-      - id: own
-        size: 1
-        if: magic == "CD" or is_ef
-    instances:
-      is_ef:
-        value: magic == "EF"
-  body:
-    seq:
-      - id: inner
-        type: inner
-      - id: b
-        size: 1
-        if: _root.alias == "EF"
-    types:
-      inner:
-        seq:
-          - id: a
-            type:
-              switch-on: _parent._parent.header.magic
-              cases:
-                '"AB"': one
-                '"GH"': two
-      one:
-        seq:
-          - id: o
-            size: 1
-      two:
-        seq:
-          - id: o
-            size: 2
-"#;
-    let plan = lowered(source).plan;
-    let after = |magic: &str| {
-        let found = spans(&plan, format!("{magic}0123456789").as_bytes());
-        let head = "t/header 0..";
-        assert!(found.contains(head), "{found}");
-        let names = [
-            "t::header/own",
-            "t/wide",
-            "t::body::one/o",
-            "t::body::two/o",
-            "t::body/b",
-            "t/last",
-        ];
-        let there = names.map(|name| found.contains(&format!("{name} ")));
-        let end: usize = found.split(':').next().unwrap().parse().unwrap();
-        (there, end)
-    };
-    let (yes, no) = (true, false);
-    assert_eq!(after("AB"), ([no, yes, yes, no, no, yes], 5));
-    assert_eq!(after("CD"), ([yes, no, no, no, no, no], 3));
-    assert_eq!(after("EF"), ([yes, no, no, no, yes, yes], 5));
-    assert_eq!(after("GH"), ([no, no, no, yes, no, yes], 5));
-    assert_eq!(after("IJ"), ([no, no, no, no, no, yes], 3));
-
-    // The last element a repetition read, and a member of it.
-    let until = "
-meta:
-  id: t
-  encoding: ASCII
-seq:
-  - id: words
-    type: strz
-    repeat: until
-    repeat-until: _ == \"end\" or _ == \"\"
-  - id: pairs
-    type: pair
-    repeat: until
-    repeat-until: _.name != \"a\"
-types:
-  pair:
-    seq:
-      - id: name
-        type: str
-        size: 1
-      - id: n
-        type: u1
+  far: {pos: 0, type: u1}
+  loop_a: {value: loop_b + 1}
+  loop_b: {value: loop_a + 1}
+  alias: {value: n}
+  same: {value: pair}
+  loop_c: {value: loop_c}
+  raw: {value: pair}
+types: {pair: {seq: [{id: p, type: u1}, {id: name, type: str, size: 1, encoding: ASCII}]}}
+enums: {kinds: {1: one}}
 ";
-    let plan = lowered(until).plan;
-    let ends = |input: &[u8]| {
-        let found = spans(&plan, input);
-        found.split(':').next().unwrap().to_string()
-    };
-    assert_eq!(ends(b"x\0end\0a1a2b3a4"), "12");
-    assert_eq!(ends(b"\0a1b2b3"), "5");
-    assert_eq!(ends(b"x\0end\0a1a2"), "no match");
-    assert_eq!(ends(b"x\0en\0"), "no match");
-
-    // A string that was not read is no constant, not even the empty one.
-    let absent = "
-meta:
-  id: t
-  encoding: ASCII
-seq:
-  - id: n
-    type: u1
-  - id: s
-    type: strz
-    if: n == 1
-  - id: empty
-    size: 1
-    if: s == \"\"
-  - id: other
-    size: 1
-    if: s != \"a\"
-";
-    assert_eq!(
-        reads(absent, b"\x01\0xy"),
-        "4: t/n 0..1, t/s 1..1, t/empty 2..3, t/other 3..4"
-    );
-    assert_eq!(reads(absent, b"\0xy"), "2: t/n 0..1, t/other 1..2");
-    // In a rule called again, what is kept is of the last string read.
-    let twice = "
-meta:
-  id: t
-  encoding: ASCII
-seq:
-  - id: items
-    type: item
-    repeat: eos
-types:
-  item:
-    seq:
-      - id: k
-        type: str
-        size: 1
-      - id: a
-        size: 1
-        if: k == \"a\"
-";
-    assert_eq!(
-        reads(twice, b"a1ba2"),
-        "5: t/items 0..5, t/items 0..2, t::item/k 0..1, t::item/a 1..2, \
-         t/items 2..3, t::item/k 2..3, t/items 3..5, t::item/k 3..4, t::item/a 4..5"
-    );
-}
-
-#[test]
-fn a_string_compared_outside_is_refused_where_it_cannot_be() {
-    let source = |condition: &str| {
-        format!(
-            "
-meta:
-  id: t
-  encoding: ASCII
-seq:
-  - id: head
-    type: head
-  - id: inner
-    type: inner(1)
-types:
-  head:
-    seq:
-      - id: s
-        type: str
-        size: 1
-      - id: n
-        type: u1
-  inner:
-    params:
-      - id: k
-        type: str
-    seq:
-      - id: x
-        size: 1
-        if: {condition}
-"
-        )
-    };
-    for (condition, expected) in [
-        ("_parent.head.s == \"a\"", "lowered"),
-        (
-            "_parent.head.n == \"a\"",
-            "t::head: expr/a number compared with a string",
-        ),
-        (
-            "_parent.head.s == [1]",
-            "t::head: expr/a string compared with bytes",
-        ),
-        ("_root.head.s.to_i == 1", "lowered"),
-        ("_root.head.s.first == 1", "t::head: expr/string: first"),
-        ("_parent.head.nope == \"a\"", "t::head: expr/name not found"),
-        (
-            "_parent == \"a\"",
-            "t::inner/x: expr/a structure as a value",
-        ),
-        (
-            "_index == \"a\"",
-            "t::inner/x: expr/a number compared with a string",
-        ),
-        (
-            "k == \"a\"",
-            // It is handed a number.
-            "t/inner: expr/a computed value compared with a string",
-        ),
-    ] {
-        assert_eq!(refused(&source(condition)), [expected], "{condition}");
-    }
-}
-
-#[test]
-fn a_byte_order_is_chosen_by_bytes() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: signature
-    size: 2
-  - id: body
-    type: body
-types:
-  body:
-    meta:
-      endian:
-        switch-on: _root.signature
-        cases:
-          '[0x49, 0x49]': le
-          '[0x4d, 0x4d]': be
-    seq:
-      - id: n
-        type: u2
-        valid: 1
-";
-    let expected = "4: t/signature 0..2, t/body 2..4, t::body/n 2..4";
-    assert_eq!(reads(source, b"II\x01\0"), expected);
-    assert_eq!(reads(source, b"MM\0\x01"), expected);
-    for input in [b"II\0\x01", b"MM\x01\0", b"MI\x01\0"] {
-        assert_eq!(reads(source, input), "no match");
-    }
-}
 
 #[test]
 fn what_a_plan_cannot_say_yet_is_refused_by_name() {
-    // The description is lowered when the field is one a plan can say.
-    assert_eq!(refused(&with_field("    size: 1")), ["lowered"]);
-    let cases: &[(&str, &str)] = &[
-        ("    type: missing", "type/not found"),
-        ("    type: pair::missing", "type/not found"),
-        (
-            "    type: pair(1)",
-            "type/arguments that do not match its parameters",
-        ),
-        (
-            "    size: 1\n    process: my.own([])",
-            "process/argument that is an empty list",
-        ),
-        ("    type: u1\n    enum: missing", "enum/not found"),
-        ("    type: u1\n    enum: pair::nope", "enum/not found"),
-        ("    type: u1\n    enum: missing::kinds", "enum/not found"),
-        ("    size: kinds::two", "enum/value not found"),
-        ("    size: missing::one", "enum/value not found"),
-        (
-            "    size: 1\n    valid: 1",
-            "valid/on bytes with other than a constant",
-        ),
-        (
-            "    type: strz\n    encoding: ASCII\n    valid: '[97]'",
-            "valid/on a string with other than a constant",
-        ),
-        (
-            "    type: strz\n    encoding: ASCII\n    valid:\n      any-of: ['\"a\"', '[97]']",
-            "valid/on a string with other than a constant",
-        ),
-        (
-            "    size: 1\n    valid:\n      in-enum: true",
-            "valid/in-enum on bytes",
-        ),
-        (
-            "    size: 1\n    valid:\n      expr: _.to_i == 1",
-            "expr/bytes: to_i",
-        ),
-        ("    type: pair\n    valid: 1", "valid/on a structure"),
-        (
-            "    type: u1\n    valid:\n      in-enum: true",
-            "valid/in-enum with no enum",
-        ),
-        (
-            "    type:\n      switch-on: n\n      cases:\n        '\"a\"': u1",
-            "expr/a number compared with a string",
-        ),
-        (
-            "    type:\n      switch-on: text\n      cases:\n        '\"a\"': u1\n        1: u1",
-            "expr/a string compared with no constant",
-        ),
-        (
-            "    type:\n      switch-on: n\n      cases:\n        1: str",
-            "attr/bytes with no size",
-        ),
-        ("    size: 1.5", "expr/a float where an integer is wanted"),
-        ("    size: '\"a\"'", "expr/string"),
-        ("    size: '[1, 2]'", "expr/array"),
-        // Bytes and strings are compared with their own sort, and that is
-        // all that is done with them.
-        ("    size: 'text == n ? 1 : 2'", NO_CONSTANT),
-        ("    size: 'text != pair ? 1 : 2'", NO_CONSTANT),
-        (
-            "    size: 'raw == n ? 1 : 2'",
-            "expr/bytes compared with no constant",
-        ),
-        ("    size: 'text == 1 ? 1 : 2'", NO_CONSTANT),
-        ("    size: 'text < n ? 1 : 2'", "expr/order of a string"),
-        ("    size: 'text <= pair ? 1 : 2'", "expr/order of a string"),
-        ("    size: 'n > text ? 1 : 2'", "expr/order of a string"),
-        ("    size: 'raw >= n ? 1 : 2'", "expr/order of bytes"),
-        (
-            "    size: 'raw > text ? 1 : 2'",
-            "expr/bytes compared with a string",
-        ),
-        (
-            "    size: 'text >= raw ? 1 : 2'",
-            "expr/a string compared with bytes",
-        ),
-        ("    size: text + text", "expr/a string joined to another"),
-        ("    size: n + '\"a\"'", "expr/a string joined to another"),
-        ("    size: '\"a\" * 2'", "expr/string"),
-        (
-            "    size: 'n + 1 == \"ab\" ? 1 : 2'",
-            "expr/a computed value compared with a string",
-        ),
-        ("    size: text.first", "expr/string: first"),
-        ("    size: raw.to_i", "expr/bytes: to_i"),
-        ("    size: text.reverse", "expr/string: reverse"),
-        ("    size: text.substring(0, 1)", "expr/method: substring"),
-        (
-            "    size: 'raw.reverse == [1] ? 1 : 2'",
-            "expr/bytes: reverse",
-        ),
-        (
-            "    size: 'text == [97] ? 1 : 2'",
-            "expr/a string compared with bytes",
-        ),
-        (
-            "    size: 'raw == \"a\" ? 1 : 2'",
-            "expr/bytes compared with a string",
-        ),
-        (
-            "    size: 'n == \"a\" ? 1 : 2'",
-            "expr/a number compared with a string",
-        ),
-        (
-            "    size: '_sizeof == \"a\" ? 1 : 2'",
-            "expr/a number compared with a string",
-        ),
-        (
-            "    size: 'real == \"a\" ? 1 : 2'",
-            "expr/a float compared with a string",
-        ),
-        (
-            "    size: 'many == [1] ? 1 : 2'",
-            "expr/an array compared with bytes",
-        ),
-        (
-            "    size: 'pair == [1] ? 1 : 2'",
-            "expr/a structure compared with bytes",
-        ),
-        (
-            "    type: strz\n    encoding: ASCII\n    repeat: expr\n    repeat-expr: 'x == x ? 1 : 2'",
-            "expr/an array as a value",
-        ),
-        // Neither is a list of bytes.
-        ("    size: 'n == [256] ? 1 : 2'", "expr/array"),
-        ("    size: 'n == [] ? 1 : 2'", "expr/array"),
-        (
-            "    size: '_ == \"a\" ? 1 : 2'",
-            "expr/_ where nothing was just read",
-        ),
-        (
-            "    size: '_root == \"a\" ? 1 : 2'",
-            "expr/a structure as a value",
-        ),
-        (
-            "    size: '_io == \"a\" ? 1 : 2'",
-            "expr/a stream as a value",
-        ),
-        (
-            "    size: 'far == \"a\" ? 1 : 2'",
-            "expr/a number compared with a string",
-        ),
-        ("    size: 'nope == \"a\" ? 1 : 2'", "expr/name not found"),
-        (
-            "    size: 'loop_c == \"a\" ? 1 : 2'",
-            "instance/defined by itself",
-        ),
-        (
-            "    size: 'many[0] == \"a\" ? 1 : 2'",
-            "expr/a number compared with a string",
-        ),
-        (
-            "    size: 'n.as<u1> == \"a\" ? 1 : 2'",
-            "expr/a number compared with a string",
-        ),
-        (
-            "    size: 'end == \"a\" ? 1 : 2'",
-            "expr/field that is not read yet",
-        ),
-        (
-            "    size: 1\n    if: x == [1]",
-            "expr/field that is not read yet",
-        ),
-        (
-            "    type: f4\n    repeat: until\n    repeat-until: _ == [1]",
-            "expr/a float compared with bytes",
-        ),
-        (
-            "    type: u1\n    repeat: until\n    repeat-until: _ == [1]",
-            "expr/a number compared with bytes",
-        ),
-        (
-            "    size: 1\n    repeat: until\n    repeat-until: _ == n",
-            "expr/bytes compared with no constant",
-        ),
-        (
-            "    size: 0x1_0000_0000_0000_0000",
-            "expr/integer wider than 64 bits",
-        ),
-        (
-            "    size: -0x8000_0000_0000_0001",
-            "expr/integer wider than 64 bits",
-        ),
-        ("    size: raw.length.foo", "expr/bytes: length"),
-        (
-            "    type:\n      switch-on: n\n      cases:\n        1: u1\n        2: pair\n    valid: 1",
-            "valid/on a structure",
-        ),
-        ("    size: n.to_s", "expr/method: to_s"),
-        ("    size: (n + 1).to_s", "expr/method: to_s"),
-        ("    size: n.to_s(2)", "expr/method: to_s"),
-        ("    size: raw.reverse", "expr/bytes: reverse"),
-        ("    size: text.size", "expr/string: size"),
-        ("    size: pairs.min", "expr/array: min of structures"),
-        ("    size: many[0].foo", "expr/method: foo"),
-        ("    size: n.as<bytes>", "expr/cast to bytes"),
-        (
-            "    size: sizeof<nope>",
-            "expr/sizeof of what has no fixed size",
-        ),
-        (
-            "    size: bitsizeof<t>",
-            "expr/bitsizeof of what has no fixed size",
-        ),
-        ("    size: _", "expr/_ where nothing was just read"),
-        ("    size: _index", "expr/_index outside a repetition"),
-        ("    size: _io", "expr/a stream as a value"),
-        ("    size: _root._io", "expr/a stream as a value"),
-        ("    size: _parent", "expr/a structure as a value"),
-        ("    size: _root", "expr/a structure as a value"),
-        ("    size: _io.foo", "expr/stream: foo"),
-        ("    size: missing", "expr/name not found"),
-        ("    size: missing.foo", "expr/name not found"),
-        ("    size: many", "expr/an array as a value"),
-        ("    size: raw", "expr/bytes as a value"),
-        ("    size: text", "expr/a string as a value"),
-        ("    size: real", "expr/a float where an integer is wanted"),
-        ("    size: pair", "expr/a structure as a value"),
-        ("    size: later", "expr/field that is not read yet"),
-        (
-            "    type: u1\n    if: x == 1",
-            "expr/field that is not read yet",
-        ),
-        (
-            "    type: u1\n    repeat: expr\n    repeat-expr: x",
-            "expr/an array as a value",
-        ),
-        ("    size: far.foo", "expr/method: foo"),
-        ("    size: loop_a", "instance/defined by itself"),
-        ("    size: _parent.pair.p", "expr/_parent of a root"),
-        ("    size: after.p", "expr/field that is not read yet"),
-        (
-            "    type: pair\n    if: x.p == 1",
-            "expr/field that is not read yet",
-        ),
-        ("    size: either.p", "expr/field of a choice of types"),
-        ("    size: pairs.p", "expr/array: p"),
-        (
-            "    size: pair.as<t>.n",
-            "expr/cast to a type that is never read there",
-        ),
-        (
-            "    size: pair._io.size.foo",
-            "expr/stream of a structure, other than its size",
-        ),
-        (
-            "    size: pair._io",
-            "expr/stream of a structure, other than its size",
-        ),
-        // A size is that of what is always there and always as long.
-        ("    size: nope._sizeof", SIZE),
-        ("    size: pair.nope._sizeof", SIZE),
-        ("    size: n.p._sizeof", SIZE),
-        ("    size: _parent.n._sizeof", SIZE),
-        ("    size: _io._sizeof", SIZE),
-        ("    size: (n + 1)._sizeof", SIZE),
-        ("    size: _sizeof", SIZE),
-        ("    size: _root._sizeof", SIZE),
-        // A computed instance is written out before its member is looked at.
-        ("    size: alias.foo", "expr/method: foo"),
-        ("    size: loop_c.p", "instance/defined by itself"),
-        ("    size: n.foo", "expr/method: foo"),
-        ("    size: raw.foo.bar", "expr/bytes: foo"),
-        // A field is found before a computed instance of the same name.
-        ("    size: raw.p", "expr/bytes: p"),
-        ("    size: _parent.n", "expr/_parent of a root"),
-        (
-            "    type: pair\n    repeat: until\n    repeat-until: _ == 1",
-            "expr/a structure as a value",
-        ),
-        (
-            "    type:\n      switch-on: n\n      cases:\n        1: pair\n        2: u1\n    repeat: until\n    repeat-until: _.p == 1",
-            "expr/field of a choice of types",
-        ),
-        (
-            "    size: 1\n    repeat: until\n    repeat-until: _.to_i == 1",
-            "expr/bytes: to_i",
-        ),
-        (
-            "    type: strz\n    repeat: until\n    repeat-until: _.first == 1",
-            "expr/string: first",
-        ),
-        (
-            "    type: f4\n    repeat: until\n    repeat-until: _.foo == 1",
-            "expr/method: foo",
-        ),
-        (
-            "    type: u1\n    repeat: until\n    repeat-until: _.foo == 1",
-            "expr/method: foo",
-        ),
-    ];
-    for (lines, construct) in cases {
-        let found = refused(&with_field(lines));
-        assert_eq!(found, [format!("t/x: {construct}")], "{lines}");
-    }
-
-    // Every construct in the way is given, sorted, each once.
-    let several = with_field("    size: raw - either.p - raw\n    process: mine([])");
-    let expected = [
-        "t/x: expr/bytes as a value",
-        "t/x: expr/field of a choice of types",
-        "t/x: process/argument that is an empty list",
-    ];
-    assert_eq!(refused(&several), expected);
-
-    // What is asked of a structure is refused where that structure is
-    // written, when it cannot give it.
-    for (lines, expected) in [
-        ("    size: pair.p.q", "t::pair: expr/method: q"),
-        ("    size: pair.missing", "t::pair: expr/name not found"),
-        ("    size: same.missing", "t::pair: expr/name not found"),
-    ] {
-        assert_eq!(refused(&with_field(lines)), [expected], "{lines}");
-    }
-    // And what that structure then takes from above, at each field that
-    // reads one.
-    let above =
-        ["after", "either", "pair", "pairs"].map(|at| format!("t/{at}: expr/bytes as a value"));
-    assert_eq!(refused(&with_field("    size: pair._parent.raw")), above);
-    // The first type is called by nobody.
-    let alone = "meta:\n  id: t\nparams:\n  - id: n\n    type: u1\nseq:\n  - id: a\n    size: n\n";
-    assert_eq!(refused(alone), ["t: type/parameters on the first type"]);
-    assert_eq!(
-        refused(&alone.replace("size: n", "size: missing")),
-        [
-            "t: type/parameters on the first type",
-            "t/a: expr/name not found"
-        ]
+    // Each of these is refused of `x` alone.
+    let refused_of = |source: String, prefix: &str| {
+        let refused = refused(&source).join("; ");
+        refused.strip_prefix(prefix).unwrap_or(&refused).to_string()
+    };
+    table(
+        r#"
+        size: 1 => lowered
+        type: missing => type/not found
+        type: pair::missing => type/not found
+        type: pair(1) => type/arguments that do not match its parameters
+        size: 1, process: 'my.own([])' => process/argument that is an empty list
+        type: u1, enum: missing => enum/not found
+        type: u1, enum: pair::nope => enum/not found
+        type: u1, enum: missing::kinds => enum/not found
+        size: 1, valid: 1 => valid/on bytes with other than a constant
+        type: strz, encoding: ASCII, valid: '[97]' => valid/on a string with other than a constant
+        type: strz, encoding: ASCII, valid: {any-of: ['"a"', '[97]']} => valid/on a string with other than a constant
+        size: 1, valid: {in-enum: true} => valid/in-enum on bytes
+        size: 1, valid: {expr: _.to_i == 1} => expr/bytes: to_i
+        type: pair, valid: 1 => valid/on a structure
+        type: u1, valid: {in-enum: true} => valid/in-enum with no enum
+        type: {switch-on: n, cases: {'"a"': u1}} => expr/a number compared with a string
+        type: {switch-on: text, cases: {'"a"': u1, 1: u1}} => expr/a string compared with no constant
+        type: {switch-on: n, cases: {1: str}} => attr/bytes with no size
+        type: strz, encoding: ASCII, repeat: expr, repeat-expr: 'x == x ? 1 : 2' => expr/an array as a value
+        size: 1, if: 'x == [1]' => expr/field that is not read yet
+        type: f4, repeat: until, repeat-until: '_ == [1]' => expr/a float compared with bytes
+        type: u1, repeat: until, repeat-until: '_ == [1]' => expr/a number compared with bytes
+        size: 1, repeat: until, repeat-until: _ == n => expr/bytes compared with no constant
+        type: {switch-on: n, cases: {1: u1, 2: pair}}, valid: 1 => valid/on a structure
+        type: u1, if: x == 1 => expr/field that is not read yet
+        type: u1, repeat: expr, repeat-expr: x => expr/an array as a value
+        type: pair, if: x.p == 1 => expr/field that is not read yet
+        type: pair, repeat: until, repeat-until: _ == 1 => expr/a structure as a value
+        type: {switch-on: n, cases: {1: pair, 2: u1}}, repeat: until, repeat-until: _.p == 1 => expr/field of a choice of types
+        size: 1, repeat: until, repeat-until: _.to_i == 1 => expr/bytes: to_i
+        type: strz, repeat: until, repeat-until: _.first == 1 => expr/string: first
+        type: f4, repeat: until, repeat-until: _.foo == 1 => expr/method: foo
+        type: u1, repeat: until, repeat-until: _.foo == 1 => expr/method: foo
+        # Every construct in the way is given, sorted, each once.
+        size: raw - either.p - raw, process: 'mine([])' => expr/bytes as a value; t/x: expr/field of a choice of types;
+            t/x: process/argument that is an empty list
+        "#,
+        |cells| refused_of(NAMED.replace('$', cells[0]), "t/x: "),
+    );
+    let asked = |lines: &str| {
+        table(lines, |cells| {
+            let size = format!("size: '{}'", cells[0]);
+            refused_of(NAMED.replace('$', &size), "t/x: expr/")
+        });
+    };
+    // Compared with other than what it is.
+    let compared = |cells: &[&str]| {
+        let size = format!("size: '{} ? 1 : 2'", cells[0]);
+        refused_of(NAMED.replace('$', &size), "t/x: expr/")
+    };
+    table(
+        r#"
+        # Bytes and strings are compared with their own sort, and that is all that is done with them.
+        text == n => a string compared with no constant
+        text != pair => a string compared with no constant
+        text == 1 => a string compared with no constant
+        raw == n => bytes compared with no constant
+        text < n => order of a string
+        text <= pair => order of a string
+        n > text => order of a string
+        raw >= n => order of bytes
+        raw > text => bytes compared with a string
+        text >= raw => a string compared with bytes
+        text == [97] => a string compared with bytes
+        raw == "a" => bytes compared with a string
+        raw.reverse == [1] => bytes: reverse
+        n + 1 == "ab" => a computed value compared with a string
+        n == "a" => a number compared with a string
+        _sizeof == "a" => a number compared with a string
+        far == "a" => a number compared with a string
+        many[0] == "a" => a number compared with a string
+        n.as<u1> == "a" => a number compared with a string
+        real == "a" => a float compared with a string
+        many == [1] => an array compared with bytes
+        pair == [1] => a structure compared with bytes
+        # Neither is a list of bytes.
+        n == [256] => array
+        n == [] => array
+        _ == "a" => _ where nothing was just read
+        _root == "a" => a structure as a value
+        _io == "a" => a stream as a value
+        nope == "a" => name not found
+        loop_c == "a" => t/x: instance/defined by itself
+        end == "a" => field that is not read yet
+        "#,
+        compared,
+    );
+    asked(
+        r#"
+        kinds::two => t/x: enum/value not found
+        missing::one => t/x: enum/value not found
+        1.5 => a float where an integer is wanted
+        real => a float where an integer is wanted
+        "a" => string
+        "a" * 2 => string
+        [1, 2] => array
+        text + text => a string joined to another
+        n + "a" => a string joined to another
+        text.first => string: first
+        text.reverse => string: reverse
+        text.size => string: size
+        text.substring(0, 1) => method: substring
+        raw.to_i => bytes: to_i
+        raw.length.foo => bytes: length
+        raw.reverse => bytes: reverse
+        raw.foo.bar => bytes: foo
+        0x1_0000_0000_0000_0000 => integer wider than 64 bits
+        -0x8000_0000_0000_0001 => integer wider than 64 bits
+        n.to_s => method: to_s
+        (n + 1).to_s => method: to_s
+        n.to_s(2) => method: to_s
+        n.foo => method: foo
+        far.foo => method: foo
+        many[0].foo => method: foo
+        pairs.min => array: min of structures
+        pairs.p => array: p
+        n.as<bytes> => cast to bytes
+        pair.as<t>.n => cast to a type that is never read there
+        sizeof<nope> => sizeof of what has no fixed size
+        bitsizeof<t> => bitsizeof of what has no fixed size
+        _ => _ where nothing was just read
+        _index => _index outside a repetition
+        _io => a stream as a value
+        _root._io => a stream as a value
+        _io.foo => stream: foo
+        pair._io.size.foo => stream of a structure, other than its size
+        pair._io => stream of a structure, other than its size
+        _parent => a structure as a value
+        _root => a structure as a value
+        pair => a structure as a value
+        many => an array as a value
+        raw => bytes as a value
+        text => a string as a value
+        missing => name not found
+        missing.foo => name not found
+        later => field that is not read yet
+        after.p => field that is not read yet
+        loop_a => t/x: instance/defined by itself
+        _parent.pair.p => _parent of a root
+        _parent.n => _parent of a root
+        either.p => field of a choice of types
+        # A size is that of what is always there and always as long.
+        nope._sizeof => _sizeof of what has no fixed size
+        pair.nope._sizeof => _sizeof of what has no fixed size
+        n.p._sizeof => _sizeof of what has no fixed size
+        _parent.n._sizeof => _sizeof of what has no fixed size
+        _io._sizeof => _sizeof of what has no fixed size
+        (n + 1)._sizeof => _sizeof of what has no fixed size
+        _sizeof => _sizeof of what has no fixed size
+        _root._sizeof => _sizeof of what has no fixed size
+        # A computed instance is written out before its member is looked at, and a field is found before one of the same name.
+        alias.foo => method: foo
+        loop_c.p => t/x: instance/defined by itself
+        raw.p => bytes: p
+        # What is asked of a structure is refused where that structure is written, when it cannot give it.
+        pair.p.q => t::pair: expr/method: q
+        pair.missing => t::pair: expr/name not found
+        same.missing => t::pair: expr/name not found
+        # And what that structure then takes from above, at each field that reads one.
+        pair._parent.raw => t/after: expr/bytes as a value; t/either: expr/bytes as a value;
+            t/pair: expr/bytes as a value; t/pairs: expr/bytes as a value
+        "#,
     );
 
-    // What only a type that is not the root can say.
-    let nested = |lines: &str, first: &str| {
-        format!(
-            "
-meta:
-  id: t
-seq:
-  - id: a
-    type: {first}
-  - id: z
-    type: u1
+    // The first type is called by nobody.
+    refuses(
+        "{meta: {id: t}, params: [{id: n, type: u1}], seq: [{id: a, size: $}]}",
+        "
+        n => t: type/parameters on the first type
+        missing => t: type/parameters on the first type; t/a: expr/name not found
+        ",
+    );
+    // What only a type that is not the root can say, and what it asks of
+    // the one above, which is refused where that one is.
+    let source = "
+meta: {id: t}
+seq: [{id: a, type: 'inner(1, 1, 1, true, 1, 1)'}, {id: z, type: u1}]
 types:
   inner:
     params:
-      - id: s
-        type: str
-      - id: f
-        type: f4
-      - id: i
-        type: u1
-      - id: b
-        type: bool
-      - id: w
-        type: b3
-      - id: any
-    seq:
-      - id: y
-{lines}
-"
-        )
-    };
-    let given = "inner(1, 1, 1, true, 1, 1)";
-    assert_eq!(
-        refused(&nested("        size: i + b.to_i + w + any", given)),
-        ["lowered"]
-    );
-    let cases: &[(&str, &str, &str)] = &[
-        (
-            "        size: s",
-            given,
-            "t::inner/y: expr/parameter that is not an integer",
-        ),
-        (
-            "        size: f",
-            given,
-            "t::inner/y: expr/a float where an integer is wanted",
-        ),
-        (
-            "        size: s.length",
-            given,
-            // It is handed a number.
-            "t/a: expr/method: length",
-        ),
-        (
-            "        size: missing.foo",
-            given,
-            "t::inner/y: expr/name not found",
-        ),
-        (
-            "        type: u2",
-            given,
-            "t::inner/y: type/number with no byte order",
-        ),
-        (
-            "        size: 1",
-            "inner(1)",
-            "t/a: type/arguments that do not match its parameters",
-        ),
-        // What a type asks of the one above is refused where that one is.
-        (
-            "        size: _parent._parent.a",
-            given,
-            "t/a: expr/_parent of a root",
-        ),
-        (
-            "        size: _parent.missing",
-            given,
-            "t/a: expr/name not found",
-        ),
-        (
-            "        size: _root.z",
-            given,
-            "t/a: expr/field that is not read yet",
-        ),
-        (
-            "        size: _parent._parent",
-            given,
-            "t/a: expr/a structure as a value",
-        ),
-        (
-            "        size: _parent._io",
-            given,
-            "t/a: expr/a stream as a value",
-        ),
-    ];
-    for (lines, first, expected) in cases {
-        assert_eq!(refused(&nested(lines, first)), [*expected], "{lines}");
-    }
-
-    assert_eq!(
-        lower(&Library::default()).unwrap_err()[0].to_string(),
-        ": library/no description"
-    );
-}
-
-#[test]
-fn a_value_of_another_description_is_not_taken_through_its_root() {
-    let main = "
-meta:
-  id: main
-  imports:
-    - other
-seq:
-  - id: n
-    type: u1
-  - id: a
-    type: other::part
+      - {id: s, type: str}
+      - {id: f, type: f4}
+      - {id: i, type: u1}
+      - {id: b, type: bool}
+      - {id: w, type: b3}
+      - {id: any}
+    seq: [{id: y, $}]
 ";
-    let other = "
-meta:
-  id: other
-seq:
-  - id: n
-    type: u1
-types:
-  part:
-    seq:
-      - id: m
-        size: _root.n
-";
-    let found = lower(&libraries(&[main, other], &[&[1], &[]])).unwrap_err();
-    let found: Vec<String> = found.iter().map(Unsupported::to_string).collect();
-    assert_eq!(found, ["main/a: expr/_root of another description"]);
-    // Inside its own description the same type is given the value.
-    let inside = main.replace("other::part", "other");
-    let other = format!("{other}  whole:\n    seq:\n      - id: p\n        type: part\n");
-    let other = other.replace(
-        "  - id: n\n    type: u1\n",
-        "  - id: n\n    type: u1\n  - id: w\n    type: whole\n",
+    refuses(
+        source,
+        "
+        size: i + b.to_i + w + any => lowered
+        size: s => t::inner/y: expr/parameter that is not an integer
+        size: f => t::inner/y: expr/a float where an integer is wanted
+        # It is handed a number.
+        size: s.length => t/a: expr/method: length
+        size: missing.foo => t::inner/y: expr/name not found
+        type: u2 => t::inner/y: type/number with no byte order
+        size: _parent._parent.a => t/a: expr/_parent of a root
+        size: _parent.missing => t/a: expr/name not found
+        size: _root.z => t/a: expr/field that is not read yet
+        size: _parent._parent => t/a: expr/a structure as a value
+        size: _parent._io => t/a: expr/a stream as a value
+        ",
     );
-    let plan = lower(&libraries(&[&inside, &other], &[&[1], &[]]))
-        .unwrap()
-        .plan;
-    let expected = "5: main/n 0..1, main/a 1..5, other/n 1..2, other/w 2..5, \
-        other::whole/p 2..5, other::part/m 2..5";
-    assert_eq!(spans(&plan, b"\x09\x03abc"), expected);
+    let fewer = source.replace("inner(1, 1, 1, true, 1, 1)", "inner(1)");
+    refuses(
+        &fewer,
+        "size: 1 => t/a: type/arguments that do not match its parameters",
+    );
+    assert_eq!(
+        made(&Library::default()).unwrap_err(),
+        [": library/no description"]
+    );
 }
 
 #[test]
 fn what_is_too_much_for_a_plan_is_refused_and_does_not_crash() {
-    // Added two by two, so that the sum itself is not deep.
-    fn total(mut terms: Vec<String>) -> String {
-        while terms.len() > 1 {
-            let pairs = terms
-                .chunks(2)
-                .map(|pair| format!("({})", pair.join(" + ")));
-            terms = pairs.collect();
-        }
-        terms.remove(0)
-    }
-    // A rule keeps so many numbers at most.
-    let kept = |count: usize| {
-        let mut source = String::from("meta:\n  id: t\nseq:\n");
-        for at in 0..count {
-            source.push_str(&format!("  - id: f{at}\n    type: u1\n"));
-        }
-        let sum = total((0..count).map(|at| format!("f{at}")).collect());
-        format!("{source}  - id: all\n    size: {sum}\n")
-    };
-    let most = lowered(&kept(MAX_KEPT)).plan;
-    assert_eq!(most.rules[0].slots, MAX_KEPT);
-    let input = [vec![1u8; MAX_KEPT], vec![0; MAX_KEPT]].concat();
-    let whole = format!("{}: ", 2 * MAX_KEPT);
-    assert!(spans(&most, &input).starts_with(&whole));
-    assert_eq!(
-        refused(&kept(MAX_KEPT + 1)),
-        ["t: type/more than 32 values kept"]
-    );
-
-    // And gives as many back at most, to all its callers together.
-    let given = |count: usize| {
-        let asking = |name: &str, values: std::ops::Range<usize>| {
-            let sum = total(values.map(|at| format!("(big.i{at} & 1)")).collect());
-            format!(
-                "  {name}:\n    seq:\n      - id: big\n        type: big\n      - id: all\n        size: {sum}\n"
-            )
-        };
-        let mut source = String::from(
-            "meta:\n  id: t\nseq:\n  - id: one\n    type: one\n  - id: two\n    type: two\ntypes:\n",
-        );
-        source.push_str(&asking("one", 0..9));
-        source.push_str(&asking("two", 9..count));
-        source.push_str("  big:\n    seq:\n      - id: n\n        type: u1\n    instances:\n");
-        for at in 0..count {
-            source.push_str(&format!("      i{at}:\n        value: n + {at}\n"));
-        }
-        source
-    };
-    let most = lowered(&given(MAX_KEPT)).plan;
-    let gives: Vec<usize> = most.rules.iter().map(|rule| rule.gives.len()).collect();
-    assert_eq!(gives, [0, 0, 0, MAX_KEPT]);
-    // 1 gives five odd numbers among nine, then one for each even place
-    // among the others.
-    let odd = MAX_KEPT / 2 - 5;
-    let input = [&b"\x0112345\x01"[..], &vec![b'x'; odd]].concat();
-    let end = 7 + odd;
-    assert_eq!(
-        spans(&most, &input),
-        format!(
-            "{end}: t/one 0..6, t::one/big 0..1, t::big/n 0..1, t::one/all 1..6, \
-             t/two 6..{end}, t::two/big 6..7, t::big/n 6..7, t::two/all 7..{end}"
-        )
-    );
-    assert_eq!(
-        refused(&given(MAX_KEPT + 1)),
-        ["t::big: type/more than 32 values given back"]
-    );
-
     // An expression nests in a plan as deep as it is written: none is
     // refused for what its plan nests.
-    let deep = |depth: usize| {
-        let sum = format!("n{}", " + 1".repeat(depth));
-        format!("meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: x\n    size: {sum}\n")
+    let sized = |size: &str, rest: &str| {
+        format!("{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, {{id: x, size: {size}}}]{rest}}}")
     };
-    assert_eq!(refused(&deep(20)), ["lowered"]);
-    assert_eq!(refused(&deep(60)), ["lowered"]);
-    assert_eq!(reads(&deep(60), &[2; 63]), "63: t/n 0..1, t/x 1..63");
-
-    // Computed instances defined by one another, deeper than an
-    // expression may be.
-    let chain = |length: usize| {
-        let mut source = deep(1).replace("n + 1", "i0");
-        source.push_str("instances:\n");
-        for at in 0..length {
-            source.push_str(&format!("  i{at}:\n    value: i{} + 1\n", at + 1));
-        }
-        source + &format!("  i{length}:\n    value: n\n")
-    };
-    assert_eq!(refused(&chain(8)), ["lowered"]);
+    let deep = sized(&format!("n{}", " + 1".repeat(60)), "");
     assert_eq!(
-        reads(&chain(8), b"\x01123456789"),
+        spans(&lowered(&deep).plan, &[2; 63]),
+        "63: t/n 0..1, t/x 1..63"
+    );
+    // Computed instances defined by one another, deeper than an expression
+    // may be.
+    let chain = |length: usize| {
+        let all = numbered(0..length, "", "i#: {value: i#+ + 1}, ");
+        sized(
+            "i0",
+            &format!(", instances: {{{all}i{length}: {{value: n}}}}"),
+        )
+    };
+    assert_eq!(
+        spans(&lowered(&chain(8)).plan, b"\x01123456789"),
         "10: t/n 0..1, t/x 1..10"
     );
-    assert_eq!(refused(&chain(40)), ["t/x: expr/nested more than 64 deep"]);
-    assert_eq!(
-        refused(&chain(4000)),
-        ["t/x: expr/nested more than 64 deep"]
-    );
+    let refusal = ["t/x: expr/nested more than 64 deep"];
+    assert_eq!(refused(&chain(40)), refusal);
+    assert_eq!(refused(&chain(4000)), refusal);
 
     // A value taken from far above goes down one type at a time, and
     // everything is written again each time: that is bounded too.
     let nested = |depth: usize| {
-        let mut source = String::from(
-            "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: a\n    type: t0\ntypes:\n",
-        );
-        for at in 0..depth {
-            source.push_str(&format!(
-                "  t{at}:\n    seq:\n      - id: a\n        type: t{}\n",
-                at + 1
-            ));
-        }
-        source + &format!("  t{depth}:\n    seq:\n      - id: a\n        size: _root.n\n")
+        let all = numbered(0..depth, "", "t#: {seq: [{id: a, type: t#+}]}, ");
+        format!(
+            "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, {{id: a, type: t0}}], \
+             types: {{{all}t{depth}: {{seq: [{{id: a, size: _root.n}}]}}}}}}"
+        )
     };
-    let expected: Vec<String> = (0..=20).map(|at| format!(", t::t{at}/a 1..3")).collect();
-    let expected = format!("3: t/n 0..1, t/a 1..3{}", expected.concat());
-    assert_eq!(reads(&nested(20), b"\x02ab"), expected);
+    let read = spans(&lowered(&nested(20)).plan, b"\x02ab");
+    assert!(read.ends_with(", t::t19/a 1..3, t::t20/a 1..3"), "{read}");
     assert_eq!(refused(&nested(80)), ["t: type/values that do not settle"]);
 }

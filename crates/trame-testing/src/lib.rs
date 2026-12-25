@@ -10,11 +10,13 @@
 //!   Kaitai Struct as well, with its fields and what checking it says.
 //! - [`command`]: a command run in a directory of files.
 //! - [`descriptions`]: descriptions drawn at random, which mean something.
+//! - [`directory`]: files that a test writes, and that go with it.
 //! - [`drawn`]: properties, held for inputs drawn at random.
 //! - [`files`]: the samples of the repository, and those of Kaitai Struct.
 //! - [`inputs`]: many small inputs.
 //! - [`libraries`]: libraries drawn at random, of all that the model says.
 //! - [`plans`]: plans drawn at random, and inputs for them.
+//! - [`tables`]: cases written as text, one line for each.
 //! - [`texts`]: texts of JSON, of YAML and of lines.
 //! - [`threads`]: work in a time that is given, or on a stack that is.
 //!
@@ -26,6 +28,7 @@
 pub mod agreement;
 pub mod command;
 pub mod descriptions;
+pub mod directory;
 pub mod drawn;
 #[cfg(feature = "engines")]
 pub mod engines;
@@ -36,5 +39,6 @@ pub mod libraries;
 pub mod lowering;
 pub mod model;
 pub mod plans;
+pub mod tables;
 pub mod texts;
 pub mod threads;

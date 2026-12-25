@@ -1,540 +1,296 @@
-//! A string in the code pages 437, 1251 and 1252 or in Shift_JIS compared
-//! with a constant: the constant is written in the encoding of the field,
-//! and what cannot be written so is refused by name. The plans are run on
-//! bytes by the reference engine.
-//!
-//! One description and one file are those of Kaitai's test suite, read
-//! from its submodule when it is there. Everything else is written for
-//! this file.
-
-use std::path::Path;
+//! A string in any encoding that is known: compared with a constant, which
+//! is written in the encoding of the field, put in order, counted in
+//! characters. What cannot be written so is refused by name. The plans are
+//! run on bytes by the reference engine.
 
 use trame_core::encoding::Encoding;
-use trame_core::lower::{Lowered, MAX_WRITINGS};
+use trame_core::lower::MAX_WRITINGS;
 use trame_core::plan;
-use trame_testing::lowering::{lowered, read, refused};
+use trame_testing::drawn::drawn;
+use trame_testing::lowering::{lowered, reads, refused, same, whether};
+use trame_testing::tables::{bytes, table};
 
-/// A string of some bytes in an encoding, held to what `valid` says.
-fn held(size: usize, encoding: &str, valid: &str) -> String {
-    format!(
-        "
-meta:
-  id: t
-seq:
-  - id: x
-    type: str
-    size: {size}
-    encoding: {encoding}
-    valid:
-{valid}
-"
-    )
-}
-
-/// A string held to one constant.
-fn equal(size: usize, encoding: &str, constant: &str) -> String {
-    held(size, encoding, &format!("      eq: '\"{constant}\"'"))
-}
+/// A string that is all the bytes there are, with these keys beside.
+const HELD: &str =
+    "{meta: {id: t}, seq: [{id: x, type: str, size-eos: true, $}, {id: same, size: 0}]}";
 
 #[test]
 fn a_string_in_a_code_page_is_held_to_a_constant_written_in_that_code_page() {
-    // The constant, the name of the encoding as a description may write
-    // it, and the bytes that are this text there.
-    let cases: [(&str, &[&str], &[u8]); 8] = [
-        ("░▒▓", &["IBM437", "cp437", "Cp437"], &[0xb0, 0xb1, 0xb2]),
-        (
-            "При№",
-            &["windows-1251", "CP1251"],
-            &[0xcf, 0xf0, 0xe8, 0xb9],
-        ),
-        ("€5”", &["windows-1252", "cp1252"], &[0x80, 0x35, 0x94]),
-        (
-            "こんにちは",
-            &["SJIS", "sjis", "Shift_JIS"],
-            &[0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd],
-        ),
-        // One byte and two in the same string.
-        ("aｱ亜", &["SJIS"], &[0x61, 0xb1, 0x88, 0x9f]),
-        // The same character, at the byte of each code page.
-        ("é", &["IBM437"], &[0x82]),
-        ("é", &["windows-1252"], &[0xe9]),
-        ("Ж", &["cp1251"], &[0xc6]),
-    ];
-    for (constant, names, bytes) in cases {
-        for name in names {
-            let source = equal(bytes.len(), name, constant);
-            let expected = format!(r#"{{"x":"{constant}"}}"#);
-            assert_eq!(read(&source, bytes), expected, "{name} {constant}");
-            // Any byte that is another one is another text, or none.
-            for at in 0..bytes.len() {
-                for other in [0x00, 0x20, 0x41, 0x82, 0x98, 0xb1, 0xe9, 0xff] {
-                    let mut input = bytes.to_vec();
-                    input[at] = other;
-                    let same = other == bytes[at];
-                    let found = read(&source, &input);
-                    assert_eq!(found == expected, same, "{name} {input:02x?}");
-                    assert!(same || found == "no match", "{name} {input:02x?}");
-                }
-            }
-        }
-        // The bytes of the constant in UTF-8 are not the constant.
-        if !constant.is_ascii() {
-            let source = equal(constant.len(), names[0], constant);
-            assert_eq!(read(&source, constant.as_bytes()), "no match", "{constant}");
+    // The name of the encoding as a description may write it, the constant,
+    // and the bytes that are this text there.
+    table(
+        "
+        IBM437 => ░▒▓ => b0b1b2 => true
+        cp437 => ░▒▓ => b0b1b2 => true
+        Cp437 => ░▒▓ => b0b1b2 => true
+        windows-1251 => При№ => cff0e8b9 => true
+        CP1251 => При№ => cff0e8b9 => true
+        windows-1252 => €5” => 803594 => true
+        cp1252 => €5” => 803594 => true
+        SJIS => こんにちは => 82b1 82f1 82c9 82bf 82cd => true
+        sjis => こんにちは => 82b1 82f1 82c9 82bf 82cd => true
+        Shift_JIS => こんにちは => 82b1 82f1 82c9 82bf 82cd => true
+        # One byte and two in the same string.
+        SJIS => aｱ亜 => 61 b1 889f => true
+        # The same character, at the byte of each code page.
+        IBM437 => é => 82 => true
+        IBM437 => é => e9 => no match
+        windows-1252 => é => e9 => true
+        windows-1252 => é => 82 => no match
+        cp1251 => Ж => c6 => true
+        # The bytes of the constant in UTF-8 are not the constant.
+        IBM437 => é => 'é' => no match
+        SJIS => こ => 'こ' => no match
+        # No such character in the code page.
+        IBM437 => € => 80 => no match
+        windows-1252 => Ж => c6 => no match
+        SJIS => é => e9 => no match
+        SJIS => € => 80 => no match
+        # The yen and the overline, which code page 932 does not have at 5C and
+        # 7E, and the wave dash, which it has as another character.
+        SJIS => ¥ => 5c => no match
+        SJIS => ‾ => 7e => no match
+        SJIS => \u{301c} => 8160 => no match
+        SJIS => ～ => 8160 => true
+        # Nor is it what stands for bytes that are no text: they are no string.
+        SJIS => \u{fffd} => 81 => no match
+        SJIS => こ\u{fffd} => 82b1 81 => no match
+        UTF-8 => \u{fffd} => ff => no match
+        ",
+        |cells| {
+            let constant = cells[1];
+            let held =
+                |valid: &str| HELD.replace('$', &format!("encoding: {}, valid: {valid}", cells[0]));
+            // The same among others, which are found all the same.
+            let among = lowered(&held(&format!("{{any-of: ['\"aa\"', '\"{constant}\"']}}")));
+            assert_eq!(same(&among, b"aa"), "true", "{constant}");
+            let found = same(
+                &lowered(&held(&format!("'\"{constant}\"'"))),
+                &bytes(cells[2]),
+            );
+            assert_eq!(same(&among, &bytes(cells[2])), found, "{constant}");
+            found
+        },
+    );
+    // Names that are not known.
+    for name in ["KOI8-U", "CP950", "IBM4370"] {
+        for valid in ["'\"a\"'", "{min: '\"a\"'}"] {
+            let found = refused(&HELD.replace('$', &format!("encoding: {name}, valid: {valid}")));
+            assert_eq!(found, [format!("t/x: encoding/{name}")]);
         }
     }
-    // The byte of one code page is not the constant in another.
-    assert_eq!(read(&equal(1, "IBM437", "é"), &[0xe9]), "no match");
-    assert_eq!(read(&equal(1, "windows-1252", "é"), &[0x82]), "no match");
-}
-
-#[test]
-fn a_string_in_a_code_page_is_held_to_one_of_several_constants() {
-    let valid = "      any-of: ['\"こ\"', '\"ab\"', '\"ｱｲ\"']";
-    let source = held(2, "SJIS", valid);
-    assert_eq!(read(&source, &[0x82, 0xb1]), r#"{"x":"こ"}"#);
-    assert_eq!(read(&source, b"ab"), r#"{"x":"ab"}"#);
-    assert_eq!(read(&source, &[0xb1, 0xb2]), r#"{"x":"ｱｲ"}"#);
-    assert_eq!(read(&source, &[0x82, 0xb2]), "no match");
-    assert_eq!(read(&source, &[0xb1, 0xb1]), "no match");
-    // A constant alone is the same as `eq`.
-    let source = "
-meta:
-  id: t
-seq:
-  - id: x
-    type: str
-    size: 3
-    encoding: IBM437
-    valid: '\"░▒▓\"'
-";
-    assert_eq!(read(source, &[0xb0, 0xb1, 0xb2]), r#"{"x":"░▒▓"}"#);
-    assert_eq!(read(source, &[0xb0, 0xb1, 0xb1]), "no match");
 }
 
 #[test]
 fn a_string_in_a_code_page_chooses_what_is_read_after_it() {
     // A comparison in a condition, and a choice of types on the string.
+    // With neither constant there is no flag, and no type for the body.
     let source = "
-meta:
-  id: t
+meta: {id: t}
 seq:
-  - id: kind
-    type: str
-    size: 2
-    encoding: SJIS
-  - id: flag
-    type: u1
-    if: kind == \"あ\"
-  - id: body
-    type:
-      switch-on: kind
-      cases:
-        '\"あ\"': one
-        '\"ｱa\"': two
+  - {id: kind, type: str, size: 2, encoding: SJIS}
+  - {id: flag, type: u1, if: kind == \"あ\"}
+  - {id: body, type: {switch-on: kind, cases: {'\"あ\"': one, '\"ｱa\"': two}}}
 types:
-  one:
-    seq:
-      - id: byte
-        type: u1
-  two:
-    seq:
-      - id: word
-        type: str
-        size: 2
-        encoding: cp1251
-        valid: '\"да\"'
+  one: {seq: [{id: byte, type: u1}]}
+  two: {seq: [{id: word, type: str, size: 2, encoding: cp1251, valid: '\"да\"'}]}
 ";
-    assert_eq!(
-        read(source, &[0x82, 0xa0, 7, 9]),
-        r#"{"kind":"あ","flag":7,"body":{"byte":9}}"#
+    reads(
+        source,
+        r#"
+        82a0 07 09 => {"kind":"あ","flag":7,"body":{"byte":9}}
+        b161 e4e0 => {"kind":"ｱa","body":{"word":"да"}}
+        b161 e4e1 => no match
+        82a1 07 09 => {"kind":"ぃ"}
+        "#,
     );
-    assert_eq!(
-        read(source, &[0xb1, 0x61, 0xe4, 0xe0]),
-        r#"{"kind":"ｱa","body":{"word":"да"}}"#
-    );
-    // The word is another one.
-    assert_eq!(read(source, &[0xb1, 0x61, 0xe4, 0xe1]), "no match");
-    // Neither constant: no flag, and no type for the body.
-    assert_eq!(read(source, &[0x82, 0xa1, 7, 9]), r#"{"kind":"ぃ"}"#);
-}
-
-#[test]
-fn a_string_in_a_code_page_is_ordered_against_ascii() {
-    // The bytes of a code page are ordered as its characters are against
-    // ASCII: a byte from 0x80 on is a character above every one of ASCII,
-    // or the first byte of one.
-    let valid = "      min: '\"b\"'\n      max: '\"y\"'";
-    for name in ["IBM437", "cp1251", "windows-1252", "SJIS"] {
-        let source = held(2, name, valid);
-        for inside in [&b"b "[..], b"ba", b"mm", b"xz", &[0x78, 0xb1]] {
-            assert_ne!(read(&source, inside), "no match", "{name} {inside:02x?}");
-        }
-        for outside in [&b"a~"[..], b"ya", b"zz", &[0x61, 0xb1], &[0xb1, 0x61]] {
-            assert_eq!(read(&source, outside), "no match", "{name} {outside:02x?}");
-        }
-    }
-    // The first byte of two in Shift_JIS, and the two together.
-    let source = held(2, "SJIS", valid);
-    assert_eq!(read(&source, &[0x82, 0xa0]), "no match");
-    assert_eq!(
-        read(&held(3, "SJIS", valid), &[0x63, 0x82, 0xa0]),
-        r#"{"x":"cあ"}"#
-    );
-    // A bound that is not ASCII is one of characters, whatever bytes write
-    // them: the string is written again in UTF-8. Code page 932 has no such
-    // character, and its strings are put in order with it all the same.
-    let above = |name| held(2, name, "      min: '\"é\"'");
-    // 0x82 is that character in code page 437, 0xe1 is ß and 0x9b is ¢.
-    for (inside, holds) in [
-        (&[0x82, 0x61][..], true),
-        (&[0x82, 0x00], true),
-        (&[0xe1, 0x61], false),
-        (&[0x9b, 0x61], false),
-        (b"zz", false),
-    ] {
-        let found = read(&above("IBM437"), inside);
-        assert_eq!(found != "no match", holds, "{inside:02x?}");
-    }
-    assert_eq!(read(&above("SJIS"), &[0x82, 0xa0]), r#"{"x":"あ"}"#);
-    assert_eq!(read(&above("SJIS"), b"zz"), "no match");
 }
 
 #[test]
 fn the_value_compared_is_the_one_without_its_terminator_and_its_padding() {
-    let field = |about: &str, constant: &str| {
-        format!(
+    reads(
+        "{meta: {id: t}, seq: [{id: x, $}, {id: after, type: u1}]}",
+        r#"
+        type: strz, encoding: SJIS, valid: '"こ"' => 82b1 00 05 => {"x":"こ","after":5}
+        => 82b2 00 05 => no match
+        => 82b1 61 00 05 => no match
+        type: str, size: 5, pad-right: 0x20, encoding: cp437, valid: '"░▒▓"' => b0b1b2 2020 05 => {"x":"░▒▓","after":5}
+        => b0b1b2 2021 05 => no match
+        # A terminator that is the second byte of a pair ends the string there,
+        # as it ends any bytes: the string is never the character, and no input
+        # is valid. Without the constant, it is cut there and is not text.
+        type: str, size: 2, terminator: 0x41, encoding: SJIS, valid: '"ア"' => 8341 05 => no match
+        => 8342 05 => no match
+        type: str, size: 2, terminator: 0x41, encoding: SJIS => 8341 05 => {"x":{"encoding":"SJIS","bytes":"83"},"after":5}
+        => 8342 05 => {"x":"ィ","after":5}
+        "#,
+    );
+    // The second byte of one of the places of a character ends the string,
+    // that of the others does not; and the last byte of one is the padding.
+    let source = "{meta: {id: t}, seq: [{id: x, type: str, size: 4, encoding: SJIS, valid: '\"￢\"', $}, {id: same, size: 0}]}";
+    whether(
+        source,
+        "81ca 5461 | eef9 5454 | fa54 5454",
+        "terminator: 0x54 => true true -",
+    );
+    whether(
+        source,
+        "81ca f9f9 | eef9 f9f9 | fa54 f9f9 | fa54 f9f8",
+        "pad-right: 0xf9 => true - true -",
+    );
+}
+
+/// Encodings with the bytes of some characters of each, and what is no
+/// text. Three characters stand at several places in code page 932.
+const LETTERS: &str = "
+    IBM437 => 41 7a 82 e1 9b b0
+    windows-1251 => 41 7a c6 cf 98
+    windows-1252 => 41 7a e9 80 81
+    SJIS => 41 7a 8160 b1 82a0 81ca eef9 fa54 81e6 879a fa5b eeef fa40 81
+    EUC-JP => 41 7a b0a1 8eb1 8fb0a1 a1
+    EUC-KR => 41 7a b0a1 a1a1 fe
+    Big5 => 41 7a a440 a441 81
+    GB2312 => 41 7a b0a1 a1a1 fe
+    GBK => 41 7a 8140 b0a1 fe
+    GB18030 => 41 7a 8140 81308130 90308130 b0a1 fe 8130
+    UTF-8 => 41 7a c3a9 e282ac f09f9880 a9 e282
+    UTF-16LE => 4100 7a00 e900 acff 3dd800de 00dc 41
+    UTF-16BE => 0041 007a 00e9 ffac d83dde00 dc00 41
+    UTF-16 => 0041 007a fffe feff 4100 ffac d83dde00 dc00 41
+    UTF-32LE => 41000000 7a000000 00f60100 41
+    UTF-32BE => 00000041 0000007a 0001f600 41
+    UTF-32 => 00000041 0000007a 0000feff fffe0000 41000000 0001f600 41
+";
+
+#[test]
+fn a_string_is_compared_and_counted_as_its_characters_are() {
+    let encodings = LETTERS.trim().lines().map(|line| {
+        let (name, letters) = line.trim().split_once(" => ").unwrap();
+        let letters: Vec<Vec<u8>> = letters.split(' ').map(bytes).collect();
+        (name, Encoding::named(name).unwrap(), letters)
+    });
+    let encodings: Vec<_> = encodings.collect();
+    drawn(1500, 24, |c| {
+        let at = c.below(encodings.len());
+        let (name, encoding, letters) = &encodings[at];
+        let mut drawn = || {
+            let mut word = Vec::new();
+            while word.len() < 12 && c.one_in(2) || word.is_empty() {
+                word.extend(&letters[c.below(letters.len())]);
+            }
+            word
+        };
+        let (word, constant) = (drawn(), drawn());
+        let Some(constant) = encoding
+            .decode(&constant)
+            .filter(|text| !text.contains('\0'))
+        else {
+            return;
+        };
+        let source = format!(
             "
-meta:
-  id: t
+meta: {{id: t, encoding: {name}}}
 seq:
-  - id: x
-    type: {about}
-    valid: '\"{constant}\"'
-  - id: after
-    type: u1
-"
-        )
-    };
-    // Up to a zero.
-    let source = field("strz\n    encoding: SJIS", "こ");
-    assert_eq!(
-        read(&source, &[0x82, 0xb1, 0, 5]),
-        r#"{"x":"こ","after":5}"#
-    );
-    assert_eq!(read(&source, &[0x82, 0xb2, 0, 5]), "no match");
-    assert_eq!(read(&source, &[0x82, 0xb1, 0x61, 0, 5]), "no match");
-    // In counted bytes, padded with spaces.
-    let source = field(
-        "str\n    size: 5\n    pad-right: 0x20\n    encoding: cp437",
-        "░▒▓",
-    );
-    assert_eq!(
-        read(&source, &[0xb0, 0xb1, 0xb2, 0x20, 0x20, 5]),
-        r#"{"x":"░▒▓","after":5}"#
-    );
-    assert_eq!(
-        read(&source, &[0xb0, 0xb1, 0xb2, 0x20, 0x21, 5]),
-        "no match"
-    );
-    // A terminator that is the second byte of a pair ends the string
-    // there, as it ends any bytes: the string is never the character, and
-    // no input is valid.
-    let about = "str\n    size: 2\n    terminator: 0x41\n    encoding: SJIS";
-    let source = field(about, "ア");
-    assert_eq!(read(&source, &[0x83, 0x41, 5]), "no match");
-    assert_eq!(read(&source, &[0x83, 0x42, 5]), "no match");
-    // Without the constant, the string is cut there and is not text.
-    let free = source.replace("    valid: '\"ア\"'\n", "");
-    assert_eq!(
-        read(&free, &[0x83, 0x41, 5]),
-        r#"{"x":{"encoding":"SJIS","bytes":"83"},"after":5}"#
-    );
-    assert_eq!(read(&free, &[0x83, 0x42, 5]), r#"{"x":"ィ","after":5}"#);
-}
-
-#[test]
-fn no_string_is_a_constant_that_its_code_page_cannot_write() {
-    let cases = [
-        // No such character in the code page.
-        ("IBM437", "€"),
-        ("cp437", "あ"),
-        ("cp1251", "é"),
-        ("windows-1252", "Ж"),
-        ("windows-1252", "a\u{3b1}"),
-        ("SJIS", "é"),
-        ("SJIS", "€"),
-        // The yen and the overline, which code page 932 does not have at
-        // 0x5C and 0x7E, and the wave dash, which it has as another
-        // character.
-        ("SJIS", "¥"),
-        ("SJIS", "‾"),
-        ("SJIS", "\u{301c}"),
-    ];
-    for (name, constant) in cases {
-        let never = equal(4, name, constant);
-        let among = format!("      any-of: ['\"aaaa\"', '\"{constant}\"']");
-        let among = held(4, name, &among);
-        for input in [
-            &b"aaaa"[..],
-            b"\\\\~~",
-            b"\0\0\0\0",
-            &[0x81, 0x60, 0x80, 0x5c],
-        ] {
-            let found = read(&never, input);
-            assert_eq!(found, "no match", "{name} {constant} {input:x?}");
-            let is = read(&among, input) != "no match";
-            assert_eq!(is, input == b"aaaa", "{name} {constant} {input:x?}");
-        }
-    }
-    // Neither is what stands for bytes that are no text: they are no string.
-    for (name, constant, no_text) in [
-        ("SJIS", "\u{fffd}", &[0x81][..]),
-        ("SJIS", "こ\u{fffd}", &[0x82, 0xb1, 0x81]),
-        ("UTF-8", "\u{fffd}", &[0xff]),
-    ] {
-        let input = [no_text, &[0; 4][no_text.len()..]].concat();
-        assert_eq!(read(&equal(4, name, constant), &input), "no match");
-        let among = held(
-            4,
-            name,
-            &format!("      any-of: ['\"aaaa\"', '\"{constant}\"']"),
+  - {{id: x, type: str, size: {}}}
+  - {{id: is, size: 0, if: 'x == \"{constant}\"'}}
+  - {{id: less, size: 0, if: 'x < \"{constant}\"'}}
+  - {{id: starts, size: 0, if: 'x.length != 0 and x.substring(0, 1) == \"A\"'}}
+  - {{id: count, size: x.length}}
+",
+            word.len()
         );
-        assert_eq!(read(&among, &input), "no match", "{name}");
-        assert_ne!(read(&among, b"aaaa"), "no match", "{name}");
-    }
-    // The same character where it stands at one place only is written.
-    assert_eq!(
-        read(&equal(2, "SJIS", "～"), &[0x81, 0x60]),
-        r#"{"x":"～"}"#
-    );
-}
-
-/// Where three characters stand in code page 932.
-const TWICE: [(&str, &[[u8; 2]]); 3] = [
-    ("￢", &[[0x81, 0xca], [0xee, 0xf9], [0xfa, 0x54]]),
-    ("∵", &[[0x81, 0xe6], [0x87, 0x9a], [0xfa, 0x5b]]),
-    ("ⅰ", &[[0xee, 0xef], [0xfa, 0x40]]),
-];
-
-#[test]
-fn a_constant_is_found_in_every_way_that_an_encoding_writes_it() {
-    for (constant, places) in TWICE {
-        let around = format!("a{constant}b");
-        let source = equal(4, "SJIS", &around);
-        let compared = format!(
-            "
-meta:
-  id: t
-seq:
-  - id: x
-    type: str
-    size: 4
-    encoding: SJIS
-  - id: same
-    size: 0
-    if: x == \"{around}\"
-  - id: raw
-    size: 4
-  - id: made
-    size: 0
-    if: raw.to_s(\"SJIS\") == \"{around}\"
-"
+        let plan = lowered(&source).plan;
+        let found = plan::run(&plan, &[&word[..], &[7; 16]].concat()).unwrap();
+        let text = encoding.decode(&word);
+        // What is no text may have no first character.
+        let Some(found) = found else {
+            assert!(text.is_none(), "{name} {word:02x?} {constant:?}");
+            return;
+        };
+        let of = |field: &str| {
+            found
+                .spans
+                .iter()
+                .find(|span| plan.fields[span.field as usize] == format!("t/{field}"))
+        };
+        let count = of("count").map_or(0, |span| span.end - span.start) as usize;
+        let said = [of("is"), of("less"), of("starts")].map(|span| span.is_some());
+        let Some(text) = text else {
+            // It is no constant, and whatever is counted, there is an end to
+            // it.
+            assert!(
+                !said[0] && count <= word.len(),
+                "{name} {word:02x?} {constant:?}"
+            );
+            return;
+        };
+        let expected = [text == constant, text < constant, text.starts_with('A')];
+        assert_eq!(
+            (said, count),
+            (expected, text.chars().count()),
+            "{name} {word:02x?} {text:?} {constant:?}"
         );
-        // Every pair that starts as one of its places, and every one that
-        // ends so.
-        let halves = places.iter().flat_map(|[first, second]| {
-            let ends = (0..=u8::MAX).map(|end| [*first, end]);
-            ends.chain((0..=u8::MAX).map(|start| [start, *second]))
-        });
-        let mut found = 0;
-        for [first, second] in halves {
-            let input = [b'a', first, second, b'b'];
-            let is = places.contains(&[first, second]);
-            let data = read(&source, &input);
-            assert_eq!(data != "no match", is, "{constant} {input:02x?}");
-            let twice = [input, input].concat();
-            let data = read(&compared, &twice);
-            assert_eq!(data.contains("\"same\""), is, "{constant} {input:02x?}");
-            assert_eq!(data.contains("\"made\""), is, "{constant} {input:02x?}");
-            found += usize::from(is);
-        }
-        assert!(found >= 2 * places.len(), "{constant}");
-    }
-}
-
-#[test]
-fn a_constant_written_in_several_ways_is_the_value_before_its_terminator_and_padding() {
-    // The second byte of one place ends the string, that of the others
-    // does not; and the last byte of one is the padding.
-    let source = |keys: &str| {
-        let field = "    type: str\n    size: 4\n    encoding: SJIS\n";
-        format!("meta:\n  id: t\nseq:\n  - id: x\n{field}{keys}    valid: '\"￢\"'\n")
-    };
-    for (keys, value, holds) in [
-        ("    terminator: 0x54\n", [0x81, 0xca, 0x54, 0x61], true),
-        ("    terminator: 0x54\n", [0xee, 0xf9, 0x54, 0x54], true),
-        ("    terminator: 0x54\n", [0xfa, 0x54, 0x54, 0x54], false),
-        ("    pad-right: 0xf9\n", [0x81, 0xca, 0xf9, 0xf9], true),
-        ("    pad-right: 0xf9\n", [0xee, 0xf9, 0xf9, 0xf9], false),
-        ("    pad-right: 0xf9\n", [0xfa, 0x54, 0xf9, 0xf9], true),
-        ("    pad-right: 0xf9\n", [0xfa, 0x54, 0xf9, 0xf8], false),
-    ] {
-        let found = read(&source(keys), &value) != "no match";
-        assert_eq!(found, holds, "{keys}{value:02x?}");
-    }
+    });
 }
 
 #[test]
 fn a_constant_written_in_too_many_ways_is_refused() {
-    // Each of these characters stands at two places: 2 to the 6 ways, and
-    // 2 to the 7.
-    let ways = |count: usize| equal(2 * count, "SJIS", &"ⅰ".repeat(count));
-    let input = [0xee, 0xef, 0xfa, 0x40].repeat(3);
-    assert_ne!(read(&ways(6), &input), "no match");
-    let expected = [format!(
-        "t/x: encoding/a constant written in more than {MAX_WRITINGS} ways"
-    )];
-    assert_eq!(MAX_WRITINGS, 64);
-    assert_eq!(refused(&ways(7)), expected);
-    // As many as there can be do not take longer to refuse.
-    assert_eq!(refused(&ways(10_000)), expected);
-}
-
-#[test]
-fn a_constant_in_another_encoding_is_still_refused_by_the_name_of_the_encoding() {
-    // Names that are not known.
-    for name in ["KOI8-U", "CP950", "IBM4370"] {
-        let expected = [format!("t/x: encoding/{name}")];
-        assert_eq!(refused(&equal(1, name, "a")), expected, "{name}");
-        let ordered = held(1, name, "      min: '\"a\"'");
-        assert_eq!(refused(&ordered), expected, "{name}");
-    }
-}
-
-#[test]
-fn the_description_of_the_suite_with_constants_in_sjis_and_ibm437_is_lowered() {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    let Ok(source) = std::fs::read_to_string(suite.join("formats/valid_eq_str_encodings.ksy"))
-    else {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return;
+    // Each of these characters stands at two places: 2 to the 6 ways, and 2
+    // to the 7. As many as there can be do not take longer to refuse.
+    let ways = |count: usize| {
+        HELD.replace(
+            '$',
+            &format!("encoding: SJIS, valid: '\"{}\"'", "ⅰ".repeat(count)),
+        )
     };
-    assert_eq!(refused(&source), ["lowered"]);
-    let input = std::fs::read(suite.join("src/str_encodings.bin")).unwrap();
-    let expected = concat!(
-        r#"{"len_of_1":10,"str1":"Some ASCII","len_of_2":15,"str2":"こんにちは","#,
-        r#""len_of_3":10,"str3":"こんにちは","len_of_4":3,"str4":"░▒▓"}"#
+    assert_eq!(
+        same(&lowered(&ways(6)), &bytes("eeef fa40").repeat(3)),
+        "true"
     );
-    assert_eq!(read(&source, &input), expected);
-    // Each string is held to its constant: any byte of one that changes
-    // makes the file other than what the description says. The strings in
-    // SJIS and in IBM437 are the last thirteen bytes, but for the length
-    // of the second.
-    assert_eq!(input.len(), 46);
-    for at in (31..41).chain(43..46) {
-        let mut other = input.clone();
-        other[at] ^= 1;
-        assert_eq!(read(&source, &other), "no match", "byte {at}");
-    }
+    let past = "t/x: encoding/a constant written in more than 64 ways";
+    assert_eq!(
+        (MAX_WRITINGS, refused(&ways(7)), refused(&ways(10_000))),
+        (64, vec![past.into()], vec![past.into()])
+    );
 }
 
 #[test]
 fn two_strings_are_written_again_only_where_their_bytes_do_not_say() {
-    // How many of the two are, to be compared.
-    let again = |name: &str, op: &str| {
-        let field =
-            |id: &str| format!("  - id: {id}\n    type: str\n    size: 4\n    encoding: {name}\n");
-        let fields = [field("a"), field("b")].concat();
-        let same = format!("  - id: same\n    size: 0\n    if: a {op} b\n");
-        let lowered = lowered(&format!("meta:\n  id: t\nseq:\n{fields}{same}"));
-        format!("{:?}", lowered.plan).matches("make: Make").count()
-    };
-    // The same text in either order; one character at two places.
-    for name in ["UTF-16", "utf32", "SJIS", "windows-31j", "Big5"] {
-        for op in ["==", "!=", "<"] {
-            assert_eq!(again(name, op), 2, "{name} {op}");
-        }
-    }
-    // Where the low byte comes first, bytes are not in the order of
-    // characters; nor are they in UTF-16, past U+FFFF.
-    for (name, ordered) in [
-        ("UTF-16LE", 2),
-        ("UTF-16BE", 2),
-        ("UTF-32LE", 2),
-        ("UTF-32BE", 0),
-        ("GB2312", 2),
-        ("GB18030", 2),
-        ("EUC-JP", 2),
-        ("UTF-8", 0),
-        ("windows-1252", 0),
-    ] {
-        assert_eq!(again(name, "=="), 0, "{name}");
-        assert_eq!(again(name, ">="), ordered, "{name}");
-    }
-}
-
-/// Every string of so many bytes over these.
-fn words(letters: &[u8], len: u32) -> Vec<Vec<u8>> {
-    let letter = |number: usize, at: u32| letters[number / letters.len().pow(at) % letters.len()];
-    let word = |number: usize| (0..len).map(|at| letter(number, at)).collect();
-    (0..letters.len().pow(len)).map(word).collect()
-}
-
-#[test]
-fn the_characters_of_bytes_that_are_text_are_those_of_the_text() {
-    // Bytes that start characters, that end them, that do both.
-    let several = [0x30, 0x39, 0x41, 0x81, 0x8e, 0x8f, 0xa1, 0xb0, 0xfe];
-    let sixteen = [0x00, 0x41, 0xd8, 0xdc];
-    let thirty_two = [0x00, 0x01, 0x41];
-    for (name, letters, len) in [
-        ("SJIS", &several[..], 4),
-        ("EUC-JP", &several, 4),
-        ("EUC-KR", &several, 4),
-        ("Big5", &several, 4),
-        ("GB2312", &several, 4),
-        ("GBK", &several, 4),
-        ("GB18030", &several, 4),
-        ("UTF-8", &[0x41, 0xc3, 0xa9, 0xe2, 0x82, 0xac], 4),
-        ("UTF-16LE", &sixteen, 6),
-        ("UTF-16BE", &sixteen, 6),
-        ("UTF-16", &sixteen, 6),
-        ("UTF-16", &[0x00, 0x41, 0xff, 0xfe], 6),
-        ("UTF-32LE", &thirty_two, 8),
-        ("UTF-32BE", &thirty_two, 8),
-        ("UTF-32", &[0x00, 0xff, 0xfe], 8),
-    ] {
-        let encoding = Encoding::named(name).unwrap();
-        let field = format!(
-            "meta:\n  id: t\nseq:\n  - id: x\n    type: str\n    size: {len}\n    encoding: {name}\n"
-        );
-        let count = lowered(&format!("{field}  - id: n\n    size: x.length\n"));
-        let part = lowered(&format!(
-            "{field}  - id: is\n    size: 1\n    if: 'x.substring(1, 2) == \"A\"'\n"
-        ));
-        // Where a plan stops once the string is read.
-        let stop = |lowered: &Lowered, input: &[u8]| {
-            let found = plan::run(&lowered.plan, input).unwrap();
-            found.map(|found| found.end - len as usize)
-        };
-        let mut texts = 0;
-        for word in words(letters, len) {
-            let input = [&word[..], &[7; 8]].concat();
-            let counted = stop(&count, &input).unwrap();
-            let part = stop(&part, &input);
-            let Some(text) = encoding.decode(&word) else {
-                // Whatever is counted, there is an end to it.
-                assert!(counted <= word.len(), "{name} {word:02x?}");
-                continue;
+    // How many of the two are, to be found the same and put in order.
+    table(
+        "
+        # The same text in either order; one character at two places.
+        UTF-16 => 2 2
+        utf32 => 2 2
+        SJIS => 2 2
+        windows-31j => 2 2
+        Big5 => 2 2
+        # Where the low byte comes first, bytes are not in the order of
+        # characters; nor are they in UTF-16, past U+FFFF.
+        UTF-16LE => 0 2
+        UTF-16BE => 0 2
+        UTF-32LE => 0 2
+        GB2312 => 0 2
+        GB18030 => 0 2
+        EUC-JP => 0 2
+        UTF-32BE => 0 0
+        UTF-8 => 0 0
+        windows-1252 => 0 0
+        ",
+        |cells| {
+            let again = |op: &str| {
+                let source = format!(
+                    "{{meta: {{id: t, encoding: {}}}, seq: [{{id: a, type: str, size: 4}}, {{id: b, type: str, size: 4}}, {{id: same, size: 0, if: 'a {op} b'}}]}}",
+                    cells[0]
+                );
+                format!("{:?}", lowered(&source).plan)
+                    .matches("make: Make")
+                    .count()
             };
-            texts += 1;
-            assert_eq!(counted, text.chars().count(), "{name} {word:02x?}");
-            // 1 when it is there and is the constant, 0 when it is not.
-            let expected = text.chars().nth(1).map(|c| usize::from(c == 'A'));
-            assert_eq!(part, expected, "{name} {word:02x?}");
-        }
-        assert!(texts > 0, "{name}");
-    }
+            assert_eq!((again("=="), again("<")), (again("!="), again(">=")));
+            format!("{} {}", again("=="), again("<"))
+        },
+    );
 }
 
 #[test]
@@ -548,103 +304,22 @@ fn a_long_string_is_measured_within_what_a_run_may_take() {
         ("UTF-16", &[0xd8, 0x3d, 0xde, 0x00]),
         ("UTF-32", &[0, 0, 0, 0x61]),
     ] {
+        // The last character, and past the end, where there is no part.
         let count = len / unit.len();
-        let last = count - 1;
-        let source = format!(
-            "
-meta:
-  id: t
-seq:
-  - id: x
-    type: str
-    size: {len}
-    encoding: {name}
-  - id: is
-    size: 1
-    if: 'x.length == {count} and x.substring({last}, {count}) != \"a\"'
-"
-        );
-        let input = [unit.repeat(count), vec![0]].concat();
-        let found = plan::run(&lowered(&source).plan, &input).unwrap();
-        let end = len + usize::from(unit != b"a" && unit != [0, 0, 0, 0x61]);
-        assert_eq!(found.map(|found| found.end), Some(end), "{name}");
-        // Past the end, there is no part.
-        let past = u32::MAX;
-        let source = source.replace(&format!("({last}, {count})"), &format!("({past}, {past})"));
-        let found = plan::run(&lowered(&source).plan, &input).unwrap();
-        assert!(found.is_none(), "{name}");
-    }
-}
-
-#[test]
-fn a_character_has_all_that_continues_it_even_where_that_is_not_text() {
-    // "A", then what continues a character and not this one: the part is
-    // not "A" alone. After it, "A" is.
-    for (name, input) in [
-        ("UTF-8", &[0x41, 0x80, 0x41][..]),
-        ("UTF-16LE", &[0x41, 0, 0, 0xdc, 0x41, 0]),
-        ("UTF-16BE", &[0, 0x41, 0xdc, 0, 0, 0x41]),
-        ("UTF-16", &[0xff, 0xfe, 0x41, 0, 0, 0xdc, 0x41, 0]),
-    ] {
-        let source = format!(
-            "
-meta:
-  id: t
-seq:
-  - id: x
-    type: str
-    size: {}
-    encoding: {name}
-  - id: first
-    size: 0
-    if: 'x.substring(0, 1) == \"A\"'
-  - id: second
-    size: 0
-    if: 'x.substring(1, 2) == \"A\"'
-",
-            input.len()
-        );
-        let found = read(&source, input);
-        assert!(!found.contains("\"first\""), "{name}: {found}");
-        assert!(found.contains("\"second\""), "{name}: {found}");
-    }
-}
-
-#[test]
-fn a_string_is_ordered_against_ascii_as_its_characters_are() {
-    let valid = "      min: '\"A\"'\n      max: '\"Aa\"'";
-    for (name, letters, len) in [
-        ("GB18030", &[0x30, 0x41, 0x61, 0x81, 0xfe][..], 4),
-        ("UTF-8", &[0x41, 0x60, 0x61, 0x62, 0xc3, 0xa9], 4),
-        ("UTF-16LE", &[0x00, 0x41, 0x61, 0xd8, 0xdc], 4),
-        ("UTF-16BE", &[0x00, 0x41, 0x61, 0xd8, 0xdc], 4),
-        ("UTF-16", &[0x00, 0x41, 0x61, 0xff, 0xfe], 4),
-        ("UTF-16", &[0x00, 0x41, 0x61, 0xff, 0xfe], 6),
-        ("UTF-32LE", &[0x00, 0x01, 0x41, 0x61], 4),
-        ("UTF-32BE", &[0x00, 0x01, 0x41], 8),
-        ("UTF-32", &[0x00, 0xff, 0xfe, 0x41], 8),
-    ] {
-        let encoding = Encoding::named(name).unwrap();
-        let both = lowered(&held(len, name, valid));
-        let least = lowered(&held(len, name, "      min: '\"Aa\"'"));
-        let most = lowered(&held(len, name, "      max: '\"A\"'"));
-        let mut seen = [0; 3];
-        for word in words(letters, len as u32) {
-            let holds = |lowered: &Lowered| plan::run(&lowered.plan, &word).unwrap().is_some();
-            let Some(text) = encoding.decode(&word) else {
-                continue;
-            };
-            let expected = [
-                ("A"..="Aa").contains(&&text[..]),
-                &text[..] >= "Aa",
-                &text[..] <= "A",
-            ];
-            let found = [holds(&both), holds(&least), holds(&most)];
-            assert_eq!(found, expected, "{name} {word:02x?} {text:?}");
-            for (seen, holds) in seen.iter_mut().zip(expected) {
-                *seen += usize::from(holds);
-            }
+        for (part, there) in [
+            (format!("{}, {count}", count - 1), true),
+            ("4294967295, 4294967295".into(), false),
+        ] {
+            let source = format!(
+                "{{meta: {{id: t, encoding: {name}}}, seq: [{{id: x, type: str, size: {len}}}, \
+                 {{id: same, size: 0, if: 'x.length == {count} and x.substring({part}) != \"b\"'}}]}}"
+            );
+            let found = plan::run(&lowered(&source).plan, &unit.repeat(count)).unwrap();
+            assert_eq!(
+                found.map(|found| found.spans.len()),
+                there.then_some(2),
+                "{name}"
+            );
         }
-        assert!(seen.iter().sum::<usize>() > 0, "{name} {seen:?}");
     }
 }

@@ -1,866 +1,541 @@
 //! Floats, lists of numbers, choices and computed cases, lowered: what a
 //! description says with them, read by the reference engine. What each
-//! gives was worked out by hand from the bytes.
+//! gives was worked out by hand from the bytes. A float of four bytes is
+//! written as they are: `0000c03f` is 1.5.
 
-use trame_core::json::json;
-use trame_core::plan;
-use trame_testing::lowering::{lowered, refused};
+use trame_testing::lowering::{
+    each, found, lowered, read, reads, refused, refuses, shows, whether,
+};
 
-/// The data of an input that a description matches. Nothing when it does
-/// not.
-fn read(source: &str, input: &[u8]) -> Option<String> {
-    let lowered = lowered(source);
-    let parsed = plan::run(&lowered.plan, input).unwrap()?;
-    Some(json(&lowered, &parsed, input).unwrap())
-}
-
-/// The fields `fields`, then a byte that is read when a condition holds.
-fn asking(fields: &str, more: &str, cond: &str) -> String {
-    let cond = cond.replace('\'', "''");
-    format!(
-        "meta: {{id: t, endian: le}}\nseq:\n{fields}  - {{id: 'yes', type: u1, if: '{cond}'}}\n{more}"
-    )
-}
-
-/// What a condition is on these bytes: nothing when they are no match.
-#[track_caller]
-fn holds(fields: &str, more: &str, cond: &str, input: &[u8]) -> Option<bool> {
-    let mut input = input.to_vec();
-    input.push(0x77);
-    let data = read(&asking(fields, more, cond), &input)?;
-    Some(data.contains(r#""yes":119"#))
-}
-
-/// Holds each condition to what it is on these bytes.
-#[track_caller]
-fn all_hold(fields: &str, more: &str, input: &[u8], conds: &[(&str, Option<bool>)]) {
-    for (cond, wanted) in conds {
-        assert_eq!(holds(fields, more, cond, input), *wanted, "{cond}");
-    }
-}
-
-/// The bytes of these floats, of four bytes each.
-fn singles(floats: &[f32]) -> Vec<u8> {
-    floats.iter().flat_map(|one| one.to_le_bytes()).collect()
-}
-
-const SINGLES: &str = "  - {id: n, type: u1}
-  - {id: a, type: f4, repeat: expr, repeat-expr: n}
+/// Such a number of floats, and a field under a condition.
+const FLOATS: &str = "
+meta: {id: t, endian: le}
+seq: [{id: n, type: u1}, {id: a, type: f4, repeat: expr, repeat-expr: n}, {id: same, size: 0, if: '$'}]
 ";
 
-/// How many floats there are, and these floats.
-fn counted(floats: &[f32]) -> Vec<u8> {
-    let count = [floats.len() as u8];
-    [&count[..], &singles(floats)].concat()
-}
-
 #[test]
-fn the_least_and_the_greatest_of_an_array_of_floats() {
-    let input = counted(&[1.5, -2.25, 8.0, 3.0]);
-    all_hold(
-        SINGLES,
-        "",
-        &input,
-        &[
-            ("a.max == 8", Some(true)),
-            ("a.max > 8", Some(false)),
-            ("a.min == -2.25", Some(true)),
-            ("a.max - a.min == 10.25", Some(true)),
-            ("a.max.to_i == 8 and a.min.to_i == -2", Some(true)),
-            ("a.first == 1.5 and a.last == 3", Some(true)),
-            ("a[n - 2] == a.max", Some(true)),
-        ],
+fn an_array_of_floats_has_a_least_and_a_greatest() {
+    whether(
+        FLOATS,
+        "04 0000c03f 000010c0 00000041 00004040",
+        "
+        a.max == 8 => true
+        a.max > 8 => false
+        a.min == -2.25 => true
+        a.max - a.min == 10.25 => true
+        a.max.to_i == 8 and a.min.to_i == -2 => true
+        a.first == 1.5 and a.last == 3 => true
+        a[n - 2] == a.max => true
+        ",
     );
-    // The two of one element are that element, whatever it is.
-    let alone = |float: f32, cond: &str| holds(SINGLES, "", cond, &counted(&[float]));
-    assert_eq!(alone(2.5, "a.min == 2.5 and a.max == 2.5"), Some(true));
-    assert_eq!(alone(f32::NAN, "a.max == a.max"), Some(false));
-    // An array of none has neither, only where it is asked for.
-    assert_eq!(holds(SINGLES, "", "a.max > 1", &[0]), None);
-    assert_eq!(holds(SINGLES, "", "n > 0 and a.max > 1", &[0]), Some(false));
-}
-
-#[test]
-fn what_is_not_a_number_is_neither_the_least_nor_the_greatest() {
-    for floats in [
-        [f32::NAN, 1.0, 2.0],
-        [1.0, f32::NAN, 2.0],
-        [1.0, 2.0, f32::NAN],
-    ] {
-        let input = counted(&floats);
-        for cond in ["a.max > 0", "a.min > 0"] {
-            assert_eq!(holds(SINGLES, "", cond, &input), None, "{cond} {floats:?}");
-        }
-        // Not asked for, it stops nothing.
-        assert_eq!(
-            holds(SINGLES, "", "n == 2 and a.max > 0", &input),
-            Some(false)
-        );
-    }
+    // What is not a number has no place among others, wherever it is, and
+    // stops nothing where it is not asked for. The two of one element are
+    // that element, whatever it is, and an array of none has neither.
+    whether(
+        FLOATS,
+        "03 0000c07f 0000803f 00000040 | 03 0000803f 0000c07f 00000040 | 03 0000803f 00000040 0000c07f | 01 0000c07f | 01 00000040 | 00",
+        "
+        a.max > 0 => - - - false true -
+        a.min > 0 => - - - false true -
+        a.max == a.max => - - - false true -
+        n == 2 and a.max > 0 => false false false false false false
+        ",
+    );
     // Infinities have their place, and the two zeros one.
-    let wide = counted(&[f32::INFINITY, 1.0, f32::NEG_INFINITY]);
-    assert_eq!(
-        holds(SINGLES, "", "a.max > 1.0e300 and a.min < -1.0e300", &wide),
-        Some(true)
+    whether(
+        FLOATS,
+        "03 0000807f 0000803f 000080ff | 02 00000080 00000000",
+        "
+        a.max > 1.0e300 and a.min < -1.0e300 => true false
+        a.max == 0 and a.min == 0 => false true
+        ",
     );
-    let zeros = counted(&[-0.0, 0.0]);
-    assert_eq!(
-        holds(SINGLES, "", "a.max == 0 and a.min == 0", &zeros),
-        Some(true)
+    // The greatest so far, asked while the array is read, and by a structure
+    // that reads it for another: 1, 3.5 and 4.
+    let until = "
+meta: {id: t, endian: le}
+seq: [{id: s, type: part}, {id: same, size: 0, if: '$'}]
+types: {part: {seq: [{id: a, type: f8, repeat: until, repeat-until: 'a.max >= 4'}]}}
+";
+    whether(
+        until,
+        "00*6 f03f 00*6 0c40 00*6 1040",
+        "s.a.size == 3 and s.a.max == 4 => true\ns.a.min + s.a.max == 5 => true\ns.a.max == 3.5 => false",
     );
-}
-
-/// The greatest so far, asked while the array is read, and by a structure
-/// that reads it for another.
-#[test]
-fn the_greatest_of_floats_is_kept_as_they_are_read() {
-    let until = "  - {id: a, type: f8, repeat: until, repeat-until: 'a.max >= 4'}\n";
-    let bytes =
-        |floats: &[f64]| -> Vec<u8> { floats.iter().flat_map(|one| one.to_le_bytes()).collect() };
-    let input = bytes(&[1.0, 3.5, 4.0]);
-    assert_eq!(
-        holds(until, "", "a.size == 3 and a.max == 4", &input),
-        Some(true)
-    );
-    let inside = "  - {id: s, type: part}\n";
-    let part =
-        "types:\n  part:\n    seq:\n      - {id: a, type: f8, repeat: expr, repeat-expr: 2}\n";
-    let input = bytes(&[1.0, 3.5]);
-    all_hold(
-        inside,
-        part,
-        &input,
-        &[
-            ("s.a.max == 3.5", Some(true)),
-            ("s.a.min + s.a.max == 4.5", Some(true)),
-        ],
-    );
-}
-
-const HEAD: &str = "  - {id: n, type: s1}\n  - {id: f, type: f4}\n";
-
-/// A small number and a float.
-fn head(n: i8, f: f32) -> Vec<u8> {
-    [&[n as u8][..], &f.to_le_bytes()].concat()
 }
 
 #[test]
 fn a_list_of_floats_written_out_is_asked_as_any_list() {
-    all_hold(
-        HEAD,
-        "instances:\n  l: {value: '[f, 0.5, n]'}\n",
-        &head(3, 1.5),
-        &[
-            ("[1.5, 2.5].max == 2.5", Some(true)),
-            ("[1.5, 2.5].min == 1.5", Some(true)),
-            ("[1.5, 2.5].first == 1.5", Some(true)),
-            ("[1.5, 2.5].last == 2.5", Some(true)),
-            ("[1.5, 2.5][1] == 2.5", Some(true)),
-            ("[1.5, 2.5][n - 2] == 2.5", Some(true)),
-            ("[1.5, 2.5][n] == 2.5", None),
-            ("[1.5, 2.5][2] == 2.5", None),
-            ("[1.5, 2.5][-1] == 2.5", None),
-            ("[1.5, 2.5].size == 2", Some(true)),
-            ("[f, 2.5].size == 2", Some(true)),
-            // An integer beside a float is a float.
-            ("[f, 0.5, n].max == 3", Some(true)),
-            ("[f, 0.5, n].max / 2 == 1.5", Some(true)),
-            ("[f, 0.5, n].last / 2 == 1.5", Some(true)),
-            ("[3, f].first / 2 == 1.5", Some(true)),
-            ("[3, f][n - 3] / 2 == 1.5", Some(true)),
-            ("[2, 1.5].max / 4 == 0.5", Some(true)),
-            ("[f, 0.5, n].min == 0.5", Some(true)),
-            ("[f, 0.5, n].max.to_i == 3", Some(true)),
-            // By a name.
-            ("l.max == 3 and l.min == 0.5", Some(true)),
-            ("l[n - 3] == f and l.last == n", Some(true)),
-        ],
+    let source = "
+meta: {id: t, endian: le}
+seq: [{id: n, type: s1}, {id: f, type: f4}, {id: same, size: 0, if: '$'}]
+instances: {l: {value: '[f, 0.5, n]'}}
+";
+    whether(
+        source,
+        "03 0000c03f",
+        "
+        [1.5, 2.5].max == 2.5 => true
+        [1.5, 2.5].first == 1.5 => true
+        [1.5, 2.5][1] == 2.5 => true
+        [1.5, 2.5][n - 2] == 2.5 => true
+        [1.5, 2.5][n] == 2.5 => -
+        [1.5, 2.5][2] == 2.5 => -
+        [1.5, 2.5][-1] == 2.5 => -
+        [f, 2.5].size == 2 => true
+        # An integer beside a float is a float.
+        [f, 0.5, n].max / 2 == 1.5 => true
+        [f, 0.5, n].last / 2 == 1.5 => true
+        [3, f][n - 3] / 2 == 1.5 => true
+        [3, f].first / 2 == 1.5 => true
+        [3, f].min / 2 == 0.75 => true
+        [2, 1.5].max / 4 == 0.5 => true
+        [f, 0.5, n].max.to_i == 3 => true
+        # By a name.
+        l.max == 3 and l.min == 0.5 => true
+        l[n - 3] == f and l.last == n => true
+        ",
     );
-    // What is not a number has no place among others.
-    let wrong = head(1, f32::NAN);
-    all_hold(
-        HEAD,
-        "",
-        &wrong,
-        &[
-            ("[f, 0.5].max == 0.5", None),
-            ("[0.5, f].min == 0.5", None),
-            ("[f].max == f", Some(false)),
-            ("[0.5, f].first == 0.5", Some(true)),
-            ("[0.5, f][0] == 0.5", Some(true)),
-            ("n == 2 and [0.5, f].min == 0.5", Some(false)),
-        ],
+    // The first float is no number, and then 1.5 with 6, 1, 3 and 0. The
+    // list is built before it is asked.
+    whether(
+        source,
+        "01 0000c07f | 06 0000c03f | 01 0000c03f | 03 0000c03f | 00 0000c03f",
+        "
+        [f, 0.5].max == 1.5 => - true true true true
+        [0.5, f].min == 0.5 => - true true true true
+        [f].max == f => false true true true true
+        [0.5, f][0] == 0.5 => true true true true true
+        n == 6 and [0.5, f].min == 0.5 => false true false false false
+        [f, 6 / n].first == f => false true true true -
+        [f, 6 / n].size == 2 => true true true true -
+        [f, 6 / n][n - n] == f => false true true true -
+        [f, [1, 2, 3][n]].size == 2 => true - true - true
+        [f, [1, 2, 3][n]].first == f => false - true - true
+        ",
+    );
+    // Where an integer is wanted, one of floats is refused as any float.
+    refuses(
+        &FLOATS.replace("size: 0, if: '$'", "size: '$'"),
+        "
+        a.max => t/same: expr/a float where an integer is wanted
+        [1.5, n].max => t/same: expr/a float where an integer is wanted
+        [1.5, n][0] => t/same: expr/a float where an integer is wanted
+        [1.5, n].first => t/same: expr/a float where an integer is wanted
+        ",
     );
 }
 
-#[test]
-fn a_list_of_floats_is_built_before_it_is_asked() {
-    for list in ["[f, 6 / n]", "[f, 6 % n]", "[f, [1, 2, 3][n]]"] {
-        for asked in [
-            ".first == f",
-            "[0] == f",
-            ".size == 2",
-            ".min <= f",
-            "[n - n] == f",
-        ] {
-            let cond = format!("{list}{asked}");
-            let there = match list.contains("[n]") {
-                true => 1,
-                false => 6,
-            };
-            assert_eq!(
-                holds(HEAD, "", &cond, &head(there, 1.5)),
-                Some(true),
-                "{cond}"
-            );
-            let lost = match list.contains("[n]") {
-                true => 3,
-                false => 0,
-            };
-            assert_eq!(holds(HEAD, "", &cond, &head(lost, 1.5)), None, "{cond}");
-        }
-    }
-}
-
-/// Where an integer is wanted, the least of floats is refused as any float.
-#[test]
-fn a_float_of_a_list_is_no_integer() {
-    for size in ["a.max", "[1.5, n].max", "[1.5, n][0]", "[1.5, n].first"] {
-        let source = format!(
-            "meta: {{id: t, endian: le}}\nseq:\n{SINGLES}  - {{id: body, size: '{size}'}}\n"
-        );
-        assert_eq!(
-            refused(&source),
-            ["t/body: expr/a float where an integer is wanted"],
-            "{size}"
-        );
-    }
-}
-
-/// What a field chosen by its type is on these bytes, as JSON. Nothing
-/// when they are no match.
+/// Holds what a field `z` that is chosen by its type is for each input: a
+/// `u1` is 1, a `u2` 513, a `u4` 67305985, and `none` is one that is not
+/// read.
 #[track_caller]
-fn chosen(fields: &str, on: &str, cases: &str, more: &str, input: &[u8]) -> Option<String> {
-    let source = format!(
-        "meta: {{id: t, endian: le}}\nseq:\n{fields}  - {{id: z, type: {{switch-on: '{on}', cases: {{{cases}}}}}}}\n{more}"
-    );
-    let data = read(&source, input)?;
-    let at = data.find(r#""z":"#).map(|at| at + 4);
-    Some(at.map_or(String::new(), |at| {
-        let rest = &data[at..];
-        let end = rest.find([',', '}']).unwrap_or(rest.len());
-        rest[..end].to_string()
-    }))
+fn chooses(source: &str, inputs: &str, lines: &str) {
+    let inputs: Vec<String> = inputs
+        .split('|')
+        .map(|head| format!("{head} 01020304"))
+        .collect();
+    each(source, &inputs.join("|"), lines, |lowered, input| {
+        let data = found(lowered, input);
+        let z = data
+            .split_once("\"z\":")
+            .map(|(_, rest)| rest.split([',', '}']).next().unwrap());
+        z.unwrap_or(if data == "no match" { "-" } else { "none" })
+            .to_string()
+    });
 }
 
 #[test]
 fn a_choice_made_on_a_float_compares_floats() {
-    let z = |f: f32, cases: &str| {
-        let input = [&f.to_le_bytes()[..], &[1, 2, 3, 4]].concat();
-        chosen("  - {id: f, type: f4}\n", "f", cases, "", &input).unwrap()
-    };
-    const CASES: &str = "1.5: u1, 2: u2, -0.5: u4, 0: s1";
-    assert_eq!(z(1.5, CASES), "1");
-    assert_eq!(z(2.0, CASES), "513");
-    assert_eq!(z(-0.5, CASES), "67305985");
-    // The two zeros are one number.
-    assert_eq!(z(0.0, CASES), "1");
-    assert_eq!(z(-0.0, CASES), "1");
-    assert_eq!(z(-0.0, "-0.0: u2"), "513");
-    assert_eq!(z(0.0, "-0.0: u2"), "513");
-    // Neither of them: nothing is read, or the default.
-    for none in [2.5, f32::NAN, f32::INFINITY] {
-        assert_eq!(z(none, CASES), "", "{none}");
-        assert_eq!(z(none, "_: u1, 1.5: u2"), "1", "{none}");
-    }
-    assert_eq!(z(1.5, "_: u1, 1.5: u2"), "513");
-    // A case beside the float that the four bytes hold is not that float.
-    assert_eq!(z(0.1, "0.1: u2, _: u1"), "1");
+    // On 1.5, 2, -0.5, the two zeros, which are one number, then 2.5, what
+    // is no number and one that is infinite, and the float beside 0.1.
+    chooses(
+        "
+meta: {id: t, endian: le}
+seq: [{id: f, type: f4}, {id: z, type: {switch-on: f, cases: {$}}}]
+",
+        "0000c03f | 00000040 | 000000bf | 00000000 | 00000080 | 00002040 | 0000c07f | 0000807f | cdcccc3d",
+        "
+        1.5: u1, 2: u2, -0.5: u4, 0: s1 => 1 513 67305985 1 1 none none none none
+        -0.0: u2, 0.1: u4 => none none none 513 513 none none none none
+        _: u1, 1.5: u2 => 513 1 1 1 1 1 1 1 1
+        ",
+    );
+    // A case that is a float makes the choice one of floats.
+    chooses(
+        "{meta: {id: t, endian: le}, seq: [{id: n, type: u1}, {id: z, type: {switch-on: n, cases: {$}}}]}",
+        "02 | 01",
+        "
+        1.5: u1, 2.0: u2 => 513 none
+        1.5: u1, n / 1.0: u2 => 513 513
+        n - 0.5: u1, n: u2 => 513 513
+        ",
+    );
 }
-
-#[test]
-fn a_choice_with_a_case_that_is_a_float_is_one_of_floats() {
-    let fields = "  - {id: n, type: u1}\n";
-    let z = |n: u8, cases: &str| chosen(fields, "n", cases, "", &[n, 1, 2]).unwrap();
-    assert_eq!(z(2, "1.5: u1, 2.0: u2"), "513");
-    assert_eq!(z(1, "1.5: u1, 2.0: u2"), "");
-    assert_eq!(z(2, "1.5: u1, n / 1.0: u2"), "513");
-    assert_eq!(z(2, "n - 0.5: u1, n: u2"), "513");
-}
-
-const THREE: &str = "  - {id: n, type: u1}\n  - {id: a, type: u1}\n  - {id: b, type: u1}\n";
 
 #[test]
 fn a_case_may_be_worked_out() {
-    let more = "instances:\n  one: {value: a + 1}\n  two: {value: b * 2}\n";
-    let z = |head: [u8; 3], on: &str, cases: &str| {
-        chosen(THREE, on, cases, more, &[&head[..], &[1, 2, 3, 4]].concat())
-    };
-    let some = |text: &str| Some(text.to_string());
-    const CASES: &str = "a: u1, b: u2, _: u4";
-    assert_eq!(z([5, 5, 6], "n", CASES), some("1"));
-    assert_eq!(z([5, 6, 5], "n", CASES), some("513"));
-    assert_eq!(z([5, 6, 7], "n", CASES), some("67305985"));
-    // Two that are the same: the first of them is the one.
-    assert_eq!(z([5, 5, 5], "n", CASES), some("1"));
-    // The default is last wherever it is written.
-    assert_eq!(z([5, 6, 5], "n", "_: u4, b: u2"), some("513"));
-    // With none, nothing is read.
-    assert_eq!(z([5, 6, 7], "n", "a: u1, b: u2"), some(""));
-    // Beside cases that are written, through instances, and by a sum.
-    assert_eq!(z([5, 4, 0], "n", "one: u1, two: u2, 9: u4"), some("1"));
-    assert_eq!(z([8, 4, 4], "n", "one: u1, two: u2, 9: u4"), some("513"));
-    assert_eq!(
-        z([9, 4, 0], "n", "one: u1, two: u2, 9: u4"),
-        some("67305985")
-    );
-    assert_eq!(z([4, 2, 1], "n - 1", "a + b: u1, a: u2"), some("1"));
-    // Conditions.
-    let bools = "a == b: u1, n == 5: u2";
-    assert_eq!(z([5, 1, 1], "n < 7", bools), some("1"));
-    assert_eq!(z([5, 1, 2], "n < 7", bools), some("513"));
-    assert_eq!(z([9, 1, 2], "n < 7", bools), some("1"));
-    assert_eq!(z([9, 1, 1], "n < 7", bools), some("513"));
-}
-
-/// Kaitai compares with a case only once those before it were not the one.
-#[test]
-fn a_case_is_worked_out_only_when_it_is_reached() {
-    let z = |head: [u8; 3], cases: &str| {
-        chosen(THREE, "n", cases, "", &[&head[..], &[1, 2, 3, 4]].concat())
-    };
-    let some = |text: &str| Some(text.to_string());
-    const CASES: &str = "a: u1, 10 / b: u2, 3: u4";
-    assert_eq!(z([5, 5, 0], CASES), some("1"));
-    assert_eq!(z([5, 4, 2], CASES), some("513"));
-    assert_eq!(z([3, 4, 2], CASES), some("67305985"));
-    // What cannot be worked out is no match, where it is.
-    assert_eq!(z([3, 4, 0], CASES), None);
-    assert_eq!(z([3, 4, 0], "3: u4, 10 / b: u2"), some("67305985"));
-    const PLACE: &str = "a: u1, '[7, 8][b]': u2, _: u4";
-    assert_eq!(z([5, 5, 2], PLACE), some("1"));
-    assert_eq!(z([8, 5, 1], PLACE), some("513"));
-    assert_eq!(z([8, 5, 0], PLACE), some("67305985"));
-    assert_eq!(z([8, 5, 2], PLACE), None);
-}
-
-#[test]
-fn a_case_may_be_an_enum_or_a_number_without_a_sign() {
-    let source = "meta: {id: t, endian: le}
-seq:
-  - {id: k, type: u1, enum: kind}
-  - {id: l, type: u1, enum: kind}
-  - {id: z, type: {switch-on: k, cases: {'l': u1, 'kind::two': u2, _: u4}}}
-enums:
-  kind: {1: one, 2: two}
+    // The one that is the same first, the default last wherever it is
+    // written, and with none nothing. Kaitai compares with a case only once
+    // those before it were not the one: what cannot be worked out is no
+    // match, where it is.
+    let source = "
+meta: {id: t, endian: le}
+seq: [{id: n, type: u1}, {id: a, type: u1}, {id: b, type: u1}, {id: z, type: {switch-on: ON, cases: {$}}}]
+instances: {one: {value: a + 1}, two: {value: b * 2}}
 ";
-    let z = |head: [u8; 2]| read(source, &[&head[..], &[1, 2, 3, 4]].concat()).unwrap();
-    assert!(z([1, 1]).ends_with(r#""z":1}"#), "{}", z([1, 1]));
-    assert!(z([2, 1]).ends_with(r#""z":513}"#));
-    assert!(z([2, 2]).ends_with(r#""z":1}"#));
-    assert!(z([3, 1]).ends_with(r#""z":67305985}"#));
-    let fields = "  - {id: w, type: u8}\n  - {id: v, type: s8}\n";
-    let wide = |w: u64, v: i64, cases: &str| {
-        let input = [&w.to_le_bytes()[..], &v.to_le_bytes(), &[1, 2, 3, 4]].concat();
-        chosen(fields, "w", cases, "", &input).unwrap()
-    };
-    // The same 64 bits, and not the same number.
-    assert_eq!(wide(u64::MAX, -1, "v: u1, _: u2"), "513");
-    assert_eq!(wide(7, 7, "v: u1, _: u2"), "1");
-    assert_eq!(wide(u64::MAX, -1, "w - 0: u1, _: u2"), "1");
-    assert_eq!(
-        wide(u64::MAX, 0, "v: u1, 0xffffffffffffffff: u2, _: u4"),
-        "513"
+    chooses(
+        &source.replace("ON", "n"),
+        "05 05 06 | 05 06 05 | 05 06 07 | 05 05 05 | 05 04 00 | 08 04 04 | 03 04 02 | 05 05 00 | 08 05 02",
+        "
+        a: u1, b: u2, _: u4 => 1 513 67305985 1 67305985 67305985 67305985 1 67305985
+        _: u4, b: u2 => 67305985 513 67305985 513 67305985 67305985 67305985 67305985 67305985
+        a: u1, b: u2 => 1 513 none 1 none none none 1 none
+        one: u1, two: u2, 3: u4 => none none none none 1 513 67305985 none none
+        a: u1, 10 / b: u2, 3: u4 => 1 none none 1 - none 67305985 1 none
+        3: u4, 10 / b: u2 => none none none none - none 67305985 - none
+        a: u1, '[7, 8][b]': u2, _: u4 => 1 - - 1 67305985 - - 1 -
+        ",
+    );
+    chooses(
+        &source.replace("ON", "n - 1"),
+        "04 02 01",
+        "a + b: u1, a: u2 => 1",
+    );
+    chooses(
+        &source.replace("ON", "n < 7"),
+        "05 01 01 | 05 01 02 | 09 01 02 | 09 01 01",
+        "a == b: u1, n == 5: u2 => 1 513 1 513",
+    );
+    // An enum, or a number without a sign: the same 64 bits, and not the
+    // same number.
+    chooses(
+        "
+meta: {id: t, endian: le}
+seq: [{id: k, type: u1, enum: kind}, {id: l, type: u1, enum: kind}, {id: z, type: {switch-on: k, cases: {$}}}]
+enums: {kind: {1: one, 2: two}}
+",
+        "0101 | 0201 | 0202 | 0301",
+        "l: u1, 'kind::two': u2, _: u4 => 1 513 1 67305985",
+    );
+    chooses(
+        "{meta: {id: t, endian: le}, seq: [{id: w, type: u8}, {id: v, type: s8}, {id: z, type: {switch-on: w, cases: {$}}}]}",
+        "ff*16 | 07 00*7 07 00*7",
+        "
+        v: u1, _: u2 => 513 1
+        w - 0: u1, _: u2 => 1 1
+        v: u1, 0xffffffffffffffff: u2, _: u4 => 513 1
+        ",
     );
 }
 
-/// The order of the bytes is a choice as well.
 #[test]
-fn the_byte_order_may_be_chosen_by_a_case_that_is_worked_out() {
-    let source = "meta: {id: t, endian: le}
-seq:
-  - {id: n, type: u1}
-  - {id: f, type: f4}
-  - {id: s, type: sub}
-types:
-  sub:
-    meta: {endian: {switch-on: ON, cases: {A: le, B: be}}}
-    seq: [{id: v, type: u2}]
+fn what_a_computed_case_chooses_may_be_an_order_elements_or_bits() {
+    // The order of the bytes: `n`, `f`, and two bytes.
+    each(
+        "
+meta: {id: t, endian: le}
+seq: [{id: n, type: u1}, {id: f, type: f4}, {id: s, type: sub}]
+types: {sub: {meta: {endian: {switch-on: $}}, seq: [{id: v, type: u2}]}}
+",
+        "03 00004040 0102 | 02 00004040 0102 | 00 0000c03f 0102 | 00 00000040 0102",
+        "
+        _root.n, cases: {'_root.f.to_i': le, _: be} => 513 258 258 258
+        _root.f, cases: {1.5: le, _: be} => 258 258 513 258
+        ",
+        |lowered, input| {
+            found(lowered, input)
+                .split("\"v\":")
+                .last()
+                .unwrap()
+                .trim_end_matches('}')
+                .to_string()
+        },
+    );
+    // Each element of a repeated field chooses, and what each compares with
+    // may change from one to the next.
+    reads(
+        "
+meta: {id: t, endian: le}
+seq: [{id: n, type: u1}, {id: z, type: {switch-on: n, cases: {'_index': u2, 'n + 1': u4, _: u1}}, repeat: expr, repeat-expr: 3}]
+",
+        r#"01 09 0102 08 => {"n":1,"z":[9,513,8]}"#,
+    );
+    // A choice with bit fields is made once for all the elements.
+    let bits = "
+meta: {id: t, endian: le, bit-endian: be}
+seq: [{id: n, type: u1}, {id: f, type: f4}, {id: z, type: {switch-on: $, cases: {'n * 2': b4, 1.5: b12, _: u1}}, repeat: expr, repeat-expr: 2}]
 ";
-    let v = |on: &str, a: &str, b: &str, n: u8, f: f32| {
-        let source = source.replace("ON", on).replace("A:", &format!("{a}:"));
-        let source = source.replace("B:", &format!("{b}:"));
-        read(&source, &[&[n][..], &f.to_le_bytes(), &[1, 2]].concat())
-    };
-    let ends = |data: Option<String>, v: &str| {
-        data.is_some_and(|data| data.ends_with(&format!(r#""s":{{"v":{v}}}}}"#)))
-    };
-    assert!(ends(v("_root.n", "'_root.f.to_i'", "2", 3, 3.0), "513"));
-    assert!(ends(v("_root.n", "'_root.f.to_i'", "2", 2, 3.0), "258"));
-    assert!(ends(v("_root.f", "1.5", "2", 0, 1.5), "513"));
-    assert!(ends(v("_root.f", "1.5", "2", 0, 2.0), "258"));
-}
-
-/// Each element of a repeated field chooses, and what each compares with
-/// may change from one to the next.
-#[test]
-fn each_element_chooses_among_cases_that_are_worked_out() {
-    let source = "meta: {id: t, endian: le}
-seq:
-  - {id: n, type: u1}
-  - {id: z, type: {switch-on: n, cases: {'_index': u2, 'n + 1': u4, _: u1}}, repeat: expr, repeat-expr: 3}
-";
-    assert_eq!(
-        read(source, &[1, 9, 1, 2, 8]).unwrap(),
-        r#"{"n":1,"z":[9,513,8]}"#
+    each(
+        bits,
+        "01 00000040 123456 | 01 0000c03f 123456 | 01 0000803f 123456 | 00 0000803f 123456",
+        "f => 1,2 291,1110 18,52 18,52\nn => 18,52 18,52 18,52 1,2",
+        |lowered, input| {
+            found(lowered, input)
+                .split_once("\"z\":[")
+                .unwrap()
+                .1
+                .trim_end_matches("]}")
+                .to_string()
+        },
     );
 }
 
-/// A choice with bit fields is made once for all the elements.
-#[test]
-fn bits_may_be_chosen_by_a_case_that_is_worked_out() {
-    let source = |on: &str| {
-        format!(
-            "meta: {{id: t, endian: le, bit-endian: be}}
-seq:
-  - {{id: n, type: u1}}
-  - {{id: f, type: f4}}
-  - {{id: z, type: {{switch-on: {on}, cases: {{'n * 2': b4, 1.5: b12, _: u1}}}}, repeat: expr, repeat-expr: 2}}
-"
-        )
-    };
-    let z = |on: &str, n: u8, f: f32| {
-        let input = [&[n][..], &f.to_le_bytes(), &[0x12, 0x34, 0x56]].concat();
-        let data = read(&source(on), &input).unwrap();
-        data[data.find("[").unwrap()..].to_string()
-    };
-    assert_eq!(z("f", 1, 2.0), "[1,2]}");
-    assert_eq!(z("f", 1, 1.5), "[291,1110]}");
-    assert_eq!(z("f", 1, 1.0), "[18,52]}");
-    assert_eq!(z("n", 0, 1.0), "[1,2]}");
-    assert_eq!(z("n", 1, 1.0), "[18,52]}");
-}
-
-/// Strings and bytes have cases that are worked out as numbers have.
-#[test]
-fn a_case_may_be_a_string_or_bytes_that_are_read() {
-    let fields = "  - {id: s, type: str, size: 2, encoding: ASCII}
-  - {id: d, type: str, size: 2, encoding: ASCII}
-  - {id: b, size: 2}
-";
-    let z = |head: &[u8; 6], on: &str, cases: &str| {
-        chosen(fields, on, cases, "", &[&head[..], &[1, 2, 3, 4]].concat()).unwrap()
-    };
-    const CASES: &str = "'\"ab\"': u1, d: u2, _: u4";
-    assert_eq!(z(b"abab--", "s", CASES), "1");
-    assert_eq!(z(b"cdcd--", "s", CASES), "513");
-    assert_eq!(z(b"cdce--", "s", CASES), "67305985");
-    const BYTES: &str = "'[0x61, 0x62]': u1, b: u2, _: u4";
-    assert_eq!(z(b"--xyxy", "b", BYTES), "513");
-    assert_eq!(z(b"--xyab", "b", BYTES), "1");
-}
-
-/// A number of a choice is read from the stream of the field, whatever the
-/// field says of its bytes: Kaitai looks at neither.
 #[test]
 fn a_number_of_a_choice_is_read_as_if_its_field_had_no_size() {
-    let source = |said: &str, more: &str| {
-        format!(
-            "meta: {{id: t, endian: le, bit-endian: be}}
-seq:
-  - {{id: n, type: u1}}
-  - {{id: z, {said}, type: {{switch-on: n, cases: {{1: u1, 2: s2, 3: b4, 4: f4, 5: pair}}}}}}
-  - {{id: after, type: u1}}
-{more}types:
-  pair: {{seq: [{{id: a, type: u1}}]}}
-"
-        )
-    };
-    let of = |said: &str, input: &[u8]| read(&source(said, ""), input);
-    let some = |text: &str| Some(text.to_string());
-    let sized = "size: 3";
-    // The byte after it is the next field.
-    assert_eq!(of(sized, &[1, 7, 8]), some(r#"{"n":1,"z":7,"after":8}"#));
-    assert_eq!(
-        of(sized, &[2, 255, 255, 8]),
-        some(r#"{"n":2,"z":-1,"after":8}"#)
+    // It is read from the stream of the field, whatever the field says of
+    // its bytes: Kaitai looks at neither. A structure and what no case names
+    // have the size.
+    reads(
+        "
+meta: {id: t, endian: le, bit-endian: be}
+seq: [{id: n, type: u1}, {id: z, $, type: {switch-on: n, cases: {1: u1, 2: s2, 3: b4, 4: u4, 5: pair}}}, {id: after, type: u1}]
+types: {pair: {seq: [{id: a, type: u1}]}}
+",
+        r#"
+        size: 3 => 01 07 08 => {"n":1,"z":7,"after":8}
+        => 02 ffff 08 => {"n":2,"z":-1,"after":8}
+        => 03 7f 08 => {"n":3,"z":7,"after":8}
+        => 05 070101 08 => {"n":5,"z":{"a":7},"after":8}
+        => 06 070101 08 => {"n":6,"z":"070101","after":8}
+        # More bytes than the size says, or a size that is no number.
+        size: 1 => 04 01000000 08 => {"n":4,"z":1,"after":8}
+        size: 9 => 04 01000000 08 => {"n":4,"z":1,"after":8}
+        size-eos: true => 04 01000000 08 => {"n":4,"z":1,"after":8}
+        size: 6 / (n - 4) => 04 01000000 08 => {"n":4,"z":1,"after":8}
+        size: 6 / (n - 5) => 05 07 08 => no match
+        # Neither decoded, nor ended by a byte.
+        size: 1, process: xor(0xff) => 01 07 08 => {"n":1,"z":7,"after":8}
+        => 05 07 08 => {"n":5,"z":{"a":248},"after":8}
+        terminator: 8 => 01 07 08 => {"n":1,"z":7,"after":8}
+        "#,
     );
-    assert_eq!(of(sized, &[3, 0x7f, 8]), some(r#"{"n":3,"z":7,"after":8}"#));
-    // More bytes than the size says, or a size that is no number.
-    let float = [4, 0, 0, 0x80, 0x3f, 8];
-    for said in ["size: 1", "size: 9", "size: 6 / (n - 4)", "size-eos: true"] {
-        let data = of(said, &float).unwrap();
-        assert!(data.ends_with(r#""after":8}"#), "{said}: {data}");
-    }
-    // A structure and what no case names have the size.
-    assert_eq!(
-        of(sized, &[5, 7, 1, 1, 8]),
-        some(r#"{"n":5,"z":{"a":7},"after":8}"#)
-    );
-    assert_eq!(
-        of(sized, &[6, 7, 1, 1, 8]),
-        some(r#"{"n":6,"z":"070101","after":8}"#)
-    );
-    assert_eq!(of("size: 6 / (n - 5)", &[5, 7, 8]), None);
-    // Neither decoded, nor ended by a byte.
-    let decoded = "size: 1, process: xor(0xff)";
-    assert_eq!(of(decoded, &[1, 7, 8]), some(r#"{"n":1,"z":7,"after":8}"#));
-    assert_eq!(
-        of(decoded, &[5, 7, 8]),
-        some(r#"{"n":5,"z":{"a":248},"after":8}"#)
-    );
-    assert_eq!(
-        of("terminator: 8", &[1, 7, 8]),
-        some(r#"{"n":1,"z":7,"after":8}"#)
-    );
-}
-
-/// Where such an array has its elements, and where the stream stands
-/// after one, is found as they are read.
-#[test]
-fn the_elements_of_such_a_choice_are_where_they_were_read() {
-    let source = "meta: {id: t, endian: le}
+    // Where such an array has its elements, and where the stream stands
+    // after one, is found as they are read.
+    reads(
+        "
+meta: {id: t, endian: le}
 seq:
   - {id: n, type: u1}
-  - {id: z, size: 2, type: {switch-on: '_index', cases: {0: u1, 1: pair}}, repeat: expr, repeat-expr: n}
+  - {id: z, size: 2, type: {switch-on: _index, cases: {0: u1, 1: pair}}, repeat: expr, repeat-expr: n}
   - {id: at, size: 0, if: '_io.pos == 6 and z[1].as<pair>.a == 7'}
   - {id: after, type: u1}
-types:
-  pair: {seq: [{id: a, type: u1}]}
+types: {pair: {seq: [{id: a, type: u1}]}}
+",
+        r#"03 01 0702 0304 05 => {"n":3,"z":[1,{"a":7},"0304"],"at":"","after":5}"#,
+    );
+    // Bits are repeated the same way.
+    reads(
+        "
+meta: {id: t, bit-endian: be}
+seq: [{id: n, type: u1}, {id: z, size: 1, type: {switch-on: n, cases: {1: b4, 2: pair}}, repeat: $}]
+types: {pair: {seq: [{id: a, type: b4}, {id: b, type: b4}]}}
+",
+        r#"
+        expr, repeat-expr: 3 => 01 1234 => {"n":1,"z":[1,2,3]}
+        => 02 123456 => {"n":2,"z":[{"a":1,"b":2},{"a":3,"b":4},{"a":5,"b":6}]}
+        => 09 123456 => {"n":9,"z":["12","34","56"]}
+        eos => 01 1234 => {"n":1,"z":[1,2,3,4]}
+        => 09 1234 => {"n":9,"z":["12","34"]}
+        "#,
+    );
+    // It has no size of its own: a number may be of another.
+    reads(
+        "
+meta: {id: t, endian: le}
+seq: [{id: n, type: u1}, {id: z, size: 2, type: {switch-on: n, cases: {$}}}, {id: there, size: 0, if: z._sizeof == 2}]
+types: {pair: {seq: [{id: a, type: u1}]}}
+",
+        r#"
+        1: pair => 01 0708 => {"n":1,"z":{"a":7},"there":""}
+        1: pair, 2: u1 => 01 0708 => refused: t/there: expr/_sizeof of what has no fixed size
+        "#,
+    );
+    // An instance with no position is read where the stream stands, and the
+    // stream moves by the number. The size of the choice is not asked for by
+    // a number.
+    reads(
+        "
+meta: {id: t, endian: le}
+seq: [{id: n, type: u1}$]
+instances: {x: {size: 0, type: {switch-on: n, cases: {1: u1, 2: u2}}}, y: {type: u1}}
+",
+        r#"
+        => 01 0708 => {"n":1,"x":7,"y":8}
+        => 02 070809 => {"n":2,"x":2055,"y":9}
+        => 03 0708 => {"n":3,"x":"","y":7}
+        , {id: z, size: y, type: {switch-on: n, cases: {1: u1}}}
+            => => refused: t/y: instance/with no position, asked for by a field that may not ask
+        "#,
+    );
+}
+
+#[test]
+fn two_lists_are_compared_item_by_item() {
+    // By the first that differ, and by their sizes when the shorter has none
+    // that does. `n` is 2, `m` -2.
+    let source = "
+meta: {id: t, endian: le, encoding: ASCII}
+seq: [{id: n, type: u1}, {id: m, type: s2}, {id: s, type: str, size: 2}, {id: x, type: f4}, {id: w, type: u8}, {id: same, size: 0, if: '$'}]
+instances: {mine: {value: '[n, 300]'}, again: {value: mine}, fixed: {value: '[2, 3]'}}
 ";
-    assert_eq!(
-        read(source, &[3, 1, 7, 2, 3, 4, 5]),
-        Some(r#"{"n":3,"z":[1,{"a":7},"0304"],"at":"","after":5}"#.into())
+    // The last two numbers are 1.5 and 2^53 + 1.
+    whether(
+        source,
+        "02 feff 'ab' 0000c03f 01000000 00002000",
+        r#"
+        [n, 3] == [2, 3] => true
+        [n, 3] == [3, 3] => false
+        [n, 3] != [2, 4] => true
+        [n, 3] == fixed => true
+        fixed == [3, n] => false
+        # Larger numbers, and numbers below zero.
+        [m, n] < [n, m] => true
+        [n, m] < [m, n] => false
+        mine == again => true
+        mine < [2, 301] => true
+        # The first items that differ say, whatever comes after.
+        [n, 9] < [3, 1] => true
+        [n, 9] >= [3, 1] => false
+        [n, 9] < [2, 10] => true
+        [n, 9] > [2, 9] => false
+        [n, 9] <= [2, 9] => true
+        [n, 9] >= [2, 9] => true
+        # Of two that are the same as far as the shorter goes, it is the first.
+        [n] == [2, 3] => false
+        [n] != [2, 3] => true
+        [n] < [2, 3] => true
+        [n] <= [2, 3] => true
+        [n] > [2, 3] => false
+        [n, 3] > [2] => true
+        [n+1] > [2, 3] => true
+        [] == [n] => false
+        [] < [n] => true
+        # Every item is worked out, those that the other list has nothing beside included.
+        [n, 1 / (n - 2)] == [3, 1] => -
+        [n, 1 / (n - 2)] == [2] => -
+        [2] < [n, 1 / (n - 2)] => -
+        [n, 1 / (n - 1)] == [2, 1] => true
+        # Floats as floats. What is the same as nothing is before nothing either.
+        [n, x] == [2.0, 1.5] => true
+        [n, x] == [2, 1] => false
+        [n, x] < [2, 2] => true
+        [x, n] > [1, n] => true
+        [n, 3] < [2, 3.5] => true
+        [n, x % 0] == [2, x % 0] => false
+        [n, x % 0] != [2, x % 0] => true
+        [n, x % 0] <= [2, x % 0] => false
+        [n, x % 0] >= [2, x % 0] => false
+        [n, x % 0] < [3, x % 0] => true
+        # Beside a float an integer is the nearest float, whichever item it is.
+        [w, 1] == [9007199254740992, 1] => false
+        [w, 1.0] == [9007199254740992, 1] => true
+        [w, 1] == [9007199254740992, 1.0] => true
+        [w, 1] > [9007199254740992, 1] => true
+        [w, 1.0] > [9007199254740992, 1] => false
+        # Strings, and lists, as they are alone.
+        [s] == ["ab"] => true
+        [s, "x"] == ["ab", "x"] => true
+        [[n, 1], [2, n]] == [[2, 1], [2, 2]] => true
+        [[n, 1], [2, n]] < [[2, 1], [2, 3]] => true
+        [n] == [s] => refused: t/same: expr/a string compared with no constant
+        "#,
     );
-}
-
-#[test]
-fn bits_of_a_choice_are_repeated_as_if_their_field_had_no_size() {
-    let source = |repeat: &str| {
-        format!(
-            "meta: {{id: t, bit-endian: be}}
-seq:
-  - {{id: n, type: u1}}
-  - {{id: z, size: 1, type: {{switch-on: n, cases: {{1: b4, 2: pair}}}}, {repeat}}}
-types:
-  pair: {{seq: [{{id: a, type: b4}}, {{id: b, type: b4}}]}}
-"
-        )
-    };
-    let times = source("repeat: expr, repeat-expr: 3");
-    let some = |text: &str| Some(text.to_string());
-    assert_eq!(
-        read(&times, &[1, 0x12, 0x34]),
-        some(r#"{"n":1,"z":[1,2,3]}"#)
-    );
-    assert_eq!(
-        read(&times, &[2, 0x12, 0x34, 0x56]),
-        some(r#"{"n":2,"z":[{"a":1,"b":2},{"a":3,"b":4},{"a":5,"b":6}]}"#)
-    );
-    // What no case names is bytes, as many as the size says.
-    assert_eq!(
-        read(&times, &[9, 0x12, 0x34, 0x56]),
-        some(r#"{"n":9,"z":["12","34","56"]}"#)
-    );
-    let to_end = source("repeat: eos");
-    assert_eq!(
-        read(&to_end, &[1, 0x12, 0x34]),
-        some(r#"{"n":1,"z":[1,2,3,4]}"#)
-    );
-    assert_eq!(
-        read(&to_end, &[9, 0x12, 0x34]),
-        some(r#"{"n":9,"z":["12","34"]}"#)
-    );
-}
-
-/// Such a choice has no size of its own: a number may be of another.
-#[test]
-fn a_choice_that_may_be_a_number_has_no_size() {
-    let source = |cases: &str| {
-        format!(
-            "meta: {{id: t, endian: le}}
-seq:
-  - {{id: n, type: u1}}
-  - {{id: z, size: 2, type: {{switch-on: n, cases: {{{cases}}}}}}}
-  - {{id: there, size: 0, if: z._sizeof == 2}}
-types:
-  pair: {{seq: [{{id: a, type: u1}}]}}
-"
-        )
-    };
-    assert_eq!(
-        read(&source("1: pair"), &[1, 7, 8]),
-        Some(r#"{"n":1,"z":{"a":7},"there":""}"#.into())
-    );
-    assert_eq!(
-        refused(&source("1: pair, 2: u1")),
-        ["t/there: expr/_sizeof of what has no fixed size"]
-    );
-}
-
-/// An instance with no position is read where the stream stands: what a
-/// choice takes there is a number, whatever size the instance has, and the
-/// size of a choice is not asked for by a number.
-#[test]
-fn such_a_choice_moves_the_stream_by_its_number() {
-    let source = "meta: {id: t, endian: le}
-seq:
-  - {id: n, type: u1}
-instances:
-  x: {size: 0, type: {switch-on: n, cases: {1: u1, 2: u2}}}
-  y: {type: u1}
-";
-    let some = |text: &str| Some(text.to_string());
-    assert_eq!(read(source, &[1, 7, 8]), some(r#"{"n":1,"x":7,"y":8}"#));
-    assert_eq!(
-        read(source, &[2, 7, 8, 9]),
-        some(r#"{"n":2,"x":2055,"y":9}"#)
-    );
-    assert_eq!(read(source, &[3, 7, 8]), some(r#"{"n":3,"x":"","y":7}"#));
-    let asked = "meta: {id: t, endian: le}
-seq:
-  - {id: n, type: u1}
-  - {id: z, size: len, type: {switch-on: n, cases: {1: u1}}}
-instances:
-  len: {type: u1}
-";
-    assert_eq!(
-        refused(asked),
-        ["t/len: instance/with no position, asked for by a field that may not ask"]
-    );
-}
-
-const TWO: &str = "  - {id: n, type: u1}\n  - {id: m, type: s2}\n";
-
-/// Two lists are compared item by item: by the first that differ, and by
-/// their sizes when the shorter has none that does.
-#[test]
-fn two_lists_of_numbers_are_compared_and_put_in_order() {
-    let more = "instances:
-  mine: {value: '[n, 300]'}
-  same: {value: mine}
-  fixed: {value: '[2, 3]'}
-";
-    let input = [2, 0xFE, 0xFF];
-    let conds = [
-        ("[n, 3] == [2, 3]", Some(true)),
-        ("[n, 3] == [3, 3]", Some(false)),
-        ("[n, 3] == [2, 4]", Some(false)),
-        ("[n, 3] != [2, 3]", Some(false)),
-        ("[n, 3] != [2, 4]", Some(true)),
-        ("[n, 3] == fixed", Some(true)),
-        ("fixed == [3, n]", Some(false)),
-        // Larger numbers, and numbers below zero.
-        ("[300, n] == [300, 2]", Some(true)),
-        ("[300, n] == [300, 3]", Some(false)),
-        ("[m, n] < [n, m]", Some(true)),
-        ("[n, m] < [m, n]", Some(false)),
-        ("mine == same", Some(true)),
-        ("mine < [2, 301]", Some(true)),
-        // The first items that differ say, whatever comes after.
-        ("[n, 9] < [3, 1]", Some(true)),
-        ("[n, 9] > [3, 1]", Some(false)),
-        ("[n, 9] <= [3, 1]", Some(true)),
-        ("[n, 9] >= [3, 1]", Some(false)),
-        ("[n, 9] < [2, 10]", Some(true)),
-        ("[n, 9] < [2, 9]", Some(false)),
-        ("[n, 9] > [2, 9]", Some(false)),
-        ("[n, 9] <= [2, 9]", Some(true)),
-        ("[n, 9] >= [2, 9]", Some(true)),
-        // Of two that are the same as far as the shorter goes, it is the
-        // first.
-        ("[n] == [2, 3]", Some(false)),
-        ("[n] != [2, 3]", Some(true)),
-        ("[n] < [2, 3]", Some(true)),
-        ("[n] <= [2, 3]", Some(true)),
-        ("[n] > [2, 3]", Some(false)),
-        ("[n] >= [2, 3]", Some(false)),
-        ("[n, 3] < [2]", Some(false)),
-        ("[n, 3] >= [2]", Some(true)),
-        ("[n, 3] > [2]", Some(true)),
-        ("[n+1] > [2, 3]", Some(true)),
-        ("[] == [n]", Some(false)),
-        ("[] < [n]", Some(true)),
-        // Every item is worked out, those that the other list has nothing
-        // beside included.
-        ("[n, 1 / (n - 2)] == [3, 1]", None),
-        ("[n, 1 / (n - 2)] == [2]", None),
-        ("[2] < [n, 1 / (n - 2)]", None),
-        ("[n, 1 / (n - 1)] == [2, 1]", Some(true)),
-    ];
-    all_hold(TWO, more, &input, &conds);
-}
-
-#[test]
-fn lists_of_floats_are_compared_as_floats() {
-    let fields = "  - {id: n, type: u1}\n  - {id: x, type: f4}\n";
-    let mut input = vec![2];
-    input.extend(1.5_f32.to_le_bytes());
-    let conds = [
-        ("[n, x] == [2.0, 1.5]", Some(true)),
-        ("[n, x] == [2, 1]", Some(false)),
-        ("[n, x] < [2, 2]", Some(true)),
-        ("[x, n] > [1, n]", Some(true)),
-        ("[n, 3] < [2, 3.5]", Some(true)),
-        // What is the same as nothing is before nothing either.
-        ("[n, x % 0] == [2, x % 0]", Some(false)),
-        ("[n, x % 0] != [2, x % 0]", Some(true)),
-        ("[n, x % 0] <= [2, x % 0]", Some(false)),
-        ("[n, x % 0] >= [2, x % 0]", Some(false)),
-        ("[n, x % 0] < [3, x % 0]", Some(true)),
-    ];
-    all_hold(fields, "", &input, &conds);
-    // Beside a float an integer is the nearest float, whichever item it is.
-    let wide = "  - {id: w, type: u8}\n";
-    let input = 9_007_199_254_740_993_u64.to_le_bytes();
-    let conds = [
-        ("[w, 1] == [9007199254740992, 1]", Some(false)),
-        ("[w, 1.0] == [9007199254740992, 1]", Some(true)),
-        ("[w, 1] == [9007199254740992, 1.0]", Some(true)),
-        ("[w, 1] > [9007199254740992, 1]", Some(true)),
-        ("[w, 1.0] > [9007199254740992, 1]", Some(false)),
-    ];
-    all_hold(wide, "", &input, &conds);
-}
-
-/// Numbers of eight bytes without a sign are those they are.
-#[test]
-fn lists_of_wide_numbers_are_compared_as_those_they_are() {
-    let fields = "  - {id: n, type: u1}\n  - {id: w, type: u8}\n";
-    let mut input = vec![2];
-    input.extend(u64::MAX.to_le_bytes());
-    let conds = [
-        ("[n, w] == [2, 0xffffffffffffffff]", Some(true)),
-        ("[n, w] > [2, 1]", Some(true)),
-        ("[n, w] < [2, 1]", Some(false)),
-        ("[w] == [n - 3]", Some(false)),
-    ];
-    all_hold(fields, "", &input, &conds);
-}
-
-/// Strings and bytes in lists are compared as they are alone, and refused
-/// by the same names.
-#[test]
-fn lists_of_other_than_numbers_are_compared_as_what_they_are() {
-    let fields = "  - {id: n, type: u1}\n  - {id: s, type: str, size: 2, encoding: ASCII}\n";
-    let conds = [
-        ("[s] == [\"ab\"]", Some(true)),
-        ("[s] == [\"ac\"]", Some(false)),
-        ("[s, \"x\"] == [\"ab\", \"x\"]", Some(true)),
-        ("[[n, 1], [2, n]] == [[2, 1], [2, 2]]", Some(true)),
-        ("[[n, 1], [2, n]] < [[2, 1], [2, 3]]", Some(true)),
-    ];
-    all_hold(fields, "", &[2, b'a', b'b'], &conds);
-    assert_eq!(
-        refused(&asking(fields, "", "[n] == [s]")),
-        ["t/yes: expr/a string compared with no constant"]
+    // Numbers of eight bytes without a sign are those they are.
+    whether(
+        source,
+        "02 feff 'ab' 0000c03f ff*8",
+        "
+        [n, w] == [2, 0xffffffffffffffff] => true
+        [n, w] > [2, 1] => true
+        [n, w] < [2, 1] => false
+        [w] == [n - 3] => false
+        ",
     );
 }
 
 #[test]
 fn the_place_of_a_byte_is_looked_for_in_bytes() {
-    let fields = "  - {id: n, type: u1}
+    let source = "
+meta: {id: t, endian: le, encoding: ASCII}
+seq:
+  - {id: n, type: u1}
   - {id: b, size: 5}
   - {id: none, size: 0}
   - {id: q, type: held}
   - {id: marked, contents: [7, 8]}
   - {id: gone, size: 1, if: n == 9}
   - {id: some, size: 2, repeat: expr, repeat-expr: 2}
-  - {id: s, type: str, size: 1, encoding: ASCII}
+  - {id: s, type: str, size: 1}
+  - {id: decoded, size: 3, process: xor(1)}
+  - {id: r, size: 3, type: rest, process: xor(2)}
+  - {id: same, size: 0, if: '$'}
+types: {held: {seq: [{id: b, size: 2}, {id: k, type: u1}]}, rest: {seq: [{id: a, type: u1}, {id: b, size-eos: true}]}}
+instances: {named: {value: b}, apart: {pos: 1, size: 3}}
 ";
-    let more = "types:
-  held: {seq: [{id: b, size: 2}, {id: k, type: u1}]}
-instances:
-  named: {value: b}
-  apart: {pos: 1, size: 3}
-";
-    let input = [2, 5, 2, 255, 2, 0, 4, 6, 6, 7, 8, 1, 2, 3, 4, b'a'];
-    let conds = [
-        ("b.index_of(5) == 0", Some(true)),
-        // The first of two.
-        ("b.index_of(2) == 1", Some(true)),
-        ("b.index_of(255) == 2", Some(true)),
-        ("b.index_of(0) == 4", Some(true)),
-        ("b.index_of(77) == -1", Some(true)),
-        ("b.index_of(77) == 0", Some(false)),
-        // What no byte holds is nowhere.
-        ("b.index_of(-1) == -1", Some(true)),
-        ("b.index_of(258) == -1", Some(true)),
-        ("none.index_of(5) == -1", Some(true)),
-        // A number that is read, and one that is worked out.
-        ("b.index_of(n) == 1", Some(true)),
-        ("b.index_of(n * 2 + 1) == 0", Some(true)),
-        ("b.index_of(b[3]) + b.index_of(b.last) == 5", Some(true)),
-        ("named.index_of(0) == 4", Some(true)),
-        ("apart.index_of(255) == 2", Some(true)),
-        // In the bytes of another structure.
-        ("q.b.index_of(6) == 1", Some(true)),
-        ("q.b.index_of(q.k) == 1", Some(true)),
-        ("q.b.index_of(5) == -1", Some(true)),
-        ("marked.index_of(8) == 1", Some(true)),
-        ("marked.index_of(n) == -1", Some(true)),
-        ("some.last.index_of(4) == 1", Some(true)),
-        // Bytes that were not read are asked nothing, only where they are.
-        ("n == 9 and gone.index_of(1) == 0", Some(false)),
-        ("gone.index_of(1) == -1", None),
-        // Bytes that a list is.
-        ("[7, 9, 9].index_of(9) == 1", Some(true)),
-        ("[7, 9].index_of(n) == -1", Some(true)),
-        ("[7, n, 2].index_of(2) == 1", Some(true)),
-        ("[7, n, 2].index_of(n - 2) == -1", Some(true)),
-        ("[7, n].index_of(1 / (n - 2)) == -1", None),
-        (
-            "[b[0], q.b[1], some.last.first].index_of(6) == 1",
-            Some(true),
-        ),
-        ("[n < 9 ? b[0] : n, 6].index_of(5) == 0", Some(true)),
-        ("[].as<bytes>.index_of(1) == -1", Some(true)),
-        ("[].as<bytes>.length == 0", Some(true)),
-        ("[].as<bytes>.size == 0", Some(true)),
-        ("[7, n].length == 2", Some(true)),
-    ];
-    all_hold(fields, more, &input, &conds);
-    // Nothing else is asked for a place.
-    for asked in [
-        "s.index_of(1)",
-        "some.index_of(1)",
-        "[300, n].index_of(1)",
-        "[n + 1, 2].index_of(1)",
-        "n.index_of(1)",
-        "[].index_of(1)",
-        "[n, 2].as<u1[]>.index_of(1)",
-        "[[n], [1]].index_of(1)",
-        "[n < 9 ? b[0] : 300, 2].index_of(1)",
-        "b.index_of(1, 2)",
-    ] {
-        let why = refused(&asking(fields, more, &format!("{asked} == 0")));
-        assert_eq!(why, ["t/yes: expr/method: index_of"], "{asked}");
-    }
+    whether(
+        source,
+        "02 0502ff0200 0406 06 0708 0102 0304 'a' 050607 08090e",
+        "
+        b.index_of(5) == 0 => true
+        # The first of two.
+        b.index_of(2) == 1 => true
+        b.index_of(255) == 2 => true
+        b.index_of(0) == 4 => true
+        b.index_of(77) == -1 => true
+        # What no byte holds is nowhere.
+        b.index_of(-1) == -1 => true
+        b.index_of(258) == -1 => true
+        none.index_of(5) == -1 => true
+        # A number that is read, and one that is worked out.
+        b.index_of(n) == 1 => true
+        b.index_of(n * 2 + 1) == 0 => true
+        b.index_of(b[3]) + b.index_of(b.last) == 5 => true
+        named.index_of(0) == 4 => true
+        apart.index_of(255) == 2 => true
+        # In the bytes of another structure.
+        q.b.index_of(6) == 1 => true
+        q.b.index_of(q.k) == 1 => true
+        q.b.index_of(5) == -1 => true
+        marked.index_of(8) == 1 => true
+        some.last.index_of(4) == 1 => true
+        # As they are once decoded, and in a stream of their own.
+        decoded.index_of(7) == 1 => true
+        decoded.index_of(5) == -1 => true
+        r.b.index_of(12) == 1 => true
+        # Bytes that were not read are asked nothing, only where they are.
+        n == 9 and gone.index_of(1) == 0 => false
+        gone.index_of(1) == -1 => -
+        # Bytes that a list is.
+        [7, 9, 9].index_of(9) == 1 => true
+        [7, n, 2].index_of(2) == 1 => true
+        [7, n, 2].index_of(n - 2) == -1 => true
+        [7, n].index_of(1 / (n - 2)) == -1 => -
+        [b[0], q.b[1], some.last.first].index_of(6) == 1 => true
+        [n < 9 ? b[0] : n, 6].index_of(5) == 0 => true
+        [].as<bytes>.index_of(1) == -1 => true
+        [].as<bytes>.length == 0 => true
+        [7, n].length == 2 => true
+        # Nothing else is asked for a place.
+        s.index_of(1) == 0 => refused: t/same: expr/method: index_of
+        some.index_of(1) == 0 => refused: t/same: expr/method: index_of
+        [300, n].index_of(1) == 0 => refused: t/same: expr/method: index_of
+        [n + 1, 2].index_of(1) == 0 => refused: t/same: expr/method: index_of
+        [].index_of(1) == 0 => refused: t/same: expr/method: index_of
+        [n, 2].as<u1[]>.index_of(1) == 0 => refused: t/same: expr/method: index_of
+        [[n], [1]].index_of(1) == 0 => refused: t/same: expr/method: index_of
+        [n < 9 ? b[0] : 300, 2].index_of(1) == 0 => refused: t/same: expr/method: index_of
+        b.index_of(1, 2) == 0 => refused: t/same: expr/method: index_of
+        ",
+    );
 }
 
-/// The byte is looked for in the bytes as they are once decoded, and in a
-/// stream of their own.
-#[test]
-fn a_byte_is_looked_for_in_bytes_that_are_decoded() {
-    let fields = "  - {id: b, size: 3, process: xor(1)}
-  - {id: q, size: 3, type: held, process: xor(2)}
-";
-    let more = "types:
-  held: {seq: [{id: a, type: u1}, {id: b, size-eos: true}]}
-";
-    let conds = [
-        ("b.index_of(6) == 2", Some(true)),
-        ("b.index_of(7) == 1", Some(true)),
-        ("b.index_of(5) == -1", Some(true)),
-        ("q.b.index_of(12) == 1", Some(true)),
-        ("q.b.index_of(9) == -1", Some(true)),
-    ];
-    all_hold(fields, more, &[5, 6, 7, 8, 9, 14], &conds);
-}
-
-/// A structure, two arrays of numbers, two of structures, bytes and two
-/// arrays of floats: enough to choose between two of each.
-const SIDES: &str = "  - {id: n, type: u1}
+/// A structure, arrays of numbers, of structures and of floats, and bytes:
+/// enough to choose between two of each.
+const SIDES: &str = "
+meta: {id: t, endian: le}
+seq:
+  - {id: n, type: u1}
   - {id: a, type: u1, repeat: expr, repeat-expr: 3}
   - {id: w, type: s2, repeat: expr, repeat-expr: 2}
   - {id: p, type: pt}
@@ -868,9 +543,10 @@ const SIDES: &str = "  - {id: n, type: u1}
   - {id: ps, type: pt, repeat: expr, repeat-expr: 2}
   - {id: b, size: 2}
   - {id: f, type: f4, repeat: expr, repeat-expr: 2}
-";
-
-const OF_SIDES: &str = "types:
+  - {id: wide, type: u8, repeat: expr, repeat-expr: 1}
+  - {id: low, type: s8, repeat: expr, repeat-expr: 1}
+  - {id: same, size: 0, if: '$'}
+types:
   pt: {seq: [{id: x, type: u1}, {id: l, type: u1, repeat: expr, repeat-expr: 2}, {id: g, type: f4}]}
 instances:
   one: {value: 'n == 2 ? a : w'}
@@ -878,701 +554,412 @@ instances:
   held: {value: 'n == 2 ? p : q'}
   under: {value: 'n == 2 ? a : w', if: 'a[0] == 5'}
   list: {value: 'n == 2 ? [n, 7] : [n]'}
+  around: {value: 'n == 2 ? around : a'}
 ";
 
-/// The bytes that [`SIDES`] reads, the first being `n`.
-fn sides(n: u8) -> Vec<u8> {
-    let mut input = vec![n, 5, 6, 7];
-    input.extend([300_i16, -3].iter().flat_map(|item| item.to_le_bytes()));
-    for (x, g) in [(10, 0.5_f32), (20, 1.5), (30, 2.5), (40, 3.5)] {
-        input.extend([x, x + 1, x + 2]);
-        input.extend(g.to_le_bytes());
-    }
-    input.extend([8, 9]);
-    input.extend([0.25_f32, -4.0].iter().flat_map(|item| item.to_le_bytes()));
-    input
-}
-
-/// What is asked of a choice is asked of the side that is taken.
 #[test]
 fn a_choice_between_two_things_is_asked_as_the_one_it_takes() {
-    let conds = [
-        // Arrays, at a place that is written, read or neither.
-        ("(n == 2 ? a : w)[1] == (n == 2 ? 6 : -3)", Some(true)),
-        ("(n == 2 ? a : w)[n - n] == (n == 2 ? 5 : 300)", Some(true)),
-        ("(n == 2 ? a : w).first == (n == 2 ? 5 : 300)", Some(true)),
-        ("(n == 2 ? a : w).last == (n == 2 ? 7 : -3)", Some(true)),
-        ("(n == 2 ? a : w).size == (n == 2 ? 3 : 2)", Some(true)),
-        ("(n == 2 ? a : w).max == (n == 2 ? 7 : 300)", Some(true)),
-        ("(n == 2 ? a : w).min == (n == 2 ? 5 : -3)", Some(true)),
-        ("(n == 2 ? f : f)[1] == -4.0", Some(true)),
-        (
-            "(n == 2 ? f : f)[n % 2] * 4 == (n == 2 ? 1 : -16)",
-            Some(true),
-        ),
-        ("(n == 2 ? f : f).max == 0.25", Some(true)),
-        // Structures, and arrays of them.
-        ("(n == 2 ? p : q).x == (n == 2 ? 10 : 20)", Some(true)),
-        ("(n == 2 ? p : q).g == (n == 2 ? 0.5 : 1.5)", Some(true)),
-        ("(n == 2 ? p : q).l[1] == (n == 2 ? 12 : 22)", Some(true)),
-        ("(n == 2 ? p : ps[1]).x == (n == 2 ? 10 : 40)", Some(true)),
-        ("(n == 2 ? ps : ps)[1].x == 40", Some(true)),
-        (
-            "(n == 2 ? ps : ps)[n % 2].l[0] == (n == 2 ? 31 : 41)",
-            Some(true),
-        ),
-        ("(n == 2 ? ps : ps).last.g == 3.5", Some(true)),
-        (
-            "(n == 2 ? p : q).as<pt>.l[1] == (n == 2 ? 12 : 22)",
-            Some(true),
-        ),
-        // Bytes, a stream, and lists that are written.
-        ("(n == 2 ? b : [n, 1])[1] == (n == 2 ? 9 : 1)", Some(true)),
-        (
-            "(n == 2 ? b : [n, 1]).index_of(9) == (n == 2 ? 1 : -1)",
-            Some(true),
-        ),
-        ("(n == 2 ? p : q)._io.size == _io.size", Some(true)),
-        (
-            "(n == 2 ? [n, 8] : [9, 7, n]).last == (n == 2 ? 8 : n)",
-            Some(true),
-        ),
-        // A choice in a choice.
-        (
-            "(n == 2 ? a : n == 3 ? w : a)[1] == (n == 2 ? 6 : -3)",
-            Some(true),
-        ),
-        (
-            "(n == 2 ? (n < 9 ? p : q) : q).x == (n == 2 ? 10 : 20)",
-            Some(true),
-        ),
-        // A computed instance that is one.
-        ("one[1] == (n == 2 ? 6 : -3)", Some(true)),
-        ("one[n - n] == (n == 2 ? 5 : 300)", Some(true)),
-        ("again[1] == one[1] and again.size == one.size", Some(true)),
-        ("held.l[1] == (n == 2 ? 12 : 22)", Some(true)),
-        ("held.x == (n == 2 ? 10 : 20)", Some(true)),
-        ("under[1] == one[1]", Some(true)),
-        // The place that one side has may be none of the other.
-        ("(n == 2 ? a : w)[2] == 7", None),
-    ];
-    for n in [2, 3] {
-        let input = sides(n);
-        let all = conds.len() - 1;
-        all_hold(SIDES, OF_SIDES, &input, &conds[..all]);
-        let there = holds(SIDES, OF_SIDES, conds[all].0, &input);
-        assert_eq!(there, (n == 2).then_some(true));
-    }
+    // With 2 and with 3: [5, 6, 7] or [300, -3], the structures 10 and 20,
+    // and those of 30 and 40.
+    let rest = "050607 2c01 fdff 0a0b0c 0000003f 141516 0000c03f 1e1f20 00002040 28292a 00006040 0809 0000803e 000080c0 ff*16";
+    whether(
+        SIDES,
+        &format!("02 {rest} | 03 {rest}"),
+        "
+        # Arrays, at a place that is written, read or neither.
+        (n == 2 ? a : w)[1] == (n == 2 ? 6 : -3) => true true
+        (n == 2 ? a : w)[n - n] == (n == 2 ? 5 : 300) => true true
+        (n == 2 ? a : w).last == (n == 2 ? 7 : -3) => true true
+        (n == 2 ? a : w).size == (n == 2 ? 3 : 2) => true true
+        (n == 2 ? a : w).max == (n == 2 ? 7 : 300) => true true
+        (n == 2 ? a : w).min == (n == 2 ? 5 : -3) => true true
+        (n == 2 ? f : f)[1] == -4.0 => true true
+        (n == 2 ? f : f)[n % 2] * 4 == (n == 2 ? 1 : -16) => true true
+        # The place that one side has may be none of the other.
+        (n == 2 ? a : w)[2] == 7 => true -
+        # The element of either is the number it is in its own array.
+        (n == 3 ? wide : a)[0] == 0xffffffffffffffff => false true
+        (n == 2 ? a : low)[0] < 0 => false true
+        (n == 2 ? low : wide)[0] > 7 => false true
+        (n == 3 ? low : wide)[0] < 0 => false true
+        (n == 3 ? low : wide).last < 0 => false true
+        # Structures, and arrays of them.
+        (n == 2 ? p : q).x == (n == 2 ? 10 : 20) => true true
+        (n == 2 ? p : q).g == (n == 2 ? 0.5 : 1.5) => true true
+        (n == 2 ? p : q).l[1] == (n == 2 ? 12 : 22) => true true
+        (n == 2 ? p : ps[1]).x == (n == 2 ? 10 : 40) => true true
+        (n == 2 ? ps : ps)[1].x == 40 => true true
+        (n == 2 ? ps : ps)[n % 2].l[0] == (n == 2 ? 31 : 41) => true true
+        (n == 2 ? ps : ps).last.g == 3.5 => true true
+        (n == 2 ? p : q).as<pt>.l[1] == (n == 2 ? 12 : 22) => true true
+        # Bytes, a stream, and lists that are written.
+        (n == 2 ? b : [n, 1])[1] == (n == 2 ? 9 : 1) => true true
+        (n == 2 ? b : [n, 1]).index_of(9) == (n == 2 ? 1 : -1) => true true
+        (n == 2 ? p : q)._io.size == _io.size => true true
+        (n == 2 ? [n, 8] : [9, 7, n]).last == (n == 2 ? 8 : n) => true true
+        # A choice in a choice.
+        (n == 2 ? a : n == 3 ? w : a)[1] == (n == 2 ? 6 : -3) => true true
+        (n == 2 ? (n < 9 ? p : q) : q).x == (n == 2 ? 10 : 20) => true true
+        # A computed instance that is one.
+        one[1] == (n == 2 ? 6 : -3) => true true
+        again[1] == one[1] and again.size == one.size => true true
+        held.l[1] == (n == 2 ? 12 : 22) => true true
+        under[1] == one[1] => true true
+        # Between two lists, it is compared as the one it takes.
+        (n == 2 ? [n, 7] : [n]) == [2, 7] => true false
+        [3] == (n == 2 ? [n, 7] : [n]) => false true
+        (n == 2 ? [n, 7] : [n]) < [3] => true false
+        list != (n == 2 ? [n] : [n]) => true false
+        (n == 2 ? [n, 7] : n == 3 ? [n] : [1]) == [3] => false true
+        ",
+    );
+    // What a choice is not asked, neither side is.
+    refuses(
+        SIDES,
+        "
+        (n == 2 ? a : w) == a => t/same: expr/an array as a value
+        (n == 2 ? a : n)[0] == 1 => t/same: expr/element of an array
+        (n == 2 ? p : q).none == 1 => t::pt: expr/name not found
+        around[1] == 1 => t/same: instance/defined by itself
+        ",
+    );
+    // The place in a choice is written for each side, so a choice in the
+    // place of a choice is written twice as often as the one around it: the
+    // work is bounded, and what is past it is refused.
+    let nested = |deep: usize| {
+        (0..deep).fold("0".to_string(), |at, _| format!("(n == 2 ? a : w)[{at}]")) + " == 1"
+    };
+    let places = SIDES
+        .replace("type: s2, ", "type: u1, ")
+        .replace("repeat-expr: 3", "repeat-expr: 2");
+    let rest = "00*60";
+    whether(
+        &places,
+        &format!("02 0100 0909 {rest} | 03 0909 0001 {rest}"),
+        &format!("{} => true false", nested(3)),
+    );
+    let why = refused(&places.replace('$', &nested(30))).join("; ");
+    assert!(
+        why.contains("expr/more than 32 elements read again for one"),
+        "{why}"
+    );
+    // An instance is read in the stream of the side that is taken.
+    reads(
+        "
+meta: {id: t}
+seq: [{id: n, type: u1}, {id: p, size: 3, type: held}, {id: q, size: 2, type: held}, {id: long, size: 0, if: '(n == 2 ? p : q)._io.size == 3'}]
+types: {held: {seq: [{id: x, type: u1}]}}
+instances: {there: {io: '(n == 2 ? p : q)._io', pos: 1, type: u1}}
+",
+        r#"
+        02 0102030405 => {"n":2,"p":{"x":1},"q":{"x":4},"long":"","there":2}
+        03 0102030405 => {"n":3,"p":{"x":1},"q":{"x":4},"there":5}
+        "#,
+    );
 }
 
-#[test]
-fn a_choice_between_two_lists_is_compared_as_the_one_it_takes() {
-    let conds = [
-        ("(n == 2 ? [n, 7] : [n]) == [2, 7]", [true, false]),
-        ("[3] == (n == 2 ? [n, 7] : [n])", [false, true]),
-        ("(n == 2 ? [n, 7] : [n]) < [3]", [true, false]),
-        ("[3] <= (n == 2 ? [n, 7] : [n])", [false, true]),
-        ("list == [2, 7]", [true, false]),
-        ("list != (n == 2 ? [n] : [n])", [true, false]),
-        (
-            "(n == 2 ? [n, 7] : n == 3 ? [n] : [1]) == [3]",
-            [false, true],
-        ),
-    ];
-    for (n, place) in [(2, 0), (3, 1)] {
-        for (cond, wanted) in conds {
-            let held = holds(SIDES, OF_SIDES, cond, &sides(n));
-            assert_eq!(held, Some(wanted[place]), "{cond} with {n}");
-        }
-    }
-}
-
-/// What a choice is not asked, neither side is.
-#[test]
-fn what_a_choice_is_not_asked_is_refused_by_name() {
-    let refusals = [
-        ("(n == 2 ? a : w) == a", "expr/an array as a value"),
-        ("(n == 2 ? a : n)[0] == 1", "expr/element of an array"),
-        ("(n == 2 ? p : q).none == 1", "expr/name not found"),
-        ("around[1] == 1", "instance/defined by itself"),
-    ];
-    let more = format!("{OF_SIDES}  around: {{value: 'n == 2 ? around : a'}}\n");
-    for (cond, construct) in refusals {
-        let why = refused(&asking(SIDES, &more, cond));
-        assert!(why[0].ends_with(construct), "{cond}: {why:?}");
-    }
-}
-
-/// A stream chosen between those of two structures.
-#[test]
-fn an_instance_is_read_in_the_stream_of_the_side_that_is_taken() {
-    let source = "meta: {id: t, endian: le}
-seq:
-  - {id: n, type: u1}
-  - {id: p, size: 3, type: held}
-  - {id: q, size: 2, type: held}
-  - {id: long, size: 0, if: '(n == 2 ? p : q)._io.size == 3'}
-types:
-  held: {seq: [{id: x, type: u1}]}
-instances:
-  there: {io: '(n == 2 ? p : q)._io', pos: 1, type: u1}
-";
-    let read = |n| read(source, &[n, 1, 2, 3, 4, 5]).unwrap();
-    let held = r#""p":{"x":1},"q":{"x":4}"#;
-    assert_eq!(read(2), format!(r#"{{"n":2,{held},"long":"","there":2}}"#));
-    assert_eq!(read(3), format!(r#"{{"n":3,{held},"there":5}}"#));
-}
-
-/// The element of either is the number it is in its own array.
-#[test]
-fn a_choice_between_arrays_of_two_sorts_of_numbers_keeps_what_each_is() {
-    let fields = "  - {id: n, type: u1}
-  - {id: a, type: u1, repeat: expr, repeat-expr: 1}
-  - {id: w, type: u8, repeat: expr, repeat-expr: 1}
-  - {id: s, type: s8, repeat: expr, repeat-expr: 1}
-";
-    let mut input = vec![3, 7];
-    input.extend([0xFF; 16]);
-    let conds = [
-        ("(n == 2 ? a : w)[0] > 7", Some(true)),
-        ("(n == 2 ? a : w)[0] == 0xffffffffffffffff", Some(true)),
-        ("(n == 2 ? a : s)[0] < 0", Some(true)),
-        ("(n == 2 ? s : w)[0] > 7", Some(true)),
-        ("(n == 3 ? s : w)[0] < 0", Some(true)),
-        ("(n == 3 ? s : w).last < 0", Some(true)),
-    ];
-    all_hold(fields, "", &input, &conds);
-}
-
-/// Four bytes that are decoded with a key, after what the key names.
-fn keyed(key: &str, more: &str) -> String {
-    format!(
-        "meta: {{id: t, endian: le}}
-seq:
-  - {{id: n, type: u1}}
-  - {{id: salt, size: 2}}
-  - {{id: ended, terminator: 0}}
-  - {{id: p, type: held}}
-  - {{id: gone, size: 1, if: n == 9}}
-  - {{id: name, type: str, size: 1, encoding: ASCII}}
-  - {{id: fixed, contents: [6, 7]}}
-  - {{id: z, size: 4, process: 'xor({key})'{more}}}
-types:
-  held: {{seq: [{{id: k, size: 3}}]}}
-  two: {{seq: [{{id: a, type: u1}}, {{id: b, type: u2}}]}}
-instances:
-  list: {{value: '[n, 3]'}}
-  either: {{value: 'n == 2 ? salt : [n]'}}
-"
-    )
-}
-
-/// What `z` is with such a key: nothing when there is no match.
-#[track_caller]
-fn unlocked(key: &str, n: u8) -> Option<[u8; 4]> {
-    let mut input = vec![n, 0x10, 0x20, 0x31, 0x41, 0x51, 0, 0x02, 0x12, 0x22];
-    input.extend((n == 9).then_some(0x77));
-    input.extend([b'a', 6, 7, 0, 0, 0, 0]);
-    let data = read(&keyed(key, ""), &input)?;
-    let at = data.find(r#""z":""#).unwrap() + 5;
-    let byte = |at| u8::from_str_radix(&data[at..at + 2], 16).unwrap();
-    Some([0, 2, 4, 6].map(|more| byte(at + more)))
-}
-
-/// The bytes that are decoded are zeros: what is found is the key, used
-/// again from its start.
 #[test]
 fn a_key_may_be_made_of_bytes_that_are_read() {
-    for (key, wanted) in [
-        ("[n, 3]", [2, 3, 2, 3]),
-        ("[3, n, 4]", [3, 2, 4, 3]),
-        ("[n]", [2; 4]),
-        ("[1, 2, n, 5, 6]", [1, 2, 2, 5]),
-        (
-            "[salt[1], p.k.last, ended[n], fixed[1]]",
-            [0x20, 0x22, 0x51, 7],
-        ),
-        ("[n, 300 & 255].as<bytes>", [2, 44, 2, 44]),
-        ("list", [2, 3, 2, 3]),
-        // Numbers that may be none of a byte, and are.
-        ("[n + 1, n * 100]", [3, 200, 3, 200]),
-        ("[_io.pos, 1]", [17, 1, 17, 1]),
-    ] {
-        assert_eq!(unlocked(key, 2), Some(wanted), "{key}");
-    }
-    // One that is no byte in the file is no key.
-    assert_eq!(unlocked("[n * 100, 1]", 3), None);
-    assert_eq!(unlocked("[2 - n, 1]", 3), None);
-    assert_eq!(unlocked("[2 - n, 1]", 2), Some([0, 1, 0, 1]));
-    // Nor is there one where an item is not there.
-    assert_eq!(unlocked("[1, salt[n - 1]]", 2), Some([1, 0x20, 1, 0x20]));
-    assert_eq!(unlocked("[1, salt[n - 1]]", 3), None);
-}
-
-#[test]
-fn a_key_may_be_one_of_two() {
-    let salt = [0x10, 0x20, 0x10, 0x20];
-    for (key, two, three) in [
-        ("n == 2 ? salt : [1, 2]", salt, [1, 2, 1, 2]),
-        ("n == 3 ? [n, 1] : salt", salt, [3, 1, 3, 1]),
-        ("n == 2 ? [7].as<bytes> : [n]", [7; 4], [3; 4]),
-        ("either", salt, [3; 4]),
-        // Bytes that are not as they stand, of another structure, and
-        // those that the description says.
-        (
-            "n == 2 ? ended : p.k",
-            [0x31, 0x41, 0x51, 0x31],
-            [0x02, 0x12, 0x22, 0x02],
-        ),
-        ("n == 2 ? fixed : salt", [6, 7, 6, 7], salt),
-        // One of three.
-        ("n == 2 ? [n, 1] : n == 3 ? salt : [9]", [2, 1, 2, 1], salt),
-        ("n == 2 ? (n < 1 ? [9] : [n, 1]) : salt", [2, 1, 2, 1], salt),
-        // Where the stream is once the bytes are read.
-        ("_io.pos == 17 ? salt : [n]", salt, salt),
-        ("_io.pos == 13 ? salt : [n]", [2; 4], [3; 4]),
-    ] {
-        assert_eq!(unlocked(key, 2), Some(two), "{key}");
-        assert_eq!(unlocked(key, 3), Some(three), "{key}");
-    }
-    // What the side that is not taken would need is not looked for.
-    for key in [
-        "n == 3 ? salt : [salt[n - 1]]",
-        "n == 2 ? [salt[n - 1]] : n == 3 ? salt : [salt[n - 1]]",
-    ] {
-        assert_eq!(unlocked(key, 2), Some([0x20; 4]), "{key}");
-        assert_eq!(unlocked(key, 3), Some(salt), "{key}");
-        assert_eq!(unlocked(key, 9), None, "{key}");
-    }
-    // Bytes that were not read are no key, nor are none.
-    assert_eq!(unlocked("n > 2 ? gone : salt", 2), Some(salt));
-    assert_eq!(unlocked("n > 2 ? gone : salt", 3), None);
-    assert_eq!(unlocked("n > 2 ? gone : salt", 9), Some([0x77; 4]));
-}
-
-/// A type is read in what such a key gives, each element of a field that is
-/// repeated has the key made again, and so does an instance.
-#[test]
-fn what_is_decoded_with_a_key_that_is_made_is_read_as_any_bytes() {
-    let source = "meta: {id: t, endian: le}
+    // The bytes that are decoded are zeros: what is found is the key, used
+    // again from its start. With 2, 3 and 9: one more byte is read for 9.
+    let source = "
+meta: {id: t, endian: le, encoding: ASCII}
+seq:
+  - {id: n, type: u1}
+  - {id: salt, size: 2}
+  - {id: ended, terminator: 0}
+  - {id: p, type: held}
+  - {id: gone, size: 1, if: n == 9}
+  - {id: name, type: str, size: 1}
+  - {id: fixed, contents: [6, 7]}
+  - {id: z, size: 4, process: 'xor($)'}
+types: {held: {seq: [{id: k, size: 3}]}}
+instances: {list: {value: '[n, 3]'}, either: {value: 'n == 2 ? salt : [n]'}}
+";
+    let long = |pairs: usize| vec!["n, 1"; pairs].join(", ");
+    let (most, more) = (long(32), long(33));
+    let lines = format!(
+        "
+        [n, 3] => 02030203 03030303 09030903
+        [3, n, 4] => 03020403 03030403 03090403
+        [n] => 02020202 03030303 09090909
+        [salt[1], p.k.last, ended[n % 3], fixed[1]] => 20225107 20223107 20223107
+        [n, 300 & 255].as<bytes> => 022c022c 032c032c 092c092c
+        list => 02030203 03030303 09030903
+        [{most}] => 02010201 03010301 09010901
+        [_io.pos, 1] => 11011101 11011101 12011201
+        # Numbers that may be none of a byte: one that is none is no key.
+        [n + 1, n * 100] => 03c803c8 - -
+        [2 - n, 1] => 00010001 - -
+        # Nor is there one where an item is not there.
+        [1, salt[n - 1]] => 01200120 - -
+        # One of two, or of three.
+        n == 2 ? salt : [1, 2] => 10201020 01020102 01020102
+        n == 3 ? [n, 1] : salt => 10201020 03010301 10201020
+        n == 2 ? [7].as<bytes> : [n] => 07070707 03030303 09090909
+        either => 10201020 03030303 09090909
+        # Bytes that are not as they stand, of another structure, and those that the description says.
+        n == 2 ? ended : p.k => 31415131 02122202 02122202
+        n == 2 ? [n, 1] : n == 3 ? salt : [9] => 02010201 10201020 09090909
+        n == 2 ? (n < 1 ? [9] : [n, 1]) : salt => 02010201 10201020 10201020
+        # Where the stream is once the bytes are read.
+        _io.pos == 17 ? salt : [n] => 10201020 10201020 09090909
+        _io.pos == 13 ? salt : [n] => 02020202 03030303 09090909
+        # What the side that is not taken would need is not looked for.
+        n == 3 ? salt : [salt[n - 1]] => 20202020 10201020 -
+        n == 2 ? [salt[n - 1]] : n == 3 ? salt : [salt[n - 1]] => 20202020 10201020 -
+        # Bytes that were not read are no key, nor are none.
+        n > 2 ? gone : salt => 10201020 - 77777777
+        # What no plan makes is refused.
+        [300, n] => refused: t/z: process/key that is a list of other than bytes
+        [n, -1] => refused: t/z: process/key that is a list of other than bytes
+        [n, name] => refused: t/z: process/key that is a list of other than bytes
+        [n, salt] => refused: t/z: process/key that is a list of other than bytes
+        [[n], [1]] => refused: t/z: process/key that is a list of other than bytes
+        n == 2 ? [300, n] : salt => refused: t/z: process/key that is a list of other than bytes
+        n == 2 ? salt : name => refused: t/z: process/key that is a string
+        n == 2 ? salt : [].as<bytes> => refused: t/z: process/key of no byte
+        n == 2 ? salt : 5 => refused: t/z: process/key that is bytes or something else
+        [{more}] => refused: t/z: process/key of more bytes than a plan makes
+        "
+    );
+    let after = "1020 314151 00 021222";
+    let inputs = format!(
+        "02 {after} 'a' 0607 00*4 | 03 {after} 'a' 0607 00*4 | 09 {after} 77 'a' 0607 00*4"
+    );
+    each(source, &inputs, &lines, |lowered, input| {
+        let data = found(lowered, input);
+        data.split_once("\"z\":\"")
+            .map_or("-".into(), |(_, z)| z[..8].to_string())
+    });
+    // A type is read in what such a key gives, each element of a field that
+    // is repeated has the key made again, and so does an instance.
+    reads(
+        "
+meta: {id: t, endian: le}
 seq:
   - {id: n, type: u1}
   - {id: z, size: 3, process: 'xor([n, 1])', type: two}
   - {id: s, size: 1, process: 'xor([n + 0 == 2 ? n : s.last[0]])', repeat: expr, repeat-expr: 2}
-types:
-  two: {seq: [{id: a, type: u1}, {id: b, type: u2}]}
-instances:
-  x: {pos: 1, size: 2, process: 'xor([n, z.a])'}
-";
-    assert_eq!(
-        read(source, &[2, 7, 1, 2, 8, 9]),
-        Some(r#"{"n":2,"z":{"a":5,"b":0},"s":["0a","0b"],"x":"0504"}"#.into())
+types: {two: {seq: [{id: a, type: u1}, {id: b, type: u2}]}}
+instances: {x: {pos: 1, size: 2, process: 'xor([n, z.a])'}}
+",
+        r#"02 070102 0809 => {"n":2,"z":{"a":5,"b":0},"s":["0a","0b"],"x":"0504"}"#,
     );
 }
 
-#[test]
-fn a_key_that_no_plan_makes_is_refused_by_name() {
-    let long = vec!["n, 1"; 33].join(", ");
-    for (key, construct) in [
-        ("[300, n]", "key that is a list of other than bytes"),
-        ("[n, -1]", "key that is a list of other than bytes"),
-        ("[n, name]", "key that is a list of other than bytes"),
-        ("[n, salt]", "key that is a list of other than bytes"),
-        ("[n, 1.5]", "key that is a list of other than bytes"),
-        ("[[n], [1]]", "key that is a list of other than bytes"),
-        ("n == 2 ? salt : name", "key that is a string"),
-        ("n == 2 ? salt : [].as<bytes>", "key of no byte"),
-        ("n == 2 ? salt : 5", "key that is bytes or something else"),
-        (
-            "n == 2 ? [300, n] : salt",
-            "key that is a list of other than bytes",
-        ),
-        (&format!("[{long}]"), "key of more bytes than a plan makes"),
-    ] {
-        assert_eq!(
-            refused(&keyed(key, "")),
-            [format!("t/z: process/{construct}")],
-            "{key}"
-        );
-    }
-    let most = vec!["n, 1"; 32].join(", ");
-    assert_eq!(unlocked(&format!("[{most}]"), 2), Some([2, 1, 2, 1]));
-}
-
-/// The place in a choice is written for each side, so a choice in the place
-/// of a choice is written twice as often as the one around it: the work is
-/// bounded, and what is past it is refused.
-#[test]
-fn choices_in_the_place_of_a_choice_are_written_so_many_times_at_most() {
-    let nested = |deep: usize| {
-        let around = |at: String, _| format!("(n == 2 ? a : w)[{at}]");
-        (0..deep).fold("0".to_string(), around)
-    };
-    let fields = "  - {id: n, type: u1}
-  - {id: a, type: u1, repeat: expr, repeat-expr: 2}
-  - {id: w, type: u1, repeat: expr, repeat-expr: 2}
-";
-    let cond = format!("{} == 1", nested(3));
-    assert_eq!(holds(fields, "", &cond, &[2, 1, 0, 9, 9]), Some(true));
-    assert_eq!(holds(fields, "", &cond, &[3, 9, 9, 0, 1]), Some(false));
-    let why = refused(&asking(fields, "", &format!("{} == 1", nested(30))));
-    assert!(
-        why.iter()
-            .any(|why| why.contains("expr/more than 32 elements read again for one")),
-        "{why:?}"
-    );
-}
-
-/// `flag` and `at`, a field that needs what `far` holds or not, by its
-/// lines, and what the file has: the data, up to the instances.
-fn reaching(lines: &str, instances: &str, flag: u8, at: u8) -> Option<String> {
-    let source = format!(
-        "meta: {{id: t, endian: le}}
-seq:
-  - {{id: flag, type: u1}}
-  - {{id: at, type: u1}}
-{lines}instances:
-  parts: {{pos: at, type: pair, repeat: expr, repeat-expr: 2}}
-  far: {{pos: at, type: u1}}
-{instances}types:
-  pair: {{seq: [{{id: a, type: u1}}, {{id: b, type: u1}}]}}
-  sized: {{params: [{{id: n, type: u1}}], seq: [{{id: got, size: n}}]}}
-"
-    );
-    let input = [flag, at, 7, 8, 9, 1, 2, 1, 4];
-    let data = read(&source, &input)?;
-    let ends = [r#","parts""#, r#","far""#, r#","other""#];
-    let end = ends.iter().filter_map(|name| data.find(name)).min();
-    Some(data[..end.unwrap_or(data.len() - 1)].to_string())
-}
-
-/// What is not reached is not asked for: a file where it cannot be read
-/// matches. Where it is reached it must be there.
 #[test]
 fn an_expression_reads_only_what_it_reaches() {
-    let when = |cond: &str| format!("  - {{id: x, type: u1, if: '{cond}'}}\n");
-    let field = |keys: &str| format!("  - {{id: x, {keys}}}\n");
-    // Each with an instance more, the flag that leaves `far` or `parts`
-    // alone, and one that reaches it.
-    let cases = [
-        (when("flag == 1 and parts[1].a == 2"), "", 0, 1),
-        (when("flag == 0 or parts[1].a == 2"), "", 0, 1),
-        (when("flag == 1 and parts.size == 2"), "", 0, 1),
-        (when("flag == 1 and parts.last.b == 1"), "", 0, 1),
-        (when("flag == 1 and parts[flag].b == 1"), "", 0, 1),
-        (when("flag == 1 and far == 1"), "", 0, 1),
-        (when("flag == 0 ? true : far == 1"), "", 0, 1),
-        (when("flag == 1 ? far == 1 : false"), "", 0, 1),
-        (when("(flag == 1 ? far * 0.5 : 0.5) == 0.5"), "", 0, 1),
-        (field("size: 'flag == 0 ? 1 : far'"), "", 0, 1),
-        // What a field asks for once its condition holds.
-        (field("size: far, if: flag == 1"), "", 0, 1),
-        (
-            field("size: 1, repeat: expr, repeat-expr: far, if: flag == 1"),
-            "",
-            0,
-            1,
-        ),
-        (field("type: sized(far), if: flag == 1"), "", 0, 1),
-        // What the elements ask for, where there is one.
-        (
-            field("size: far, repeat: expr, repeat-expr: flag"),
-            "",
-            0,
-            1,
-        ),
-        // What a case asks for, in what it reads and in what it is.
-        (
-            field("type: {switch-on: flag, cases: {1: sized(far), 2: u1, _: sized(1)}}"),
-            "",
-            2,
-            1,
-        ),
-        (
-            field("size: far, type: {switch-on: flag, cases: {1: pair, 2: u1}}"),
-            "",
-            2,
-            3,
-        ),
-        (
-            field("size: far, type: {switch-on: flag, cases: {2: u1}}"),
-            "",
-            2,
-            3,
-        ),
-        (
-            field("type: {switch-on: flag, cases: {at * 0 + 2: u1, far: pair, _: u1}}"),
-            "",
-            2,
-            1,
-        ),
-        (field("type: u1, valid: {any-of: [flag, far]}"), "", 7, 8),
-        // A computed instance under its own condition, and one that asks
-        // for others.
-        (
-            when("half == 0"),
-            "  half: {value: far * 2, if: flag == 1}\n",
-            0,
-            1,
-        ),
-        (
-            when("flag == 1 and half == 2"),
-            "  half: {value: far * 2}\n",
-            0,
-            1,
-        ),
-        // An instance that needs another, by its place or its condition.
-        (
-            when("flag == 1 and other == 1"),
-            "  other: {pos: far * 5, type: u1}\n",
-            0,
-            1,
-        ),
-        (
-            when("other == 0"),
-            "  other: {pos: far, type: u1, if: flag == 1}\n",
-            0,
-            1,
-        ),
-    ];
-    for (lines, instances, alone, reached) in &cases {
-        let read = |flag, at| reaching(lines, instances, flag, at);
-        // `any-of` holds with the first that is the number, or `far`.
-        let near = if lines.contains("any-of") { 2 } else { 5 };
-        for flag in [*alone, *reached] {
-            assert!(read(flag, near).is_some(), "{lines}{instances}{flag}");
-        }
-        assert!(read(*alone, 90).is_some(), "{lines}{instances}");
-        assert_eq!(
-            read(*alone, 90).map(|data| data.replace("90", "5")),
-            read(*alone, 5).map(|data| data.replace("90", "5")),
-            "{lines}{instances}"
-        );
-        assert_eq!(read(*reached, 90), None, "{lines}{instances}");
-    }
-    // What is asked for first where it may not be reached must be there
-    // once it is.
-    let both = when("flag == 1 and far == 1") + "  - {id: y, size: far}\n";
-    assert!(reaching(&both, "", 0, 5).is_some());
-    assert_eq!(reaching(&both, "", 0, 90), None);
-    for size in ["parts.size", "parts.max", "parts[0]"] {
-        let first = when(&format!("flag == 1 and {size} == 1"));
-        let both = first + &field(&format!("size: '{size}'")).replace("id: x", "id: y");
-        let numbers = both.replace("parts", "numbers");
-        let more = "  numbers: {pos: at, type: u1, repeat: expr, repeat-expr: 2}\n";
-        assert!(reaching(&numbers, more, 0, 5).is_some(), "{size}");
-        assert_eq!(reaching(&numbers, more, 0, 90), None, "{size}");
-    }
-    // And the other way round: nothing says twice that it is there.
-    let both = "  - {id: y, size: far}\n".to_string() + &when("flag == 1 and far == 1");
-    assert!(reaching(&both, "", 1, 5).is_some());
-    assert_eq!(reaching(&both, "", 0, 90), None);
+    // `flag` leaves `far` or `parts` alone, or reaches it; `at` says where
+    // they are, in the file or far after it. A file where what is not
+    // reached cannot be read matches. Where it is reached it must be there.
+    let source = "
+meta: {id: t, endian: le}
+seq: [{id: flag, type: u1}, {id: at, type: u1}, FIELD]
+instances:
+  parts: {pos: at, type: pair, repeat: expr, repeat-expr: 2}
+  numbers: {pos: at, type: u1, repeat: expr, repeat-expr: 2}
+  far: {pos: at, type: u1}
+  half: {value: far * 2}
+  under: {value: far * 2, if: flag == 1}
+  other: {pos: far * 5, type: u1}
+  there: {pos: far, type: u1, if: flag == 1}
+types:
+  pair: {seq: [{id: a, type: u1}, {id: b, type: u1}]}
+  sized: {params: [{id: n, type: u1}], seq: [{id: got, size: n}]}
+";
+    let inputs = "00 05 | 00 5a | 01 05 | 01 5a | 02 05 | 02 5a"
+        .replace(" |", " 070809 01020104 |")
+        + " 070809 01020104";
+    each(
+        &source.replace("FIELD", "$"),
+        &inputs,
+        "
+        {id: x, type: u1, if: 'flag == 1 and parts[1].a == 1'} => yes yes yes - yes yes
+        {id: x, type: u1, if: 'flag != 1 or parts[1].a == 1'} => yes yes yes - yes yes
+        {id: x, type: u1, if: flag == 1 and parts.size == 2} => yes yes yes - yes yes
+        {id: x, type: u1, if: 'flag == 1 and parts[flag].b == 1'} => yes yes yes - yes yes
+        {id: x, type: u1, if: flag == 1 and far == 1} => yes yes yes - yes yes
+        {id: x, type: u1, if: 'flag != 1 ? true : far == 1'} => yes yes yes - yes yes
+        {id: x, type: u1, if: 'flag == 1 ? far == 1 : false'} => yes yes yes - yes yes
+        {id: x, type: u1, if: '(flag == 1 ? far * 0.5 : 0.5) == 0.5'} => yes yes yes - yes yes
+        {id: x, size: 'flag != 1 ? 1 : far'} => yes yes yes - yes yes
+        # What a field asks for once its condition holds.
+        {id: x, size: far, if: flag == 1} => yes yes yes - yes yes
+        {id: x, size: 1, repeat: expr, repeat-expr: far, if: flag == 1} => yes yes yes - yes yes
+        {id: x, type: sized(far), if: flag == 1} => yes yes yes - yes yes
+        # What the elements ask for, where there is one.
+        {id: x, size: far, repeat: expr, repeat-expr: flag} => yes yes yes - yes -
+        # What a case asks for, in what it reads and in what it is.
+        {id: x, type: {switch-on: flag, cases: {1: sized(far), 2: u1, _: sized(1)}}} => yes yes yes - yes yes
+        {id: x, size: far, type: {switch-on: flag, cases: {1: pair, 2: u1}}} => yes - - - yes yes
+        {id: x, size: far, type: {switch-on: flag, cases: {2: u1}}} => yes - yes - yes yes
+        {id: x, type: {switch-on: flag, cases: {at * 0 + 2: u1, far: pair, _: u1}}} => yes - yes - yes yes
+        {id: x, type: u1, valid: {any-of: [flag + 7, far + 6]}} => yes yes yes - yes -
+        # A computed instance under its own condition, one that asks for others, and one that needs another by its place or its condition.
+        {id: x, type: u1, if: under == 0} => yes yes yes - yes yes
+        {id: x, type: u1, if: flag == 1 and half == 2} => yes yes yes - yes yes
+        {id: x, type: u1, if: flag == 1 and other == 1} => yes yes yes - yes yes
+        {id: x, type: u1, if: there == 0} => yes yes yes - yes yes
+        # What is asked for first where it may not be reached must be there once it is, and the other way round.
+        {id: x, type: u1, if: flag == 1 and far == 1}, {id: y, size: far} => yes - yes - yes -
+        {id: y, size: far}, {id: x, type: u1, if: flag == 1 and far == 1} => yes - yes - yes -
+        {id: x, type: u1, if: flag == 1 and numbers.size == 1}, {id: y, size: numbers.size} => yes - yes - yes -
+        {id: x, type: u1, if: flag == 1 and numbers.max == 1}, {id: y, size: numbers.max} => yes - yes - yes -
+        {id: x, type: u1, if: 'flag == 1 and numbers[0] == 1'}, {id: y, size: 'numbers[0]'} => yes - yes - yes -
+        ",
+        |lowered, input| if found(lowered, input) == "no match" { "-" } else { "yes" }.to_string(),
+    );
     // Only what may not be reached costs a number that says it is there.
     let slots = |count: &str| {
-        let source = format!(
-            "meta: {{id: t}}
-seq:
-  - {{id: n, type: u1}}
-  - {{id: x, size: far, repeat: expr, repeat-expr: {count}}}
-instances:
-  far: {{pos: 5, type: u1}}
-"
-        );
-        let rules = lowered(&source).plan.rules;
+        let field = format!("{{id: x, size: far, repeat: expr, repeat-expr: {count}}}");
+        let rules = lowered(&source.replace("FIELD", &field)).plan.rules;
         rules.iter().map(|rule| rule.slots).max().unwrap()
     };
     assert_eq!(slots("0"), slots("2") + 1);
 }
 
-/// An array that was left out has no element for whoever may ask for one,
-/// wherever that is, and reading one is no reason for a file not to match.
 #[test]
 fn an_array_that_is_left_out_is_not_there_for_who_reaches_it() {
-    let source = |repeat: &str, of: &str, asked: &str| {
-        format!(
-            "meta: {{id: t, endian: le}}
-seq:
-  - {{id: flag, type: u1}}
-  - {{id: at, type: u1}}
-  - {{id: x, type: part}}
-instances:
-  parts: {{pos: at, type: {of}, {repeat}}}
+    // An array that was left out has no element for whoever may ask for
+    // one, wherever that is, and reading one is no reason for a file not to
+    // match. The bytes at 3 are 2, 1, 2 and 9: three elements of a byte, or
+    // one that says how long it is.
+    let source = "
+meta: {id: t, endian: le}
+seq: [{id: flag, type: u1}, {id: at, type: u1}, {id: x, type: part}]
+instances: {parts: {pos: at, REPEAT}}
 types:
-  one: {{seq: [{{id: a, type: u1}}]}}
-  long: {{seq: [{{id: a, type: u1}}, {{id: rest, size: a}}]}}
-  part:
-    seq:
-      - {{id: got, type: u1, if: '_parent.flag == 1 and {asked} == 2'}}
-      - {{id: end, size: 0}}
-"
-        )
+  one: {seq: [{id: a, type: u1}]}
+  long: {seq: [{id: a, type: u1}, {id: rest, size: a}]}
+  part: {seq: [{id: same, type: u1, if: '_parent.flag == 1 and _parent.parts$ == 2'}, {id: end, size: 0}]}
+";
+    let asks = |repeat: &str, [there, left]: [u8; 2], asked: &str| {
+        let inputs = [(0, there), (0, left), (1, there), (1, left)]
+            .map(|(flag, at)| format!("0{flag} {at:02x} 05 02010209"));
+        whether(
+            &source.replace("REPEAT", repeat),
+            &inputs.join("|"),
+            &format!("{asked} => false false true -"),
+        );
     };
-    // The bytes at 3 are 2, 1, 2 and 9: three elements of a byte, or one
-    // that says how long it is.
-    let three = "repeat: expr, repeat-expr: 3";
-    let cases = [
-        (three, "one", "_parent.parts[1].a", 4, 5),
-        (three, "one", "_parent.parts.last.a", 3, 6),
-        (three, "u1", "_parent.parts[2]", 3, 5),
-        (three, "u1", "_parent.parts.max", 3, 90),
-        (
-            "repeat: expr, repeat-expr: at - 2",
-            "one",
-            "_parent.parts[0].a",
-            3,
-            90,
-        ),
-        (
-            "repeat: expr, repeat-expr: 1",
-            "long",
-            "_parent.parts[0].a",
-            3,
-            6,
-        ),
-        (
-            "repeat: until, repeat-until: _.a == 1",
-            "one",
-            "_parent.parts[0].a",
-            3,
-            7,
-        ),
-    ];
-    for (repeat, of, asked, there, left) in cases {
-        let source = source(repeat, of, asked);
-        let read = |flag, at| read(&source, &[flag, at, 5, 2, 1, 2, 9]);
-        let got = |data: Option<String>| data.map(|data| data.contains("got"));
-        assert_eq!(got(read(0, there)), Some(false), "{source}");
-        assert_eq!(got(read(0, left)), Some(false), "{source}");
-        assert_eq!(got(read(1, there)), Some(true), "{source}");
-        assert_eq!(read(1, left), None, "{source}");
-    }
+    asks("type: one, repeat: expr, repeat-expr: 3", [4, 5], "[1].a");
+    asks("type: one, repeat: expr, repeat-expr: 3", [3, 6], ".last.a");
+    asks("type: u1, repeat: expr, repeat-expr: 3", [3, 5], "[2]");
+    asks("type: u1, repeat: expr, repeat-expr: 3", [3, 90], ".max");
+    asks(
+        "type: one, repeat: expr, repeat-expr: at - 2",
+        [3, 90],
+        "[0].a",
+    );
+    asks("type: long, repeat: expr, repeat-expr: 1", [3, 6], "[0].a");
+    asks(
+        "type: one, repeat: until, repeat-until: _.a == 1",
+        [3, 7],
+        "[0].a",
+    );
 }
 
-/// An instance that depends on where the stream is has the value it has
-/// where something first asks for it, and not where something might have.
+/// Fields that ask an instance `q` for where the stream is, the first under
+/// a condition: how many bytes `x` takes says what it was.
+const REACHED: &str = "
+meta: {id: t, endian: le}
+seq: [{id: flag, type: u1}, {id: wide, type: u8}, {id: first, type: u1, FIRST}, {id: w, size: 2}, {id: x, $}, {id: z, size: LAST}]
+instances: {q: {value: 'VALUE'}, under: {value: q + 1}, far: {pos: _io.pos, type: u1}, by: {pos: far, type: u1}, sized: {pos: 9, size: _io.size - _io.pos, type: held}}
+types: {held: {seq: [{id: k, type: u1}]}}
+";
+
 #[test]
 fn an_instance_is_worked_out_where_it_is_first_reached() {
+    // An instance that depends on where the stream is has the value it has
+    // where something first asks for it, and not where something might
+    // have. Where `first` asks it is 9 there: two bytes of `x` where `q` is
+    // that, and one where it is not. A byte further, it is 10.
     let source = |first: &str, value: &str, last: &str| {
-        format!(
-            "meta: {{id: t, endian: le}}
-seq:
-  - {{id: flag, type: u1}}
-  - {{id: wide, type: u8}}
-  - {{id: x, type: u1, {first}}}
-  - {{id: w, size: 2}}
-  - {{id: y, {last}}}
-  - {{id: z, size: q & 1}}
-instances:
-  q: {{value: '{value}'}}
-  under: {{value: q + 1}}
-  far: {{pos: _io.pos, type: u1}}
-  by: {{pos: far, type: u1}}
-"
-        )
+        REACHED
+            .replace("FIRST", first)
+            .replace("VALUE", value)
+            .replace("LAST", last)
     };
-    let input = |flag: u8, wide: u64| {
-        let wide = wide.to_le_bytes();
-        [&[flag][..], &wide, &[3, 4, 5, 6, 7, 8, 9]].concat()
-    };
-    let y_of = |source: &str, input: &[u8]| {
-        let data = read(source, input)?;
-        let from = data.find(r#""y":""#)? + 5;
-        Some(data[from..].find('"').unwrap() / 2)
-    };
-    // Where `x` asks it is 9 there: two bytes of `y` where `q` is that, and
-    // one where it is not.
-    let size = "size: 'q == 9 ? 2 : q > 10 ? 1 : 3'";
-    for (first, flags) in [
-        ("if: 'flag == 1 and q == 9'", [1, 0]),
-        ("if: 'flag == 1 and under == 10'", [1, 0]),
-        ("if: 'flag == 0 or q == 9'", [1, 0]),
-        ("if: '(flag == 1 ? q : 9) == 9'", [1, 0]),
-        ("valid: {expr: 'flag == 1 ? q > 0 : true'}", [2, 2]),
-        ("valid: {any-of: [3, q]}", [2, 2]),
+    let of = |flag: u8, wide: &str| format!("0{flag} {wide} 03040506070809");
+    let zeros = format!("{} | {}", of(0, "00*8"), of(1, "00*8"));
+    for (first, asked) in [
+        ("if: 'flag == 1 and q == 9'", "1 2"),
+        ("if: 'flag == 1 and under == 10'", "1 2"),
+        ("if: 'flag == 0 or q == 9'", "1 2"),
+        ("if: '(flag == 1 ? q : 9) == 9'", "1 2"),
+        ("valid: {expr: 'flag == 1 ? q > 0 : true'}", "1 3"),
+        ("valid: {any-of: [3, q]}", "1 1"),
     ] {
-        let source = source(first, "_io.pos", size);
-        for (flag, asks) in flags.into_iter().zip([true, false]) {
-            let wanted = if asks && flag == 1 { 2 } else { 1 };
-            assert_eq!(y_of(&source, &input(flag, 0)), Some(wanted), "{source}");
-        }
+        let source = source(first, "_io.pos", "q & 1");
+        shows(
+            &source,
+            &zeros,
+            &format!("size: 'q == 9 ? 2 : q > 10 ? 1 : 3' => {asked}"),
+        );
     }
     // Both parts of a number without a sign are of the same place.
-    let high = source(
-        "if: 'flag == 1 and q > 3'",
-        "wide - _io.pos",
-        "size: 'q == 0xfffffffffffffff6 ? 2 : 1'",
+    shows(
+        &source("if: 'flag == 1 and q > 3'", "wide - _io.pos", "q & 1"),
+        &[
+            of(1, "ff*8"),
+            of(0, "ff*8"),
+            of(1, "0d 00*7"),
+            of(1, "0a 00*7"),
+            of(0, "0a 00*7"),
+        ]
+        .join("|"),
+        "
+        size: 'q == 0xfffffffffffffff6 ? 2 : 1' => 2 1 1 1 1
+        size: 'q > 0 ? 2 : 1' => 2 2 2 2 1
+        ",
     );
-    assert_eq!(y_of(&high, &input(1, u64::MAX)), Some(2));
-    assert_eq!(y_of(&high, &input(0, u64::MAX)), Some(1));
-    let sign = high.replace("q == 0xfffffffffffffff6", "q > 0");
-    assert_eq!(y_of(&sign, &input(1, 13)), Some(2));
-    assert_eq!(y_of(&sign, &input(1, 10)), Some(2));
-    assert_eq!(y_of(&sign, &input(0, 10)), Some(1));
     // It divides, and looks for what it needs, only where it is reached.
-    let divided = source("if: 'flag == 1 and q > 0'", "_io.pos / wide", "size: 1");
-    let divided = divided.replace("  - {id: z, size: q & 1}\n", "");
-    assert!(read(&divided, &input(0, 0)).is_some());
-    assert_eq!(read(&divided, &input(1, 0)), None);
-    // One that is read is read in any case: where, for another field, is
-    // not known.
-    let unsettled = "instance/that depends on where the stream is, asked for before by a field \
-                     that may not ask";
-    for asked in ["far == 3", "by == 3"] {
-        let of = |first: &str, last: &str| {
-            let source = source(first, "wide", last);
-            source.replace("size: q & 1", "size: 0")
-        };
-        let when = format!("if: 'flag == 1 and {asked}'");
-        for last in ["size: far", "size: by"] {
-            // It is `by` that asks for the other, where `y` first names it.
-            let at = if (asked, last) == ("far == 3", "size: by") {
-                "by"
-            } else {
-                "y"
-            };
-            assert_eq!(refused(&of(&when, last)), [format!("t/{at}: {unsettled}")]);
-            // One that the first field asks for in any case is known.
-            lowered(&of(&format!("if: '{asked}'"), last));
-        }
-        // So is one whose own size alone asks where the stream is, as that
-        // is where it is itself.
-        let still = of("if: 'flag == 1 and sized.k == 3'", "size: sized.k");
-        let sized = "  sized: {pos: 9, size: _io.size - _io.pos, type: held}
-types:
-  held: {seq: [{id: k, type: u1}]}
-";
-        let found = read(&(still + sized), &input(0, 0)).unwrap();
-        assert!(found.contains(r#""y":"050607""#), "{found}");
-        // So is one that no other field asks for.
-        lowered(&of(&when, "size: 1"));
+    shows(
+        &source("if: 'flag == 1 and q > 0'", "_io.pos / wide", "0"),
+        &zeros,
+        "size: 1 => 1 -",
+    );
+    // One that is read is read in any case: where, for another field, is not
+    // known. It is `by` that asks for `far`, where `x` first names it.
+    let unsettled = "instance/that depends on where the stream is, asked for before by a field that may not ask";
+    for (asked, at) in [("far", "by"), ("by", "x")] {
+        let source = |first: &str| source(&format!("if: '{first}'"), "wide", "0");
+        refuses(
+            &source(&format!("flag == 1 and {asked} == 3")),
+            &format!(
+                "size: far => t/x: {unsettled}\nsize: by => t/{at}: {unsettled}\nsize: 1 => lowered"
+            ),
+        );
+        // One that the first field asks for in any case is known.
+        refuses(
+            &source(&format!("{asked} == 3")),
+            "size: far => lowered\nsize: by => lowered",
+        );
     }
+    // So is one whose own size alone asks where the stream is, as that is
+    // where it is itself.
+    let still = source("if: 'flag == 1 and sized.k == 3'", "wide", "0");
+    shows(&still, &zeros, "size: sized.k => 3 3");
 }
 
-/// The size of a field is worked out before what its type is handed, which
-/// is past its bytes: an instance that both ask for is what it was for the
-/// size, whether something else may have asked for it or not.
 #[test]
 fn a_size_asks_for_an_instance_before_what_is_handed() {
-    let source = "meta: {id: t, endian: le}
-seq:
-  - {id: flag, type: u1}
-  - {id: x, size: 1, if: 'flag == 1 and q == 1'}
-  - {id: y, size: q + 1, type: held(q)}
-  - {id: z, size: q}
-instances:
-  q: {value: _io.pos}
-types:
-  held: {params: [{id: p, type: u1}], seq: [{id: a, size: p}]}
+    // The size of a field is worked out before what its type is handed,
+    // which is past its bytes: an instance that both ask for is what it was
+    // for the size, whether something else may have asked for it or not.
+    let source = "
+meta: {id: t}
+seq: [{id: flag, type: u1}, {id: x, size: 1, if: 'flag == 1 and q == 1'}, {id: y, size: q + 1, type: held(q)}, {id: z, size: q}]
+instances: {q: {value: _io.pos}}
+types: {held: {params: [{id: p, type: u1}], seq: [{id: a, size: p}]}}
 ";
-    let held = |flag: u8| read(source, &[flag, 2, 3, 4, 5, 6]).unwrap();
-    assert!(
-        held(0).contains(r#""y":{"a":"02"},"z":"04""#),
-        "{}",
-        held(0)
+    assert_eq!(
+        read(source, &[0, 2, 3, 4, 5, 6]),
+        r#"{"flag":0,"y":{"a":"02"},"z":"04"}"#
     );
-    assert!(
-        held(1).contains(r#""x":"02","y":{"a":"03"},"z":"05""#),
-        "{}",
-        held(1)
+    assert_eq!(
+        read(source, &[1, 2, 3, 4, 5, 6]),
+        r#"{"flag":1,"x":"02","y":{"a":"03"},"z":"05"}"#
     );
 }

@@ -3,27 +3,22 @@
 //! plans are compared with a reader that takes one bit at a time, as the
 //! streams of Kaitai do.
 
+use std::cell::Cell;
+
 use trame_core::json::json;
-use trame_core::lower::{Lowered, Unsupported, lower};
-use trame_core::model::{Library, What};
+use trame_core::lower::Lowered;
+use trame_core::model::{Extent, Size, What};
 use trame_core::plan::build::{
-    also, case, field, peek, seq, set, skip, slot, switch, switch_or, times,
+    also, case, field, peek, prim, seq, set, skip, slot, switch, switch_or, times,
 };
 use trame_core::plan::{self, Op};
 use trame_core::prim::Prim;
-use trame_testing::lowering::{library, lowered, refused};
-
-/// What stands in the way of the plan of a library, as `at: construct`.
-fn refusals(library: &Library) -> Vec<String> {
-    match lower(library) {
-        Ok(_) => vec!["lowered".into()],
-        Err(refused) => refused.iter().map(Unsupported::to_string).collect(),
-    }
-}
+use trame_testing::drawn::{Choices, drawn};
+use trame_testing::lowering::{held, library, lowered, made, numbered, refused, refuses};
 
 /// Where a plan stops in these bytes, the fields it finds as `field
 /// start..end`, and the data they are.
-fn read(lowered: &Lowered, input: &[u8]) -> String {
+fn whole(lowered: &Lowered, input: &[u8]) -> String {
     let parsed = match plan::run(&lowered.plan, input) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => return "no match".into(),
@@ -38,26 +33,19 @@ fn read(lowered: &Lowered, input: &[u8]) -> String {
     format!("{}: {} {data}", parsed.end, spans.join(", "))
 }
 
-fn reads(source: &str, input: &[u8]) -> String {
-    read(&lowered(source), input)
+fn reads(source: &str, lines: &str) {
+    held(source, lines, whole);
 }
 
-/// What is read once.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What is read once: so many bits, in the order the type says when it says
+/// one, or a byte.
+#[derive(Clone, Copy)]
 enum One {
-    /// Bits, in the order the type says when it says one.
     Bits(usize, Option<bool>),
     Byte,
 }
 
-#[derive(Clone, Debug)]
-enum Kind {
-    One(One),
-    /// The type for 0, for 1 and so on, and the one for anything else.
-    Choice(Vec<One>, Option<One>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Repeated {
     No,
     /// A number of times written in the description.
@@ -69,313 +57,195 @@ enum Repeated {
     ToEnd,
 }
 
-/// One field of a sequence written for the tests. What it depends on is in
-/// a number of eight bytes at the start of the file, sixteen bits for each
-/// field.
-#[derive(Clone, Debug)]
+/// One field of a sequence. What it depends on is in a number of eight bytes
+/// at the start of the file, sixteen bits for each field.
 struct Item {
-    kind: Kind,
+    /// One type, or the one for 0, for 1 and so on.
+    types: Vec<One>,
+    /// The type for anything else, in a choice.
+    default: Option<One>,
+    chosen: bool,
     cond: bool,
     repeated: Repeated,
 }
 
-fn plain(one: One) -> Item {
-    Item {
-        kind: Kind::One(one),
-        cond: false,
-        repeated: Repeated::No,
-    }
-}
-
-/// The values a field depends on: whether its condition holds, how many
-/// times it is read, which type is chosen.
-fn given(head: u64, index: usize) -> (bool, usize, usize) {
-    let own = head >> (16 * index);
-    (
-        own & 1 == 1,
-        (own >> 1 & 15) as usize,
-        (own >> 5 & 7) as usize,
-    )
-}
-
 const HEAD: usize = 8;
 
-/// The elements a field holds, each as its value and its bytes, and the
-/// bytes of the field. Nothing for a field that is not read.
-type Found = Option<(Vec<(u64, usize, usize)>, usize, usize)>;
+/// At most three fields, any of which may be bits.
+fn items(choices: &mut Choices) -> Vec<Item> {
+    let one = |choices: &mut Choices| match choices.below(12) {
+        0..8 => One::Bits(1 + choices.below(12), None),
+        8 | 9 => One::Byte,
+        10 => One::Bits(1 + choices.below(64), None),
+        _ => One::Bits(1 + choices.below(12), Some(choices.one_in(2))),
+    };
+    let item = |choices: &mut Choices| {
+        let repeated = match choices.below(12) {
+            0..5 => Repeated::No,
+            5 | 6 => Repeated::Fixed(choices.below(12)),
+            7 | 8 => Repeated::Times,
+            9 | 10 => Repeated::Until,
+            _ => Repeated::ToEnd,
+        };
+        let chosen = choices.one_in(3);
+        let types = 1 + if chosen { choices.below(3) } else { 0 };
+        let types = (0..types).map(|_| one(choices)).collect();
+        // An element that reads nothing is no match for a plan.
+        let default = match repeated {
+            Repeated::No if !choices.one_in(3) => None,
+            _ => Some(one(choices)),
+        };
+        Item {
+            types,
+            default: default.filter(|_| chosen),
+            chosen,
+            cond: choices.one_in(3),
+            repeated,
+        }
+    };
+    (0..=choices.below(3)).map(|_| item(choices)).collect()
+}
 
-/// What Kaitai reads, bit by bit. Nothing when it reads past the end.
+/// What Kaitai reads, bit by bit, as [`whole`] says it, and the numbers of
+/// each field. Nothing when it reads past the end.
 ///
 /// Its streams keep the bits of a byte that is not finished, and drop them
 /// when they read whole bytes. Its compiler adds nothing to that: a field
 /// that is not read, under a condition or in a choice with no type for the
 /// value, leaves the byte as it is, and the next bit field goes on in it.
-fn bit_by_bit(items: &[Item], lowest_first: bool, input: &[u8]) -> Option<(Vec<Found>, usize)> {
+fn bit_by_bit(
+    items: &[Item],
+    lowest_first: bool,
+    input: &[u8],
+) -> Option<(usize, String, Vec<Vec<u64>>)> {
     let head = u64::from_be_bytes(input[..HEAD].try_into().unwrap());
     let mut at = 8 * HEAD;
-    let mut found = Vec::new();
+    let mut spans = vec![format!("h 0..{HEAD}")];
+    let mut data = vec![format!("\"h\":{head}")];
+    let mut numbers = vec![Vec::new(); items.len()];
     for (index, item) in items.iter().enumerate() {
-        let (holds, count, choice) = given(head, index);
-        if item.cond && !holds {
-            found.push(None);
-            continue;
-        }
-        let one = match &item.kind {
-            Kind::One(one) => Some(*one),
-            Kind::Choice(cases, default) => cases.get(choice).copied().or(*default),
+        let own = head >> (16 * index);
+        let (holds, count, choice) = (own & 1 == 1, own >> 1 & 15, (own >> 5 & 7) as usize);
+        let one = match item.chosen {
+            true => item.types.get(choice).copied().or(item.default),
+            false => Some(item.types[0]),
         };
         let mut elements = Vec::new();
         let mut start = at / 8;
-        loop {
+        while let Some(one) = one {
+            let read = elements.len();
             let more = match item.repeated {
-                Repeated::No => elements.is_empty(),
-                Repeated::Fixed(count) => elements.len() < count,
-                Repeated::Times => elements.len() < count,
-                Repeated::Until => elements.len() < count + 1,
+                Repeated::No => read == 0,
+                Repeated::Fixed(count) => read < count,
+                Repeated::Times => read < count as usize,
+                Repeated::Until => read <= count as usize,
                 Repeated::ToEnd => at < 8 * input.len(),
             };
-            let (true, Some(one)) = (more, one) else {
+            if !more || item.cond && !holds {
                 break;
-            };
-            let mut value = 0;
-            let from = match one {
+            }
+            let (width, order) = match one {
+                One::Bits(width, order) => (width, order.unwrap_or(lowest_first)),
                 One::Byte => {
                     at = at.next_multiple_of(8);
-                    value = u64::from(*input.get(at / 8)?);
-                    at += 8;
-                    at - 8
-                }
-                One::Bits(width, order) => {
-                    for index in 0..width {
-                        let (byte, bit) = (*input.get((at + index) / 8)?, (at + index) % 8);
-                        if order.unwrap_or(lowest_first) {
-                            value |= u64::from(byte >> bit & 1) << index;
-                        } else {
-                            value = value << 1 | u64::from(byte >> (7 - bit) & 1);
-                        }
-                    }
-                    at += width;
-                    at - width
+                    (8, false)
                 }
             };
-            if elements.is_empty() {
-                start = from / 8;
+            let mut value = 0;
+            for index in 0..width {
+                let (byte, bit) = (*input.get((at + index) / 8)?, (at + index) % 8);
+                match order {
+                    true => value |= u64::from(byte >> bit & 1) << index,
+                    false => value = value << 1 | u64::from(byte >> (7 - bit) & 1),
+                }
             }
-            elements.push((value, from / 8, at.div_ceil(8)));
+            if elements.is_empty() {
+                start = at / 8;
+            }
+            numbers[index].push(value);
+            let span = format!("f{index} {}..{}", at / 8, (at + width).div_ceil(8));
+            let value = match one {
+                One::Bits(1, _) => (value == 1).to_string(),
+                _ => value.to_string(),
+            };
+            elements.push((span, value));
+            at += width;
         }
-        let end = elements.last().map_or(start, |last| last.2);
-        found.push(match (item.repeated, elements.is_empty()) {
-            (Repeated::No, true) => None,
-            _ => Some((elements, start, end)),
-        });
-    }
-    Some((found, at.div_ceil(8)))
-}
-
-/// The same as [`read`] says it.
-fn told(items: &[Item], head: &[u8], found: &[Found], end: usize) -> String {
-    let mut spans = vec![format!("h 0..{HEAD}")];
-    let head = u64::from_be_bytes(head[..HEAD].try_into().unwrap());
-    let mut data = vec![format!("\"h\":{head}")];
-    for (index, (item, found)) in items.iter().zip(found).enumerate() {
-        let Some((elements, start, end)) = found else {
+        if item.cond && !holds || item.repeated == Repeated::No && elements.is_empty() {
             continue;
-        };
-        let one = match &item.kind {
-            Kind::One(one) => Some(*one),
-            Kind::Choice(cases, default) => cases.get(given(head, index).2).copied().or(*default),
-        };
-        let values = elements.iter().map(|(value, ..)| match one {
-            Some(One::Bits(1, _)) => (*value == 1).to_string(),
-            _ => value.to_string(),
-        });
-        let mut values = values.collect::<Vec<_>>().join(",");
+        }
+        let (each, values): (Vec<_>, Vec<_>) = elements.into_iter().unzip();
+        let mut values = values.join(",");
         if item.repeated != Repeated::No {
+            let end = if each.is_empty() {
+                start
+            } else {
+                at.div_ceil(8)
+            };
             spans.push(format!("f{index} {start}..{end}"));
             values = format!("[{values}]");
         }
-        let each = elements.iter();
-        spans.extend(each.map(|(_, start, end)| format!("f{index} {start}..{end}")));
+        spans.extend(each);
         data.push(format!("\"f{index}\":{values}"));
     }
-    format!("{end}: {} {{{}}}", spans.join(", "), data.join(","))
+    let end = at.div_ceil(8);
+    let said = format!("{end}: {} {{{}}}", spans.join(", "), data.join(","));
+    Some((end, said, numbers))
 }
 
-/// The description of these fields. Those found with few elements are
-/// checked: each must be the value it is in `found`.
-fn described(items: &[Item], lowest_first: bool, found: &[Found]) -> String {
-    let order = |lowest_first: bool| ["be", "le"][usize::from(lowest_first)];
+/// The description of these fields. Those with few elements are checked:
+/// each must be the number it is in `numbers`.
+fn described(items: &[Item], lowest_first: bool, numbers: &[Vec<u64>]) -> String {
+    let order = |lowest_first: bool| if lowest_first { "le" } else { "be" };
     let named = |one: &One| match *one {
         One::Byte => "u1".to_string(),
         One::Bits(width, None) => format!("b{width}"),
         One::Bits(width, Some(said)) => format!("b{width}{}", order(said)),
     };
-    let mut source = format!(
-        "meta:\n  id: t\n  bit-endian: {}\nseq:\n  - id: h\n    type: u8be\n",
-        order(lowest_first)
-    );
+    let first = order(lowest_first);
+    let mut source =
+        format!("meta: {{id: t, bit-endian: {first}}}\nseq:\n  - {{id: h, type: u8be}}\n");
     for (index, item) in items.iter().enumerate() {
         let own = |shift: usize, mask: u64| format!("((h >> {}) & {mask})", 16 * index + shift);
-        source += &format!("  - id: f{index}\n");
-        match &item.kind {
-            Kind::One(one) => source += &format!("    type: {}\n", named(one)),
-            Kind::Choice(cases, default) => {
-                let on = own(5, 7);
-                source += &format!("    type:\n      switch-on: {on}\n      cases:\n");
-                for (key, one) in cases.iter().enumerate() {
-                    source += &format!("        {key}: {}\n", named(one));
-                }
-                if let Some(one) = default {
-                    source += &format!("        _: {}\n", named(one));
-                }
-            }
+        let count = own(1, 15);
+        let mut keys = format!("id: f{index}, type: {}", named(&item.types[0]));
+        if item.chosen {
+            let cases = item.types.iter().enumerate();
+            let cases = cases.map(|(key, one)| format!("{key}: {}", named(one)));
+            let default = item.default.iter().map(|one| format!("_: {}", named(one)));
+            let cases: Vec<String> = cases.chain(default).collect();
+            let (on, cases) = (own(5, 7), cases.join(", "));
+            keys = format!("id: f{index}, type: {{switch-on: '{on}', cases: {{{cases}}}}}");
         }
         if item.cond {
-            source += &format!("    if: {} == 1\n", own(0, 1));
+            keys += &format!(", if: '{} == 1'", own(0, 1));
         }
-        let count = own(1, 15);
-        source += &match item.repeated {
+        keys += &match item.repeated {
             Repeated::No => String::new(),
-            Repeated::Fixed(count) => format!("    repeat: expr\n    repeat-expr: {count}\n"),
-            Repeated::Times => format!("    repeat: expr\n    repeat-expr: {count}\n"),
-            Repeated::Until => format!("    repeat: until\n    repeat-until: _index == {count}\n"),
-            Repeated::ToEnd => "    repeat: eos\n".into(),
+            Repeated::Fixed(count) => format!(", repeat: expr, repeat-expr: {count}"),
+            Repeated::Times => format!(", repeat: expr, repeat-expr: '{count}'"),
+            Repeated::Until => format!(", repeat: until, repeat-until: '_index == {count}'"),
+            Repeated::ToEnd => ", repeat: eos".into(),
         };
-        let elements = found.get(index).cloned().flatten().map(|found| found.0);
-        let values: Vec<u64> = elements.iter().flatten().map(|one| one.0).collect();
-        match values[..] {
-            [] => {}
-            [one] => source += &format!("    valid: {one}\n"),
-            _ if values.len() <= 3 => {
-                let is = |(at, value)| format!("(_index == {at} and _ == {value})");
-                let is: Vec<String> = values.iter().enumerate().map(is).collect();
-                source += &format!("    valid:\n      expr: {}\n", is.join(" or "));
+        let numbers = numbers.get(index).map_or(&[][..], |numbers| &numbers[..]);
+        let each = numbers.iter().enumerate();
+        let each = each.map(|(at, number)| format!("(_index == {at} and _ == {number})"));
+        keys += &match numbers {
+            [one] => format!(", valid: {one}"),
+            [_, _] | [_, _, _] => {
+                format!(
+                    ", valid: {{expr: '{}'}}",
+                    each.collect::<Vec<_>>().join(" or ")
+                )
             }
-            _ => {}
-        }
+            _ => String::new(),
+        };
+        source += &format!("  - {{{keys}}}\n");
     }
     source
 }
 
-struct Drawn(u64);
-
-impl Drawn {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        self.next() as usize % bound
-    }
-
-    fn of<T: Copy>(&mut self, items: &[T]) -> T {
-        items[self.below(items.len())]
-    }
-
-    fn input(&mut self, len: usize) -> Vec<u8> {
-        (0..len).map(|_| self.next() as u8).collect()
-    }
-}
-
-/// Compares the plan of these fields with the reader, on an input that is
-/// also cut short. Gives what is refused, if anything.
-fn compared(items: &[Item], lowest_first: bool, input: &[u8]) -> Result<bool, Vec<String>> {
-    let expected = bit_by_bit(items, lowest_first, input);
-    let found = expected.clone().map_or(Vec::new(), |found| found.0);
-    let source = described(items, lowest_first, &found);
-    let lowered = match lower(&library(&source)) {
-        Ok(lowered) => lowered,
-        Err(refused) => {
-            return Err(refused.into_iter().map(|one| one.construct).collect());
-        }
-    };
-    let to_end = items.iter().any(|item| item.repeated == Repeated::ToEnd);
-    let Some((found, end)) = expected else {
-        assert_eq!(read(&lowered, input), "no match", "{source}{input:02x?}");
-        return Ok(false);
-    };
-    let told = told(items, input, &found, end);
-    assert_eq!(read(&lowered, input), told, "{source}{input:02x?}");
-    // It does not read past the last byte it needs, and needs that one.
-    assert_eq!(read(&lowered, &input[..end]), told, "{source}{input:02x?}");
-    if !to_end && end > HEAD {
-        let short = read(&lowered, &input[..end - 1]);
-        assert_eq!(short, "no match", "{source}{input:02x?}");
-    }
-    // The numbers in the slots are the values: any other is refused.
-    for index in 0..found.len() {
-        let mut other = found.clone();
-        let Some((elements, ..)) = &mut other[index] else {
-            continue;
-        };
-        if !(1..=3).contains(&elements.len()) {
-            continue;
-        }
-        elements.last_mut().unwrap().0 ^= 1;
-        let source = described(items, lowest_first, &other);
-        let read = reads(&source, input);
-        assert_eq!(read, "no match", "{source}{input:02x?}");
-    }
-    Ok(true)
-}
-
-const BITS: fn(usize) -> One = |width| One::Bits(width, None);
-
-/// Every place in a byte, every width up to one more than a byte, each way
-/// of being there or not, and what may follow.
-#[test]
-fn a_bit_field_is_read_from_any_place_that_a_value_decides() {
-    let mut drawn = Drawn(0x2545_f491_4f6c_dd1d);
-    let repeated = [
-        Repeated::No,
-        Repeated::Fixed(0),
-        Repeated::Fixed(1),
-        Repeated::Fixed(5),
-        Repeated::Fixed(8),
-        Repeated::Fixed(11),
-        Repeated::Times,
-        Repeated::Until,
-        Repeated::ToEnd,
-    ];
-    let mut matched = 0;
-    for first in 0..8 {
-        for width in 1..=9 {
-            for repeated in repeated {
-                for cond in [false, true] {
-                    for next in [Some(BITS(3)), Some(One::Byte), None] {
-                        let mut items = Vec::new();
-                        items.extend((first > 0).then(|| plain(BITS(first))));
-                        items.push(Item {
-                            kind: Kind::One(BITS(width)),
-                            cond,
-                            repeated,
-                        });
-                        items.extend(next.map(plain));
-                        for lowest_first in [false, true] {
-                            // The end is where the elements end only by
-                            // chance.
-                            let len = match repeated {
-                                Repeated::ToEnd => HEAD + 1 + drawn.below(9),
-                                _ => HEAD + 24,
-                            };
-                            let input = drawn.input(len);
-                            matched += usize::from(
-                                compared(&items, lowest_first, &input)
-                                    .unwrap_or_else(|refused| panic!("{refused:?} {items:?}")),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-    assert!(matched > 6000, "{matched}");
-}
-
-/// What the lowering may refuse of the layouts drawn, and nothing else.
+/// What the lowering may refuse of the fields drawn, and nothing else.
 const REFUSED: [&str; 3] = [
     "bits/two orders in one byte",
     "bits/that end inside a byte before a repeated field that may read nothing",
@@ -383,84 +253,106 @@ const REFUSED: [&str; 3] = [
 ];
 
 #[test]
-fn any_sequence_of_bit_fields_is_read_as_one_bit_at_a_time() {
-    let mut drawn = Drawn(0x9e37_79b9_7f4a_7c15);
-    let one = |drawn: &mut Drawn| match drawn.below(12) {
-        0 | 1 => One::Byte,
-        2 => One::Bits(1 + drawn.below(57), None),
-        3 => One::Bits(8 * (1 + drawn.below(8)), None),
-        4 => One::Bits(1 + drawn.below(12), Some(drawn.below(2) == 1)),
-        _ => One::Bits(1 + drawn.below(12), None),
-    };
-    let (mut matched, mut unmatched, mut stopped) = (0, 0, 0);
-    let mut met = std::collections::BTreeSet::new();
-    for _ in 0..6_000 {
-        let mut items = Vec::new();
-        for _ in 0..1 + drawn.below(4) {
-            let repeated = match drawn.below(12) {
-                0 => Repeated::Fixed(drawn.below(12)),
-                1 | 2 => Repeated::Times,
-                3 | 4 => Repeated::Until,
-                5 => Repeated::ToEnd,
-                _ => Repeated::No,
-            };
-            let kind = match drawn.below(3) {
-                0 => {
-                    let cases = (0..1 + drawn.below(4)).map(|_| one(&mut drawn)).collect();
-                    let default = (drawn.below(3) == 0).then(|| one(&mut drawn));
-                    // An element that reads nothing is no match for a plan.
-                    let default = match repeated {
-                        Repeated::No => default,
-                        _ => default.or(Some(BITS(2))),
-                    };
-                    Kind::Choice(cases, default)
-                }
-                _ => Kind::One(one(&mut drawn)),
-            };
-            items.push(Item {
-                kind,
-                cond: drawn.below(3) == 0,
-                repeated,
-            });
-        }
-        let len = HEAD + drawn.of(&[2, 5, 12, 60, 200]);
-        let input = drawn.input(len);
-        match compared(&items, drawn.below(2) == 1, &input) {
-            Ok(true) => matched += 1,
-            Ok(false) => unmatched += 1,
+fn bit_fields_are_read_as_one_bit_at_a_time() {
+    let [all, matched] = [(); 2].map(|()| Cell::new(0));
+    drawn(500, 120, |choices| {
+        let items = items(choices);
+        let lowest_first = choices.one_in(2);
+        let len = HEAD + choices.pick(&[2, 5, 12, 60]);
+        let input: Vec<u8> = (0..len).map(|_| choices.byte()).collect();
+        all.set(all.get() + 1);
+        let read = bit_by_bit(&items, lowest_first, &input);
+        let none = Vec::new();
+        let numbers = read.as_ref().map_or(&none, |read| &read.2);
+        let source = described(&items, lowest_first, numbers);
+        let lowered = match made(&library(&source)) {
+            Ok(lowered) => lowered,
             Err(refused) => {
-                stopped += 1;
-                for construct in refused {
-                    assert!(REFUSED.contains(&&*construct), "{construct}: {items:?}");
-                    met.insert(construct);
-                }
+                let known = |why: &String| REFUSED.iter().any(|known| why.ends_with(known));
+                assert!(refused.iter().all(known), "{refused:?}\n{source}");
+                return;
+            }
+        };
+        let of = |input: &[u8]| whole(&lowered, input);
+        let what = || format!("{source}{input:02x?}");
+        let Some((end, said, numbers)) = read else {
+            assert_eq!(of(&input), "no match", "{}", what());
+            return;
+        };
+        matched.set(matched.get() + 1);
+        // It does not read past the last byte it needs, and needs that one.
+        assert_eq!(of(&input), said, "{}", what());
+        assert_eq!(of(&input[..end]), said, "{}", what());
+        let to_end = items.iter().any(|item| item.repeated == Repeated::ToEnd);
+        if !to_end && end > HEAD {
+            assert_eq!(of(&input[..end - 1]), "no match", "{}", what());
+        }
+        // The numbers in the slots are the values: any other is refused.
+        for index in 0..items.len() {
+            let mut other = numbers.clone();
+            if let 1..=3 = other[index].len() {
+                *other[index].last_mut().unwrap() ^= 1;
+                let source = described(&items, lowest_first, &other);
+                let read = whole(&self::lowered(&source), &input);
+                assert_eq!(read, "no match", "{source}{input:02x?}");
             }
         }
-    }
-    let counts = format!("{matched} {unmatched} {stopped} {met:?}");
-    assert!(matched > 2000 && unmatched > 500, "{counts}");
-    assert!(stopped < 2000, "{counts}");
+    });
+    let [all, matched] = [all, matched].map(|count| count.get());
+    assert!(matched * 2 > all, "{matched} of {all}");
 }
 
 #[test]
-fn a_count_of_bits_is_kept_where_a_value_decides_it() {
+fn the_plan_of_bits_takes_the_byte_that_holds_them() {
+    let body = |source: &str| lowered(source).plan.rules[0].body.clone();
+    let slots = |source: &str| lowered(source).plan.rules[0].slots;
+    // A field that ends inside a byte is read again by the next one. A
+    // number is kept when something names it, worked out from the bytes
+    // ahead: the first byte is the highest, and bits are taken from the top.
     let source = "
-meta:
-  id: t
+meta: {id: t}
 seq:
-  - id: flag
-    type: b1
-  - id: maybe
-    type: b4
-    if: flag
-  - id: rest
-    type: b3
-  - id: byte
-    type: u1
+  - {id: version, type: b4}
+  - {id: words, type: b4}
+  - {id: flags, type: b3}
+  - {id: offset, type: b13}
+  - {id: body, size: words}
+  - {id: tail, size: offset}
 ";
+    let expected = [
+        also(field(0, skip(1))),
+        set(0, peek(0) & 15),
+        field(1, skip(1)),
+        also(field(2, skip(1))),
+        set(1, ((peek(0) << 8) | peek(1)) & 0x1fff),
+        field(3, skip(2)),
+        field(4, skip(slot(0))),
+        field(5, skip(slot(1))),
+    ];
+    assert_eq!((body(source), slots(source)), (Op::Seq(expected.into()), 2));
+    // From the lowest bit up, the first byte is the lowest. A field that
+    // passes whole bytes and ends inside another leaves that one to the next.
+    let source = "
+meta: {id: t, bit-endian: le}
+seq: [{id: low, type: b12}, {id: high, type: b4}, {id: body, size: low + high}]
+";
+    let expected = [
+        set(0, (peek(0) | (peek(1) << 8)) & 0xfff),
+        also(field(0, skip(2))),
+        skip(1),
+        set(1, (peek(0) >> 4) & 15),
+        field(1, skip(1)),
+        field(2, skip(slot(0) + slot(1))),
+    ];
+    assert_eq!(body(source), Op::Seq(expected.into()));
+
     // The slot 1 says how many bits are taken. The last bit field is
     // written for each count that may be, as a field of its own.
-    let expected = Op::Seq(vec![
+    let source = "
+meta: {id: t}
+seq: [{id: flag, type: b1}, {id: maybe, type: b4, if: flag}, {id: rest, type: b3}, {id: n, type: u1}]
+";
+    let expected = [
         set(0, (peek(0) >> 7) & 1),
         also(field(0, skip(1))),
         set(1, 1),
@@ -476,607 +368,229 @@ seq:
                 case(5, seq([field(3, skip(1))])),
             ],
         ),
-        field(
-            4,
-            Op::Prim {
-                prim: Prim::U8,
-                into: None,
-            },
-        ),
-    ]);
-    let found = lowered(source);
-    assert_eq!(found.plan.rules[0].body, expected);
-    assert_eq!(
-        read(&found, b"\xd5a"),
-        "2: flag 0..1, maybe 0..1, rest 0..1, byte 1..2 \
-         {\"flag\":true,\"maybe\":10,\"rest\":5,\"byte\":97}"
-    );
-    assert_eq!(
-        read(&found, b"\x55a"),
-        "2: flag 0..1, rest 0..1, byte 1..2 {\"flag\":false,\"rest\":5,\"byte\":97}"
-    );
-
+        field(4, prim(Prim::U8)),
+    ];
+    assert_eq!(body(source), Op::Seq(expected.into()));
     // Where every way leads to the same count, no slot says it.
     let source = "
-meta:
-  id: t
+meta: {id: t}
 seq:
-  - id: a
-    type: b8
-    repeat: expr
-    repeat-expr: 3
-  - id: b
-    type: b2
-    repeat: expr
-    repeat-expr: 6
-  - id: c
-    type: b4
+  - {id: a, type: b8, repeat: expr, repeat-expr: 3}
+  - {id: b, type: b2, repeat: expr, repeat-expr: 6}
+  - {id: c, type: b4}
 ";
-    let found = lowered(source).plan;
-    assert_eq!(found.rules[0].slots, 0);
     let two = |id| also(field(id, skip(1)));
-    let expected = Op::Seq(vec![
+    let six = [
+        times(1, seq([two(3), two(4), two(5), field(6, skip(1))])),
+        two(3),
+        two(4),
+        skip(1),
+    ];
+    let expected = [
         field(0, times(3, seq([field(1, skip(1))]))),
-        also(field(
-            2,
-            seq([
-                times(1, seq([two(3), two(4), two(5), field(6, skip(1))])),
-                two(3),
-                two(4),
-                skip(1),
-            ]),
-        )),
+        also(field(2, seq(six))),
         skip(1),
         field(7, skip(1)),
-    ]);
-    assert_eq!(found.rules[0].body, expected);
+    ];
+    assert_eq!((body(source), slots(source)), (Op::Seq(expected.into()), 0));
+    // Fields of a type share their slots: one for `n`, one for how many
+    // elements a field has, one for where it stopped, one for whether the
+    // last element is read, one for how many bits are taken, one for each
+    // value that ends a repetition, and one that counts the rounds.
+    let one = "{id: a#, type: b3, if: n == 1, repeat: until, repeat-until: _index == 1}, \
+               {id: b#, type: b3, if: n == 1, repeat: expr, repeat-expr: n}, ";
+    let source = format!(
+        "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, {}{{id: z, type: b1}}]}}",
+        numbered(0..5, "", one)
+    );
+    assert_eq!(slots(&source), 11);
+    let read = whole(&lowered(&source), b"\x01abcdef");
+    assert!(read.starts_with("7: n 0..1, a0 1..2, "), "{read}");
+}
+
+/// The user guide of Kaitai Struct (0.11, section 4.15) gives bit fields as
+/// masks over a number of two bytes: read highest byte first when bits are
+/// taken from the top, lowest byte first when they are taken from the
+/// bottom.
+#[test]
+fn bit_fields_are_the_masks_the_guide_of_kaitai_gives() {
+    let of = |order: &str, [a, b, c]: [u8; 3]| {
+        lowered(&format!(
+            "meta: {{id: t, bit-endian: {order}}}\n\
+             seq: [{{id: x, type: b{a}}}, {{id: y, type: b{b}}}, {{id: z, type: b{c}}}]\n"
+        ))
+    };
+    let (top, bottom) = (of("be", [5, 9, 2]), of("le", [2, 9, 5]));
+    drawn(200, 1, |choices| {
+        let packed = choices.below(1 << 16) as u16;
+        let (a, b, c) = (packed >> 11, (packed & 0x07fc) >> 2, packed & 3);
+        let said = |x, y, z| format!("2: x 0..1, y 0..2, z 1..2 {{\"x\":{x},\"y\":{y},\"z\":{z}}}");
+        assert_eq!(
+            whole(&top, &packed.to_be_bytes()),
+            said(a, b, c),
+            "{packed}"
+        );
+        assert_eq!(
+            whole(&bottom, &packed.to_le_bytes()),
+            said(c, b, a),
+            "{packed}"
+        );
+    });
 }
 
 /// A byte that is not finished is not the end of a stream, and the position
 /// is already after it.
 #[test]
 fn a_stream_is_past_the_byte_that_bits_are_taken_from() {
-    let of = |seq: &str| format!("meta:\n  id: t\nseq:\n{seq}");
-    let maybe = |first: &str, cond: &str| {
-        let seq =
-            format!("  - id: a\n    type: {first}\n  - id: b\n    type: b4\n    if: {cond}\n");
-        reads(&of(&seq), b"\x12")
-    };
-    let (both, one) = ("1: a 0..1, b 0..1 {\"a\":1,\"b\":2}", "1: a 0..1 {\"a\":1}");
-    assert_eq!(maybe("b4", "not _io.eof"), both);
-    assert_eq!(maybe("b4", "_io.eof"), one);
-    assert_eq!(maybe("b4", "_io.pos == 1"), both);
-    assert_eq!(maybe("b4", "_io.pos == 0"), one);
-    assert_eq!(maybe("b4", "_io.size - _io.pos == 0"), both);
-    assert_eq!(maybe("b4", "_io.size == 1"), both);
-    let whole = "1: a 0..1 {\"a\":18}";
-    assert_eq!(maybe("b8", "not _io.eof"), whole);
-    assert_eq!(maybe("b8", "_io.pos == 0"), whole);
-
-    // The same where the count is in the slot, and for what is checked of
-    // a field once it is read, whatever follows.
-    let checked = |then: &str, holds: &str| {
-        let seq = format!(
-            "  - id: n\n    type: u1\n  - id: a\n    type: b4\n    if: n == 1\n  - id: b\n    \
-             type: b4\n    valid:\n      expr: {holds}\n{then}"
+    reads(
+        "{meta: {id: t}, seq: [{id: a, $}, {id: z, size: 0}]}",
+        r#"
+        type: b4}, {id: b, type: b4, if: not _io.eof => 12 => 1: a 0..1, b 0..1, z 1..1 {"a":1,"b":2,"z":""}
+        type: b4}, {id: b, type: b4, if: _io.eof => 12 => 1: a 0..1, z 1..1 {"a":1,"z":""}
+        type: b4}, {id: b, type: b4, if: _io.pos == 1 => 12 => 1: a 0..1, b 0..1, z 1..1 {"a":1,"b":2,"z":""}
+        type: b4}, {id: b, type: b4, if: _io.size - _io.pos == 0 => 12 => 1: a 0..1, b 0..1, z 1..1 {"a":1,"b":2,"z":""}
+        type: b8}, {id: b, type: b4, if: not _io.eof => 12 => 1: a 0..1, z 1..1 {"a":18,"z":""}
+        type: b8}, {id: b, type: b4, if: _io.pos == 0 => 12 => 1: a 0..1, z 1..1 {"a":18,"z":""}
+        # Eight of three bits come to the end of three bytes. Two bytes have no element that ends with them.
+        type: b3, repeat: until, repeat-until: _io.eof => 53 ff 00
+            => 3: a 0..3, a 0..1, a 0..1, a 0..2, a 1..2, a 1..2, a 1..3, a 2..3, a 2..3, z 3..3 {"a":[2,4,7,7,7,4,0,0],"z":""}
+        => 00 00 => no match
+        "#,
+    );
+    // The same where a value decides how many bits are taken, and for what
+    // is checked of a field once it is read, whatever follows.
+    for then in ["", ", {id: c, type: b8, if: false}"] {
+        let source = format!("{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, $}}{then}]}}");
+        let checked = |source: &str, lines: &str| {
+            held(source, lines, |lowered, input| {
+                (whole(lowered, input) != "no match").to_string()
+            });
+        };
+        checked(
+            &source.replace(
+                '$',
+                "{id: a, type: b4, if: n == 1}, {id: b, type: b4, valid: {expr: $}",
+            ),
+            "
+            _io.pos == 2 => 00 'a' => true
+            => 01 'a' => true
+            _io.eof => 00 'a' => false
+            => 01 'a' => true
+            _io.size - _io.pos == 0 => 00 'a' => true
+            => 01 'a' => true
+            ",
         );
-        let source = of(&seq);
-        [b"\0a", b"\x01a"].map(|input| reads(&source, input) != "no match")
-    };
-    let follows = "  - id: c\n    type: b8\n    if: false\n";
-    for then in ["", follows] {
-        assert_eq!(checked(then, "_io.pos == 2"), [true, true], "{then}");
-        assert_eq!(checked(then, "_io.eof"), [false, true], "{then}");
-        assert_eq!(checked(then, "_io.size - _io.pos == 0"), [true, true]);
-    }
-    // And after a choice of types.
-    for then in ["", follows] {
-        let seq = format!(
-            "  - id: n\n    type: u1\n  - id: a\n    type:\n      switch-on: n\n      cases:\n        \
-             0: b4\n        1: u1\n    valid:\n      expr: _io.eof and _io.pos == 2\n{then}"
+        let choice = "{id: a, type: {switch-on: n, cases: {0: b4, 1: u1}}, valid: {expr: $}";
+        checked(
+            &source.replace('$', choice),
+            "
+            _io.eof and _io.pos == 2 => 00 'a' => false
+            => 01 'a' => true
+            ",
         );
-        let read = [b"\0a", b"\x01a"].map(|input| reads(&of(&seq), input) != "no match");
-        assert_eq!(read, [false, true], "{then}");
     }
-}
-
-#[test]
-fn bits_are_repeated_up_to_a_value_or_to_the_end_of_the_stream() {
-    let until = |ty: &str, ended: &str| {
-        format!(
-            "meta:\n  id: t\nseq:\n  - id: a\n    type: {ty}\n    repeat: until\n    \
-             repeat-until: {ended}\n  - id: rest\n    size-eos: true\n"
-        )
-    };
-    // The last element is the first that is 0: the third, inside a byte.
-    assert_eq!(
-        reads(&until("b3", "_ == 0"), &[0b1011_1100, 0b0111_1111, 7]),
-        "3: a 0..2, a 0..1, a 0..1, a 0..2, rest 2..3 {\"a\":[5,7,0],\"rest\":\"07\"}"
-    );
-    // The ninth, in the second round.
-    assert_eq!(
-        reads(&until("b1", "not _"), &[0xff, 0x7f]),
-        "2: a 0..2, a 0..1, a 0..1, a 0..1, a 0..1, a 0..1, a 0..1, a 0..1, a 0..1, a 1..2, \
-         rest 2..2 {\"a\":[true,true,true,true,true,true,true,true,false],\"rest\":\"\"}"
-    );
-    assert_eq!(reads(&until("b1", "not _"), &[0xff, 0xff]), "no match");
-    // Eight of three bits come to the end of three bytes. Two bytes have no
-    // element that ends with them.
-    let found = reads(&until("b3", "_io.eof"), &[0o123 >> 1, 0xff, 0]);
-    assert!(found.starts_with("3: a 0..3, "), "{found}");
-    assert_eq!(found.matches("a ").count(), 9, "{found}");
-    assert_eq!(reads(&until("b3", "_io.eof"), &[0, 0]), "no match");
-}
-
-#[test]
-fn bit_fields_of_a_type_share_the_slots_they_need() {
-    // One for the number of the field, one for how many elements a field
-    // has, one for where it stopped, one for whether the last element is
-    // read, one for how many bits are taken, one for each value that ends
-    // a repetition, and one that counts the rounds of each in turn.
-    let one = |index: usize| {
-        format!(
-            "  - id: a{index}\n    type: b3\n    if: n == 1\n    repeat: until\n    \
-             repeat-until: _index == 1\n  - id: b{index}\n    type: b3\n    if: n == 1\n    \
-             repeat: expr\n    repeat-expr: n\n"
-        )
-    };
-    let fields: String = (0..5).map(one).collect();
-    let source = format!(
-        "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n{fields}  - id: last\n    type: b1\n"
-    );
-    let found = lowered(&source);
-    assert_eq!(found.plan.rules[0].slots, 11);
-    let read = read(&found, b"\x01abcdef");
-    assert!(read.starts_with("7: n 0..1, a0 1..2, "), "{read}");
-}
-
-#[test]
-fn a_structure_is_read_after_bits_that_a_value_decides() {
-    // The first type has its bytes to itself, so it may end anywhere in
-    // them. In the second, eight bits go on from the first bit, as the
-    // streams of Kaitai read them, and end inside the third byte: the byte
-    // that follows the type drops what is left of it.
-    let source = "
-meta:
-  id: t
-  bit-endian: le
-seq:
-  - id: some
-    type: some
-    size: 1
-  - id: flags
-    type: flags
-  - id: byte
-    type: u1
-types:
-  some:
-    seq:
-      - id: a
-        type: b3
-      - id: b
-        type: b2
-        if: a == 1
-  flags:
-    seq:
-      - id: long
-        type: b1
-      - id: length
-        type:
-          switch-on: long.to_i
-          cases:
-            0: b8
-            1: u2le
-";
-    assert_eq!(
-        reads(source, b"\x11\x04\x05z"),
-        "4: some 0..1, a 0..1, b 0..1, flags 1..3, long 1..2, length 1..3, byte 3..4 \
-         {\"some\":{\"a\":1,\"b\":2},\"flags\":{\"long\":false,\"length\":130},\"byte\":122}"
-    );
-    assert_eq!(
-        reads(source, b"\x12\x05\x05\x01z"),
-        "5: some 0..1, a 0..1, flags 1..4, long 1..2, length 2..4, byte 4..5 \
-         {\"some\":{\"a\":2},\"flags\":{\"long\":true,\"length\":261},\"byte\":122}"
-    );
 }
 
 #[test]
 fn what_is_not_lowered_of_bit_fields_is_refused_by_name() {
-    let of = |seq: &str| format!("meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n{seq}");
-    let choice =
-        "  - id: x\n    type:\n      switch-on: n\n      cases:\n        1: b4\n        2: u1\n";
-    let on_index = choice.replace("switch-on: n", "switch-on: _index");
-    let half =
-        "types:\n  half:\n    seq:\n      - id: h\n        type: b4\n        if: _root.n == 1\n";
-    let whole =
-        "types:\n  half:\n    seq:\n      - id: h\n        type: b8\n        if: _root.n == 1\n";
-    let y = |lines: &str| format!("  - id: y\n{lines}");
-    let repeated = "    repeat: expr\n    repeat-expr: n\n";
-    const EACH: &str = "t/x: bits/in a choice that each element makes";
-    const LOWERED: &str = "lowered";
-    let nibble = "  - id: x\n    type: b4\n";
-    let maybe = "  - id: x\n    type: b4\n    if: n == 1\n";
-    let bytes = choice.replace("x\n", "y\n").replace("b4", "u2be");
-    let third = "  - id: z\n    type: u1\n    if: y[1] == 3\n";
-    let cases = [
-        // A choice made once for all the elements, or for each.
-        (format!("{choice}{repeated}"), LOWERED),
-        (format!("{on_index}{repeated}"), EACH),
-        (
-            format!("{choice}{repeated}").replace("on: n", "on: _io.pos"),
-            EACH,
-        ),
-        (
-            format!("{choice}{repeated}").replace("on: n", "on: 6 / n"),
-            EACH,
-        ),
-        // Whole bytes only: each element may choose.
-        (
-            format!("{on_index}{repeated}").replace("b4", "b16"),
-            LOWERED,
-        ),
-        // After a choice of types, the byte goes on, and what reads whole
-        // bytes passes it when it is read.
-        (format!("{choice}{}", y("    type: b4\n")), LOWERED),
-        (format!("{choice}{}", y("    type: u1\n")), LOWERED),
-        (
-            format!("{choice}{}", y("    type: u1\n    if: n == 1\n")),
-            LOWERED,
-        ),
-        (
-            format!("{choice}{}", y(&format!("    type: u1\n{repeated}"))),
-            LOWERED,
-        ),
-        (
-            format!(
-                "{choice}{}",
-                y(&format!("    type: half\n    size: 1\n{half}"))
-            ),
-            LOWERED,
-        ),
-        (
-            format!("{choice}{}{repeated}", choice.replace("x\n", "y\n")),
-            "t/y: bits/in a repeated choice that starts inside a byte",
-        ),
-        // What is repeated and may read nothing, or go on from the bits
-        // left, says from round to round how many are taken.
-        (format!("{nibble}{bytes}{repeated}"), LOWERED),
-        (
-            format!("{nibble}{bytes}    repeat: until\n    repeat-until: true\n"),
-            LOWERED,
-        ),
-        (format!("{nibble}{bytes}"), LOWERED),
-        (
-            format!(
-                "{nibble}{}",
-                y(&format!("    type: half\n{repeated}{whole}"))
-            ),
-            LOWERED,
-        ),
-        // A structure of the same stream that may start with bits, or end
-        // inside a byte.
-        (
-            format!("{choice}{}", y(&format!("    type: half\n{whole}"))),
-            LOWERED,
-        ),
-        (
-            format!(
-                "{choice}{}{whole}",
-                choice.replace("x\n", "y\n").replace("u1", "half")
-            ),
-            LOWERED,
-        ),
-        (
-            format!("{nibble}{}", y(&format!("    type: half\n{whole}"))),
-            LOWERED,
-        ),
-        (y(&format!("    type: half\n{half}")), LOWERED),
-        (y(&format!("    type: half\n    size: 1\n{half}")), LOWERED),
-        (y(&format!("    type: half\n{whole}")), LOWERED),
-        (
-            y(&format!(
-                "    type: half\n{}",
-                half.replace("if: _root.n == 1", "repeat: eos")
-            )),
-            LOWERED,
-        ),
-        (
-            y(&format!(
-                "    type: half\n{}",
-                half.replace("if: _root.n == 1", "repeat: expr\n        repeat-expr: 3")
-            )),
-            LOWERED,
-        ),
-        (
-            y(&format!(
-                "    type: half\n  - id: z\n    type: u1\n{}",
-                half.replace("if: _root.n == 1", "repeat: expr\n        repeat-expr: 3")
-            )),
-            LOWERED,
-        ),
-        (
-            y(&format!(
-                "    type: half\n  - id: z\n    type: u1\n    if: n == 1\n{}",
-                half.replace("if: _root.n == 1", "repeat: expr\n        repeat-expr: 3")
-            )),
-            LOWERED,
-        ),
-        (
-            y(&format!(
-                "    type: half\n{}",
-                half.replace("if: _root.n == 1", "repeat: expr\n        repeat-expr: 4")
-            )),
-            LOWERED,
-        ),
-        // Two orders, where the first may have left a byte unfinished.
-        (
-            format!("{maybe}{}", y("    type: b4le\n")),
-            "t/y: bits/two orders in one byte",
-        ),
-        (
-            format!(
-                "  - id: x\n    type: b8\n    if: n == 1\n{}",
-                y("    type: b4le\n")
-            ),
-            LOWERED,
-        ),
-        (
-            format!("{}{}", choice.replace("u1", "b4le"), y("    type: b4\n")),
-            "t/y: bits/two orders in one byte",
-        ),
-        // Nine bytes, where the first may start inside a byte.
-        (format!("{maybe}{}", y("    type: b61\n")), LOWERED),
-        // An element of repeated bits is found by its place, counted from
-        // where the first one starts.
-        (
-            format!(
-                "{nibble}{}{third}",
-                y("    type: b4\n    repeat: expr\n    repeat-expr: 3\n")
-            ),
-            LOWERED,
-        ),
-        (
-            format!(
-                "{maybe}{}{third}",
-                y("    type: b4\n    repeat: expr\n    repeat-expr: 3\n")
-            ),
-            LOWERED,
-        ),
-        (
-            format!("{}{repeated}{third}", choice.replace("x\n", "y\n")),
-            LOWERED,
-        ),
-        (
-            format!(
-                "{}{repeated}{third}",
-                choice.replace("x\n", "y\n").replace("b4", "b16")
-            ),
-            LOWERED,
-        ),
-        // Kaitai goes to an instance when it is first named, and its
-        // stream forgets the byte it had not finished.
-        (
-            format!(
-                "{nibble}{}instances:\n  far:\n    pos: 0\n    type: u1\n",
-                y("    type: b4\n    if: far == 1\n")
-            ),
-            "t/y: bits/before an instance that an expression needs",
-        ),
-        (
-            format!(
-                "{}instances:\n  far:\n    pos: 0\n    type: u1\n",
-                y("    type: b4\n    if: far == 1\n")
-            ),
-            LOWERED,
-        ),
-        (
-            format!("{choice}{repeated}    valid: 1\n").replace("u1", "half") + half,
-            "t/x: valid/on a structure",
-        ),
-    ];
-    for (seq, expected) in &cases {
-        // A choice that has the type `half` is refused for it too.
-        let found = refused(&of(seq));
-        assert!(found.contains(&expected.to_string()), "{found:?}\n{seq}");
-        assert!(
-            found.len() == 1 || expected.contains("valid"),
-            "{found:?}\n{seq}"
-        );
-    }
-
+    let source = "
+meta: {id: t}
+seq: [{id: n, type: u1}, $]
+types:
+  half: {seq: [{id: h, type: b4, if: _root.n == 1}]}
+  whole: {seq: [{id: h, type: b8, if: _root.n == 1}]}
+  to_end: {seq: [{id: h, type: b4, repeat: eos}]}
+  three: {seq: [{id: h, type: b4, repeat: expr, repeat-expr: 3}]}
+instances: {far: {pos: 0, type: u1}}
+";
+    refuses(
+        source,
+        "
+        # A choice made for each element, of other than whole bytes.
+        {id: x, type: {switch-on: _index, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => t/x: bits/in a choice that each element makes
+        {id: x, type: {switch-on: _io.pos, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => t/x: bits/in a choice that each element makes
+        {id: x, type: {switch-on: 6 / n, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => t/x: bits/in a choice that each element makes
+        {id: x, type: {switch-on: _index, cases: {1: b16, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
+        {id: x, type: {switch-on: n, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
+        # Where a condition ends the rounds each must take a byte.
+        {id: x, type: b4}, {id: y, type: {switch-on: n, cases: {1: u2be, 2: u1}}, repeat: until, repeat-until: true} => lowered
+        {id: x, type: b4}, {id: y, type: {switch-on: n, cases: {1: u2be, 2: u1}}, repeat: expr, repeat-expr: n} => lowered
+        # Structures of the same stream, that may start with bits or end inside a byte.
+        {id: x, type: b4}, {id: y, type: whole, repeat: expr, repeat-expr: n} => lowered
+        {id: x, type: {switch-on: n, cases: {1: b4, 2: u1}}}, {id: y, type: whole} => lowered
+        {id: x, type: {switch-on: n, cases: {1: b4, 2: u1}}}, {id: y, type: {switch-on: n, cases: {1: b4, 2: whole}}} => lowered
+        {id: x, type: {switch-on: n, cases: {1: b4, 2: u1}}}, {id: y, type: half, size: 1} => lowered
+        {id: x, type: b4}, {id: y, type: whole} => lowered
+        {id: y, type: half} => lowered
+        {id: y, type: to_end} => lowered
+        {id: y, type: three}, {id: z, type: u1} => lowered
+        {id: y, type: three}, {id: z, type: u1, if: n == 1} => lowered
+        {id: a, type: {switch-on: 1, cases: {1: half}}}, {id: b, type: b4} => lowered
+        # An element is found by its place, counted from where the first one starts.
+        {id: x, type: b4, if: n == 1}, {id: y, type: b4, repeat: expr, repeat-expr: 3}, {id: z, type: u1, if: 'y[1] == 3'} => lowered
+        {id: y, type: {switch-on: n, cases: {1: b4, 2: u1}}, repeat: expr, repeat-expr: n}, {id: z, type: u1, if: 'y[1] == 3'} => lowered
+        {id: y, type: {switch-on: n, cases: {1: b16, 2: u1}}, repeat: expr, repeat-expr: n}, {id: z, type: u1, if: 'y[1] == 3'} => lowered
+        # Kaitai goes to an instance when it is first named, and its stream forgets the byte it had not finished.
+        {id: x, type: b4}, {id: y, type: b4, if: far == 1} => t/y: bits/before an instance that an expression needs
+        {id: y, type: b4, if: far == 1} => lowered
+        {id: x, type: {switch-on: n, cases: {1: b4, 2: half}}, repeat: expr, repeat-expr: n, valid: 1} => t/x: valid/on a structure
+        # Two orders in one byte: what Kaitai reads then is not defined.
+        {id: x, type: b4}, {id: y, type: b4le} => t/y: bits/two orders in one byte
+        {id: x, type: b4, if: n == 1}, {id: y, type: b4le} => t/y: bits/two orders in one byte
+        {id: x, type: b8, if: n == 1}, {id: y, type: b4le} => lowered
+        {id: x, type: b4}, {id: y, type: u1}, {id: z, type: b4le} => lowered
+        ",
+    );
     // What no description says, but a model can.
-    let mut nested = library(&of(choice));
+    let choice = "{id: x, type: {switch-on: n, cases: {1: b4, 2: u1}}}";
+    let mut nested = library(&source.replace('$', choice));
     let inner = nested.roots[0].seq[1].what.clone();
     let What::Switch(outer) = &mut nested.roots[0].seq[1].what else {
         panic!("a choice of types");
     };
     outer.cases[1].1 = inner;
-    assert_eq!(refusals(&nested), ["t/x: bits/in a choice inside another"]);
-}
-
-#[test]
-fn a_repeated_bit_field_has_the_names_of_its_enum_at_every_place() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: n
-    type: u1
-  - id: a
-    type: b4
-    enum: kinds
-    repeat: expr
-    repeat-expr: n
-enums:
-  kinds:
-    1: one
-    2: two
-";
-    assert_eq!(
-        reads(source, b"\x03\x12\x10"),
-        "3: n 0..1, a 1..3, a 1..2, a 1..2, a 2..3 {\"n\":3,\"a\":[\
-         {\"name\":\"one\",\"value\":1},{\"name\":\"two\",\"value\":2},\
-         {\"name\":\"one\",\"value\":1}]}"
-    );
-    assert_eq!(reads(source, b"\x05\x12\x10"), "no match");
+    let why = "t/x: bits/in a choice inside another";
+    assert_eq!(made(&nested).unwrap_err(), [why]);
+    let mut sized = library(&source.replace('$', "{id: x, type: b4}"));
+    sized.roots[0].seq[1].extent = Some(Extent::Sized {
+        size: Size::ToEnd,
+        terminator: None,
+        pad_right: None,
+    });
+    assert_eq!(made(&sized).unwrap_err(), ["t/x: bits/with a size"]);
 }
 
 /// What is read from whole bytes drops the bits left of a byte, as the
 /// streams of Kaitai do, and only when it is read.
 #[test]
 fn whole_bytes_drop_the_bits_left_only_when_they_are_read() {
-    let of = |seq: &str| format!("meta:\n  id: t\nseq:\n{seq}");
-    let nibble = |id: &str| format!("  - id: {id}\n    type: b4\n");
-    let (a, c) = (nibble("a"), nibble("c"));
-    // A byte under a condition, between two fields of four bits.
-    let source = of(&format!("{a}  - id: b\n    type: u1\n    if: a == 1\n{c}"));
-    assert_eq!(
-        reads(&source, b"\x1f\x41\x23"),
-        "3: a 0..1, b 1..2, c 2..3 {\"a\":1,\"b\":65,\"c\":2}"
+    reads(
+        "{meta: {id: t}, seq: [{id: n, type: u1}, {id: a, type: b4}, $]}",
+        r#"
+        # Bytes that are none are read all the same.
+        {id: pad, size: 0}, {id: c, type: b4} => 00 ab cd => 3: n 0..1, a 1..2, pad 2..2, c 2..3 {"n":0,"a":10,"pad":"","c":12}
+        # What a field is told of its stream before it reads is told after the byte is passed.
+        {id: b, size: _io.size - _io.pos, if: n == 1} => 01 ab 01 02 => 4: n 0..1, a 1..2, b 2..4 {"n":1,"a":10,"b":"0102"}
+        => 00 ab => 2: n 0..1, a 1..2 {"n":0,"a":10}
+        # A stream is not at its end while a byte is unfinished: a field read to the end has one more element, which must be there.
+        {id: r, type: u1, repeat: eos} => 00 ab => no match
+        => 00 ab 07 => 3: n 0..1, a 1..2, r 2..3, r 2..3 {"n":0,"a":10,"r":[7]}
+        "#,
     );
-    assert_eq!(
-        reads(&source, b"\x2f\x41"),
-        "1: a 0..1, c 0..1 {\"a\":2,\"c\":15}"
+    // What is checked of a field that leaves its byte unfinished is told
+    // that the stream is not at its end, also before bytes that are none:
+    // they drop the bits once the field is checked.
+    reads(
+        "{meta: {id: t}, seq: [{id: n, type: u1}, {id: x, type: $, valid: {expr: not _io.eof}}, {id: pad, size: 0}]}",
+        r#"
+        b4 => 01 ab => 2: n 0..1, x 1..2, pad 2..2 {"n":1,"x":10,"pad":""}
+        b8 => 01 ab => no match
+        => 01 ab cd => 2: n 0..1, x 1..2, pad 2..2 {"n":1,"x":171,"pad":""}
+        {switch-on: n, cases: {1: b4, 2: u1}} => 01 ab => 2: n 0..1, x 1..2, pad 2..2 {"n":1,"x":10,"pad":""}
+        => 02 ab => no match
+        => 02 ab cd => 2: n 0..1, x 1..2, pad 2..2 {"n":2,"x":171,"pad":""}
+        "#,
     );
-    // A choice of types that has no type for the value reads nothing.
-    let choice = "  - id: x\n    type:\n      switch-on: n\n      cases:\n        1: u1\n";
-    let source = of(&format!("  - id: n\n    type: u1\n{a}{choice}{c}"));
-    assert_eq!(
-        reads(&source, b"\x01\xab\x07\xc5"),
-        "4: n 0..1, a 1..2, x 2..3, c 3..4 {\"n\":1,\"a\":10,\"x\":7,\"c\":12}"
-    );
-    assert_eq!(
-        reads(&source, b"\0\xab"),
-        "2: n 0..1, a 1..2, c 1..2 {\"n\":0,\"a\":10,\"c\":11}"
-    );
-    // Bytes that are none are read all the same.
-    let source = of(&format!("{a}  - id: pad\n    size: 0\n{c}"));
-    assert_eq!(
-        reads(&source, b"\xab\xcd"),
-        "2: a 0..1, pad 1..1, c 1..2 {\"a\":10,\"pad\":\"\",\"c\":12}"
-    );
-    // What a field is told of its stream before it reads is told after
-    // the byte is passed.
-    let rest = "  - id: b\n    size: _io.size - _io.pos\n    if: n == 1\n";
-    let source = of(&format!("  - id: n\n    type: u1\n{a}{rest}"));
-    assert_eq!(
-        reads(&source, b"\x01\xab\x01\x02"),
-        "4: n 0..1, a 1..2, b 2..4 {\"n\":1,\"a\":10,\"b\":\"0102\"}"
-    );
-    assert_eq!(
-        reads(&source, b"\0\xab"),
-        "2: n 0..1, a 1..2 {\"n\":0,\"a\":10}"
-    );
-    // A repeated field with no element is not.
-    let times = "  - id: r\n    type: u1\n    repeat: expr\n    repeat-expr: n\n";
-    let source = of(&format!("  - id: n\n    type: u1\n{a}{times}{c}"));
-    assert_eq!(
-        reads(&source, b"\0\xab"),
-        "2: n 0..1, a 1..2, r 1..1, c 1..2 {\"n\":0,\"a\":10,\"r\":[],\"c\":11}"
-    );
-    assert_eq!(
-        reads(&source, b"\x02\xab\x01\x02\xc0"),
-        "5: n 0..1, a 1..2, r 2..4, r 2..3, r 3..4, c 4..5 \
-         {\"n\":2,\"a\":10,\"r\":[1,2],\"c\":12}"
-    );
-    // The same with nothing after it: the byte is passed either way.
-    let source = of(&format!("  - id: n\n    type: u1\n{a}{times}"));
-    assert_eq!(
-        reads(&source, b"\0\xab"),
-        "2: n 0..1, a 1..2, r 1..1 {\"n\":0,\"a\":10,\"r\":[]}"
-    );
-    // A stream is not at its end while a byte is unfinished: a field
-    // read to the end has one more element, which must be there.
-    let to_end = "  - id: r\n    type: u1\n    repeat: eos\n";
-    let source = of(&format!("{a}{to_end}"));
-    assert_eq!(reads(&source, b"\xab"), "no match");
-    assert_eq!(
-        reads(&source, b"\xab\x07"),
-        "2: a 0..1, r 1..2, r 1..2 {\"a\":10,\"r\":[7]}"
-    );
-    let source = of(&format!("  - id: a\n    type: b8\n{to_end}"));
-    assert_eq!(
-        reads(&source, b"\xab"),
-        "1: a 0..1, r 1..1 {\"a\":171,\"r\":[]}"
-    );
-    // Bits read to the end from a place where none of them ends a byte:
-    // Kaitai reads past the end whatever the stream holds.
-    let source = of("  - id: a\n    type: b1\n  - id: r\n    type: b2\n    repeat: eos\n");
-    for len in 1..4 {
-        assert_eq!(reads(&source, &b"\xab\xcd\xef"[..len]), "no match");
-    }
-    // The last field of a type leaves its byte unfinished: what is checked
-    // of it is told that the stream is not at its end.
-    let source = of("  - id: a\n    type: b4\n    valid:\n      expr: not _io.eof\n");
-    assert_eq!(reads(&source, b"\xab"), "1: a 0..1 {\"a\":10}");
-    let source = of("  - id: a\n    type: b8\n    valid:\n      expr: not _io.eof\n");
-    assert_eq!(reads(&source, b"\xab"), "no match");
-    assert_eq!(reads(&source, b"\xab\xcd"), "1: a 0..1 {\"a\":171}");
-    // The same of a choice of types, whose count a value decides, before
-    // bytes that are none: they drop the bits once the choice is checked.
-    let source = of(
-        "  - id: n\n    type: u1\n  - id: x\n    type:\n      switch-on: n\n      cases:\n        \
-         1: b4\n        2: u1\n    valid:\n      expr: not _io.eof\n  - id: pad\n    size: 0\n",
-    );
-    assert_eq!(
-        reads(&source, b"\x01\xab"),
-        "2: n 0..1, x 1..2, pad 2..2 {\"n\":1,\"x\":10,\"pad\":\"\"}"
-    );
-    assert_eq!(reads(&source, b"\x02\xab"), "no match");
-    assert_eq!(
-        reads(&source, b"\x02\xab\xcd"),
-        "2: n 0..1, x 1..2, pad 2..2 {\"n\":2,\"x\":171,\"pad\":\"\"}"
-    );
-}
-
-/// A field of 64 bits that does not start a byte takes nine bytes: its
-/// number is found in the data and in the slot that is checked.
-#[test]
-fn a_bit_field_reaches_into_a_ninth_byte() {
-    let input = [0xb6, 0x5d, 0xd1, 0x8a, 0x45, 0x6a, 0x66, 0x1a, 0x47];
-    let of = |order: &str, widths: [usize; 3], valid: u64| {
-        let [a, b, c] = widths;
-        format!(
-            "meta:\n  id: t\n  bit-endian: {order}\nseq:\n  - id: a\n    type: b{a}\n  - id: b\n    \
-             type: b{b}\n    valid: {valid}\n  - id: c\n    type: b{c}\n"
-        )
-    };
-    let cases: [(&str, [usize; 3], u64, &str); 4] = [
-        (
-            "be",
-            [1, 64, 7],
-            7835035285364984884,
-            "{\"a\":true,\"b\":7835035285364984884,\"c\":71}",
-        ),
-        // Above 2^63, where the 64 bits with a sign would be negative.
-        (
-            "le",
-            [1, 64, 7],
-            10174534406617214683,
-            "{\"a\":false,\"b\":10174534406617214683,\"c\":35}",
-        ),
-        (
-            "be",
-            [7, 61, 4],
-            422521034150142372,
-            "{\"a\":91,\"b\":422521034150142372,\"c\":7}",
-        ),
-        (
-            "le",
-            [7, 61, 4],
-            1023668228558529211,
-            "{\"a\":54,\"b\":1023668228558529211,\"c\":4}",
-        ),
-    ];
-    for (order, widths, valid, data) in cases {
-        let expected = format!("9: a 0..1, b 0..9, c 8..9 {data}");
-        assert_eq!(reads(&of(order, widths, valid), &input), expected);
-        // Any other number is refused, and so is a file that is too short.
-        for other in [valid ^ 1, valid ^ (1 << 40), valid ^ (1 << 63)] {
-            assert_eq!(reads(&of(order, widths, other), &input), "no match");
-        }
-        assert_eq!(reads(&of(order, widths, valid), &input[..8]), "no match");
-    }
 }
 
 /// A structure read from the stream of the one that holds it: the bits left
@@ -1084,174 +598,151 @@ fn a_bit_field_reaches_into_a_ninth_byte() {
 /// bits go on from one structure into another.
 #[test]
 fn structures_of_one_stream_go_on_from_the_bits_left() {
-    let of = |seq: &str, types: &str| format!("meta:\n  id: t\nseq:\n{seq}types:\n{types}");
-    let n = "  - id: n\n    type: u1\n";
-    let sub = |seq: &str| format!("  sub:\n    seq:\n{seq}");
-    // The structure starts with a byte: the byte that was not finished is
-    // passed.
-    let source = of(
-        "  - id: a\n    type: b4\n  - id: s\n    type: sub\n",
-        &sub("      - id: x\n        type: u1\n"),
+    let source = "
+meta: {id: t}
+seq: [{id: n, type: u1}, $]
+types:
+  byte: {seq: [{id: x, type: u1}]}
+  eight: {seq: [{id: h, type: b8}]}
+  half: {seq: [{id: h, type: b4, if: _root.n == 1}]}
+  to_end: {seq: [{id: g, type: b4}, {id: h, type: b4, repeat: eos}]}
+  pair: {seq: [{id: f, type: b1}, {id: a, type: b7, if: f}, {id: b, type: b3, if: not f}]}
+  flags: {meta: {bit-endian: le}, seq: [{id: a, type: b1}, {id: b, type: {switch-on: a.to_i, cases: {0: b8, 1: u2le}}}]}
+";
+    reads(
+        source,
+        r#"
+        # It starts with a byte: the one that was not finished is passed.
+        {id: a, type: b4}, {id: s, type: byte} => 00 ab 07 => 3: n 0..1, a 1..2, s 2..3, x 2..3 {"n":0,"a":10,"s":{"x":7}}
+        # It starts with bits: they go on from the bits before.
+        {id: a, type: b4, if: n == 1}, {id: s, type: eight} => 00 2a => 2: n 0..1, s 1..2, h 1..2 {"n":0,"s":{"h":42}}
+        => 01 ab cd => 3: n 0..1, a 1..2, s 1..3, h 1..3 {"n":1,"a":10,"s":{"h":188}}
+        # It may end inside a byte, and bits follow, or a byte, which drops what is left.
+        {id: s, type: half}, {id: y, type: b4} => 00 ab => 2: n 0..1, s 1..1, y 1..2 {"n":0,"s":{},"y":10}
+        => 01 ab => 2: n 0..1, s 1..2, h 1..2, y 1..2 {"n":1,"s":{"h":10},"y":11}
+        {id: s, type: half}, {id: y, type: u1} => 01 ab 07 => 3: n 0..1, s 1..2, h 1..2, y 2..3 {"n":1,"s":{"h":10},"y":7}
+        {id: s, type: flags}, {id: y, type: u1} => 00 04 05 7a => 4: n 0..1, s 1..3, a 1..2, b 1..3, y 3..4 {"n":0,"s":{"a":false,"b":130},"y":122}
+        => 00 05 05 01 7a => 5: n 0..1, s 1..4, a 1..2, b 2..4, y 4..5 {"n":0,"s":{"a":true,"b":261},"y":122}
+        # Bits read to the end of the stream end with its last byte, wherever they start.
+        {id: s, type: to_end} => 00 ab cd => 3: n 0..1, s 1..3, g 1..2, h 1..3, h 1..2, h 2..3, h 2..3 {"n":0,"s":{"g":10,"h":[11,12,13]}}
+        # Elements that end with a whole byte or not: 1 0000001, 0 001, 0 010.
+        {id: p, type: pair, repeat: eos} => 00 81 82 => 3: n 0..1, p 1..3, p 1..2, f 1..2, a 1..2, p 2..3, f 2..3, a 2..3
+            {"n":0,"p":[{"f":true,"a":1},{"f":true,"a":2}]}
+        => 00 81 12 => 3: n 0..1, p 1..3, p 1..2, f 1..2, a 1..2, p 2..3, f 2..3, b 2..3, p 2..3, f 2..3, b 2..3
+            {"n":0,"p":[{"f":true,"a":1},{"f":false,"b":1},{"f":false,"b":2}]}
+        # Four bits are left, and a byte is asked for.
+        => 00 81 1f => no match
+        "#,
     );
-    assert_eq!(
-        reads(&source, b"\xab\x07"),
-        "2: a 0..1, s 1..2, x 1..2 {\"a\":10,\"s\":{\"x\":7}}"
-    );
-    // It starts with bits: they go on from the bits before.
-    let source = of(
-        &format!("{n}  - id: a\n    type: b4\n    if: n == 1\n  - id: s\n    type: sub\n"),
-        &sub("      - id: h\n        type: b8\n"),
-    );
-    assert_eq!(
-        reads(&source, b"\0\x2a"),
-        "2: n 0..1, s 1..2, h 1..2 {\"n\":0,\"s\":{\"h\":42}}"
-    );
-    assert_eq!(
-        reads(&source, b"\x01\xab\xcd"),
-        "3: n 0..1, a 1..2, s 1..3, h 1..3 {\"n\":1,\"a\":10,\"s\":{\"h\":188}}"
-    );
-    // It may end inside a byte, and bits follow.
-    let half = sub("      - id: h\n        type: b4\n        if: _root.n == 1\n");
-    let source = of(
-        &format!("{n}  - id: s\n    type: sub\n  - id: y\n    type: b4\n"),
-        &half,
-    );
-    assert_eq!(
-        reads(&source, b"\0\xab"),
-        "2: n 0..1, s 1..1, y 1..2 {\"n\":0,\"s\":{},\"y\":10}"
-    );
-    assert_eq!(
-        reads(&source, b"\x01\xab"),
-        "2: n 0..1, s 1..2, h 1..2, y 1..2 {\"n\":1,\"s\":{\"h\":10},\"y\":11}"
-    );
-    // A byte follows: it drops what is left.
-    let source = of(
-        &format!("{n}  - id: s\n    type: sub\n  - id: y\n    type: u1\n"),
-        &half,
-    );
-    assert_eq!(
-        reads(&source, b"\x01\xab\x07"),
-        "3: n 0..1, s 1..2, h 1..2, y 2..3 {\"n\":1,\"s\":{\"h\":10},\"y\":7}"
-    );
-    // Bits read to the end of the stream end with its last byte, wherever
-    // they start.
-    let to_end = sub(
-        "      - id: g\n        type: b4\n      - id: h\n        type: b4\n        repeat: eos\n",
-    );
-    let source = of("  - id: s\n    type: sub\n", &to_end);
-    assert_eq!(
-        reads(&source, b"\xab\xcd"),
-        "2: s 0..2, g 0..1, h 0..2, h 0..1, h 1..2, h 1..2 {\"s\":{\"g\":10,\"h\":[11,12,13]}}"
-    );
-    // Elements that end with a whole byte or not.
-    let pair = sub(
-        "      - id: f\n        type: b1\n      - id: a\n        type: b7\n        if: f\n      \
-         - id: b\n        type: b3\n        if: not f\n",
-    );
-    let source = of("  - id: p\n    type: sub\n    repeat: eos\n", &pair);
-    assert_eq!(
-        reads(&source, b"\x81\x82"),
-        "2: p 0..2, p 0..1, f 0..1, a 0..1, p 1..2, f 1..2, a 1..2 \
-         {\"p\":[{\"f\":true,\"a\":1},{\"f\":true,\"a\":2}]}"
-    );
-    // 1 0000001, 0 001, 0 010: the last ends the stream.
-    assert_eq!(
-        reads(&source, b"\x81\x12"),
-        "2: p 0..2, p 0..1, f 0..1, a 0..1, p 1..2, f 1..2, b 1..2, p 1..2, f 1..2, b 1..2 \
-         {\"p\":[{\"f\":true,\"a\":1},{\"f\":false,\"b\":1},{\"f\":false,\"b\":2}]}"
-    );
-    // Four bits are left, and a byte is asked for.
-    assert_eq!(reads(&source, b"\x81\x1f"), "no match");
 }
 
 /// An element of repeated bits that an expression names is found in the
 /// bytes of the array, by its place.
 #[test]
 fn an_element_of_repeated_bits_is_found_by_its_place() {
-    let of = |order: &str, seq: &str| format!("meta:\n  id: t\n  bit-endian: {order}\nseq:\n{seq}");
-    let n = "  - id: n\n    type: u1\n";
-    let z = "  - id: z\n    type: u1\n    if: a[n] == 5\n";
-    let four = format!("{n}  - id: a\n    type: b4\n    repeat: expr\n    repeat-expr: 4\n{z}");
-    let spans = "n 0..1, a 1..3, a 1..2, a 1..2, a 2..3, a 2..3";
-    assert_eq!(
-        reads(&of("be", &four), b"\x01\x15\x5f\x07"),
-        format!("4: {spans}, z 3..4 {{\"n\":1,\"a\":[1,5,5,15],\"z\":7}}")
+    reads(
+        "{meta: {id: t, $}, {id: z, type: u1, if: 'a[n] == 5'}]}",
+        r#"
+        bit-endian: be}, seq: [{id: n, type: u1}, {id: a, type: b4, repeat: expr, repeat-expr: 4
+            => 01 15 5f 07 => 4: n 0..1, a 1..3, a 1..2, a 1..2, a 2..3, a 2..3, z 3..4 {"n":1,"a":[1,5,5,15],"z":7}
+        => 03 15 5f 07 => 3: n 0..1, a 1..3, a 1..2, a 1..2, a 2..3, a 2..3 {"n":3,"a":[1,5,5,15]}
+        # An element that is not there is no match, as Kaitai stops there.
+        => 04 15 5f 07 => no match
+        bit-endian: le}, seq: [{id: n, type: u1}, {id: a, type: b4, repeat: expr, repeat-expr: 4
+            => 00 15 5f 07 => 4: n 0..1, a 1..3, a 1..2, a 1..2, a 2..3, a 2..3, z 3..4 {"n":0,"a":[5,1,15,5],"z":7}
+        => 02 15 5f 07 => 3: n 0..1, a 1..3, a 1..2, a 1..2, a 2..3, a 2..3 {"n":2,"a":[5,1,15,5]}
+        # The array starts inside a byte, and an element is over two bytes:
+        # 1001 000101 110001, x is 9, then 5 and 49.
+        bit-endian: be}, seq: [{id: n, type: u1}, {id: x, type: b4}, {id: a, type: b6, repeat: expr, repeat-expr: 2
+            => 00 91 71 07 => 4: n 0..1, x 1..2, a 1..3, a 1..3, a 2..3, z 3..4 {"n":0,"x":9,"a":[5,49],"z":7}
+        => 01 91 71 07 => 3: n 0..1, x 1..2, a 1..3, a 1..3, a 2..3 {"n":1,"x":9,"a":[5,49]}
+        "#,
     );
-    assert_eq!(
-        reads(&of("be", &four), b"\x03\x15\x5f\x07"),
-        format!("3: {spans} {{\"n\":3,\"a\":[1,5,5,15]}}")
+    reads(
+        "{meta: {id: t}, seq: [{id: a, $}]}",
+        r#"
+        # The last of bits read to the end: the round that finds no byte left changes nothing of it.
+        type: b4, repeat: eos}, {id: z, type: u1, if: a.last == 5 => 15 => no match
+        => 51 => 1: a 0..1, a 0..1, a 0..1 {"a":[5,1]}
+        # One bit is a condition.
+        type: b1, repeat: expr, repeat-expr: 2}, {id: z, type: u1, if: 'a[1]' => 40 07 => 2: a 0..1, a 0..1, a 0..1, z 1..2 {"a":[false,true],"z":7}
+        => 80 07 => 1: a 0..1, a 0..1, a 0..1 {"a":[true,false]}
+        "#,
     );
-    assert_eq!(
-        reads(&of("le", &four), b"\0\x15\x5f\x07"),
-        format!("4: {spans}, z 3..4 {{\"n\":0,\"a\":[5,1,15,5],\"z\":7}}")
-    );
-    assert_eq!(
-        reads(&of("le", &four), b"\x02\x15\x5f\x07"),
-        format!("3: {spans} {{\"n\":2,\"a\":[5,1,15,5]}}")
-    );
-    // An element that is not there is no match, as Kaitai stops there.
-    assert_eq!(reads(&of("be", &four), b"\x04\x15\x5f\x07"), "no match");
-    // The array starts inside a byte, and an element is over two bytes.
-    let six = format!(
-        "{n}  - id: x\n    type: b4\n  - id: a\n    type: b6\n    repeat: expr\n    \
-         repeat-expr: 2\n{z}"
-    );
-    // 1001 000101 110001: x is 9, then 5 and 49.
-    assert_eq!(
-        reads(&of("be", &six), b"\0\x91\x71\x07"),
-        "4: n 0..1, x 1..2, a 1..3, a 1..3, a 2..3, z 3..4 \
-         {\"n\":0,\"x\":9,\"a\":[5,49],\"z\":7}"
-    );
-    assert_eq!(
-        reads(&of("be", &six), b"\x01\x91\x71\x07"),
-        "3: n 0..1, x 1..2, a 1..3, a 1..3, a 2..3 {\"n\":1,\"x\":9,\"a\":[5,49]}"
-    );
-    // The last of bits read to the end: the round that finds no byte
-    // left changes nothing of it.
-    let last = "  - id: a\n    type: b4\n    repeat: eos\n  - id: z\n    type: u1\n    \
-                if: a.last == 5\n";
-    assert_eq!(reads(&of("be", last), b"\x15"), "no match");
-    assert_eq!(
-        reads(&of("be", last), b"\x51"),
-        "1: a 0..1, a 0..1, a 0..1 {\"a\":[5,1]}"
-    );
-    // One bit: a condition.
-    let flags = "  - id: a\n    type: b1\n    repeat: expr\n    repeat-expr: 8\n  - id: z\n    \
-                 type: u1\n    if: a[6]\n";
-    let read = |input: &[u8]| {
-        reads(&of("be", flags), input)
-            .split(':')
-            .next()
-            .map(String::from)
-    };
-    assert_eq!(read(b"\x02\x07"), Some("2".into()));
-    assert_eq!(read(b"\xfd\x07"), Some("1".into()));
 }
 
-/// An instance that is bits is read from the start of the byte where it
-/// is, whatever the sequence left of its last byte.
+#[test]
+fn bit_fields_are_numbers_like_any_other() {
+    // The order of bits comes from the type, or from the nearest type
+    // around it. A bit is a condition, a bit field chooses a type, counts,
+    // is one of an enum, and is given to the type that needs it.
+    let source = "
+meta: {id: t, bit-endian: $}
+seq:
+  - {id: one, type: b1be}
+  - {id: rest, type: b7be, enum: kinds, valid: {in-enum: true}}
+  - {id: head, type: head}
+  - {id: body, type: body(rest)}
+types:
+  head:
+    seq:
+      - {id: present, type: b1}
+      - {id: kind, type: b3}
+      - {id: count, type: b4}
+      - {id: extra, type: u1, if: present}
+      - {id: what, type: {switch-on: kind, cases: {1: u1, 2: u2be}}}
+      - {id: items, type: u1, repeat: expr, repeat-expr: count, valid: {max: _parent.one.to_i + 1}}
+  body: {params: [{id: n, type: b7}], seq: [{id: all, size: n}]}
+enums: {kinds: {3: three, 5: five}}
+";
+    let data = |lowered: &Lowered, input: &[u8]| {
+        let read = whole(lowered, input);
+        read.split_once(" {")
+            .map_or(read.clone(), |data| format!("{{{}", data.1))
+    };
+    held(
+        source,
+        r#"
+        # one is 1 and rest is 3. head is 0x25: present, kind 2, count 2.
+        le => 83 25 'EWW' 01 02 'abc' => {"one":true,"rest":{"name":"three","value":3},"head":{"present":true,"kind":2,"count":2,"extra":69,"what":22359,"items":[1,2]},"body":{"all":"616263"}}
+        # rest is 5. head is 0x12: not present, kind 1, count 1.
+        => 85 12 'W' 02 'abcde' => {"one":true,"rest":{"name":"five","value":5},"head":{"present":false,"kind":1,"count":1,"what":87,"items":[2]},"body":{"all":"6162636465"}}
+        # An item above what the first bit allows, with the bit up and down, and a value outside the enum.
+        => 85 12 'W' 03 'abcde' => no match
+        => 05 12 'W' 02 'abcde' => no match
+        => 05 12 'W' 01 'abcde' => {"one":false,"rest":{"name":"five","value":5},"head":{"present":false,"kind":1,"count":1,"what":87,"items":[1]},"body":{"all":"6162636465"}}
+        => 84 12 'W' 02 'abcd' => no match
+        # The same head read from the top: not present, kind 2, count 5.
+        be => 83 25 'WW' 01 02 01 02 01 'abc' => {"one":true,"rest":{"name":"three","value":3},"head":{"present":false,"kind":2,"count":5,"what":22359,"items":[1,2,1,2,1]},"body":{"all":"616263"}}
+        "#,
+        data,
+    );
+}
+
 #[test]
 fn an_instance_that_is_bits_starts_a_byte() {
-    let source = "
-meta:
-  id: t
-seq:
-  - id: a
-    type: b4
-instances:
-  low:
-    pos: 1
-    type: b12
-  each:
-    pos: 0
-    type: b2
-    repeat: expr
-    repeat-expr: 3
-";
-    assert_eq!(
-        reads(source, b"\xab\xcd\xef"),
-        "1: a 0..1, low 1..3, each 0..1, each 0..1, each 0..1, each 0..1 \
-         {\"a\":10,\"low\":3294,\"each\":[2,2,2]}"
+    reads(
+        "
+meta: {id: t}
+seq: [{id: a, type: b4}]
+instances: {low: {pos: 1, type: b12}, each: {pos: 0, type: b2, repeat: expr, repeat-expr: 3}}
+",
+        r#"ab cd ef => 1: a 0..1, low 1..3, each 0..1, each 0..1, each 0..1, each 0..1 {"a":10,"low":3294,"each":[2,2,2]}"#,
+    );
+}
+
+#[test]
+fn an_element_of_repeated_bits_has_the_name_of_its_enum() {
+    reads(
+        "
+meta: {id: t}
+seq: [{id: n, type: u1}, {id: a, type: b4, enum: kinds, repeat: expr, repeat-expr: n}]
+enums: {kinds: {1: one, 2: two}}
+",
+        r#"
+        03 12 30 => 3: n 0..1, a 1..3, a 1..2, a 1..2, a 2..3 {"n":3,"a":[{"name":"one","value":1},{"name":"two","value":2},3]}
+        05 12 30 => no match
+        "#,
     );
 }
 
@@ -1259,36 +750,37 @@ instances:
 /// stream: the entries of a colour table, wide as a header says.
 #[test]
 fn a_choice_of_bit_fields_of_whole_bytes_is_repeated_to_the_end() {
-    let of = |order: &str| {
-        format!(
-            "meta:\n  id: t\n  bit-endian: {order}\nseq:\n  - id: n\n    type: u1\n  - id: e\n    \
-             type:\n      switch-on: n\n      cases:\n        1: b24\n        2: b16\n        \
-             3: b8\n    repeat: eos\n"
-        )
-    };
-    assert_eq!(
-        reads(&of("be"), b"\x01\x01\x02\x03\x04\x05\x06"),
-        "7: n 0..1, e 1..7, e 1..4, e 4..7 {\"n\":1,\"e\":[66051,263430]}"
+    reads(
+        "
+meta: {id: t, bit-endian: $}
+seq: [{id: n, type: u1}, {id: e, type: {switch-on: n, cases: {1: b24, 2: b16, 3: b8}}, repeat: eos}]
+",
+        r#"
+        be => 01 010203 040506 => 7: n 0..1, e 1..7, e 1..4, e 4..7 {"n":1,"e":[66051,263430]}
+        le => 01 010203 040506 => 7: n 0..1, e 1..7, e 1..4, e 4..7 {"n":1,"e":[197121,394500]}
+        be => 02 0102 0304 => 5: n 0..1, e 1..5, e 1..3, e 3..5 {"n":2,"e":[258,772]}
+        => 03 07 08 => 3: n 0..1, e 1..3, e 1..2, e 2..3 {"n":3,"e":[7,8]}
+        # An entry that is cut short is no entry.
+        => 01 010203 0405 => no match
+        # No type for the value: nothing is read, and there is no end to it on bytes that are left.
+        => 04 => 1: n 0..1, e 1..1 {"n":4,"e":[]}
+        => 04 01 => more than 262176 steps
+        "#,
     );
-    assert_eq!(
-        reads(&of("le"), b"\x01\x01\x02\x03\x04\x05\x06"),
-        "7: n 0..1, e 1..7, e 1..4, e 4..7 {\"n\":1,\"e\":[197121,394500]}"
+}
+
+#[test]
+fn a_description_that_ends_inside_a_byte_leaves_it() {
+    let source = |last: &str| format!("meta: {{id: t}}\nseq: [{{id: a, type: b4}}, {last}]\n");
+    assert_eq!(refused(&source("{id: b, type: b61}")), ["lowered"]);
+    reads(
+        &source("{id: b, type: $}"),
+        r#"
+        b3 => ff => 1: a 0..1, b 0..1 {"a":15,"b":7}
+        # Sixty-four bits that start inside a byte, above 2^63.
+        b64, valid: 13140889679537268250 => bb 65 dd 18 a4 56 a6 61 a4 => 9: a 0..1, b 0..9 {"a":11,"b":13140889679537268250}
+        => bb 65 dd 18 a4 56 a6 61 => no match
+        b64, valid: 13140889679537268251 => bb 65 dd 18 a4 56 a6 61 a4 => no match
+        "#,
     );
-    assert_eq!(
-        reads(&of("be"), b"\x02\x01\x02\x03\x04"),
-        "5: n 0..1, e 1..5, e 1..3, e 3..5 {\"n\":2,\"e\":[258,772]}"
-    );
-    assert_eq!(
-        reads(&of("be"), b"\x03\x07\x08"),
-        "3: n 0..1, e 1..3, e 1..2, e 2..3 {\"n\":3,\"e\":[7,8]}"
-    );
-    // An entry that is cut short is no entry.
-    assert_eq!(reads(&of("be"), b"\x01\x01\x02\x03\x04\x05"), "no match");
-    // No type for the value: nothing is read, and there is no end to it on
-    // bytes that are left.
-    assert_eq!(
-        reads(&of("be"), b"\x04"),
-        "1: n 0..1, e 1..1 {\"n\":4,\"e\":[]}"
-    );
-    assert_eq!(reads(&of("be"), b"\x04\x01"), "more than 262176 steps");
 }
