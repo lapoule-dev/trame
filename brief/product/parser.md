@@ -27,6 +27,14 @@ costs little beyond it, and does not change the order of work.
 - **Standard output only.** The command writes what it has to say to
   standard output and the reasons of what failed to standard error. It
   has no option that names a file to write: the shell does that.
+- **Many files, side by side.** One parser serves all the threads, and
+  what it compiles is compiled once. A file goes to each core
+  (`trame_cli::batch`), and what the files hold is told in their order, so
+  that a batch says the same on any number of cores: `work` is what is sent
+  out and may run anywhere, `tell` is what brings it together, and the two
+  stay apart when there will be several processes. No thread is far ahead
+  of what is told, which bounds the memory: four files for each, to
+  confirm, as is the number of cores by default (`--jobs`).
 - **Checking is a command of its own.** Saying only whether a file is what
   the description says builds no data and prints none: it is not an option
   of `parse` (points 26 and 27).

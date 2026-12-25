@@ -2,6 +2,7 @@
 
 mod array_values;
 mod asked;
+mod batch;
 mod bytes_compared;
 mod choices_values;
 mod compared;

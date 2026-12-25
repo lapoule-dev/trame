@@ -232,6 +232,10 @@ same whichever engine read the file: compiled code once it pays, which is
 the default, the reference engine with `--engine reference`, compiled code
 from the first byte with `--engine compiled`. A test holds them to it.
 
+Many files are read side by side, one for each core, or as many at the same
+time as `--jobs` says. What is printed is in the order of the files, and the
+same whatever their number.
+
 When a file is not what the description says, `check` tells on standard
 error how far it was read and what stopped it. For the same PNG cut after
 40 bytes:
