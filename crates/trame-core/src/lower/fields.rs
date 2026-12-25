@@ -1,7 +1,7 @@
 //! Fields: what the plan says of each, an attribute with its condition and
 //! its repetition, and one element of it.
 
-use crate::model::{Attr, Extent, Number, Repeat, Size, Switch, What};
+use crate::model::{Attr, Enum, Extent, Number, Repeat, Size, Switch, What};
 use crate::plan::build::{
     ahead, as_long_as, at, case, field, lit, num, set, skip, slot, sub, switch_or, times,
 };
@@ -19,7 +19,7 @@ use super::process::decodes;
 use super::scope::{It, Scope};
 use super::unsigned::{Span, either_way, held_as, read_unsigned, signs_apart};
 use super::until::rounds_until;
-use super::{Cut, Field, Lowerer, Reading};
+use super::{Cut, Field, Lowerer, Reading, Worth};
 
 impl<'a> Lowerer<'a> {
     /// The field of the plan that the attribute being written is when it
@@ -42,23 +42,7 @@ impl<'a> Lowerer<'a> {
             Some(path) if integer => self.find_enum(scope.ty, path),
             _ => None,
         };
-        // The 64 bits of a number may be those of another: a name is that of
-        // a number the field holds, and the names are kept twice when they
-        // are not the same for a number with a sign and one without.
-        let held = held_as(&reading);
-        let names = names.map(|names| {
-            let next = self.enums.len();
-            let apart = !names.values.iter().all(|(value, _)| either_way(*value));
-            let known = (std::ptr::from_ref(names) as usize, apart && !held.signed());
-            let index = *self.enum_ids.entry(known).or_insert(next);
-            if index == next {
-                let holds = |(value, _): &&(i128, String)| Span::one(*value).within(held);
-                let named = |(value, name): &(i128, String)| Some((word(*value)?, name.clone()));
-                let values = names.values.iter().filter(|one| !apart || holds(one));
-                self.enums.push(values.filter_map(named).collect());
-            }
-            index
-        });
+        let names = self.names_of(names, &reading);
         let after = self.nodes[scope.ty].ty.seq.len();
         let shape = Field {
             name,
@@ -75,6 +59,55 @@ impl<'a> Lowerer<'a> {
         self.fields.push(scope.at.clone());
         self.shapes.push(shape);
         id
+    }
+
+    /// The field that a computed instance is.
+    pub(super) fn field_of_worth(
+        &mut self,
+        (ty, index): (usize, usize),
+        worth: Worth,
+        names: Option<&Enum>,
+    ) -> u32 {
+        if let Some(&id) = self.worths.ids.get(&(ty, index)) {
+            return id;
+        }
+        let node = &self.nodes[ty];
+        let name = node.ty.instances[index].id.clone();
+        let at = format!("{}/{name}", node.path);
+        let reading = Reading::Worth(worth);
+        let shape = Field {
+            name,
+            names: self.names_of(names, &reading),
+            reading,
+            instance: Some(index),
+        };
+        let id = self.fields.len() as u32;
+        self.worths.ids.insert((ty, index), id);
+        self.fields.push(at);
+        self.shapes.push(shape);
+        id
+    }
+
+    /// The names of the numbers of an enum, for a field that is read this
+    /// way.
+    fn names_of(&mut self, names: Option<&Enum>, reading: &Reading) -> Option<usize> {
+        // The 64 bits of a number may be those of another: a name is that of
+        // a number the field holds, and the names are kept twice when they
+        // are not the same for a number with a sign and one without.
+        let held = held_as(reading);
+        names.map(|names| {
+            let next = self.enums.len();
+            let apart = !names.values.iter().all(|(value, _)| either_way(*value));
+            let known = (std::ptr::from_ref(names) as usize, apart && !held.signed());
+            let index = *self.enum_ids.entry(known).or_insert(next);
+            if index == next {
+                let holds = |(value, _): &&(i128, String)| Span::one(*value).within(held);
+                let named = |(value, name): &(i128, String)| Some((word(*value)?, name.clone()));
+                let values = names.values.iter().filter(|one| !apart || holds(one));
+                self.enums.push(values.filter_map(named).collect());
+            }
+            index
+        })
     }
 
     pub(super) fn attr(&mut self, scope: &mut Scope, attr: &'a Attr) -> Vec<Op> {

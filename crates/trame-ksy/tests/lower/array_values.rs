@@ -600,11 +600,11 @@ types: {piece: {seq: [{id: v, type: u1}], instances: {twice: {value: '[v, v * 2,
     // It is handed as any value of the structure is: nothing is read again,
     // and the field keeps it in one slot. The other numbers of the list are
     // worked out there, each time the structure is read, which is eight
-    // times here: one slot, and one operation in a sequence.
+    // times here: one slot, and one operation.
     let of = |value: &str| cost(&source.replace('$', value), &[2, 4, 9, 5, 6, 8, 3, 1]);
     assert_eq!(of("one.twice[1]"), of("one.v * 2"));
     let (slots, ops) = of("one.v");
-    assert_eq!(of("one.twice[0]"), (slots + 1, ops + 8 * 2));
+    assert_eq!(of("one.twice[0]"), (slots + 1, ops + 8));
 }
 
 #[test]

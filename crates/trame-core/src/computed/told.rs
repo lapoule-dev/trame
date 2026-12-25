@@ -217,11 +217,22 @@ impl<'a> Values<'a, Spans<'a>> {
         (!numbers.is_empty() && !self.known.by_name()).then_some(numbers)
     }
 
+    /// Whether each value is worked out by the evaluator, whatever else says
+    /// what it is.
+    pub(crate) fn only_by_name(&self) -> bool {
+        self.known.by_name()
+    }
+
+    /// The instances of a type, by their places, nothing being known of them.
+    pub(crate) fn unknown(&self, ty: usize, to: &mut Vec<Quick>) {
+        to.clear();
+        to.resize(self.ty(ty).instances.len(), Quick::Unknown);
+    }
+
     /// What the instances of a structure of this type are worth, by their
     /// places among those of the type, as far as that is quickly known.
     pub(crate) fn quickly(&self, at: At, ty: usize, scratch: &mut Scratch, to: &mut Vec<Quick>) {
-        to.clear();
-        to.resize(self.ty(ty).instances.len(), Quick::Unknown);
+        self.unknown(ty, to);
         if let Some(numbers) = self.numbers(ty)
             && self.spend(numbers.steps).is_ok()
         {

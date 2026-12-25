@@ -9,11 +9,13 @@
 //! Every lowering here runs apart and is given a time: a test ends on its
 //! own, whatever the lowering does.
 
+use std::collections::BTreeSet;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 use std::{panic, thread};
 
 use trame_core::lower::{Lowered, MAX_TRY, MAX_WORK, lower_counted};
+use trame_core::plan::Op;
 use trame_ksy::import::import;
 use trame_testing::lowering::{library, numbered, rule, shows, spans, unread};
 use trame_testing::tables::{bytes, table};
@@ -51,9 +53,27 @@ fn steps(source: &str) -> usize {
     lower_in_time(source).1
 }
 
-/// The slots of the rule of the first type.
+/// The slots that the rule of the first type fills up to its last field:
+/// what is worked out after it is recorded, and nothing is read by it.
 fn slots(source: &str) -> usize {
-    rule(&lowered(source), "t").slots
+    let lowered = lowered(source);
+    let Op::Seq(ops) = &rule(&lowered, "t").body else {
+        panic!("one operation");
+    };
+    let last = ops.iter().rposition(|op| matches!(op, Op::Field { .. }));
+    let mut filled = BTreeSet::new();
+    for op in &ops[..=last.unwrap()] {
+        op.each(&mut |op| {
+            if let Op::Let { slot, .. }
+            | Op::Prim {
+                into: Some(slot), ..
+            } = op
+            {
+                filled.insert(*slot);
+            }
+        });
+    }
+    filled.len()
 }
 
 /// One type that reads a byte `n`, then as many bytes as this expression

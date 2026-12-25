@@ -207,9 +207,12 @@ where it is handed and where it is asked for. What is written
 once counts once, and what is written out at each place that
 names it counts at each. A lowering takes 4 194 304 steps at
 most, all its tries together (`lower::MAX_WORK`), and one try an
-eighth of that (`lower::MAX_TRY`). A try that would pass a bound
-is given up as one that meets a construct no plan can say: the
-instances it added are left unread, or tried again by halves,
+eighth of that (`lower::MAX_TRY`). The numbers that a plan
+records for the data (point 116) are written once the tries are
+over, in two more at most, which are not counted. A try that
+would pass a bound is given up as one that meets a construct
+no plan can say: the instances it added are left unread, or
+tried again by halves,
 and the bound is named (`work/more than 524288 steps in one
 try`, `work/more than 4194304 steps in all`). Each is an error by
 a test, which ends on its own: a chain of values refused by

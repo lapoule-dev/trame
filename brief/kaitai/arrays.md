@@ -131,7 +131,8 @@ time.
 - In the data, what an element is handed of its array (`type: p(x.size)`) is
   what the array was then: 0, 1, 2 for three elements, and no longer 3 for each
   (`computed/growing.rs`). An instance that something may have asked for while
-  the array was read is told as not computed.
+  the array was read is told as not computed, unless the plan recorded what the
+  structure was handed then (point 116).
 - A value that a structure computes from a field read after it is written where
   it is asked for (`lower/awaited.rs`), when what it is made of no longer
   changes by then: constants, parameters, fields, instances that another

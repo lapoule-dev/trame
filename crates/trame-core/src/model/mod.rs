@@ -195,6 +195,14 @@ pub enum Number {
 }
 
 impl Number {
+    /// How many bytes it takes.
+    pub fn size(self) -> usize {
+        match self {
+            Number::Exact(prim) => prim.size(),
+            Number::Default { bytes, .. } => bytes,
+        }
+    }
+
     /// The primitive this number is under a byte order.
     pub fn prim(self, order: Order) -> Prim {
         match self {

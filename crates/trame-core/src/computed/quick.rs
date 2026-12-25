@@ -11,11 +11,11 @@
 use std::cell::Cell;
 
 use super::names::Member;
-use super::{At, Known, Source, Spans, Values};
+use super::{At, Known, Source, Spans, Values, attr_at};
 use crate::expr::{BinOp, Expr, UnOp, Value};
 use crate::json::bits;
 use crate::lower::{Lowered, Reading};
-use crate::model::{Attr, InstanceBody, ValueType, What};
+use crate::model::{Attr, Enum, InstanceBody, Type, ValueType, What};
 use crate::plan::float_remainder;
 use crate::prim;
 
@@ -47,6 +47,11 @@ pub(crate) enum Quick {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// The number that the run recorded in this field.
+    Recorded {
+        field: u32,
+        number: u64,
+    },
 }
 
 /// An expression, over the fields that a structure holds.
@@ -108,10 +113,68 @@ pub(super) struct Numbers {
     pub(super) alone: bool,
 }
 
+/// The types of a library, for who looks at what they compute.
+pub(crate) trait Computes<'a> {
+    fn ty(&self, ty: usize) -> &'a Type;
+    fn find_enum(&self, from: usize, path: &[String]) -> Option<&'a Enum>;
+    /// What a name is in a type.
+    fn member(&self, ty: usize, name: &str) -> Option<Member>;
+}
+
+impl<'a> Computes<'a> for Values<'a, Spans<'a>> {
+    fn ty(&self, ty: usize) -> &'a Type {
+        Values::ty(self, ty)
+    }
+
+    fn find_enum(&self, from: usize, path: &[String]) -> Option<&'a Enum> {
+        self.tree.find_enum(from, path)
+    }
+
+    fn member(&self, ty: usize, name: &str) -> Option<Member> {
+        self.table(ty).get(name)
+    }
+}
+
+/// What a computed instance that is a number is.
+#[derive(Clone, Copy)]
+pub(crate) enum Number<'a> {
+    Int,
+    Float,
+    Bool,
+    /// A number of this enum.
+    Enum(&'a Enum),
+}
+
+/// The computed instances of a type that are numbers made of what it reads
+/// and is handed, each after those that it names: by its place among the
+/// instances of the type.
+pub(crate) fn computes<'a>(of: &dyn Computes<'a>, ty: usize) -> Vec<(usize, Number<'a>)> {
+    let making = Making::all(of, ty);
+    let number = |kind| match kind {
+        Kind::Int => Some(Number::Int),
+        Kind::Float => Some(Number::Float),
+        Kind::Bool => Some(Number::Bool),
+        Kind::Enum(at) => {
+            let mut enums = making.enums.iter();
+            Some(Number::Enum(enums.find(|one| address(one) == at)?))
+        }
+    };
+    let found = making.done.iter();
+    found
+        .filter_map(|one| Some((one.index?, number(one.kind)?)))
+        .collect()
+}
+
+fn address(of: &Enum) -> usize {
+    std::ptr::from_ref(of) as usize
+}
+
 /// What finds how the instances of a type are worked out.
 struct Making<'v, 'a> {
-    values: &'v Values<'a, Spans<'a>>,
+    of: &'v dyn Computes<'a>,
     ty: usize,
+    /// The enums that are named.
+    enums: Vec<&'a Enum>,
     /// The places of the fields that are named.
     fields: Vec<usize>,
     /// What each instance of the type became: nothing while it is looked
@@ -125,20 +188,13 @@ struct Making<'v, 'a> {
 
 impl Numbers {
     pub(super) fn of<'a>(values: &Values<'a, Spans<'a>>, ty: usize) -> Numbers {
-        let mut making = Making {
-            values,
-            ty,
-            fields: Vec::new(),
-            seen: vec![None; values.ty(ty).instances.len()],
-            params: Vec::new(),
-            done: Vec::new(),
-            steps: Cell::new(0),
-        };
+        let making = Making::all(values, ty);
         let mut alone = true;
         for (index, one) in values.ty(ty).instances.iter().enumerate() {
-            let place = making.instance(index, 1);
             let named = |place: usize| matches!(making.done[place].kind, Kind::Enum(_));
-            let known = place.is_some_and(|place| !named(place));
+            let known = making.seen[index]
+                .flatten()
+                .is_some_and(|place| !named(place));
             alone &= known || matches!(one.body, InstanceBody::Read { .. });
         }
         alone &= making.params.is_empty();
@@ -198,7 +254,26 @@ impl Numbers {
     }
 }
 
-impl<'a> Making<'_, 'a> {
+impl<'v, 'a> Making<'v, 'a> {
+    /// All the instances of a type.
+    fn all(of: &'v dyn Computes<'a>, ty: usize) -> Making<'v, 'a> {
+        let count = of.ty(ty).instances.len();
+        let mut making = Making {
+            of,
+            ty,
+            enums: Vec::new(),
+            fields: Vec::new(),
+            seen: vec![None; count],
+            params: Vec::new(),
+            done: Vec::new(),
+            steps: Cell::new(0),
+        };
+        for index in 0..count {
+            making.instance(index, 1);
+        }
+        making
+    }
+
     /// The place among those that are done of an instance, when it is a
     /// number.
     fn instance(&mut self, index: usize, deep: usize) -> Option<usize> {
@@ -212,7 +287,7 @@ impl<'a> Making<'_, 'a> {
             cond,
             enum_name,
             ..
-        } = &self.values.ty(self.ty).instances[index].body
+        } = &self.of.ty(self.ty).instances[index].body
         else {
             return None;
         };
@@ -267,10 +342,10 @@ impl<'a> Making<'_, 'a> {
                 Member::Unread => return None,
             },
             Expr::EnumLit { path, label } => {
-                let found = self.values.tree.find_enum(self.ty, path)?;
+                let found = self.of.find_enum(self.ty, path)?;
                 let (value, _) = found.values.iter().find(|(_, name)| name == label)?;
                 let value = Node::Known(i64::try_from(*value).ok()?);
-                (value, Kind::Enum(std::ptr::from_ref(found) as usize))
+                (value, Kind::Enum(address(found)))
             }
             Expr::Unary(op, of) => {
                 let (node, kind) = self.node(of, deep)?;
@@ -307,7 +382,7 @@ impl<'a> Making<'_, 'a> {
                     let Member::Field(place) = self.member(base)? else {
                         return None;
                     };
-                    let attr = self.values.attr_at(self.ty, place)?;
+                    let attr = attr_at(self.of.ty(self.ty), place)?;
                     let field = self.field(place);
                     match (&attr.repeat, &attr.what) {
                         (Some(_), _) => (Node::Count(field), Kind::Int),
@@ -355,7 +430,7 @@ impl<'a> Making<'_, 'a> {
         if let Some((_, place)) = known {
             return Some(*place);
         }
-        let param = &self.values.ty(self.ty).params[index];
+        let param = &self.of.ty(self.ty).params[index];
         let kind = match param.ty.as_ref()? {
             ValueType::Number(number) if super::names::is_float(*number) => Kind::Float,
             ValueType::Bits(1) | ValueType::Bool => Kind::Bool,
@@ -381,14 +456,14 @@ impl<'a> Making<'_, 'a> {
     fn member(&self, name: &str) -> Option<Member> {
         match name {
             "_index" | "_io" | "_sizeof" | "_parent" | "_root" => None,
-            _ => self.values.table(self.ty).get(name),
+            _ => self.of.member(self.ty, name),
         }
     }
 
     /// The field at a place, when it is one value or, `repeated`, a list of
     /// some.
     fn attr(&self, place: usize, repeated: bool) -> Option<&'a Attr> {
-        let attr = self.values.attr_at(self.ty, place)?;
+        let attr = attr_at(self.of.ty(self.ty), place)?;
         (attr.repeat.is_some() == repeated).then_some(attr)
     }
 
@@ -402,11 +477,16 @@ impl<'a> Making<'_, 'a> {
     }
 
     /// What the number that a field reads is.
-    fn kind(&self, attr: &Attr) -> Option<Kind> {
+    fn kind(&mut self, attr: &Attr) -> Option<Kind> {
         let kind = match &attr.what {
             What::Bits { width: 1, .. } if attr.enum_name.is_none() => Kind::Bool,
             What::Bits { .. } => Kind::Int,
-            What::Number(number) if super::names::is_float(*number) => Kind::Float,
+            // One of four bytes is told apart from one of eight: what works
+            // out the others gives it.
+            What::Number(number) if super::names::is_float(*number) => match number.size() {
+                8 => Kind::Float,
+                _ => return None,
+            },
             What::Number(_) => Kind::Int,
             _ => return None,
         };
@@ -416,9 +496,10 @@ impl<'a> Making<'_, 'a> {
         }
     }
 
-    fn of_enum(&self, path: &[String]) -> Option<Kind> {
-        let found = self.values.tree.find_enum(self.ty, path)?;
-        Some(Kind::Enum(std::ptr::from_ref(found) as usize))
+    fn of_enum(&mut self, path: &[String]) -> Option<Kind> {
+        let found = self.of.find_enum(self.ty, path)?;
+        self.enums.push(found);
+        Some(Kind::Enum(address(found)))
     }
 }
 

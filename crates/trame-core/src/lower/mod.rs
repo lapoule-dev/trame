@@ -382,6 +382,7 @@ mod valid;
 mod values;
 mod wandering;
 mod work;
+mod worth;
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -458,9 +459,9 @@ pub struct Field {
     pub reading: Reading,
     /// The names of its values, as an index into [`Lowered::enums`].
     pub names: Option<usize>,
-    /// For an instance read at a position, its place among the instances of
-    /// its type. Its bytes may be anywhere in the input: they need not be
-    /// among those of the structure that holds it.
+    /// For an instance, its place among those of its type. The bytes of one
+    /// that is read at a position may be anywhere in the input: they need
+    /// not be among those of the structure that holds it.
     pub instance: Option<usize>,
 }
 
@@ -512,9 +513,25 @@ pub enum Reading {
     /// first structure. In the data it is the way to that structure, as a
     /// computed instance that names one is.
     Same,
+    /// No bytes: a computed instance that the plan itself works out
+    /// ([`Op::Worth`](crate::plan::Op::Worth)). Its span starts at the number
+    /// that it is. Where there is none, only the description says what the
+    /// instance is worth.
+    Worth(Worth),
     /// No bytes: the mark that an instance read at a position was left
     /// out of this file, and why. It holds nothing and is not in the data.
     LeftOut(Missing),
+}
+
+/// What the 64 bits of a number that a plan works out are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Worth {
+    /// An integer with a sign.
+    Int,
+    /// A float of eight bytes.
+    Float,
+    /// A truth: no when it is zero.
+    Bool,
 }
 
 /// Why an instance read at a position is not in the data of a file.
@@ -597,7 +614,8 @@ pub fn lower(library: &Library) -> Result<Lowered, Vec<Unsupported>> {
 }
 
 /// What [`lower`] gives, with the steps it took, all its tries together:
-/// [`MAX_WORK`] at most.
+/// [`MAX_WORK`] at most. Writing the plan again with the numbers that it
+/// records is not among them: it takes those of two tries at most.
 pub fn lower_counted(library: &Library) -> (Result<Lowered, Vec<Unsupported>>, usize) {
     // The steps that the tries may still take, all together.
     let mut work = MAX_WORK;
@@ -703,6 +721,7 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
         let untried = |one: &&(usize, usize)| !out.contains_key(*one);
         let left: Vec<_> = aside.keys().filter(untried).copied().collect();
         if left.is_empty() {
+            (lowered, aside) = worth::recorded(now, &read, (lowered, aside));
             // What is left unread, sorted by name, each with its refusals.
             let why = |(one, name)| (name, out.remove(&one).unwrap_or_default());
             let mut unread: Vec<(String, Vec<Unsupported>)> = aside.into_iter().map(why).collect();
@@ -754,12 +773,24 @@ fn settle(
     read: &Instances,
     work: &mut usize,
 ) -> Result<(Lowered, Aside), Vec<Unsupported>> {
+    settled(source, read, work, worth::Known::default())?.finish()
+}
+
+/// The same, before it is known whether something is refused. The plan
+/// records the numbers that these say.
+fn settled<'a>(
+    source: Source<'a>,
+    read: &Instances,
+    work: &mut usize,
+    worths: worth::Known<'a>,
+) -> Result<Lowerer<'a>, Vec<Unsupported>> {
     let granted = MAX_TRY.min(*work);
     if granted == 0 {
         let at = source.library.roots.first().map_or("", |root| &root.id);
         return Err(vec![out_of_work(at, granted)]);
     }
     let mut lowerer = Lowerer::new(source);
+    lowerer.worths = worths;
     let Some(&root) = lowerer.roots.first() else {
         return Err(vec![unsupported("", "library/no description")]);
     };
@@ -772,9 +803,9 @@ fn settle(
         && !lowerer.is_stopped()
         && let Some(arrays) = lowerer.written_otherwise()
     {
-        let left = lowerer.left;
+        let (left, worths) = (lowerer.left, lowerer.worths.again());
         lowerer = Lowerer::new(source);
-        lowerer.left = left;
+        (lowerer.left, lowerer.worths) = (left, worths);
         lowerer.write_down(arrays);
         settled = lowerer.passes(root, read);
     }
@@ -783,7 +814,7 @@ fn settle(
         return Err(vec![out_of_work(at, granted)]);
     }
     if settled {
-        return lowerer.finish();
+        return Ok(lowerer);
     }
     let at = &lowerer.nodes[root].path;
     Err(vec![unsupported(at, "type/values that do not settle")])
@@ -948,6 +979,8 @@ struct Lowerer<'a> {
     /// The computed instances that change while an array of their type is
     /// read, by the type and the place of the array.
     changing: RefCell<HashMap<(usize, usize), first_asked::Changing<'a>>>,
+    /// What is known of the numbers that the plan records.
+    worths: worth::Known<'a>,
     /// How the structures of text are given: see `meanings`.
     gathered: BTreeMap<Option<u32>, Gathered>,
 }
@@ -1051,6 +1084,7 @@ impl<'a> Lowerer<'a> {
             bits: bits::Known::default(),
             forgets: forgets::Known::default(),
             changing: RefCell::default(),
+            worths: worth::Known::default(),
             gathered: BTreeMap::new(),
         };
         // The types of every use of a composite are types like the others
@@ -1084,6 +1118,7 @@ impl<'a> Lowerer<'a> {
         self.fields.clear();
         self.shapes.clear();
         self.field_ids.clear();
+        self.worths.ids.clear();
         self.enums.clear();
         self.enum_ids.clear();
         self.refused.clear();

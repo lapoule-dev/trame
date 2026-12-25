@@ -24,7 +24,7 @@ use crate::computed::{
 use crate::encoding::Encoding;
 use crate::expr::{EvalError, Value};
 use crate::found;
-use crate::lower::{Cut, Field, Gathered, Lowered, Reading};
+use crate::lower::{Cut, Field, Gathered, Lowered, Reading, Worth};
 use crate::model::{Constant, Library, Meaning};
 use crate::plan::{MAX_DEPTH, Parsed, Recorded, Span};
 use crate::prim::{Kind, Order};
@@ -111,6 +111,9 @@ struct Open<'a> {
     found: usize,
     /// Whether what it is was said to what computes its instances.
     entered: Entered,
+    /// How many computed instances the run had said the numbers of when it was
+    /// opened, and nothing had given yet: those said since are its own.
+    recorded: usize,
     /// How many values were to come last when it was opened: those that were
     /// said to be since are its own ([`Builder::put_last`]).
     later: usize,
@@ -359,6 +362,9 @@ struct Computing<'a> {
     /// What the instances of the structure that is being closed are worth,
     /// as far as that is quickly known.
     quick: Vec<Quick>,
+    /// The computed instances that the run recorded in the structures that
+    /// are open: each by its place among those of its type.
+    recorded: Vec<(usize, Quick)>,
     scratch: Scratch,
     /// How many steps each value takes, once it is worked out.
     size: fn(Item) -> usize,
@@ -490,6 +496,19 @@ fn walk<'a>(
                 _ => return Err(malformed("holds fields and is not a structure")),
             }
         }
+        // What the plan worked out is given with what else is computed.
+        if let Reading::Worth(_) = field.reading {
+            let Some(instance) = field.instance.filter(|_| span.inside == 0) else {
+                return Err(malformed("not a computed instance"));
+            };
+            if let Some(computing) = &mut computing {
+                let (field, number) = (span.field, span.start);
+                let worth = Quick::Recorded { field, number };
+                computing.recorded.push((instance, worth));
+            }
+            index += 1;
+            continue;
+        }
         let end = span.after(index, holder.end);
         if end > holder.end.min(spans.len()) {
             return Err(malformed("holds more than what holds it"));
@@ -590,8 +609,11 @@ fn walk<'a>(
             _ => None,
         };
         let this = (index as At + 1, end, holds, gathered);
-        let this = opened(&mut to, lowered, parsed, aside, this)?;
-        open.push(this);
+        let recorded = computing.as_ref().map_or(0, |one| one.recorded.len());
+        open.push(Open {
+            recorded,
+            ..opened(&mut to, lowered, parsed, aside, this)?
+        });
         index += 1;
         let last = open.len() - 1;
         if let Some(computing) = &mut computing
@@ -764,6 +786,7 @@ fn opened<'a>(
         count: 0,
         found: 0,
         entered: Entered::No,
+        recorded: 0,
         later: to.coming_last(),
         aside,
         turns,
@@ -830,6 +853,7 @@ fn holding<'a>(
             FIRST => Entered::Computes,
             _ => Entered::No,
         },
+        recorded: 0,
         later: 0,
         aside: None,
         turns: None,
@@ -877,6 +901,9 @@ fn close<'a>(
     let Some(last) = open.pop() else {
         return Ok(());
     };
+    if let Some(computing) = computing {
+        computing.recorded.truncate(last.recorded);
+    }
     to.put_last(last.later);
     let count = match last.holds {
         Holds::One if last.count != 1 => return Err(Wrong::Malformed("not one value")),
@@ -1085,6 +1112,7 @@ impl<'a> Computing<'a> {
             uncomputed: Vec::new(),
             told: HashMap::new(),
             quick: Vec::new(),
+            recorded: Vec::new(),
             scratch: Scratch::default(),
             size: |item| item.written(),
         }
@@ -1159,8 +1187,20 @@ impl<'a> Computing<'a> {
             Entered::No | Entered::Quiet | Entered::Failed => return,
         };
         let computed = self.values.computed_of(ty);
-        self.values
-            .quickly(last.at, ty, &mut self.scratch, &mut self.quick);
+        let recorded = match self.values.only_by_name() {
+            true => &[],
+            false => self.recorded.get(last.recorded..).unwrap_or_default(),
+        };
+        match recorded.len() < computed.len() {
+            true => (self.values).quickly(last.at, ty, &mut self.scratch, &mut self.quick),
+            // Nothing else is to be worked out.
+            false => self.values.unknown(ty, &mut self.quick),
+        }
+        for (index, worth) in recorded {
+            if let Some(quick) = self.quick.get_mut(*index) {
+                *quick = *worth;
+            }
+        }
         // What is not quickly known needs all that is around it.
         if matches!(last.entered, Entered::Alone(_))
             && computed
@@ -1234,6 +1274,14 @@ impl<'a> Computing<'a> {
             Quick::Int(number) => to.int(i128::from(number)),
             Quick::Float(float) => to.float(float),
             Quick::Bool(bit) => to.bool(bit),
+            Quick::Recorded { field, number } => {
+                let field = &self.lowered.fields[field as usize];
+                match field.reading {
+                    Reading::Worth(Worth::Float) => to.float(f64::from_bits(number)),
+                    Reading::Worth(Worth::Bool) => to.bool(number != 0),
+                    _ => integer(to, self.lowered, field, number as i64, false),
+                }
+            }
             Quick::Nothing | Quick::Unknown => return Ok(false),
         }
         self.values.wrote((self.size)(to.item(start)))?;
@@ -1354,6 +1402,7 @@ fn value_of<'a>(
         Reading::Found => return Err(malformed("what was found of no type")),
         Reading::Same => return Err(malformed("what stands elsewhere")),
         Reading::LeftOut(_) => return Err(malformed("was left out")),
+        Reading::Worth(_) => return Err(malformed("a number of no structure")),
     }
     Ok(())
 }

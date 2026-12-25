@@ -688,9 +688,10 @@ impl Parser {
     /// [`Parsed::last`] and [`Parsed::end_of`]. Nothing when no field was
     /// read.
     pub fn last_read(&self, parsed: &Parsed) -> Option<(String, u64)> {
-        // The mark of an instance left out is no field of the data. A
-        // file that has none is looked at as it is.
-        let last = match self.leaves && parsed.spans.iter().any(|span| self.is_mark(span)) {
+        // The mark of an instance left out is no field of the data, and what
+        // was worked out was not read. A file that has none is looked at as
+        // it is.
+        let last = match parsed.spans.iter().any(|span| self.is_unread(span)) {
             true => {
                 let (read, places) = self.unmarked(parsed);
                 places[read.last()?]
@@ -701,16 +702,19 @@ impl Parser {
         Some((path, parsed.end_of(last)))
     }
 
-    /// Whether a field found is the mark of an instance left out.
-    fn is_mark(&self, span: &Span) -> bool {
+    /// Whether a field found is of no bytes: the mark of an instance left
+    /// out, or a number that was worked out.
+    fn is_unread(&self, span: &Span) -> bool {
         let field = self.lowered.fields.get(span.field as usize);
-        field.is_some_and(|field| matches!(field.reading, Reading::LeftOut(_)))
+        let unread =
+            |field: &Field| matches!(field.reading, Reading::LeftOut(_) | Reading::Worth(_));
+        field.is_some_and(unread)
     }
 
-    /// The fields without the marks of the instances left out, and the
-    /// place each had among them all.
+    /// The fields that were read, without the marks of the instances left out
+    /// and the numbers worked out, and the place each had among them all.
     fn unmarked(&self, parsed: &Parsed) -> (Parsed, Vec<usize>) {
-        let mark = |span: &Span| self.is_mark(span);
+        let mark = |span: &Span| self.is_unread(span);
         // How many marks stand before each place.
         let mut before = Vec::with_capacity(parsed.spans.len() + 1);
         before.push(0u32);

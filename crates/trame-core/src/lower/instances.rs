@@ -1,7 +1,7 @@
 //! Instances: those read at a position, once, before what needs them, and
 //! the computed ones, written out where they are used.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::expr::Expr;
 use crate::model::{Attr, Instance, InstanceBody, What};
@@ -196,6 +196,7 @@ impl Lowerer<'_> {
             handed: Vec::new(),
             made: Vec::new(),
             alone: None,
+            worked: HashMap::new(),
             wanders: std::mem::take(&mut scope.wanders),
         };
         let outer = std::mem::replace(scope, inner);
@@ -442,6 +443,9 @@ impl Lowerer<'_> {
         let index = self.nodes[scope.ty].ty.instances.iter().position(is);
         if let Some(index) = index {
             self.names_computed(scope, index);
+            if let Some(value) = self.worked(scope, index) {
+                return value;
+            }
         }
         if let (Some(index), Some(kept)) = (index, scope.held.get(&instance.id))
             && scope.done.contains(&index)
