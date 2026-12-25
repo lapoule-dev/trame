@@ -11,9 +11,13 @@ repository.workspace = true
 blake3 = { version = "1.8.9", features = ["pure"] }
 # Shift_JIS, as the Encoding Standard decodes it.
 encoding_rs = "0.8.44"
+# Bytes as hexadecimal.
+faster-hex = { version = "2.1.0", default-features = false, features = ["std"] }
 # Integers and floats as text, and floats from text.
 fast-float2 = "0.2.4"
 itoa = "1.0.19"
+# A function compiled for AVX2 too, and chosen when it first runs.
+multiversion = "0.8.1"
 zmij = "1.0.23"
 # Whether bytes are UTF-8.
 simdutf8 = "0.1.5"

@@ -215,15 +215,9 @@ fn float(out: &mut impl Write, value: impl zmij::Float + Display) -> Result {
 /// Two digits for each byte.
 fn hex(out: &mut impl Write, bytes: &[u8], style: Style) -> Result {
     out.write_str(if style == Style::Json { "\"" } else { "x\"" })?;
-    // Without a table, so that many are worked out at once.
-    let digit = |half: u8| half + if half < 10 { b'0' } else { b'a' - 10 };
-    let mut digits = [0; 128];
+    let mut digits = [0; 512];
     for bytes in bytes.chunks(digits.len() / 2) {
-        let digits = &mut digits[..2 * bytes.len()];
-        for (pair, byte) in digits.chunks_exact_mut(2).zip(bytes) {
-            pair.copy_from_slice(&[digit(byte >> 4), digit(byte & 15)]);
-        }
-        out.write_str(str::from_utf8(digits).map_err(|_| Error)?)?;
+        out.write_str(faster_hex::hex_encode(bytes, &mut digits).map_err(|_| Error)?)?;
     }
     out.write_char('"')
 }
@@ -250,6 +244,15 @@ fn string(out: &mut impl Write, text: &str) -> Result {
 
 /// The first byte that a string of JSON does not hold as it is.
 fn escaped(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < BLOCK {
+        return escaped_in_words(bytes);
+    }
+    let past = plain(bytes);
+    escaped_in_words(&bytes[past..]).map(|at| past + at)
+}
+
+/// The same, eight bytes at a time.
+fn escaped_in_words(bytes: &[u8]) -> Option<usize> {
     let (words, last) = bytes.as_chunks();
     let mut words = words.iter().map(|word| u64::from_le_bytes(*word));
     let last = last
@@ -258,8 +261,24 @@ fn escaped(bytes: &[u8]) -> Option<usize> {
     if !words.any(some_escaped) && !some_escaped(!last) {
         return None;
     }
-    let is = |byte: &u8| *byte < b' ' || matches!(byte, b'"' | b'\\');
-    bytes.iter().position(is)
+    bytes.iter().position(is_escaped)
+}
+
+fn is_escaped(byte: &u8) -> bool {
+    (*byte < b' ') | (*byte == b'"') | (*byte == b'\\')
+}
+
+const BLOCK: usize = 64;
+
+/// How many bytes come before the first block of a long string that has
+/// something to escape, or before what is left past its last block.
+#[multiversion::multiversion(targets("x86_64+avx2"))]
+fn plain(bytes: &[u8]) -> usize {
+    let blocks = bytes.as_chunks::<BLOCK>().0.iter();
+    // Every byte of a block is looked at, so that many are at once.
+    let is_plain =
+        |block: &&[u8; BLOCK]| !block.iter().fold(false, |any, one| any | is_escaped(one));
+    BLOCK * blocks.take_while(is_plain).count()
 }
 
 /// Whether one of eight bytes is such a byte.
@@ -312,13 +331,15 @@ mod tests {
     fn a_string_is_read_back_as_it_was() {
         let edges = "\0\u{1}\t\n\r\u{1f} !\"#[\\]az\u{7f}\u{80}\u{a0}\u{a2}\u{dc}é€😀";
         let edges: Vec<char> = edges.chars().collect();
-        drawn(2000, 60, |c: &mut Choices| {
+        drawn(2000, 61, |c: &mut Choices| {
             let plain = c.below(12);
             let text = (0..c.below(40)).map(|_| match c.below(12) < plain {
                 true => 'a',
                 false => c.pick(&edges),
             });
             let text: String = text.collect();
+            // After more of what is written as it is than a block holds.
+            let text = "é".repeat(c.below(80)) + &text;
             let written = json(Kind::Str(&text));
             let read: String = serde_json::from_str(&written).expect(&written);
             assert_eq!(read, text, "{written}");
