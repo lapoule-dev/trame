@@ -384,6 +384,7 @@ mod wandering;
 mod work;
 mod worth;
 
+use crate::encoding::Charset;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -499,7 +500,7 @@ pub enum Reading {
     /// Text in an encoding, named as the description names it. `None`: the
     /// description names none.
     Text {
-        encoding: Option<String>,
+        encoding: Option<Charset>,
         cut: Cut,
     },
     /// Text that is worth what the description says: the fields found

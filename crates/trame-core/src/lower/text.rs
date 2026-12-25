@@ -243,9 +243,8 @@ impl<'a> Lowerer<'a> {
                 min,
                 max,
             } => {
-                let cut = Cut::default();
-                let encoding = self.encoding(scope.ty).or_else(|| Some("UTF-8".into()));
-                let id = self.field(scope, attr, Reading::Text { encoding, cut });
+                let reading = self.string(scope.ty);
+                let id = self.field(scope, attr, reading);
                 let read = field(id, self.run_of(scope, *class, *min, *max));
                 match self.texts.measure.take() {
                     Some((start, length)) => vec![
@@ -302,9 +301,11 @@ impl<'a> Lowerer<'a> {
 
     /// How the bytes of a string of text are read, in a type.
     fn string(&self, ty: usize) -> Reading {
-        let encoding = self.encoding(ty).or_else(|| Some("UTF-8".into()));
-        let cut = Cut::default();
-        Reading::Text { encoding, cut }
+        let name = self.encoding(ty).unwrap_or_else(|| "UTF-8".into());
+        Reading::Text {
+            encoding: Some(name.into()),
+            cut: Cut::default(),
+        }
     }
 
     /// A field of a sequence. In a type that is text, one without a name

@@ -4,6 +4,7 @@
 //! The lowering is in `trame-core`. It is tested here because this is where
 //! a structure can be written as a description.
 
+use trame_core::encoding::Charset;
 use trame_core::lower::{Cut, Ender, Field, Lowered, Reading};
 use trame_core::model::Library;
 use trame_core::plan::build::{call, call_into, field, keep, lit, prim as number, skip, slot, sub};
@@ -525,7 +526,7 @@ fn text(encoding: Option<&str>, pad: Option<u8>, ender: Option<u8>) -> Reading {
         included: false,
     });
     Reading::Text {
-        encoding: encoding.map(str::to_string),
+        encoding: encoding.map(Charset::from),
         cut: Cut {
             pad,
             terminator: ender,

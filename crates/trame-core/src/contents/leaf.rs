@@ -3,7 +3,7 @@
 use super::Builder;
 use super::mean::{constant, number};
 use super::walk::Wrong;
-use crate::encoding::Encoding;
+use crate::encoding::{Charset, Encoding};
 use crate::lower::{Cut, Field, Lowered, Reading};
 use crate::model::Meaning;
 use crate::prim::{Kind, Order};
@@ -41,14 +41,19 @@ pub(super) fn value_of<'a>(
         }
         Reading::Bytes(cut) => to.bytes(kept(bytes, cut)),
         Reading::Text { encoding, cut } => {
-            let (encoding, bytes) = (encoding.as_deref(), kept(bytes, cut));
-            let borrowed = std::str::from_utf8(bytes);
-            match (encoding.and_then(Encoding::named), borrowed) {
-                (Some(Encoding::Utf8), Ok(text)) => to.str(text),
-                (Some(Encoding::Ascii), Ok(text)) if text.is_ascii() => to.str(text),
-                (known, _) => match known.and_then(|known| known.decode(bytes)) {
+            let bytes = kept(bytes, cut);
+            let known = encoding.as_ref().and_then(Charset::known);
+            // It is left where it is when it is there as it is.
+            let there: Option<&'a str> = match known {
+                Some(Encoding::Utf8) => std::str::from_utf8(bytes).ok(),
+                Some(Encoding::Ascii) if bytes.is_ascii() => std::str::from_utf8(bytes).ok(),
+                _ => None,
+            };
+            match there {
+                Some(text) => to.str(text),
+                None => match known.and_then(|known| known.decode(bytes)) {
                     Some(text) => to.made_str(&text),
-                    None => to.undecoded(encoding, bytes),
+                    None => to.undecoded(encoding.as_ref().map(Charset::name), bytes),
                 },
             }
         }

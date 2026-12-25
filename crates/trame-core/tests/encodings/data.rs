@@ -1,6 +1,7 @@
 //! What the data says of a string: its text, or its bytes and the name of
 //! the encoding when they are not text in it.
 
+use trame_core::encoding::Charset;
 use trame_core::json::json;
 use trame_core::lower::{Cut, Ender, Field, Lowered, Reading};
 use trame_core::plan::{Parsed, Plan, Span};
@@ -9,7 +10,7 @@ use trame_core::plan::{Parsed, Plan, Span};
 /// as a description would name it.
 fn written(encoding: Option<&str>, cut: Cut, input: &[u8]) -> String {
     let reading = Reading::Text {
-        encoding: encoding.map(str::to_string),
+        encoding: encoding.map(Charset::from),
         cut,
     };
     let lowered = Lowered {
