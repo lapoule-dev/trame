@@ -459,7 +459,11 @@ impl Lowerer<'_> {
                 START => self.start(scope),
                 PAST_START => self.start(scope) + 1,
                 TAKEN => scope.taken.clone(),
-                "eof" => scope.at_end(),
+                "eof" => {
+                    scope.ends |= scope.taken != num(0);
+                    self.ends_known(scope);
+                    scope.at_end()
+                }
                 "pos" => match scope.ahead_by() {
                     Some(ahead) => Num::Pos + ahead - self.start(scope),
                     None => Num::Pos - self.start(scope),

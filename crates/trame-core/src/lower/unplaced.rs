@@ -183,6 +183,10 @@ pub(super) enum Said {
     Size,
     /// The arguments of a type that is read in the same stream.
     Args,
+    /// Whether the element that was read is the last.
+    Until,
+    /// What is checked of what was read.
+    Valid,
     /// Once the field has begun to read, or whether it asks is not known.
     Later,
 }
@@ -192,7 +196,7 @@ pub(super) fn said(attr: &Attr) -> Vec<(Said, &Expr)> {
     let mut all: Vec<(Said, &Expr)> = attr.cond.iter().map(|cond| (Said::Cond, cond)).collect();
     match &attr.repeat {
         Some(Repeat::Times(count)) => all.push((Said::Count, count)),
-        Some(Repeat::Until(until)) => all.push((Said::Later, until)),
+        Some(Repeat::Until(until)) => all.push((Said::Until, until)),
         Some(Repeat::ToEnd | Repeat::Many { .. }) | None => {}
     }
     if let Some(Extent::Sized {
@@ -239,7 +243,7 @@ pub(super) fn said(attr: &Attr) -> Vec<(Said, &Expr)> {
     }) = &attr.valid
     {
         let one = [eq, min, max, expr].into_iter().flatten();
-        all.extend(one.chain(any_of).map(|valid| (Said::Later, valid)));
+        all.extend(one.chain(any_of).map(|valid| (Said::Valid, valid)));
     }
     all.extend(attr.parent.iter().map(|parent| (Said::Later, parent)));
     all
@@ -322,7 +326,7 @@ impl<'a> Asks<'a> {
             self.other |= is_other(attr);
             for (when, expr) in said(attr) {
                 let asker = match when {
-                    Said::Later => Asker::Reading(field),
+                    Said::Until | Said::Valid | Said::Later => Asker::Reading(field),
                     _ => Asker::Field(field),
                 };
                 self.named((index, asker), expr);

@@ -64,7 +64,9 @@ impl Lowerer<'_> {
     /// the field being written.
     pub(super) fn reach(&mut self, scope: &mut Scope, index: usize) {
         self.names_instance(scope, index);
+        let before = scope.done.contains(&index) && !scope.left.contains(&index);
         self.read_at(scope, index, true);
+        self.asks_from_a_byte(scope, index, before);
     }
 
     /// Writes what reads an instance, once, before the field being written.
@@ -106,11 +108,6 @@ impl Lowerer<'_> {
         if self.wanted.insert((self.first_of(scope.ty), index)) {
             self.changed = true;
         }
-        // Kaitai goes to where an instance is when an expression first
-        // names it, and a stream that moves forgets the byte it had not
-        // finished: when that happens cannot be said here.
-        // One with no position goes nowhere: it is read after the byte,
-        // which the field was to pass.
         let turn = self.turn(scope, index);
         let in_line = turn.as_ref().is_some_and(|turn| turn.in_line);
         let here = match named {
@@ -124,9 +121,6 @@ impl Lowerer<'_> {
                 return;
             }
         };
-        if !in_line && scope.bits.is_some_and(|bits| bits.before.inside()) {
-            self.refuse(scope, "bits/before an instance that an expression needs");
-        }
         // An instance starts at a whole byte, and nothing goes on after it.
         let bits = self.alone(scope.ty, attr);
         // A value worked out whether it is used or not asks for nothing:
@@ -177,6 +171,9 @@ impl Lowerer<'_> {
             shared: scope.shared,
             taken: Num::Const(0),
             past: false,
+            moved: false,
+            ends: false,
+            calling: false,
             it: It::Nothing,
             index: None,
             step: 0,

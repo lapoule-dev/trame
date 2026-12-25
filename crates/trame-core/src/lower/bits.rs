@@ -121,7 +121,7 @@ impl Taken {
     }
 
     /// One or the other.
-    fn or(self, other: Taken) -> Taken {
+    pub(super) fn or(self, other: Taken) -> Taken {
         let order = match (self.inside(), other.inside()) {
             _ if self.counts == 0 => other.order,
             _ if other.counts == 0 => self.order,
@@ -139,10 +139,14 @@ impl Taken {
 /// Where a field stands in a byte.
 #[derive(Clone, Copy)]
 pub(super) struct Bits {
-    /// Bits of its first byte that the fields before it took.
+    /// Bits of its first byte that the fields before it took: the count,
+    /// when there is only one.
+    start: Option<usize>,
+    /// Those that may be taken where it is read: an instance that it asks
+    /// for before may have its stream forget them.
     pub(super) before: Taken,
     /// Bits taken of the byte it ends in.
-    after: Taken,
+    pub(super) after: Taken,
     /// Whether what follows may start where this one ends. If not, it
     /// starts at the next byte whatever is read, and this field leaves the
     /// plan there.
@@ -251,7 +255,7 @@ impl Scope {
     }
 
     /// The slot that says how many bits of the byte being read are taken.
-    fn count_slot(&mut self) -> usize {
+    pub(super) fn count_slot(&mut self) -> usize {
         self.shared(Shared::Taken)
     }
 
@@ -375,7 +379,7 @@ impl<'a> Lowerer<'a> {
     /// may be where it starts.
     fn taken_after(&self, ty: usize, attr: &Attr, before: Taken, ends: Ends) -> Taken {
         let read = match &attr.repeat {
-            None => self.after_one(ty, attr, &attr.what, before, ends),
+            None => self.after_each(ty, attr, before, ends),
             Some(repeat) => self.after_all(ty, attr, repeat, before, ends),
         };
         match attr.cond {
@@ -383,6 +387,13 @@ impl<'a> Lowerer<'a> {
             Some(_) => read.or(before),
             None => read,
         }
+    }
+
+    /// Likewise after one element, or all there is, is read and checked:
+    /// what is asked for may have the stream forget the bits.
+    fn after_each(&self, ty: usize, attr: &Attr, before: Taken, ends: Ends) -> Taken {
+        let moves = self.moves(ty, attr);
+        moves.last(self.after_one(ty, attr, &attr.what, before, ends))
     }
 
     /// Likewise after one element is read as this.
@@ -431,7 +442,8 @@ impl<'a> Lowerer<'a> {
             return match repeat {
                 Repeat::Times(count) => match fixed(count) {
                     Some(count @ ..=64) => (0..count).fold(before, |taken, _| {
-                        self.after_one(ty, attr, &attr.what, taken, ends)
+                        let taken = self.moves(ty, attr).next(taken);
+                        self.after_each(ty, attr, taken, ends)
                     }),
                     Some(_) => last,
                     None => before.or(last),
@@ -468,19 +480,22 @@ impl<'a> Lowerer<'a> {
     /// The bits that may be taken where an element of a repeated structure
     /// starts, and where one ends, when that may be inside a byte: nothing
     /// when each passes what is unfinished before it, and ends with a whole
-    /// byte.
+    /// byte. The same of a repeated bit field when what is asked for between
+    /// two elements may have the stream forget the bits left.
     fn crossed(&self, ty: usize, attr: &Attr, before: Taken, ends: Ends) -> Option<(Taken, Taken)> {
         let alone = matches!(attr.repeat, None | Some(Repeat::Many { .. }));
         let choice = matches!(attr.what, What::Switch(_));
         // Bits that a choice reads have no use for the size of its field.
         let apart = attr.extent.is_some() && !in_bits(&attr.what);
-        if alone || apart || !(choice || self.shares(ty, &attr.what, ends)) {
+        let moves = self.moves(ty, attr);
+        let between = moves.between() && in_bits(&attr.what);
+        if alone || apart || !(choice || between || self.shares(ty, &attr.what, ends)) {
             return None;
         }
-        let mut starts = before;
+        let mut starts = moves.next(before);
         let last = loop {
-            let last = self.after_one(ty, attr, &attr.what, starts, ends);
-            let all = starts.or(last);
+            let last = self.after_each(ty, attr, starts, ends);
+            let all = starts.or(moves.next(last));
             // There are eight counts, and each turn but the last adds one.
             if all.counts == starts.counts {
                 break last;
@@ -515,6 +530,7 @@ impl<'a> Lowerer<'a> {
         let ends = |ty: usize, taken: Taken| self.ends_at(ty, taken);
         let (before, after) = self.crossed(scope.ty, attr, before, &ends)?;
         let bits = Bits {
+            start: before.known(),
             before,
             after,
             followed: true,
@@ -535,7 +551,8 @@ impl<'a> Lowerer<'a> {
         let mut taken = entered.unwrap_or(Taken::NONE);
         let fields = seq.iter().enumerate();
         let stand = |(index, attr): (usize, &Attr)| {
-            let before = taken;
+            let before = self.moves(ty, attr).first(taken);
+            let start = taken.known();
             let after = self.taken_after(ty, attr, before, ends);
             let next = seq.get(index + 1);
             let followed = match next {
@@ -552,6 +569,7 @@ impl<'a> Lowerer<'a> {
                 false => Taken::NONE,
             };
             Bits {
+                start,
                 before,
                 after,
                 followed,
@@ -734,9 +752,13 @@ impl<'a> Lowerer<'a> {
             Some(_) => scope.count(bits.before),
             None => num(0),
         };
+        (scope.moved, scope.ends) = (false, false);
+        let ends = bits.after.inside();
+        self.asks_no_other(scope, attr, [bits.before.inside(), ends]);
         // What the slot says when nothing is read, or nothing that sets
         // it.
-        match (scope.bits.is_some() && bits.kept, bits.before.known()) {
+        let told = bits.kept || bits.before.known().is_none();
+        match (scope.bits.is_some() && told, bits.start) {
             (true, Some(count)) => vec![set(scope.count_slot(), count as i64)],
             _ => Vec::new(),
         }
@@ -748,6 +770,7 @@ impl<'a> Lowerer<'a> {
         let before = entered.unwrap_or(Taken::NONE);
         scope.taken = num(before.first().into());
         scope.bits = before.inside().then_some(Bits {
+            start: before.known(),
             before,
             after: before,
             followed: true,
@@ -764,6 +787,7 @@ impl<'a> Lowerer<'a> {
         let ends = |ty: usize, taken: Taken| self.ends_at(ty, taken);
         let after = self.taken_after(ty, attr, Taken::NONE, &ends);
         (in_bits(&attr.what) || after.inside()).then_some(Bits {
+            start: Some(0),
             before: Taken::NONE,
             after,
             followed: false,
