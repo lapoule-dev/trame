@@ -451,7 +451,7 @@ impl<'a> Lowerer<'a> {
                 Stage::Before => before || last,
                 Stage::After | Stage::Past => last,
             };
-        let so = |own: &Self, scope: &Scope| match &member {
+        let so = |own: &mut Self, scope: &mut Scope| match &member {
             Some(member) if !latest => own.is_element_so(scope, &array, member),
             _ => true,
         };

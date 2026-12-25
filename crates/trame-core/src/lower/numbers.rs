@@ -8,6 +8,7 @@ use crate::plan::build::{float, num, slot};
 
 use super::Lowerer;
 use super::arrays::Array;
+use super::at_last;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
@@ -24,6 +25,7 @@ use super::scope::{It, Scope};
 use super::sides::spread;
 use super::unplaced::MOVED;
 use super::unsigned::HIGH;
+use super::wandering::is_where;
 
 impl Lowerer<'_> {
     /// The 64 bits of a number that is known without reading anything.
@@ -206,7 +208,8 @@ impl Lowerer<'_> {
     fn binary(&mut self, scope: &mut Scope, op: BinOp, a: &Expr, b: &Expr) -> Num {
         // What is left of the stream, said in two parts.
         let own = scope.stream.is_none();
-        if own && op == BinOp::Sub && of_stream(a, "size") && of_stream(b, "pos") {
+        let stands = own && !self.is_once_all_is_read(scope);
+        if stands && op == BinOp::Sub && of_stream(a, "size") && of_stream(b, "pos") {
             // Kaitai is past a byte that is not finished.
             return match scope.ahead_by() {
                 Some(ahead) => Num::Left - ahead,
@@ -442,6 +445,12 @@ impl Lowerer<'_> {
         if let Some(value) = self.of_whole(scope, whole) {
             return value;
         }
+        if let Expr::Member(named, _) = base
+            && is_where(base, name)
+            && self.is_moved_there(scope, named)
+        {
+            return self.bad(scope, MOVED);
+        }
         if matches!(anchor(whole), "_parent" | "_root") {
             return self.outside(scope, whole);
         }
@@ -454,17 +463,23 @@ impl Lowerer<'_> {
                     return self.bad(scope, MOVED);
                 }
                 self.stands_there(scope);
+                if let Some(at_last) = self.once_all_is_read(scope, name) {
+                    return at_last;
+                }
             }
             return match name {
                 START => self.start(scope),
                 PAST_START => self.start(scope) + 1,
                 TAKEN => scope.taken.clone(),
+                at_last::POS => self.at_last(scope, at_last::POS),
+                at_last::EOF => self.at_last(scope, at_last::EOF),
                 "eof" => {
                     scope.ends |= scope.taken != num(0);
                     self.ends_known(scope);
                     scope.at_end()
                 }
-                "pos" => match scope.ahead_by() {
+                at_last::ENDS_ALL => scope.at_end(),
+                "pos" | at_last::ENDS => match scope.ahead_by() {
                     Some(ahead) => Num::Pos + ahead - self.start(scope),
                     None => Num::Pos - self.start(scope),
                 },

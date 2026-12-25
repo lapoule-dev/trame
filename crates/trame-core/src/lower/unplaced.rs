@@ -63,6 +63,7 @@ use crate::plan::build::{check, set, slot};
 
 use super::cases::may_stand;
 use super::instances::Away;
+use super::paths::chain;
 use super::scope::Scope;
 use super::{Lowerer, Node};
 
@@ -154,8 +155,8 @@ pub(super) struct Asks<'a> {
     /// The types that something reads in its own stream: which types do,
     /// each with the place of the field.
     shared: HashMap<usize, Vec<(usize, usize)>>,
-    /// The types that something reads in bytes of their own.
-    apart: HashSet<usize>,
+    /// The same for the types that something reads in bytes of their own.
+    apart: HashMap<usize, Vec<(usize, usize)>>,
     /// Whether the stream of a structure is moved by an instance that names
     /// it with `io`, or something is read that no description of Kaitai
     /// has, whose expressions are not looked at.
@@ -285,12 +286,13 @@ impl<'a> Asks<'a> {
         for (index, node) in lowerer.nodes.iter().enumerate() {
             asks.of_type(lowerer, index, node.ty);
             let reads = lowerer.reads_of(index);
-            for one in reads.iter().filter(|one| one.shared) {
-                let readers = asks.shared.entry(one.ty).or_default();
-                readers.push((index, one.place));
+            for one in &reads {
+                let readers = match one.shared {
+                    true => &mut asks.shared,
+                    false => &mut asks.apart,
+                };
+                readers.entry(one.ty).or_default().push((index, one.place));
             }
-            let apart = reads.iter().filter(|one| !one.shared);
-            asks.apart.extend(apart.map(|one| one.ty));
             asks.reads.push(reads);
         }
         asks.there = asks.through(&lowerer.nodes, asks.there.iter().copied().collect());
@@ -628,7 +630,7 @@ impl<'a> Lowerer<'a> {
                     continue;
                 }
                 let shared = asks.shared.get(&ty).into_iter().flatten();
-                apart |= asks.apart.contains(&ty);
+                apart |= asks.apart.contains_key(&ty);
                 for &(reader, place) in shared {
                     steps += 1;
                     let said = self.attr_at(reader, place).parent.is_some();
@@ -668,28 +670,64 @@ impl<'a> Lowerer<'a> {
     /// before it goes to its own place: by one that is written before it,
     /// or in what the sequence holds.
     pub(super) fn was_moved(&mut self, scope: &Scope) -> bool {
+        scope.ahead && self.moved_by_then(scope)
+    }
+
+    /// The same wherever the plan goes for that instance.
+    pub(super) fn moved_by_then(&mut self, scope: &Scope) -> bool {
         let after = self.nodes[scope.ty].ty.seq.len();
         let index = match scope.reading {
-            Some(place) if scope.read == after && scope.ahead => place - after,
+            Some(place) if scope.read == after => place - after,
             _ => return false,
         };
-        let moves = |this: &mut Self, ty: usize, before: usize| {
-            !this.that_take(ty).is_empty() && {
-                let known = this.unplaced_in(scope, ty);
-                let mut known = known.iter().filter(|(one, _)| **one < before);
-                known.any(|(_, stands)| !matches!(stands, Ok(Stands::Before { .. })))
-            }
-        };
-        if moves(self, scope.ty, index) {
-            return true;
+        self.moves_late(scope, scope.ty, index) || self.moves_below(scope, scope.ty, after)
+    }
+
+    /// Whether an instance of a type with no position, of those written
+    /// before this one, is read once the sequence is, or is not read.
+    fn moves_late(&mut self, scope: &Scope, ty: usize, before: usize) -> bool {
+        !self.that_take(ty).is_empty() && {
+            let known = self.unplaced_in(scope, ty);
+            let mut known = known.iter().filter(|(one, _)| **one < before);
+            known.any(|(_, stands)| !matches!(stands, Ok(Stands::Before { .. })))
         }
+    }
+
+    /// Whether any is, in what the first fields of a type read of its
+    /// stream.
+    fn moves_below(&mut self, scope: &Scope, ty: usize, fields: usize) -> bool {
         let asks = self.who_asks();
         let seen = asks.seen.get();
-        let below = asks.below(scope.ty, true, |place| place < after);
+        let below = asks.below(ty, true, |place| place < fields);
         self.spend(&scope.at, 1 + asks.seen.get() - seen);
         // In one order, for what is spent to be the same each time.
         let below = BTreeSet::from_iter(below);
-        below.into_iter().any(|ty| moves(self, ty, usize::MAX))
+        below
+            .into_iter()
+            .any(|ty| self.moves_late(scope, ty, usize::MAX))
+    }
+
+    /// Whether an instance that is read once the sequence is, or what is
+    /// read in it, asks where the stream of another structure stands when an
+    /// instance with no position may have moved that: `named` is the
+    /// structure, as it is named from the type. That of a structure above is
+    /// looked at where it is handed.
+    pub(super) fn is_moved_there(&mut self, scope: &Scope, named: &Expr) -> bool {
+        let above = chain(named).is_some_and(|names| {
+            names
+                .iter()
+                .all(|name| matches!(*name, "_parent" | "_root"))
+        });
+        let once_read = scope.is_over() && scope.reading.is_some();
+        if above || !once_read || !self.any_unplaced() {
+            return false;
+        }
+        match self.struct_named(scope.ty, named) {
+            Some(ty) => {
+                self.moves_late(scope, ty, usize::MAX) || self.moves_below(scope, ty, usize::MAX)
+            }
+            None => (0..self.nodes.len()).any(|ty| self.moves_late(scope, ty, usize::MAX)),
+        }
     }
 
     /// Those instances of a type.
@@ -714,6 +752,11 @@ impl<'a> Lowerer<'a> {
     /// Whether a type has one.
     pub(super) fn takes_unplaced(&self, ty: usize) -> bool {
         !self.that_take(ty).is_empty()
+    }
+
+    /// Whether any type has one.
+    pub(super) fn any_unplaced(&self) -> bool {
+        (0..self.nodes.len()).any(|ty| self.takes_unplaced(ty))
     }
 
     fn all_stand(
@@ -946,6 +989,44 @@ impl<'a> Lowerer<'a> {
             true => Err(BESIDE),
             false => Ok(holders),
         }
+    }
+
+    /// The fields that read a type in their own stream, each by its type and
+    /// its place there; with `any`, those that read it in bytes of its own
+    /// too.
+    pub(super) fn readers_of(&self, ty: usize, any: bool) -> Vec<(usize, usize)> {
+        let asks = self.unplaced.asks.as_deref();
+        let apart = asks.and_then(|asks| asks.apart.get(&ty).filter(|_| any));
+        let shared = asks.and_then(|asks| asks.shared.get(&ty));
+        shared.into_iter().chain(apart).flatten().copied().collect()
+    }
+
+    /// Whether something reads a type in its own stream, and whether
+    /// something reads it in one of its own, as the first type of all is.
+    pub(super) fn how_read(&mut self, ty: usize) -> (bool, bool) {
+        let asks = self.who_asks();
+        let first = self.roots.first() == Some(&ty);
+        let apart = first || asks.apart.contains_key(&ty);
+        (asks.shared.contains_key(&ty), apart)
+    }
+
+    /// Whether a type is the last thing read of its stream, whatever reads
+    /// it: a stream of its own, or one that ends with it. With `above`, the
+    /// same of each stream that a structure around it has.
+    pub(super) fn ends_the_stream(&mut self, scope: &Scope, ty: usize, above: bool) -> bool {
+        self.who_asks();
+        let (mut left, mut seen, mut steps) = (vec![ty], BTreeSet::new(), 1);
+        let mut last = true;
+        while let Some(ty) = left.pop().filter(|_| last) {
+            for (reader, place) in self.readers_of(ty, above) {
+                steps += 1;
+                let seq = &self.nodes[reader].ty.seq;
+                last &= place + 1 == seq.len() && seq[place].repeat.is_none();
+                left.extend(seen.insert(reader).then_some(reader));
+            }
+        }
+        self.spend(&scope.at, steps);
+        last
     }
 
     /// What a type reads, field by field.

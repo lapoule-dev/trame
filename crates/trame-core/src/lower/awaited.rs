@@ -34,7 +34,7 @@
 //! And the structure was read. Where a field that the value is made of comes
 //! after it in the structure that holds both, it was as soon as that field
 //! is. Anywhere else it has to be known from where whoever asks is read
-//! ([`Lowerer::is_after`]). A value that is made of nothing after the
+//! ([`Lowerer::comes_after`]). A value that is made of nothing after the
 //! structure is written out too, where it is made of anything outside it:
 //! another structure of the type may be read before what it needs, and would
 //! have to be handed it as well.
@@ -253,7 +253,7 @@ impl<'a> Lowerer<'a> {
         };
         let mut written = self.value_of(&asked(ty, way.steps.len()), name, depth, left)?;
         let first = way.steps.first()?;
-        let after = || self.is_after(asker, &way.above, first.holder, first.place);
+        let after = || self.comes_after(asker, &way.above, first.holder, first.place);
         if !(written.late || written.outside && after()) {
             return None;
         }
@@ -550,8 +550,8 @@ impl<'a> Lowerer<'a> {
         let way = of.way;
         match way.steps.first().filter(|_| of.steps > 0) {
             // It is in what the way goes through.
-            Some(step) => self.is_after(way.asker, &way.above, step.holder, step.place),
-            None => self.is_after(way.asker, &of.above, of.ty, place),
+            Some(step) => self.comes_after(way.asker, &way.above, step.holder, step.place),
+            None => self.comes_after(way.asker, &of.above, of.ty, place),
         }
     }
 
@@ -559,7 +559,7 @@ impl<'a> Lowerer<'a> {
     /// to its end by then: whoever asks is a field after it, or is in none
     /// of what the structure reads until then. Its instances may be read at
     /// any time.
-    fn is_after(&self, asker: Asker, above: &[&str], holder: usize, place: usize) -> bool {
+    fn comes_after(&self, asker: Asker, above: &[&str], holder: usize, place: usize) -> bool {
         // The first type names itself `_root` too, where it is one structure.
         let itself = asker.ty == holder && above == ["_root"];
         if above.is_empty() || itself {

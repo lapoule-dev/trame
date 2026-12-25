@@ -9,6 +9,7 @@ use crate::plan::build::{also, call_into, num, set, skip, slot};
 use crate::plan::{Num, Op};
 
 use super::any::no_copy;
+use super::at_last::{is_own_at_last, none_handed};
 use super::bytes::up_to;
 use super::casts::seen;
 use super::fields::sort;
@@ -149,7 +150,13 @@ impl Lowerer<'_> {
             // worked out as any argument is.
             let of = self.may_wander(&need).then_some((key, place));
             let around = self.hands(scope, of, narrowed);
-            if narrowed && anchor(&need) == "_io" {
+            let of_io = anchor(&need) == "_io";
+            let at_last = is_own_at_last(&need);
+            let asked = match of_io {
+                true => self.asked_there(scope, callee, &need),
+                false => None,
+            };
+            if narrowed && of_io && !at_last && asked.is_none() {
                 start = Some(given.len());
             }
             let (written, slots) = (before.len(), scope.borrowed());
@@ -157,11 +164,17 @@ impl Lowerer<'_> {
             let outer = std::mem::replace(&mut scope.alone, idle);
             let value = match anchor(&need) {
                 FOR_VALUES => self.for_values(scope),
+                _ if let Some(asked) = asked => asked,
+                _ if at_last && narrowed => none_handed(&need),
                 // What an element uses in no value it gives back, it has
                 // no use for when it is read again.
                 _ if scope.home.is_some() && !self.uses_again(scope, callee, &need) => num(0),
                 // Nor what it uses only there, when it is read for good.
                 _ if scope.home.is_none() && !self.uses_for_good(callee, &need) => num(0),
+                _ if at_last => {
+                    let there = self.at_last_there(scope, &need);
+                    self.handed(scope, callee, &need, &there)
+                }
                 // Where the stream of the callee starts: here, or where
                 // this one does.
                 "_io" if narrowed => Num::Pos,
@@ -188,6 +201,7 @@ impl Lowerer<'_> {
         scope.expanding.pop();
         let first = std::mem::replace(&mut scope.early, early);
         scope.needed = needed;
+        scope.has_gone_elsewhere();
         if narrowed {
             let given = given.iter_mut().enumerate();
             let given = given.filter(|(at, _)| Some(*at) != start);

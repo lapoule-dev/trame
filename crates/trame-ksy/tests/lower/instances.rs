@@ -105,7 +105,7 @@ types:
 fn a_computed_place_is_that_of_when_it_was_first_asked_for() {
     // The way descriptions keep where a type starts: a field that is never
     // there asks for it first. Asked for by nothing before the end, it is
-    // where the end is.
+    // where the stream stands once everything is read.
     let source = "
 seq: [{id: skipped, size: 1}, {id: parts, type: part, repeat: expr, repeat-expr: 2}, {id: last, type: part}, {id: x, size: last.start - LESS}]
 types:
@@ -120,7 +120,7 @@ types:
     );
     reads(
         &described(&source.replace("LESS", "7").replace('$', "")),
-        r#"09 0102 0304 0506 0708 => {"skipped":"09","parts":[{"a":1,"b":2,"again":"03","ending":8},{"a":3,"b":4,"again":"05","ending":8}],"last":{"a":5,"b":6,"again":"07","ending":8},"x":""}"#,
+        r#"09 0102 0304 0506 0708 => {"skipped":"09","parts":[{"a":1,"b":2,"again":"07","ending":8},{"a":3,"b":4,"again":"07","ending":8}],"last":{"a":5,"b":6,"again":"07","ending":8},"x":""}"#,
     );
     // The place is kept, and where the stream ends needs no keeping: it is
     // the same all along. The other number is where the stream starts.
