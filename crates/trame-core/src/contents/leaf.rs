@@ -3,7 +3,7 @@
 use super::mean::{constant, number};
 use super::walk::Wrong;
 use super::{Builder, Column, Kind, Node};
-use crate::encoding::{Charset, Encoding};
+use crate::encoding::{Charset, Encoding, utf8};
 use crate::lower::{Cut, Field, Lowered, Reading, Worth};
 use crate::model::Meaning;
 use crate::prim::Order;
@@ -42,7 +42,7 @@ pub(super) fn kind_of<'a>(
                 Some(_) => return Ok(None),
                 None => false,
             };
-            let text = std::str::from_utf8(bytes).ok().filter(|_| there);
+            let text = utf8(bytes).filter(|_| there);
             let encoding = encoding.as_ref().map(Charset::name);
             return Ok(Some(match text {
                 Some(text) => Kind::Str(text),

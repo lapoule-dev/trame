@@ -24,6 +24,7 @@ use crate::computed::{
     At, FIRST, Known, Needs, Quick, Scratch, Seen, Spans, TooMuch, Uncomputed, Values, brief,
     deeper, most_work, of_the_file, same,
 };
+use crate::encoding::utf8;
 use crate::expr::{EvalError, Value};
 use crate::found;
 use crate::lower::{Field, Gathered, Lowered, Reading};
@@ -994,7 +995,7 @@ impl<'a> Texts<'a> {
         let all = matches!(part, Whole(_))
             && lowered.fields.iter().all(text)
             && lowered.fields.iter().any(means);
-        let whole = all.then(|| std::str::from_utf8(input).ok()).flatten();
+        let whole = all.then(|| utf8(input)).flatten();
         Texts {
             lowered,
             parsed: part.run(),
@@ -1008,7 +1009,7 @@ impl<'a> Texts<'a> {
         let place = span.start as usize..span.end as usize;
         match self.whole.and_then(|whole| whole.get(place)) {
             Some(text) => Ok(text),
-            None => std::str::from_utf8(bytes).map_err(|_| NOT_UTF8),
+            None => utf8(bytes).ok_or(NOT_UTF8),
         }
     }
 
