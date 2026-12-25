@@ -136,6 +136,13 @@ confirm:
   values it came with: today the blanks of a text, and nothing else in the
   corpus.
 
+**Functions given in Rust.** One that `process` names is written by the way
+back that it says (`Function::encode`, or two closures in `BothWays`), with
+what it is handed worked out from the new values. When it says none, or is
+handed a structure or a stream, what it decodes keeps its bytes, and is not
+written with other values. As the file is read again, a way back that does not
+give the same is found out. As built, to confirm.
+
 **The command.**
 
 - `trame write --set PATH=VALUE DESCRIPTION FILE` prints the new file on
@@ -171,7 +178,6 @@ What it does not do:
 
 - A checksum is not worked out again: no description of Kaitai says that a
   field is one. It comes with the relations of the model (5.2).
-- Bytes that a function given in Rust decodes are not encoded again.
 - A size that is divided, as `n / 2`, is not turned round, and neither is a
   number of variable length that needs one more byte.
 - An element is neither added to an array nor taken away with `--set`: the

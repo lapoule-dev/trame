@@ -447,9 +447,12 @@ let functions = Functions::new().with("my.shift", |args| match *args {
 let parser = Parser::load_with(description, &dirs, &[], Engine::Tiered, &functions)?;
 ```
 
-So is a type that it names and does not define (`ks-opaque-types: true`):
-by a reader in Rust, or by the parser of another description, which reads
-inside the same run.
+To write what it decodes with other values, it says the way back too, as two
+closures in `BothWays(decode, encode)`.
+
+A type that a description names and does not define (`ks-opaque-types: true`)
+is given the same way: by a reader in Rust, or by the parser of another
+description, which reads inside the same run.
 
 ```rust
 let functions = functions.with_type("point", Parser::type_of(&point, Engine::Tiered, &none)?);

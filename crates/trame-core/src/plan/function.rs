@@ -35,6 +35,17 @@
 //! assert!(functions.has("shift") && functions.has("reversed"));
 //! ```
 //!
+//! To write a file with other values, a function says the way back too
+//! ([`Function::encode`]), or two closures do ([`BothWays`]):
+//!
+//! ```
+//! use trame_core::plan::{BothWays, Functions};
+//!
+//! let reversed = |bytes: &[u8]| Ok(bytes.iter().rev().copied().collect());
+//! let functions = Functions::new()
+//!     .with("reversed", move |_| Ok(Box::new(BothWays(reversed, reversed))));
+//! ```
+//!
 //! What a function does while it works is its own: how long it takes and
 //! what it allocates are not bounded by the run, which counts the bytes it
 //! reads and those it gives. It runs on the stack of the run, which may be
@@ -63,6 +74,33 @@ pub trait Function {
     /// The bytes that these decode to, or why they do not decode: then they
     /// do not match, and that is the reason told.
     fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, String>;
+
+    /// Bytes that decode to these, or why there are none: what a file is
+    /// written with. Nothing for a function with no way back: what it decodes
+    /// is then not written with other values. The file is read again, so
+    /// bytes that decode to others are found out.
+    fn encode(&self, bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
+        let _ = bytes;
+        None
+    }
+}
+
+/// Two closures from bytes to bytes: one that decodes, then one that encodes.
+#[derive(Clone, Copy, Debug)]
+pub struct BothWays<D, E>(pub D, pub E);
+
+impl<D, E> Function for BothWays<D, E>
+where
+    D: Fn(&[u8]) -> Result<Vec<u8>, String>,
+    E: Fn(&[u8]) -> Result<Vec<u8>, String>,
+{
+    fn decode(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        self.0(bytes)
+    }
+
+    fn encode(&self, bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
+        Some(self.1(bytes))
+    }
 }
 
 impl<F: Fn(&[u8]) -> Result<Vec<u8>, String>> Function for F {
@@ -507,9 +545,9 @@ impl Functions {
     }
 
     /// The bytes that the function of that name makes of `bytes`, or why
-    /// they do not decode. The one place that calls a function: nothing it
-    /// does goes through what called it, a panic included.
-    pub(super) fn decode(
+    /// they do not decode. Nothing that a function does goes through what
+    /// called it, a panic included.
+    pub(crate) fn decode(
         &self,
         name: &str,
         args: &[Arg<'_>],
@@ -519,6 +557,23 @@ impl Functions {
             return Err(Broken::NotGiven(name.into()));
         };
         guarded(name, || make(args)?.decode(bytes))
+    }
+
+    /// The bytes that the function of that name makes these of, or why it
+    /// makes them of none: nothing when it has no way back.
+    pub(crate) fn encode(
+        &self,
+        name: &str,
+        args: &[Arg<'_>],
+        bytes: &[u8],
+    ) -> Result<Option<Result<Vec<u8>, String>>, Broken> {
+        let Some(make) = self.makers.get(name) else {
+            return Err(Broken::NotGiven(name.into()));
+        };
+        guarded(name, || match make(args) {
+            Ok(function) => function.encode(bytes),
+            Err(why) => Some(Err(why)),
+        })
     }
 }
 

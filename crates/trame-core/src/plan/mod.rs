@@ -196,8 +196,8 @@ pub use bound::Bound;
 pub use check::PlanError;
 pub use explain::{Reason, Step, Stopped, TRIES, Try, run_explained, run_explained_with};
 pub use function::{
-    Arg, Broken, Called, Each, Function, Functions, Given, Handed, Held, MAX_ARGS, MAX_LISTS,
-    SoFar, Trees, Unhanded, one_of,
+    Arg, BothWays, Broken, Called, Each, Function, Functions, Given, Handed, Held, MAX_ARGS,
+    MAX_LISTS, SoFar, Trees, Unhanded, one_of,
 };
 pub use make::{Change, MAX_CHANGES, MAX_PIECES, Make, Part, Piece, Turn, Unmade};
 pub use reader::{Left, MOST_MADE, NotRead, Reader};

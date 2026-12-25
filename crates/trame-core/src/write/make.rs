@@ -516,6 +516,7 @@ impl<'a> Maker<'_, 'a> {
             self.instance(later, window, deep)?;
         }
         self.fill_gaps(window, node)?;
+        let functions = &self.writer.functions;
         let one = &mut self.windows[window];
         one.closed = true;
         let Some((into, at)) = one.stands else {
@@ -530,14 +531,15 @@ impl<'a> Maker<'_, 'a> {
                 };
                 let bytes = match known {
                     Some(bytes) => Ok(Some(bytes.to_vec())),
-                    None => undo.encode(&[], &[], Some(&one.bytes), node),
+                    None => undo.encode(&[], &[], Some(&one.bytes), functions, node),
                 };
-                let Ok(Some(bytes)) = bytes else {
-                    return self.at(
-                        node,
-                        "",
-                        "nothing encodes it: what decodes it has no way back",
-                    );
+                let bytes = match bytes {
+                    Ok(Some(bytes)) => bytes,
+                    Err(Refused::Value { why, .. }) => return self.at(node, "", why),
+                    _ => {
+                        let why = "nothing encodes it: what decodes it has no way back";
+                        return self.at(node, "", why);
+                    }
                 };
                 let mask = vec![0xff; bytes.len()];
                 (bytes, mask)
@@ -1050,7 +1052,10 @@ impl<'a> Maker<'_, 'a> {
             Process::Xor(by) => Undo::Xor(key(by)?),
             Process::Rol(by) => Undo::Rotate(key(by)?[0] & 7),
             Process::Ror(by) => Undo::Rotate(key(by)?[0].wrapping_neg() & 7),
-            Process::Custom { name, .. } => Undo::Function(name.clone()),
+            Process::Custom { name, args } => {
+                let value = |arg| self.values.said(slot, arg).ok();
+                Undo::Function(name.clone(), args.iter().map(value).collect())
+            }
         }))
     }
 
