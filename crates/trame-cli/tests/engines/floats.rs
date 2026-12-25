@@ -1,250 +1,9 @@
-//! Floats worked out by every engine: compiled code finds the fields and
-//! the data that the reference engine finds, on floats of every kind, in
-//! files that match and in files that do not.
-//!
-//! The descriptions and the bytes of Kaitai's test suite and the
-//! description of its gallery are read from their submodules when they are
-//! there. The other descriptions are written for this file.
+//! Floats worked out by every engine, where what they are is known: at the
+//! edges of what an integer holds, from what is no number, and in files that
+//! Kaitai's suite and its gallery describe.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use trame_cli::{Engine, Parser};
+use trame_testing::agreement::{kaitai, loaded, source as bytes_of, whole};
 use trame_testing::engines::parsers;
-
-/// How far these bytes are read and their data, which every engine gives
-/// with the same fields: nothing when they do not match.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<(usize, String)> {
-    let [first, others @ ..] = parsers.each_ref();
-    let fields = first.fields(input);
-    let data = first.parse(input).unwrap();
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(other.fields(input), fields, "{engine:?} on {input:02x?}");
-        assert_eq!(
-            other.parse(input).unwrap(),
-            data,
-            "{engine:?} on {input:02x?}"
-        );
-    }
-    data
-}
-
-struct Drawn(u64);
-
-impl Drawn {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
-    }
-
-    /// A float of every kind: small ones that count bytes, the edges of
-    /// what an integer holds, zeros, infinities, what is no number with
-    /// either sign and any bits, the smallest and the greatest, and any
-    /// bits at all.
-    fn float(&mut self) -> f64 {
-        const EDGES: [u64; 12] = [
-            0x7ff8_0000_0000_0000,
-            0xfff8_0000_0000_0000,
-            0x7ff0_0000_0000_0001,
-            0xffff_ffff_ffff_ffff,
-            0x7ff4_0000_dead_beef,
-            0x0000_0000_0000_0001,
-            0x8000_0000_0000_0001,
-            0x000f_ffff_ffff_ffff,
-            0x7fef_ffff_ffff_ffff,
-            0xffef_ffff_ffff_ffff,
-            0x43e0_0000_0000_0000,
-            0xc3e0_0000_0000_0000,
-        ];
-        let any = self.next();
-        match any % 20 {
-            0..=6 => (self.next() % 9) as f64 / 2.0,
-            7 => -((self.next() % 9) as f64) / 2.0,
-            8 => 0.0,
-            9 => -0.0,
-            10 => f64::INFINITY,
-            11 => f64::NEG_INFINITY,
-            12..=14 => f64::from_bits(EDGES[(self.next() % 12) as usize]),
-            15 => 9_223_372_036_854_774_784.0,
-            16 => -9_223_372_036_854_777_856.0,
-            17 => (self.next() as i64 >> (self.next() % 60)) as f64,
-            18 => 0.1 * (self.next() % 50) as f64,
-            _ => f64::from_bits(self.next() << 16 | self.next()),
-        }
-    }
-
-    /// The same of four bytes, with bits that no float of eight bytes
-    /// makes when it is narrowed.
-    fn single(&mut self) -> f32 {
-        match self.next() % 8 {
-            0 => f32::from_bits(0x7fa0_0001),
-            1 => f32::from_bits(0xffc1_2345),
-            2 => f32::from_bits(self.next() as u32),
-            3 => f32::from_bits(1 + (self.next() % 3) as u32),
-            4 => f32::MAX,
-            _ => self.float() as f32,
-        }
-    }
-
-    /// The bytes of a file: `layout` says what each part is, and a few
-    /// more follow, or the last are missing.
-    fn input(&mut self, layout: &str) -> Vec<u8> {
-        let mut input = Vec::new();
-        for part in layout.chars() {
-            match part {
-                // A float of eight bytes, of either order.
-                'd' => input.extend(self.float().to_le_bytes()),
-                'D' => input.extend(self.float().to_be_bytes()),
-                // A float of four bytes.
-                'f' => input.extend(self.single().to_le_bytes()),
-                'F' => input.extend(self.single().to_be_bytes()),
-                // A small number, and a wide one near what a float holds.
-                'n' => input.push((self.next() % 5) as u8),
-                'w' => {
-                    let wide = match self.next() % 4 {
-                        0 => (1_i64 << 53) + (self.next() % 5) as i64 - 2,
-                        1 => i64::MAX - (self.next() % 3) as i64,
-                        2 => self.next() as i64,
-                        _ => (self.next() % 9) as i64 - 4,
-                    };
-                    input.extend(wide.to_le_bytes());
-                }
-                _ => unreachable!("{part}"),
-            }
-        }
-        match self.next() % 8 {
-            0 => {
-                let less = input.len() - (self.next() % 3) as usize;
-                input.truncate(less);
-            }
-            more => input.extend((1..more).map(|byte| byte as u8)),
-        }
-        input
-    }
-}
-
-/// One description for each way a float is worked out, with the layout of
-/// the bytes it reads.
-const DESCRIPTIONS: [(&str, &str); 12] = [
-    // The four operations, each compared with a float that is read.
-    (
-        "ddd",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: a\n    type: f8\n  - id: b\n    type: f8\n  \
-         - id: c\n    type: f8\n  - id: sum\n    size: 'a + b >= c ? 1 : 0'\n  - id: less\n    \
-         size: 'a - b < c ? 1 : 0'\n  - id: times\n    size: 'a * b == c ? 1 : 0'\n  \
-         - id: by\n    size: 'a / b != c ? 1 : 0'\n",
-    ),
-    // Floats of four bytes and of the other order.
-    (
-        "fFD",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: a\n    type: f4\n  - id: b\n    type: f4be\n  \
-         - id: c\n    type: f8be\n  - id: x\n    size: 'a * b > c ? 1 : 0'\n  - id: y\n    \
-         size: '(a / b <= c or a != a) ? 1 : 0'\n  - id: z\n    size: 'a == b ? 1 : 0'\n",
-    ),
-    // Cut to an integer: as many bytes as a float says.
-    (
-        "d",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: a\n    type: f8\n  - id: body\n    \
-         size: a.to_i\n",
-    ),
-    (
-        "F",
-        "meta:\n  id: t\n  endian: be\nseq:\n  - id: a\n    type: f4\n  - id: body\n    \
-         size: (a * 2).to_i\n",
-    ),
-    // An integer that meets a float.
-    (
-        "wd",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: n\n    type: s8\n  - id: a\n    type: f8\n  \
-         - id: x\n    size: 'n < a ? 1 : 0'\n  - id: y\n    size: 'n == a ? 1 : 0'\n  \
-         - id: z\n    size: (n + a).to_i & 3\n  - id: v\n    size: (a / n * 2).to_i & 1\n",
-    ),
-    // One float or another, and a float negated.
-    (
-        "ndd",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: n\n    type: u1\n  - id: a\n    type: f8\n  \
-         - id: b\n    type: f8\n  - id: x\n    size: '(n % 2 == 0 ? -a : b).to_i & 3'\n  \
-         - id: y\n    size: '1 / -a < 0 ? 1 : 0'\n  - id: z\n    \
-         size: 'n == 1 ? a.to_i & 1 : 1'\n",
-    ),
-    // A float handed to a structure, and one given back.
-    (
-        "fnd",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: a\n    type: f4\n  - id: n\n    type: u1\n  \
-         - id: sub\n    type: sub(a * 2, n)\n  - id: x\n    size: 'sub.sum > 4.5 ? 1 : 0'\n  \
-         - id: y\n    size: sub.more.to_i & 1\ntypes:\n  sub:\n    params:\n      - id: p\n        \
-         type: f8\n      - id: k\n        type: f8\n    seq:\n      - id: more\n        \
-         type: f8\n      - id: body\n        size: (p + more + k).to_i & 3\n    instances:\n      \
-         sum:\n        value: p + more\n",
-    ),
-    // An element of an array of floats.
-    (
-        "nfff",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: n\n    type: u1\n  - id: reals\n    \
-         type: f4\n    repeat: expr\n    repeat-expr: 3\n  - id: x\n    size: reals[n].to_i & 3\n  \
-         - id: y\n    size: 'reals.first < reals.last ? 1 : 0'\n",
-    ),
-    // Floats read until one says so.
-    (
-        "ddd",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: reals\n    type: f8\n    repeat: until\n    \
-         repeat-until: _ > 1.0 or _ != _\n  - id: x\n    size: 'reals.last > 2 ? 1 : 0'\n",
-    ),
-    // What is checked of a float by an expression and by numbers.
-    (
-        "ff",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: a\n    type: f4\n    valid:\n      \
-         expr: _ >= 0.5 and _ < 100\n  - id: b\n    type: f4\n    valid:\n      min: -2.5\n      \
-         max: 4.0\n  - id: body\n    size: (a + b).to_i & 3\n",
-    ),
-    // Computed instances, one of them under a condition, and a float of
-    // the structure above.
-    (
-        "ndf",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: n\n    type: u1\n  - id: a\n    type: f8\n  \
-         - id: sub\n    type: sub\n  - id: x\n    size: 'n == 1 ? whole & 3 : 1'\ninstances:\n  \
-         more:\n    value: a + n\n  twice:\n    value: more * 2\n  whole:\n    \
-         value: twice.to_i\n    if: n == 1\ntypes:\n  sub:\n    seq:\n      - id: b\n        \
-         type: f4\n      - id: y\n        size: '_parent.twice > b ? 1 : 0'\n      - id: z\n        \
-         size: (_root.a - b).to_i & 1\n        if: _parent.n == 2\n",
-    ),
-    // As many floats as two floats say, in the way of the gallery.
-    (
-        "ff",
-        "meta:\n  id: t\n  endian: le\nseq:\n  - id: first\n    type: f4\n  - id: last\n    \
-         type: f4\n  - id: spectrum\n    type: u1\n    repeat: expr\n    \
-         repeat-expr: last.to_i - first.to_i - 1\n",
-    ),
-];
-
-#[test]
-fn compiled_code_works_floats_out_as_the_reference_engine_does() {
-    let mut drawn = Drawn(0x9e37_79b9_7f4a_7c15);
-    for (layout, source) in DESCRIPTIONS {
-        let parsers = parsers(source);
-        let [tiered, compiled, reference] = &parsers;
-        assert!(compiled.compiled() && !reference.compiled());
-        let (mut matched, mut unmatched) = (0, 0);
-        for _ in 0..1500 {
-            let input = drawn.input(layout);
-            match agreed(&parsers, &input) {
-                Some(_) => matched += 1,
-                None => unmatched += 1,
-            }
-        }
-        // Both ways are met: files that match, and files that do not.
-        assert!(
-            matched >= 50 && unmatched >= 50,
-            "{matched} {unmatched}\n{source}"
-        );
-        // By then the default engine runs compiled code too.
-        tiered.expect(1 << 30);
-        let input = drawn.input(layout);
-        agreed(&parsers, &input);
-    }
-}
 
 #[test]
 fn every_engine_cuts_a_float_at_the_edges_of_what_an_integer_holds() {
@@ -264,7 +23,7 @@ seq:
     let of = |real: f64| {
         let mut input = real.to_le_bytes().to_vec();
         input.extend([7; 6]);
-        agreed(&parsers, &input).map(|(end, _)| end - 8)
+        whole(&parsers, &input).map(|(end, _)| end - 8)
     };
     // Toward zero, each side of it.
     assert_eq!(of(2.75), Some(2));
@@ -335,7 +94,7 @@ types:
         let mut input = a.to_le_bytes().to_vec();
         input.extend(b.to_le_bytes());
         input.extend([7; 6]);
-        agreed(&parsers, &input).map(|(end, _)| end - 16)
+        whole(&parsers, &input).map(|(end, _)| end - 16)
     };
     // Every operation on what is no number gives what is no number.
     for none in [
@@ -360,31 +119,14 @@ types:
     assert_eq!(of(-0.0, 2.5), Some(0));
 }
 
-/// The directory of the submodules of Kaitai Struct, when both are there.
-fn kaitai() -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai");
-    if !root.join("tests/formats").is_dir() || !root.join("formats/scientific").is_dir() {
-        eprintln!("skipped: no suite and gallery of Kaitai Struct (git submodule update --init)");
-        return None;
-    }
-    Some(root)
-}
-
-/// The parsers of a description of Kaitai, one for each engine.
-fn loaded(description: &Path, root: &Path) -> [Parser; 3] {
-    Engine::ALL.map(|engine| {
-        Parser::load(description, root, engine).unwrap_or_else(|error| panic!("{error}"))
-    })
-}
-
 #[test]
 fn every_engine_reads_the_floats_of_the_suite() {
     let Some(kaitai) = kaitai() else { return };
     let formats = kaitai.join("tests/formats");
-    let input = fs::read(kaitai.join("tests/src/floating_points.bin")).unwrap();
+    let input = bytes_of(&kaitai, "floating_points.bin");
     let read = |name: &str| {
         let parsers = loaded(&formats.join(format!("{name}.ksy")), &formats);
-        agreed(&parsers, &input).map(|(_, data)| data)
+        whole(&parsers, &input).map(|(_, data)| data)
     };
     assert_eq!(
         read("float_to_i").as_deref(),
@@ -434,12 +176,12 @@ fn every_engine_reads_the_floats_of_the_suite() {
         ("true ? 0.0 : 3.14", "0.0"),
         ("true ? -0.0 : -2.72", "-0.0"),
     ];
-    let whole = agreed(&parsers(&source(&expected)), &input);
-    assert_eq!(whole.map(|(end, _)| end), Some(input.len()));
+    let read = whole(&parsers(&source(&expected)), &input);
+    assert_eq!(read.map(|(end, _)| end), Some(input.len()));
     for index in 0..expected.len() {
         let mut other = expected;
         other[index].1 = "7";
-        assert_eq!(agreed(&parsers(&source(&other)), &input), None, "{index}");
+        assert_eq!(whole(&parsers(&source(&other)), &input), None, "{index}");
     }
 }
 
@@ -465,8 +207,7 @@ fn every_engine_reads_the_spectrum_that_two_floats_count() {
     };
     let read = |first: f32, last: f32, pixels: usize| {
         let input = file(first, last, pixels);
-        let whole = input.len();
-        agreed(&parsers, &input).map(|(end, data)| (end == whole, data))
+        whole(&parsers, &input).map(|(end, data)| (end == input.len(), data))
     };
     // From pixel 211 to pixel 2032, as its author says of the files that
     // were tested: 1820 floats.

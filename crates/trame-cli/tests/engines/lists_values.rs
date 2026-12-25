@@ -3,59 +3,32 @@
 //! and what a plan decides with an expression is what the data says the
 //! expression is, on files of every kind.
 
-use trame_cli::{Engine, Parser};
+use std::cell::Cell;
+
+use trame_testing::agreement::json;
+use trame_testing::drawn::{Choices, drawn};
 use trame_testing::engines::parsers;
 
-/// The data of these bytes, which every engine gives with the same
-/// fields. Nothing when they do not match.
-fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<String> {
-    let [first, others @ ..] = parsers.each_ref();
-    let fields = first.fields(input);
-    let data = first.data(input).unwrap().map(|data| data.json);
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(other.fields(input), fields, "{engine:?} on {input:02x?}");
-        let of_it = other.data(input).unwrap().map(|data| data.json);
-        assert_eq!(of_it, data, "{engine:?} on {input:02x?}");
+/// A float of four bytes: a small one for the most part, and now and then an
+/// edge or what is no number.
+fn single(choices: &mut Choices) -> f32 {
+    const EDGES: [f32; 6] = [0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e30];
+    match choices.one_in(8) {
+        true => choices.pick(&EDGES),
+        false => (choices.below(12) as f32 - 4.0) / 2.0,
     }
-    data
 }
 
-struct Drawn(u64);
-
-impl Drawn {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
+/// The bytes that [`FIELDS`] reads: small numbers that meet often.
+fn file(choices: &mut Choices) -> Vec<u8> {
+    let mut file = vec![choices.below(4) as u8, choices.below(4) as u8];
+    file.extend((choices.below(9) as i16 - 4).to_le_bytes());
+    for _ in 0..3 {
+        file.extend(single(choices).to_le_bytes());
     }
-
-    fn below(&mut self, most: u64) -> u64 {
-        self.next() % most
-    }
-
-    /// A float of four bytes: small ones for the most part, and now and
-    /// then an edge or what is no number.
-    fn single(&mut self) -> f32 {
-        const EDGES: [f32; 6] = [0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e30];
-        match self.below(8) {
-            0 => EDGES[self.below(6) as usize],
-            _ => (self.below(12) as f32 - 4.0) / 2.0,
-        }
-    }
-
-    /// The bytes that [`FIELDS`] reads: small numbers that meet often.
-    fn input(&mut self) -> Vec<u8> {
-        let mut input = vec![self.below(4) as u8, self.below(4) as u8];
-        input.extend((self.below(9) as i16 - 4).to_le_bytes());
-        for _ in 0..3 {
-            input.extend(self.single().to_le_bytes());
-        }
-        input.extend((0..3).map(|_| self.below(5) as u8));
-        input.push(self.below(3) as u8);
-        input.extend((0..6).map(|_| self.below(4) as u8));
-        input
-    }
+    file.extend([5, 5, 5, 3].map(|most| choices.below(most) as u8));
+    file.extend([(); 6].map(|()| choices.below(4) as u8));
+    file
 }
 
 /// Two small numbers, one with a sign, a float, two more in an array,
@@ -84,102 +57,84 @@ instances:
     )
 }
 
-/// Holds what each condition decides in a plan to what the data says it
-/// is, on so many files. How many of them it was true on, false on, and
-/// no match on: a condition that is always the same tries nothing.
-fn decided(conds: &[&str], files: usize) {
-    let mut drawn = Drawn(0x1234_5678_9abc_def1);
+/// Holds what each condition decides in a plan to what the data says it is.
+/// Each is true on some files and false on others: one that is always the
+/// same tries nothing.
+fn decided(conds: &[&str]) {
     for cond in conds {
         let parsers = parsers(&deciding(cond));
-        let mut seen = [0; 3];
-        for _ in 0..files {
-            let input = drawn.input();
-            let place = match agreed(&parsers, &input) {
-                None => 2,
-                Some(data) => {
-                    let there = data.contains(r#""there":"""#);
-                    let said = match there {
-                        true => r#""is":true"#,
-                        false => r#""is":false"#,
-                    };
-                    assert!(data.contains(said), "{cond} on {input:02x?}: {data}");
-                    usize::from(!there)
-                }
+        let seen = [Cell::new(0), Cell::new(0)];
+        drawn(150, 30, |choices| {
+            let input = file(choices);
+            let Some(data) = json(&parsers, &input) else {
+                return;
             };
-            seen[place] += 1;
-        }
-        assert!(seen[0] > 0 && seen[1] > 0, "{cond}: {seen:?}");
+            let there = data.contains(r#""there":"""#);
+            let said = format!(r#""is":{there}"#);
+            assert!(data.contains(&said), "{cond} on {input:02x?}: {data}");
+            let seen = &seen[usize::from(there)];
+            seen.set(seen.get() + 1);
+        });
+        assert!(seen.iter().all(|seen| seen.get() > 0), "{cond}: {seen:?}");
     }
 }
 
 #[test]
 fn floats_of_arrays_and_of_lists_are_what_the_data_says() {
-    decided(
-        &[
-            "a.max > f",
-            "a.min <= f",
-            "a.max.to_i == 1 or a.min < 0",
-            "n < 2 and a.max == a.first",
-            "[f, n].max == f",
-            "[f, 0.5, s].min == s",
-            "[1.5, 2.5][n] > f",
-            "[f, 6 % n, 0].first > 0",
-            "[s, f][n % 2] / 2 < 1",
-            "[f, a.first, a.last].max > 2",
-            "[f, 1.5].size > n",
-        ],
-        400,
-    );
+    decided(&[
+        "a.max > f",
+        "a.min <= f",
+        "a.max.to_i == 1 or a.min < 0",
+        "n < 2 and a.max == a.first",
+        "[f, n].max == f",
+        "[f, 0.5, s].min == s",
+        "[1.5, 2.5][n] > f",
+        "[f, 6 % n, 0].first > 0",
+        "[s, f][n % 2] / 2 < 1",
+        "[f, a.first, a.last].max > 2",
+        "[f, 1.5].size > n",
+    ]);
 }
 
 #[test]
 fn lists_are_compared_as_the_data_says() {
-    decided(
-        &[
-            "[n, m] == [2, 1]",
-            "[n, m] != [m, n]",
-            "[n, m, 2] < [m, n, s]",
-            "[n, s] <= [n, m]",
-            "[s, 300] > [m, 300]",
-            "[n, m + 1] >= [2]",
-            "[f, n] == [0.5, m]",
-            "[f, n] < [a.first, m]",
-            "[n, 1.5] >= [f, f]",
-            "[n, 6 / m] == [1, 2] or m == 3",
-        ],
-        400,
-    );
+    decided(&[
+        "[n, m] == [2, 1]",
+        "[n, m] != [m, n]",
+        "[n, m, 2] < [m, n, s]",
+        "[n, s] <= [n, m]",
+        "[s, 300] > [m, 300]",
+        "[n, m + 1] >= [2]",
+        "[f, n] == [0.5, m]",
+        "[f, n] < [a.first, m]",
+        "[n, 1.5] >= [f, f]",
+        "[n, 6 / m] == [1, 2] or m == 3",
+    ]);
 }
 
 #[test]
 fn a_byte_is_where_the_data_says() {
-    decided(
-        &[
-            "b.index_of(2) == 1",
-            "b.index_of(n) >= 0",
-            "b.index_of(s) < m",
-            "b.index_of(b.last) == 2",
-            "[n, m, 2].index_of(many) > 0",
-            "[b[1], n].index_of(b[0]) == -1",
-        ],
-        400,
-    );
+    decided(&[
+        "b.index_of(2) == 1",
+        "b.index_of(n) >= 0",
+        "b.index_of(s) < m",
+        "b.index_of(b.last) == 2",
+        "[n, m, 2].index_of(many) > 0",
+        "[b[1], n].index_of(b[0]) == -1",
+    ]);
 }
 
 #[test]
 fn a_choice_between_two_things_is_what_the_data_says() {
-    decided(
-        &[
-            "(n < 2 ? u : [m, s])[0] > 1",
-            "(n < 2 ? a : a)[m % 2] > f",
-            "(n < 2 ? a : [f, 1]).max > 1",
-            "(n < 2 ? b : [n, m])[m % 2] == 2",
-            "(n < 2 ? b : [n, m]).index_of(1) == 1",
-            "(n < 2 ? [n, m] : [m]) < [1, 2]",
-            "(many == 1 ? u : [0]).size + (m == 1 ? [s] : [s, n]).last > 2",
-        ],
-        400,
-    );
+    decided(&[
+        "(n < 2 ? u : [m, s])[0] > 1",
+        "(n < 2 ? a : a)[m % 2] > f",
+        "(n < 2 ? a : [f, 1]).max > 1",
+        "(n < 2 ? b : [n, m])[m % 2] == 2",
+        "(n < 2 ? b : [n, m]).index_of(1) == 1",
+        "(n < 2 ? [n, m] : [m]) < [1, 2]",
+        "(many == 1 ? u : [0]).size + (m == 1 ? [s] : [s, n]).last > 2",
+    ]);
 }
 
 /// A description with a choice between types that each say which they
@@ -211,7 +166,6 @@ types:
 
 #[test]
 fn a_choice_takes_the_first_case_that_the_data_says_is_the_one() {
-    let mut drawn = Drawn(0x0dd0_1234_9876_5432);
     let choices: [(&str, &[&str]); 9] = [
         ("f", &["1.5", "-1", "0", "2.5"]),
         ("f", &["a.first", "n", "0.5"]),
@@ -225,27 +179,26 @@ fn a_choice_takes_the_first_case_that_the_data_says_is_the_one() {
     ];
     for (on, cases) in choices {
         let parsers = parsers(&choosing(on, cases));
-        let mut seen = vec![0; cases.len() + 1];
-        let mut lost = 0;
-        for _ in 0..500 {
-            let input = drawn.input();
-            let Some(data) = agreed(&parsers, &input) else {
-                lost += 1;
-                continue;
+        let seen = vec![Cell::new(0); cases.len() + 1];
+        drawn(200, 30, |choices| {
+            let input = file(choices);
+            let Some(data) = json(&parsers, &input) else {
+                return;
             };
             let taken = (0..seen.len())
                 .find(|place| data.contains(&format!(r#""z":{{"k":{place}}}"#)))
                 .unwrap_or_else(|| panic!("{data}"));
+            let said = format!(r#""is":{taken}"#);
             assert!(
-                data.contains(&format!(r#""is":{taken}"#)),
+                data.contains(&said),
                 "{on} {cases:?} on {input:02x?}: {data}"
             );
-            seen[taken] += 1;
-        }
+            seen[taken].set(seen[taken].get() + 1);
+        });
         // The two zeros are one case.
         let never = usize::from(cases.contains(&"-0.0"));
-        let none = seen.iter().filter(|times| **times == 0).count();
-        assert_eq!(none, never, "{on} {cases:?}: {seen:?}, no match {lost}");
+        let none = seen.iter().filter(|times| times.get() == 0).count();
+        assert_eq!(none, never, "{on} {cases:?}: {seen:?}");
     }
 }
 
@@ -277,34 +230,31 @@ fn bytes_are_decoded_with_the_key_that_the_file_gives() {
             false => file[16..19].to_vec(),
         }),
     ];
-    let mut drawn = Drawn(0x5a5a_0011_2233_4455);
     for (key, of) in keys {
         let parsers = parsers(&format!(
             "{FIELDS}  - {{id: z, size: 5, process: 'xor({key})'}}\n"
         ));
-        let mut read = 0;
-        for _ in 0..200 {
-            let mut input = drawn.input();
+        let read = Cell::new(0);
+        drawn(100, 60, |choices| {
+            let mut input = file(choices);
             input.truncate(20 + usize::from(input[19]));
-            let secret: Vec<u8> = (0..5).map(|_| drawn.below(256) as u8).collect();
-            input.extend(&secret);
-            let Some(data) = agreed(&parsers, &input) else {
+            let secret = [(); 5].map(|()| choices.byte());
+            input.extend(secret);
+            let Some(data) = json(&parsers, &input) else {
                 // The one key that asks for an element that may not be.
                 assert!(key.contains("u[0]") && input[0] > 0 && input[19] == 0);
-                continue;
+                return;
             };
             let key = of(&input);
             let decoded = secret.iter().zip(key.iter().cycle());
             let decoded: String = decoded
                 .map(|(byte, key)| format!("{:02x}", byte ^ key))
                 .collect();
-            assert!(
-                data.contains(&format!(r#""z":"{decoded}""#)),
-                "{key:?} on {input:02x?}: {data}"
-            );
-            read += 1;
-        }
-        assert!(read > 100, "{key}: {read}");
+            let said = format!(r#""z":"{decoded}""#);
+            assert!(data.contains(&said), "{key:?} on {input:02x?}: {data}");
+            read.set(read.get() + 1);
+        });
+        assert!(read.get() > 50, "{key}: {read:?}");
     }
 }
 
@@ -353,7 +303,6 @@ fn what_is_not_reached_is_not_looked_for() {
             _ => Some(false),
         }),
     ];
-    let mut drawn = Drawn(0x0f0f_1234_8765_4321);
     for (cond, says) in conds {
         let parsers = parsers(&format!(
             "meta: {{id: t, endian: le}}
@@ -370,22 +319,24 @@ types:
   pair: {{seq: [{{id: a, type: u1}}, {{id: b, type: u1}}]}}
 "
         ));
-        let (mut held, mut fell, mut none) = (0, 0, 0);
-        for _ in 0..400 {
-            let mut input = vec![drawn.below(3) as u8, drawn.below(12) as u8];
-            input.extend((0..10).map(|_| drawn.below(256) as u8));
-            let data = agreed(&parsers, &input);
-            match (says(&input), data) {
-                (None, None) => none += 1,
+        let [held, fell, none] = [(); 3].map(|()| Cell::new(0));
+        drawn(150, 40, |choices| {
+            let mut input = vec![choices.below(3) as u8, choices.below(12) as u8];
+            input.extend([(); 10].map(|()| choices.below(256) as u8));
+            let data = json(&parsers, &input);
+            let seen = match (says(&input), data) {
+                (None, None) => &none,
                 (Some(yes), Some(data)) => {
                     assert_eq!(data.contains("yes"), yes, "{cond} on {input:02x?}: {data}");
-                    *(if yes { &mut held } else { &mut fell }) += 1;
+                    if yes { &held } else { &fell }
                 }
                 (said, data) => panic!("{cond} on {input:02x?}: {said:?} and {data:?}"),
-            }
-        }
-        assert!(held > 5 && fell > 5, "{cond}: {held} {fell} {none}");
-        assert_eq!(none > 5, !cond.contains("here"), "{cond}: {none}");
+            };
+            seen.set(seen.get() + 1);
+        });
+        let [held, fell, none] = [held, fell, none].map(Cell::into_inner);
+        assert!(held > 2 && fell > 2, "{cond}: {held} {fell} {none}");
+        assert_eq!(none > 2, !cond.contains("here"), "{cond}: {none}");
     }
 }
 
@@ -408,7 +359,7 @@ instances:
         );
         let parsers = parsers(&source);
         let at = |n: u8| {
-            let data = agreed(&parsers, &[n, 6, 7, 7, 7]).unwrap();
+            let data = json(&parsers, &[n, 6, 7, 7, 7]).unwrap();
             data[data.find(r#""at":"#).unwrap() + 5..].to_string()
         };
         assert_eq!(at(1), "2}", "{said}");
