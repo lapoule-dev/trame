@@ -23,7 +23,7 @@ pub struct Other {
 pub(super) struct Same<'s, 'p> {
     pub given: &'s Given<'p>,
     /// The values that may be others: those that follow from others.
-    pub follow: &'s HashSet<At>,
+    pub follow: HashSet<At>,
     /// Those that are.
     pub others: Vec<Other>,
 }
@@ -43,7 +43,11 @@ impl Same<'_, '_> {
         let held = self.given.held(at).to_vec();
         let follows = self.follow.contains(&at);
         let is_same = match (value, read.kind()) {
-            (Put::List(items), Kind::List(list)) if !follows && items.len() == list.len() => {
+            (Put::List(items), Kind::List(list)) if items.len() == list.len() => {
+                // Where a list is one field, each of its numbers follows.
+                if follows {
+                    self.follow.extend(&held);
+                }
                 for (index, (at, item)) in held.into_iter().zip(list).enumerate() {
                     self.one(at, &format!("{path}[{index}]"), item)?;
                 }

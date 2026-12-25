@@ -85,8 +85,8 @@ fn a_checksum_goes_over_the_bytes_of_its_region() {
         seq: [{id: a, type: u1}, {id: c, type: str, size: 5, -relation: {checksum: sum, field: a, base: 8}}] => ff '0377 ' => holds
         => ff ' 377' 00 => holds
         => ff '0376 ' => c is \"0376 \", and should be \"0377 \"
-        => ff '0389 ' => c should be \"0377 \", and is not: invalid \"0389 \", which is no number in base 8
-        => ff '     ' => c should be \"377  \", and is not: invalid \"     \", which is no number in base 8
+        => ff '0389 ' => c is \"0389 \", and should be \"0377 \"
+        => ff '     ' => c is \"     \", and should be \"377  \"
         ## Over what is decoded: the length, and a checksum.
         seq: [{id: c, type: u4, -relation: {checksum: crc32, field: a, decoded: hex}}, {id: n, type: u1, -relation: {len: {field: a, decoded: hex}}}, {id: a, size-eos: true}]
           => cbf43926 09 '313233343536373839' => holds

@@ -34,6 +34,24 @@ impl fmt::Display for Unheld {
     }
 }
 
+/// A size, a number of elements or a position that a file says and that is
+/// not so. No engine looks at it, and the file is what the description says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotSo {
+    /// The path of the field that it is of.
+    pub path: String,
+    pub of: write::Said,
+    pub said: i128,
+    pub is: i128,
+}
+
+impl fmt::Display for NotSo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let NotSo { path, of, said, is } = self;
+        write!(f, "{path}: its {of} is said to be {said}, and is {is}")
+    }
+}
+
 /// The relations that a description states of the fields of a file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Relations {

@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use trame_core::contents::quoted;
 use trame_core::hash::Hash;
 use trame_core::write::{DEEPEST, Gap, Left, Piece, Put, Rest, Run};
 use trame_ksy::yaml::{self, Yaml};
@@ -56,9 +57,10 @@ fn beside(value: &mut Put, left: &mut Left) {
         {
             own = said;
         }
-        // How it is spelled is said by what holds it.
+        // How it is spelled is said by what holds it, and so is what it
+        // should be.
         let old = left.inside.remove(&index).unwrap_or_default();
-        own.spelled = old.spelled;
+        (own.spelled, own.unheld) = (old.spelled, old.unheld);
         old.inside.into_iter().for_each(|(at, one)| {
             own.inside.entry(at).or_insert(one);
         });
@@ -185,7 +187,7 @@ impl<'j> Beside<'j> {
             _ => return self.copy(),
         };
         self.to(self.at + 1);
-        let (mut index, mut written) = (0, Vec::new());
+        let (mut index, mut written, mut unheld) = (0, Vec::new(), Vec::new());
         while !matches!(self.next(), b'}' | b']') {
             if index > 0 {
                 self.to(self.at + 1);
@@ -201,21 +203,24 @@ impl<'j> Beside<'j> {
             let is_list = self.next() == b'[';
             self.value(inside, None);
             if let (true, Some(inside)) = (is_map, inside) {
-                let own = (String::new(), inside.spelled.as_ref());
                 // A structure says it of its own values.
                 let all = inside.inside.iter().filter(|_| is_list);
-                let all = all.map(|(at, one)| (format!("[{at}]"), one.spelled.as_ref()));
-                for (at, spelled) in [own].into_iter().chain(all) {
-                    if let Some((is, instead)) = spelled {
+                let all = all.map(|(at, one)| (format!("[{at}]"), one));
+                for (at, one) in [(String::new(), inside)].into_iter().chain(all) {
+                    if let Some((is, instead)) = &one.spelled {
                         let (is, instead) = (hex(is), hex(instead));
                         written.push(format!(r#""{name}{at}":["{is}","{instead}"]"#));
+                    }
+                    if let Some((is, wanted)) = &one.unheld {
+                        let (is, wanted) = (quoted(is), quoted(wanted));
+                        unheld.push(format!(r#""{name}{at}":[{is},{wanted}]"#));
                     }
                 }
             }
             index += 1;
         }
         let said = match is_map {
-            true => own(left, root, &written),
+            true => own(left, root, &written, &unheld),
             false => String::new(),
         };
         if !said.is_empty() {
@@ -236,7 +241,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// What no value says of a structure, or nothing when there is nothing to
 /// say.
-fn own(left: &Left, root: Option<&Rest>, written: &[String]) -> String {
+fn own(left: &Left, root: Option<&Rest>, written: &[String], unheld: &[String]) -> String {
     let mut all = Vec::new();
     if let Some(Rest { long, encoded, .. }) = root {
         all.push(format!(r#""size":{long}"#));
@@ -265,6 +270,9 @@ fn own(left: &Left, root: Option<&Rest>, written: &[String]) -> String {
     }
     if !written.is_empty() {
         all.push(format!(r#""written":{{{}}}"#, written.join(",")));
+    }
+    if !unheld.is_empty() {
+        all.push(format!(r#""unheld":{{{}}}"#, unheld.join(",")));
     }
     if let Some((of, pieces)) = root.and_then(|root| root.other.as_ref()) {
         let pieces = pieces.iter().map(|Piece { at, over, bytes }| {
@@ -356,11 +364,11 @@ fn said(items: &mut Vec<(String, Put)>, at: usize, root: Option<&mut Rest>) -> O
         let found = items.iter().position(|(one, _)| one == name)?;
         Some(found - usize::from(found > at))
     };
-    for (name, value) in parts {
-        match name.as_str() {
+    for (part_of, value) in parts {
+        match part_of.as_str() {
             "gaps" => left.gaps = list(value)?.iter().map(gap).collect::<Option<_>>()?,
             "after" => left.after = Some(gap(value)?),
-            "written" => {
+            "written" | "unheld" => {
                 let Put::Map(all) = value else {
                     return None;
                 };
@@ -368,14 +376,23 @@ fn said(items: &mut Vec<(String, Put)>, at: usize, root: Option<&mut Rest>) -> O
                     let [is, instead] = list(ways)? else {
                         return None;
                     };
-                    let steps = match name
-                        .strip_suffix(']')
-                        .and_then(|name| name.rsplit_once('['))
-                    {
-                        Some((name, index)) => vec![place(name)?, index.parse().ok()?],
-                        None => vec![place(name)?],
+                    let of_list = name.strip_suffix(']');
+                    let of_list = of_list.and_then(|name| name.rsplit_once('['));
+                    let (name, index) = match of_list {
+                        Some((name, index)) => (name, Some(index.parse().ok()?)),
+                        None => (name.as_str(), None),
                     };
-                    left.at(&steps).spelled = Some((bytes(is)?, bytes(instead)?));
+                    let steps: Vec<usize> = match place(name) {
+                        Some(place) => [place].into_iter().chain(index).collect(),
+                        // What is not given any more is worked out anew.
+                        None if part_of == "unheld" => continue,
+                        None => return None,
+                    };
+                    let of = left.at(&steps);
+                    match part_of.as_str() {
+                        "written" => of.spelled = Some((bytes(is)?, bytes(instead)?)),
+                        _ => of.unheld = Some((text(is)?.into(), text(instead)?.into())),
+                    }
                 }
             }
             _ if root.is_none() => return None,

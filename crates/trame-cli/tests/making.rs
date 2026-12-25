@@ -30,7 +30,11 @@ fn made(parser: &Parser, values: &str, adjust: bool) -> String {
     });
     let others = made.others.iter();
     let others = others.map(|other| format!("{}: {}, not {}", other.path, other.is, other.given));
+    let unheld = made.unheld.iter().map(|one| format!("({one})"));
+    let not_so = made.not_so.iter().map(|one| format!("({one})"));
+    let unheld = unheld.chain(not_so);
     let all = [hex.collect()].into_iter().chain(unsaid).chain(others);
+    let all = all.chain(unheld);
     all.collect::<Vec<String>>().join(" ")
 }
 
@@ -186,7 +190,7 @@ fn what_is_chosen_is_written_as_its_case_says() {
         "
         seq: [{id: k, type: u1}, {id: n, type: u1}, {id: v, size: n, type: {switch-on: k, cases: {1: a, 2: u2}}}], types: {a: {seq: [{id: b, type: u1}]}} => {k: 1, v: {b: 7}} => 010107
         => {k: 2, v: 258} => 02020102
-        => {k: 2, n: 5, v: 258} => 02050102
+        => {k: 2, n: 5, v: 258} => 02050102 (v: its size is said to be 5, and is 2)
         => {k: 3, v: 0102} => 03020102
         => {v: 0102} => v: its type is not known: unknown name `k`
         => {k: 1, v: 0102} => v: it holds others: they are asked for
@@ -250,17 +254,62 @@ fn what_no_value_says_makes_the_file_the_same() {
     }
 }
 
+/// Checksums, lengths and what else a description says that a field is.
+#[test]
+fn what_a_relation_says_is_worked_out() {
+    makes(
+        "
+        seq: [{id: a, size: 2}, {id: c, type: u1, -relation: {checksum: sum, field: a}}] => {a: '0102'} => 010203
+        => {a: '0102', c: 3} => 010203
+        => {a: '0102', c: 4} => c: 4 is given, and 3 follows from the rest / 010203 c: 3, not 4
+        ## Bytes and digits have the place that their size says.
+        seq: [{id: a, type: u1}, {id: c, size: 16, -relation: {checksum: md5, field: a}}] => {a: 1} => 0155a54008ad1ba589aa210d2629c1df41
+        => {a: 1, c: 00000000000000000000000000000000} => c: 00000000000000000000000000000000 is given, and 55a54008ad1ba589aa210d2629c1df41 follows from the rest / 0155a54008ad1ba589aa210d2629c1df41 c: 55a54008ad1ba589aa210d2629c1df41, not 00000000000000000000000000000000
+        seq: [{id: a, type: u1}, {id: c, type: str, size: 4, -relation: {checksum: sum, field: a, base: 8}}] => {a: 255} => ff30333737
+        => {a: 255, c: '377 '} => ff33373720
+        => {a: 255, c: '0376'} => c: 0376 is given, and 0377 follows from the rest / ff30333737 c: 0377, not 0376
+        seq: [{id: a, type: u1}, {id: c, type: strz, -relation: {checksum: sum, field: a, base: 8}}] => {a: 255} => c: it is not given
+        seq: [{id: a, type: u1}, {id: c, type: b4, -relation: {value: a & 15}}, {id: d, type: b4}] => {a: 0x35, d: 1} => 3551
+        ## With the sizes that it is over, whichever is missing.
+        seq: [{id: n, type: u1}, {id: a, size: n}, {id: c, type: u1, -relation: {checksum: sum, first: n, last: a}}] => {a: '0102'} => 02010205
+        => {a: '0102', c: 5} => 02010205
+        => {a: '0102', n: 3} => n: 3 is given, and 2 follows from the rest / 02010205 n: 2, not 3
+        seq: [{id: n, type: u1, -relation: {len: a}}, {id: a, size-eos: true}] => {a: '010203'} => 03010203
+        => {a: '010203', n: 2} => n: 2 is given, and 3 follows from the rest / 03010203 n: 3, not 2
+        ## One over another, and over what is decoded.
+        seq: [{id: d, type: u1, -relation: {checksum: sum, field: c}}, {id: a, size: 2, process: xor(0xff), type: a}, {id: c, type: u1, -relation: {checksum: sum, field: a, value: '_[0] & 0xff'}}],
+          types: {a: {seq: [{id: b, type: u1}, {id: e, type: u1, -relation: {checksum: sum, field: b}}]}} => {a: {b: 1}} => fcfefefc
+        ## Those of a list, and one that is a list.
+        seq: [{id: l, type: l, repeat: eos}], types: {l: {seq: [{id: b, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: b}}]}} => {l: [{b: 1}, {b: 2, c: 2}, {b: 3}]} => 010102020303
+        => {l: [{b: 1}, {b: 2, c: 3}]} => l[1].c: 3 is given, and 2 follows from the rest / 01010202 l[1].c: 2, not 3
+        seq: [{id: n, type: u2, repeat: expr, repeat-expr: 2, -relation: {value: 'b[_index]'}}, {id: b, type: u1, repeat: expr, repeat-expr: 2}] => {n: [1, 2], b: [1, 2]} => 000100020102
+        => {n: [1, 3], b: [1, 2]} => n[1]: 3 is given, and 2 follows from the rest / 000100020102 n[1]: 2, not 3
+        ## Where it is not stated, or not known, nothing says it.
+        seq: [{id: a, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: a, if: a != 0}}] => {a: 0} => c: it is not given
+        => {a: 0, c: 7} => 0007
+        seq: [{id: a, type: u1}, {id: c, type: u1, -relation: {checksum: unknown, field: a}}] => {a: 1} => c: what it has to be cannot be worked out: unsupported checksum: nothing here says how to work it out
+        => {a: 1, c: 7} => 0107 (c: what it should be cannot be worked out: unsupported checksum: nothing here says how to work it out)
+        ## Whatever the order in which an engine finds the fields.
+        seq: [{id: a, type: u1, if: b != 0}, {id: c, type: u1, -relation: {checksum: unknown, field: a}}], instances: {b: {pos: 2, type: u1}} => {a: 1, c: 2, b: 3} => 010203 (c: what it should be cannot be worked out: unsupported checksum: nothing here says how to work it out)
+        ## What says it cannot.
+        seq: [{id: a, size: 2}, {id: c, type: u1, -relation: {checksum: sum, field: a}}] => {a: ffff} => c: 510 does not fit in u1
+        ## Another says it too.
+        seq: [{id: n, type: u1, -relation: {len: b}}, {id: a, size: n}, {id: b, size: 2}] => {a: '010203', b: '0405'} => n is asked to be 3 by what uses it, and 2 by its relation
+        ",
+    );
+}
+
 #[test]
 fn what_no_value_says_is_as_it_is_printed_or_refused() {
     let hash = "00".repeat(32);
-    let one = |rest: &str| given::values(&format!("{{a: 1, l: [1, 2], _rest: {rest}}}"));
+    let one = |rest: &str| given::values(&format!("{{a: 1, l: [1, 2], c: 9, _rest: {rest}}}"));
     let good = format!(
-        "{{size: 3, gaps: [10, '10', []], after: [4, '05'], written: {{a: ['01', '02'], 'l[1]': ['03', '04']}}, \
+        "{{size: 3, gaps: [10, '10', []], after: [4, '05'], written: {{a: ['01', '02'], 'l[1]': ['03', '04']}}, unheld: {{c: ['9', '\"8']}}, \
          of: '{hash}', bytes: [{{at: 1, bytes: 'ff'}}, {{at: 2, over: 0, bytes: 'fe'}}]}}"
     );
     let given = one(&good).unwrap();
-    let whole = r#"{"a":1,"l":[1,2],"_rest":{"size":3,"gaps":[10,"10",[]],"after":[4,"05"],"written":{"a":["01","02"],"l[1]":["03","04"]},"of":"HASH","bytes":[{"at":1,"bytes":"ff"},{"at":2,"over":0,"bytes":"fe"}]}}"#;
-    let again = given::whole(r#"{"a":1,"l":[1,2]}"#, &given.rest.unwrap());
+    let whole = r#"{"a":1,"l":[1,2],"c":9,"_rest":{"size":3,"gaps":[10,"10",[]],"after":[4,"05"],"written":{"a":["01","02"],"l[1]":["03","04"]},"unheld":{"c":["9","\"8"]},"of":"HASH","bytes":[{"at":1,"bytes":"ff"},{"at":2,"over":0,"bytes":"fe"}]}}"#;
+    let again = given::whole(r#"{"a":1,"l":[1,2],"c":9}"#, &given.rest.unwrap());
     assert_eq!(again, Some(whole.replace("HASH", &hash)));
     for (from, to) in [
         ("size: 3", "size: x"),
@@ -275,6 +324,8 @@ fn what_no_value_says_is_as_it_is_printed_or_refused() {
         ("at: 1", "at: x"),
         ("00", ""),
         ("size", "sizes"),
+        ("'9', ", ""),
+        ("unheld", "unhold"),
     ] {
         assert!(good.contains(from));
         let why = one(&good.replacen(from, to, 1)).unwrap_err();

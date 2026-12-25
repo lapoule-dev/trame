@@ -97,7 +97,7 @@ mod types;
 mod why;
 mod write;
 
-pub use relations::{Relations, Unheld};
+pub use relations::{NotSo, Relations, Unheld};
 pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
 pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
