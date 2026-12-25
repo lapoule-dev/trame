@@ -1133,6 +1133,11 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
         (
             "seq: [{id: n, type: b3}, {id: m, type: b5, if: w == 1}]\n\
              instances: {w: {type: u1}}",
+            String::new(),
+        ),
+        (
+            "seq: [{id: n, type: b3}, {id: m, type: b5, if: w == 1}]\n\
+             instances: {w: {type: b8}}",
             format!("t/w: {in_a_byte}"),
         ),
         (

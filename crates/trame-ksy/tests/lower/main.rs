@@ -7,6 +7,7 @@ mod arrays;
 mod asked_next;
 mod at_last;
 mod bits;
+mod bits_passed;
 mod by_run;
 mod bytes_compared;
 mod casts;

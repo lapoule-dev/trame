@@ -11,6 +11,7 @@ mod asked_next;
 mod awaited;
 mod batch;
 mod bits_inside;
+mod bits_passed;
 mod bytes_compared;
 mod choices_values;
 mod compared;

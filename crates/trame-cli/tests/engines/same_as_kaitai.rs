@@ -603,13 +603,18 @@ fn an_instance_with_no_position_passes_part_of_a_byte() {
         ),
         r#"{"n":1,"s":"0506","m":7,"w":2}"#
     );
+    // Before a field that starts anywhere, when it may not be there.
+    let goes_on = |n: &str, w: &str| {
+        let fields = format!("  - {{id: n, type: {n}}}\n  - {{id: m, type: b5, if: w > 0}}\n");
+        let instances = format!("instances: {{w: {{type: {w}}}}}\n");
+        read(&seq(&fields, &instances), &[1; 5])
+    };
+    assert_eq!(goes_on("b3", "u1"), r#"{"n":0,"m":0,"w":1}"#);
     // Where bits would go from a field to the instance, or from it to the
     // next field, it is refused by name.
     let refused = "instance/with no position, before or after part of a byte";
-    for (n, w) in [("b3", "u1"), ("u1", "b3"), ("b3", "b3")] {
-        let fields = format!("  - {{id: n, type: {n}}}\n  - {{id: m, type: b5, if: w > 0}}\n");
-        let instances = format!("instances: {{w: {{type: {w}}}}}\n");
-        let data = read(&seq(&fields, &instances), &[1; 5]);
+    for (n, w) in [("u1", "b3"), ("b3", "b3")] {
+        let data = goes_on(n, w);
         assert!(data.contains(refused), "{n}, {w}: {data}");
     }
     let data = read(&seq(fields, &bits), &[0b0010_1011, 5, 6, 0x70]);

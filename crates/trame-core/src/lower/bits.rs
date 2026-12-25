@@ -22,8 +22,8 @@
 //! structure goes on from there, or passes the byte. Where a value decides
 //! how many bits it leaves, the rule gives the count back.
 
-use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::model::{Attr, Instance, InstanceBody, Repeat, What};
 use crate::plan::build::{
@@ -239,6 +239,9 @@ pub(super) struct Known {
     /// The types that something enters inside a byte: learnt from one pass
     /// to the next.
     entered: BTreeSet<usize>,
+    /// The fields that start at a whole byte for what is read before them
+    /// ([`Lowerer::is_passed_over`]).
+    pub(super) passed: OnceCell<HashSet<(usize, usize)>>,
 }
 
 impl Scope {
@@ -556,7 +559,7 @@ impl<'a> Lowerer<'a> {
             let after = self.taken_after(ty, attr, before, ends);
             let next = seq.get(index + 1);
             let followed = match next {
-                Some(next) => !self.closes(ty, next),
+                Some(next) => !(self.closes(ty, next) || self.is_passed_over(ty, index + 1)),
                 None => entered.is_some(),
             };
             // Who asks for the count: the field that goes on from it, a
