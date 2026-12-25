@@ -67,7 +67,7 @@ fn a_number_keeps_its_value_or_does_not_fit() {
 fn a_cast_handed_to_another_structure_fails_only_where_it_is_used() {
     // Above, below, and in an instance under an `if`. `n - 4` is only used
     // when `big` is 0, and so is `n - 1`; the instance is worked out when
-    // its `if` holds.
+    // its `if` holds, and is nothing where `big` is 1: no match.
     shows(
         "
 meta: {id: t}
@@ -78,7 +78,7 @@ types:
   body: {seq: [{id: x, size: '_root.big == 0 ? _parent.low : _parent.sometimes > 255 ? 1 : 2'}]}
 ",
         "0005 | 0002 | 0102 | 0000 | 0100 | 0202 | 0200",
-        "big == 0 ? head.low : 3 => 4,1 - 1,3 - 2,3 - 2,3",
+        "big == 0 ? head.low : 3 => 4,1 - - - - - 2,3",
     );
 }
 

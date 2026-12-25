@@ -1,0 +1,131 @@
+//! Instances whose `if` says no: Kaitai has nothing there. It is equal to no
+//! value, and a condition that does not hold; nothing is made of it.
+//!
+//! The data is what the compiler of Kaitai and its Python runtime give for
+//! the same descriptions and bytes, but for the parameters, which the data
+//! does not have.
+
+use trame_testing::engines::reads;
+
+#[test]
+fn what_is_nothing_is_equal_to_nothing_else() {
+    reads(
+        r#"
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j == 2}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => {"a":1}
+        => 09 05 => {"a":9,"z":5,"j":2}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j != 2}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => {"a":1,"z":5}
+        => 09 05 => {"a":9,"j":2}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j == 0}], instances: {j: {pos: 1, type: u1, if: a == 9}}
+            => 01 05 => {"a":1}
+        => 09 00 => {"a":9,"z":0,"j":0}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j == k}], instances: {j: {value: 2, if: a == 9}, k: {value: a, if: a > 8}}
+            => 01 05 => {"a":1,"z":5}
+        => 09 05 => {"a":9,"j":2,"k":9}
+        "#,
+    );
+}
+
+#[test]
+fn what_is_nothing_is_a_condition_that_does_not_hold() {
+    reads(
+        r#"
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j}], instances: {j: {value: true, if: a == 9}}
+            => 01 05 => {"a":1}
+        => 09 05 => {"a":9,"z":5,"j":true}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: not j}], instances: {j: {value: true, if: a == 9}}
+            => 01 05 => {"a":1,"z":5}
+        => 09 05 => {"a":9,"j":true}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j or a == 1}], instances: {j: {value: true, if: a == 9}}
+            => 01 05 => {"a":1,"z":5}
+        => 02 05 => {"a":2}
+        seq: [{id: a, type: u1}, {id: z, size: 'j ? 1 : 0'}], instances: {j: {value: true, if: a == 9}}
+            => 01 05 => {"a":1,"z":""}
+        => 09 05 => {"a":9,"z":"05","j":true}
+        "#,
+    );
+}
+
+#[test]
+fn nothing_is_made_of_what_is_nothing() {
+    reads(
+        r#"
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j < 3}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => no match
+        => 09 05 => {"a":9,"z":5,"j":2}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: j + 1 == 3}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => no match
+        => 09 05 => {"a":9,"z":5,"j":2}
+        seq: [{id: a, type: u1}, {id: z, size: j}], instances: {j: {value: 1, if: a == 9}}
+            => 01 05 => no match
+        => 09 05 => {"a":9,"z":"05","j":1}
+        seq: [{id: a, type: u1}, {id: z, type: u1, repeat: expr, repeat-expr: j}], instances: {j: {value: 1, if: a == 9}}
+            => 01 05 => no match
+        => 09 05 => {"a":9,"z":[5],"j":1}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: a == 9 and j < 3}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => {"a":1}
+        => 09 05 => {"a":9,"z":5,"j":2}
+        seq: [{id: a, type: u1}, {id: z, type: {switch-on: j, cases: {0: u2be, 2: u1, _: b1}}}], instances: {j: {value: 2, if: a == 9}}
+            => 01 8500 => {"a":1,"z":true}
+        => 09 8500 => {"a":9,"z":133,"j":2}
+        seq: [{id: a, type: u1}, {id: z, type: u1, valid: {min: j}}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => no match
+        => 09 05 => {"a":9,"z":5,"j":2}
+        "#,
+    );
+}
+
+/// Through a computed instance, a list, a parameter, and from another
+/// structure.
+#[test]
+fn it_is_handed_as_a_value_is() {
+    reads(
+        r#"
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: k == 2}], instances: {j: {value: 2, if: a == 9}, k: {value: j}}
+            => 01 05 => {"a":1}
+        => 09 05 => {"a":9,"z":5,"j":2,"k":2}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: '[j, 300][a - 1] == 300'}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => {"a":1}
+        => 02 05 => {"a":2,"z":5}
+        seq: [{id: a, type: u1}, {id: z, type: u1, if: '[j, 300].last == 300'}], instances: {j: {value: 2, if: a == 9}}
+            => 01 05 => {"a":1,"z":5}
+        => 09 05 => {"a":9,"z":5,"j":2}
+        seq: [{id: a, type: u1}, {id: x, type: p(j)}], instances: {j: {value: 2, if: a == 9}}, types: {p: {params: [{id: q, type: u1}], seq: [{id: z, type: u1, if: q == 2}]}}
+            => 01 05 => {"a":1,"x":{}}
+        => 09 05 => {"a":9,"x":{"z":5},"j":2}
+        seq: [{id: a, type: u1}, {id: x, type: p(j)}], instances: {j: {value: 2, if: a == 9}}, types: {p: {params: [{id: q, type: u1}], seq: [{id: z, size: q}]}}
+            => 01 05 => no match
+        => 09 0506 => {"a":9,"x":{"z":"0506"},"j":2}
+        seq: [{id: x, type: p}, {id: z, type: u1, if: x.j != 2}], types: {p: {seq: [{id: a, type: u1}], instances: {j: {value: 2, if: a == 9}}}}
+            => 01 05 => {"x":{"a":1},"z":5}
+        => 09 05 => {"x":{"a":9,"j":2}}
+        seq: [{id: x, type: p}, {id: z, type: u1, if: x.j != 2}], types: {p: {seq: [{id: a, type: u1}], instances: {j: {value: a + 1, if: a == 9}}}}
+            => 01 05 => {"x":{"a":1},"z":5}
+        => 09 05 => {"x":{"a":9,"j":10},"z":5}
+        seq: [{id: a, type: u1}, {id: x, type: p(a)}, {id: z, type: u1, if: x.j != 2}], types: {p: {params: [{id: q, type: u8}], instances: {j: {value: q + 1, if: q == 9}}}}
+            => 01 05 => {"a":1,"x":{},"z":5}
+        => 09 05 => {"a":9,"x":{"j":10},"z":5}
+        "#,
+    );
+}
+
+/// Kaitai keeps nothing of one that says no. One that stands for it is kept:
+/// `k` is nothing, though what it stands for is there by then. The data does
+/// not say of what is computed when it was asked for: `j` of the first row
+/// is told as not known.
+#[test]
+fn one_that_said_no_is_asked_for_again() {
+    reads(
+        r#"
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: j == 5}, {id: c, type: u1}, {id: z, type: u1, if: j == 5}], instances: {j: {value: 5, if: _io.pos == 2}}
+            => 01 02 03 04 => {"a":1,"c":2,"z":3}
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: j == 2}, {id: c, type: u1}, {id: z, type: u1, if: j == 2}], instances: {j: {pos: 1, type: u1, if: _io.pos == 2}}
+            => 01 02 03 04 => {"a":1,"c":2,"z":3,"j":2}
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: k == 2}, {id: c, type: u1}, {id: z, type: u1, if: k == 2}], instances: {j: {pos: 1, type: u1, if: _io.pos == 2}, k: {value: j}}
+            => 01 02 03 04 => {"a":1,"c":2,"j":2}
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: a == 7 and k == 5}, {id: c, type: u1}, {id: z, type: u1, if: k != 1}], instances: {j: {pos: 1, type: u1, if: _io.pos == 2}, k: {value: j}}
+            => 07 05 03 04 => {"a":7,"c":5,"z":3}
+        "#,
+    );
+}

@@ -130,8 +130,12 @@ impl<'a> Computes<'a> for Values<'a, Spans<'a>> {
         self.tree.find_enum(from, path)
     }
 
+    /// What is made of one that may be there later than it was asked for is
+    /// left to what works the others out.
     fn member(&self, ty: usize, name: &str) -> Option<Member> {
-        self.table(ty).get(name)
+        self.table(ty)
+            .get(name)
+            .filter(|_| !self.known.comes_later(name))
     }
 }
 

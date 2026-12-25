@@ -329,10 +329,10 @@ types: {header: {meta: {endian: be}, seq: [{id: a, type: u2, repeat: expr, repea
 }
 
 #[test]
-fn the_condition_of_a_value_is_asked_only_where_the_value_divides_or_takes_an_element() {
-    // A value is a number whatever its `if` says: what the `if` would look
-    // for need not be there. One that takes an element takes it when its
-    // `if` holds.
+fn the_condition_of_a_value_is_asked_where_the_value_is() {
+    // One that is nothing is no size: there is no match. So is there none
+    // where the `if` itself looks for what is not there. One that takes an
+    // element takes it when its `if` holds.
     shows(
         "
 meta: {id: t}
@@ -340,7 +340,7 @@ seq: [{id: n, type: u1}, {id: a, type: u1, repeat: expr, repeat-expr: n}, {id: x
 instances: {plain: {value: n + 1, if: 'a[5] == 1'}, taken: {value: 'a[1] + 1', if: n > 1}}
 ",
         "01 05 | 02 0506",
-        "plain => 2 3\ntaken => 1 7",
+        "plain => - -\ntaken => - 7\nn < 2 ? n : taken => 1 7",
     );
 }
 

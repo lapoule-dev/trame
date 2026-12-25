@@ -323,18 +323,20 @@ types: {item: {seq: [{id: s, type: strz}, {id: body, size: 'f\"{s}{s.reverse}\".
 
 #[test]
 fn a_made_value_that_is_not_there_is_like_no_other() {
-    // As one that is read: only `!=` holds of it. Nothing is made of it,
-    // which is no match.
+    // As one that is read: only `!=` holds of it. Nothing is made of it, and
+    // it is not before another, which is no match.
     let made = CHOOSING.replace("some: {value: s", "some: {value: s.reverse");
     holds(
         &made,
         r#"
         some == s and some <= s and s == some => 02 'aba' 00 => true
-        some == s or some <= s or s == some or some < s => 01 'aba' 00 => false
+        some == s or s == some => 01 'aba' 00 => false
+        some <= s => 01 'aba' 00 => no match
         some < s or some != s => 02 'aba' 00 => false
         some != s => 01 'aba' 00 => true
         some == "aba" and some > "ab" => 02 'aba' 00 => true
-        some == "aba" or some > "ab" => 01 'aba' 00 => false
+        some == "aba" => 01 'aba' 00 => false
+        some > "ab" => 01 'aba' 00 => no match
         some + s == s + s => 02 'aba' 00 => true
         => 01 'aba' 00 => no match
         "#,
@@ -342,7 +344,9 @@ fn a_made_value_that_is_not_there_is_like_no_other() {
     // So is one that names what is read, and one that names what is written.
     let named = r#"some == s and some == "aba" and some > "ab""#;
     holds(CHOOSING, &format!("{named} => 02 'aba' 00 => true"));
-    let named = named.replace("and", "or");
+    let named = named
+        .replace(r#" and some > "ab""#, "")
+        .replace("and", "or");
     holds(CHOOSING, &format!("{named} => 01 'aba' 00 => false"));
     assert_eq!(makes(&CHOOSING.replace('$', &named)), 0);
     let written = CHOOSING.replace("some: {value: s", "some: {value: '\"aba\"'");
@@ -354,7 +358,7 @@ fn a_made_value_that_is_not_there_is_like_no_other() {
         => 01 'aba' 00 => false
         some < s => 02 'abb' 00 => true
         => 02 'aba' 00 => false
-        => 01 'abb' 00 => false
+        => 01 'abb' 00 => no match
         ",
     );
     // One that is made of itself is refused.

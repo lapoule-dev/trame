@@ -1,6 +1,7 @@
 //! What a description becomes as a plan, or what is refused of it, and what the
 //! reference engine reads with it.
 
+mod absent;
 mod again;
 mod array_values;
 mod arrays;
