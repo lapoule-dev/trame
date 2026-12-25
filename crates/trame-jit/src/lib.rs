@@ -98,9 +98,14 @@ fn machine() -> Result<&'static OwnedTargetIsa, CompileError> {
     static MACHINE: OnceLock<Result<OwnedTargetIsa, String>> = OnceLock::new();
     let build = || {
         let mut flags = settings::builder();
-        flags
-            .set("opt_level", "speed")
-            .map_err(|error| error.to_string())?;
+        // Cranelift verifies its input before it compiles it, in two fifths
+        // of the time. `emit` writes the same function for a rule every time,
+        // so that is for tests; code that came as text is verified always
+        // (`Units::learn`).
+        let verified = cfg!(debug_assertions).to_string();
+        for (name, value) in [("opt_level", "speed"), ("enable_verifier", &verified)] {
+            flags.set(name, value).map_err(|error| error.to_string())?;
+        }
         let isa = cranelift_native::builder().map_err(str::to_string)?;
         let isa = isa
             .finish(settings::Flags::new(flags))
@@ -474,6 +479,8 @@ impl Units {
                     )));
                 }
             };
+            cranelift_codegen::verify_function(&function, machine.as_ref())
+                .map_err(|errors| CompileError::Ir(errors.to_string()))?;
             let (expected, tables) = emit::function(rule, unit, machine.as_ref());
             if function.signature != expected.signature {
                 return Err(CompileError::Ir(format!(
