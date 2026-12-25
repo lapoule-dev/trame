@@ -2,7 +2,8 @@
 //! read by every engine: the compiled engine gives the data the reference
 //! engine gives, on the same bytes, and that data is what the bytes hold.
 
-use trame_testing::engines::{agreed, parsers};
+use trame_testing::agreement::json as agreed;
+use trame_testing::engines::parsers;
 
 /// A structure that is read first, and whose two instances are three
 /// bytes from the start of the input when the bytes and the string that a

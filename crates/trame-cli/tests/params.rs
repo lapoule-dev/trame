@@ -8,10 +8,10 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use trame_cli::{Engine, Error, Misfit, Parser, Unfit, Value};
 use trame_core::model::Library;
+use trame_testing::command::{directory, run};
 use trame_testing::lowering::library;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
@@ -209,14 +209,7 @@ struct Files(PathBuf);
 
 impl Files {
     fn new(test: &str, files: &[(&str, &[u8])]) -> Files {
-        let name = format!("trame-cli-params-{}-{test}", std::process::id());
-        let dir = std::env::temp_dir().join(name);
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        for (name, content) in files {
-            fs::write(dir.join(name), content).unwrap();
-        }
-        Files(dir)
+        Files(directory(test, files))
     }
 
     /// The exit code, standard output and standard error of a run there.
@@ -231,12 +224,9 @@ impl Drop for Files {
     }
 }
 
-fn run_in<A: AsRef<OsStr>>(dir: &Path, args: &[A]) -> (Option<i32>, String, String) {
-    let mut command = Command::new(TRAME);
-    let output = command.args(args).current_dir(dir).output().unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    let (out, err) = (text(output.stdout), text(output.stderr));
-    (output.status.code(), out, err)
+/// The exit code, standard output and standard error of a run.
+fn run_in(dir: &Path, args: &[impl AsRef<OsStr>]) -> (Option<i32>, String, String) {
+    run(TRAME, dir, args)
 }
 
 #[test]

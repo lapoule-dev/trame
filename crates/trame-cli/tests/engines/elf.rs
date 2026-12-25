@@ -10,37 +10,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use trame_cli::{Engine, Parser};
 use trame_ksy::yaml::{self, Yaml};
-
-/// The gallery of Kaitai Struct, when its submodule is there.
-fn gallery() -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/formats");
-    if !root.join("common").is_dir() {
-        eprintln!(
-            "skipped: no gallery of Kaitai Struct (git submodule update --init kaitai/formats)"
-        );
-        return None;
-    }
-    Some(root)
-}
+use trame_testing::agreement::{json, kaitai, loaded};
 
 /// The data that every engine gives of each input, read with a description
 /// of the gallery.
 fn agreed(description: &str, inputs: &[Vec<u8>]) -> Option<Vec<Yaml>> {
-    let formats = gallery()?;
-    let description = formats.join(description);
-    let parsers = Engine::ALL.map(|engine| {
-        Parser::load(&description, &formats, engine).unwrap_or_else(|error| panic!("{error}"))
-    });
+    let formats = kaitai()?.join("formats");
+    let parsers = loaded(&formats.join(description), &formats);
     let read = |input: &Vec<u8>| {
-        let [first, others @ ..] = parsers
-            .each_ref()
-            .map(|parser| parser.parse(input).unwrap());
-        for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-            assert!(*other == first, "{engine:?} differs");
-        }
-        let (_, data) = first.expect("a file that matches");
+        let data = json(&parsers, input).expect("a file that matches");
         yaml::load(&data).unwrap()
     };
     Some(inputs.iter().map(read).collect())

@@ -1,7 +1,9 @@
 //! Numbers of eight bytes without a sign in every engine, where what they
 //! are is known: past `2^63`, and in files of Kaitai's suite.
 
-use trame_testing::agreement::{kaitai, of_suite, source as bytes_of, whole};
+use std::cmp::Ordering;
+
+use trame_testing::agreement::{json, kaitai, source as bytes_of, whole};
 use trame_testing::engines::parsers;
 
 #[test]
@@ -42,20 +44,51 @@ seq:
 }
 
 #[test]
+fn numbers_with_and_without_a_sign_are_in_the_order_of_what_they_are() {
+    // Read as they are, and with a number added that 64 bits do not hold
+    // with every one of them.
+    type Holds = fn(Ordering) -> bool;
+    const HOLD: [(&str, Holds); 6] = [
+        ("<", Ordering::is_lt),
+        ("<=", Ordering::is_le),
+        ("==", Ordering::is_eq),
+        ("!=", Ordering::is_ne),
+        (">=", Ordering::is_ge),
+        (">", Ordering::is_gt),
+    ];
+    let edge = 1_i128 << 63;
+    let edges = |ty| match ty {
+        "u8" => [0, 1, edge - 1, edge, 2 * edge - 1],
+        _ => [-edge, -1, 0, 1, edge - 1],
+    };
+    for (one, other) in [("u8", "u8"), ("u8", "s8"), ("s8", "u8"), ("s8", "s8")] {
+        for added in [0, 1] {
+            let ops: String = (HOLD.iter().zip(0..))
+                .map(|((op, _), at)| {
+                    format!("  - {{id: v{at}, size: 0, if: 'a + {added} {op} b'}}\n")
+                })
+                .collect();
+            let parsers = parsers(&format!(
+                "meta: {{id: t, endian: le}}\nseq:\n  - {{id: a, type: {one}}}\n  - {{id: b, type: {other}}}\n{ops}"
+            ));
+            for (a, b) in edges(one)
+                .into_iter()
+                .flat_map(|a| edges(other).map(|b| (a, b)))
+            {
+                let input = [a as u64, b as u64].map(u64::to_le_bytes).concat();
+                let data = json(&parsers, &input).expect("two numbers");
+                for ((op, holds), at) in HOLD.iter().zip(0..) {
+                    let found = data.contains(&format!("\"v{at}\":"));
+                    assert_eq!(found, holds((a + added).cmp(&b)), "{a} + {added} {op} {b}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn every_engine_reads_the_greatest_numbers_of_the_suite() {
     let Some(kaitai) = kaitai() else { return };
-    let read = |name: &str| of_suite(&kaitai, name, &format!("{name}.bin"));
-    let named = read("enum_long_range_u").expect("a match");
-    assert!(
-        named.contains(r#"{"name":"long_max","value":18446744073709551615}"#),
-        "{named}"
-    );
-    let named = read("enum_long_range_s").expect("a match");
-    assert!(
-        named.contains(r#""value":-9223372036854775808}"#),
-        "{named}"
-    );
-
     // The greatest number of each size in a file of the suite, and the
     // least and the greatest with a sign after them: each is asked for as
     // what it is, and a byte that the file does not have is wanted when it

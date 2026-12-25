@@ -8,38 +8,27 @@
 //!
 //! The bytes are those that Python 3.13 writes: `text.encode(name)`.
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
+use trame_core::encoding::Encoding;
+use trame_testing::agreement::{hex, json};
+use trame_testing::engines::parsers;
 
-/// The data of these bytes read with a description, which every engine
-/// gives: nothing when they do not match.
+/// The data of these bytes read with a description.
 fn data(source: &str, input: &[u8]) -> Option<String> {
-    let library =
-        Library::alone(import(source).unwrap_or_else(|error| panic!("{error}\n{source}")));
-    let read = |engine| {
-        let parser = Parser::new(&library, engine);
-        let parser = parser.unwrap_or_else(|error| panic!("{error}\n{source}"));
-        parser.parse(input).unwrap().map(|(_, data)| data)
-    };
-    let first = read(Engine::Reference);
-    for engine in Engine::ALL {
-        assert_eq!(read(engine), first, "{engine:?}\n{source}");
-    }
-    first
-}
-
-/// The bytes that these digits write.
-fn hex(digits: &str) -> Vec<u8> {
-    let (pairs, rest) = digits.as_bytes().as_chunks::<2>();
-    assert!(rest.is_empty(), "{digits}");
-    let byte = |pair: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16);
-    pairs.iter().map(|pair| byte(pair).unwrap()).collect()
+    json(&parsers(source), input)
 }
 
 /// Reads fields, then asks each of these things of them, by the plan and
 /// of the data: each must be what is said beside it.
 fn ask(fields: &str, input: &[u8], asked: &[(String, bool)]) {
+    ask_each(fields, &[(input, asked)]);
+}
+
+/// Things asked of a string, and whether each holds.
+type Asked = [(String, bool)];
+
+/// The same of several inputs, each with what the same things are of it.
+fn ask_each(fields: &str, cases: &[(&[u8], &Asked)]) {
+    let asked = cases[0].1;
     let mut source = format!("meta:\n  id: t\n  endian: le\nseq:\n{fields}");
     for (at, (asked, _)) in asked.iter().enumerate() {
         source += &format!("  - id: plan{at}\n    size: 0\n    if: '{asked}'\n");
@@ -50,12 +39,15 @@ fn ask(fields: &str, input: &[u8], asked: &[(String, bool)]) {
     for (at, (asked, _)) in asked.iter().enumerate() {
         source += &format!("  data{at}:\n    value: '{asked}'\n");
     }
-    let data = data(&source, input).unwrap_or_else(|| panic!("no match\n{source}"));
-    for (at, (asked, holds)) in asked.iter().enumerate() {
-        let of_plan = data.contains(&format!("\"plan{at}\":"));
-        assert_eq!(of_plan, *holds, "{asked} by the plan\n{fields}{data}");
-        let of_data = data.contains(&format!("\"data{at}\":true"));
-        assert_eq!(of_data, *holds, "{asked} of the data\n{fields}{data}");
+    let parsers = parsers(&source);
+    for (input, asked) in cases {
+        let data = json(&parsers, input).unwrap_or_else(|| panic!("no match\n{source}"));
+        for (at, (asked, holds)) in asked.iter().enumerate() {
+            let of_plan = data.contains(&format!("\"plan{at}\":"));
+            assert_eq!(of_plan, *holds, "{asked} by the plan\n{fields}{data}");
+            let of_data = data.contains(&format!("\"data{at}\":true"));
+            assert_eq!(of_data, *holds, "{asked} of the data\n{fields}{data}");
+        }
     }
 }
 
@@ -306,10 +298,10 @@ fn two_strings_in_an_encoding_of_one_byte_are_in_the_order_of_their_characters()
         let mut other: Vec<u8> = bytes.clone();
         other.reverse();
         let reversed: String = text.chars().rev().collect();
-        for (second, bytes_of) in [(*text, &bytes), (&reversed, &other)] {
-            let fields = [("s", name), ("t", name)]
-                .map(|(id, name)| string(id, name, bytes.len(), ""))
-                .concat();
+        let fields = [("s", name), ("t", name)]
+            .map(|(id, name)| string(id, name, bytes.len(), ""))
+            .concat();
+        let cases = [(*text, &bytes), (&reversed, &other)].map(|(second, bytes_of)| {
             let asked = [
                 ("s == t".to_string(), *text == second),
                 ("s != t".to_string(), *text != second),
@@ -320,8 +312,14 @@ fn two_strings_in_an_encoding_of_one_byte_are_in_the_order_of_their_characters()
                     format!("{text}a").as_str() > second,
                 ),
             ];
-            ask(&fields, &[&bytes[..], bytes_of].concat(), &asked);
-        }
+            ([&bytes[..], bytes_of].concat(), asked)
+        });
+        ask_each(
+            &fields,
+            &cases
+                .each_ref()
+                .map(|(input, asked)| (&input[..], &asked[..])),
+        );
     }
 }
 
@@ -585,4 +583,67 @@ fn a_string_of_more_than_a_byte_to_a_character_is_held_between_two_of_ascii() {
             assert_eq!(found.is_some(), holds, "{name} {text}");
         }
     }
+}
+
+/// Encodings of every form: of one byte, of several, that write a
+/// character in two ways, or that say no order.
+const EVERY_FORM: [&str; 9] = [
+    "UTF-8",
+    "ISO-8859-1",
+    "windows-1252",
+    "IBM437",
+    "UTF-16LE",
+    "UTF-16",
+    "UTF-32LE",
+    "Shift_JIS",
+    "Big5",
+];
+
+#[test]
+fn strings_in_two_encodings_are_compared_as_text() {
+    // The last two are in the order of their characters and not in that of
+    // their code units.
+    let texts = ["", "a", "ab", "\u{e9}", "\u{2252}", "\u{ff5e}", "\u{1f600}"];
+    let conds = ["a == b", "a < b", "a >= b", "a + b == b + a"];
+    let writings = |encoding: &str, text| {
+        let encoding = Encoding::named(encoding).unwrap();
+        encoding.writings(text, 64).unwrap()
+    };
+    // Each with the next, then with the one four further on.
+    let count = EVERY_FORM.len();
+    let pairs = [1, 4].map(|by| (0..count).map(move |at| (at, (at + by) % count)));
+    let mut answers = [0; 2];
+    for (one, other) in pairs.into_iter().flatten() {
+        let (one, other) = (EVERY_FORM[one], EVERY_FORM[other]);
+        let mut source = "meta: {id: t}\nseq:\n".to_string();
+        for (id, encoding) in [("a", one), ("b", other)] {
+            source += &format!(
+                "  - {{id: n{id}, type: u1}}\n  - {{id: {id}, type: str, size: n{id}, encoding: {encoding}}}\n"
+            );
+        }
+        for (at, cond) in conds.iter().enumerate() {
+            source += &format!("  - {{id: same{at}, size: 0, if: {cond}}}\n");
+        }
+        let parsers = parsers(&source);
+        for (a, b) in texts.iter().flat_map(|a| texts.map(|b| (*a, b))) {
+            let expected = [a == b, a < b, a >= b, [a, b].concat() == [b, a].concat()];
+            let written = writings(one, a).into_iter();
+            for (first, second) in
+                written.flat_map(|a| writings(other, b).into_iter().map(move |b| (a.clone(), b)))
+            {
+                let len = |bytes: &[u8]| [bytes.len() as u8];
+                let input = [&len(&first)[..], &first, &len(&second), &second].concat();
+                let data = json(&parsers, &input).unwrap();
+                let found = [0, 1, 2, 3].map(|at| data.contains(&format!("\"same{at}\"")));
+                assert_eq!(found, expected, "{a:?} in {one}, {b:?} in {other}");
+                let held = expected.iter().filter(|held| **held).count();
+                answers = [answers[0] + 4 - held, answers[1] + held];
+            }
+        }
+        // Bytes that are no text are no match, where they are written again.
+        if one == "UTF-16LE" {
+            assert_eq!(json(&parsers, b"\x01a\x00"), None, "{other}");
+        }
+    }
+    assert!(answers.iter().all(|count| *count > 500), "{answers:?}");
 }

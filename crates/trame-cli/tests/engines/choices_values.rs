@@ -6,25 +6,16 @@
 //! The files of Kaitai's test suite are read from its submodule when it is
 //! there, with descriptions written for this file.
 
-use std::fs;
-use std::path::Path;
-
 use trame_cli::{Arg, Engine, Functions, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
+use trame_testing::agreement::{json, kaitai, source};
 use trame_testing::engines::parsers;
 
 /// The data of these bytes, which every engine gives, or `no match`.
 #[track_caller]
 fn agreed(parsers: &[Parser; 3], input: &[u8]) -> String {
-    let [first, others @ ..] = parsers.each_ref().map(|parser| {
-        let data = parser.data(input).unwrap_or_else(|error| panic!("{error}"));
-        data.map_or("no match".into(), |data| data.json)
-    });
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first
+    json(parsers, input).unwrap_or("no match".into())
 }
 
 /// Holds each input to the data it gives. The engines agree on what is cut
@@ -38,16 +29,6 @@ fn gives(source: &str, cases: &[(&[u8], &str)]) {
             agreed(&parsers, &input[..end]);
         }
     }
-}
-
-/// A file of Kaitai's own suite, when its submodule is there.
-fn of_the_suite(file: &str) -> Option<Vec<u8>> {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    if !suite.join("src").is_dir() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return None;
-    }
-    Some(fs::read(suite.join("src").join(file)).unwrap())
 }
 
 #[test]
@@ -228,7 +209,7 @@ instances: {of: {value: x._sizeof}}
 
 #[test]
 fn the_floats_of_a_file_are_read_by_a_choice() {
-    let Some(input) = of_the_suite("floating_points.bin") else {
+    let Some(input) = kaitai().map(|kaitai| source(&kaitai, "floating_points.bin")) else {
         return;
     };
     let source = "
@@ -251,7 +232,7 @@ instances:
 
 #[test]
 fn the_strings_of_a_file_are_read_by_a_choice() {
-    let Some(input) = of_the_suite("term_strz.bin") else {
+    let Some(input) = kaitai().map(|kaitai| source(&kaitai, "term_strz.bin")) else {
         return;
     };
     let source = r#"
@@ -422,7 +403,7 @@ seq:
 
 #[test]
 fn the_numbers_of_a_file_are_seen_as_floats() {
-    let Some(input) = of_the_suite("integers_double_overflow.bin") else {
+    let Some(input) = kaitai().map(|kaitai| source(&kaitai, "integers_double_overflow.bin")) else {
         return;
     };
     // 2^53 - 1 and 2^53 + 1, below zero and above: the first is a float of
@@ -565,7 +546,7 @@ types:
 
 #[test]
 fn the_chunks_of_a_file_are_handed_as_values_of_any_type() {
-    let Some(input) = of_the_suite("switch_tlv.bin") else {
+    let Some(input) = kaitai().map(|kaitai| source(&kaitai, "switch_tlv.bin")) else {
         return;
     };
     // A code, a size and that many bytes: two names, then entries, then

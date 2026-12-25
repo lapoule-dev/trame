@@ -8,6 +8,7 @@
 //!   engine at once.
 //! - `agreement` (feature `engines`): the same of a file, of the suite of
 //!   Kaitai Struct as well, with its fields and what checking it says.
+//! - [`command`]: a command run in a directory of files.
 //! - [`descriptions`]: descriptions drawn at random, which mean something.
 //! - [`drawn`]: properties, held for inputs drawn at random.
 //! - [`files`]: the samples of the repository, and those of Kaitai Struct.
@@ -23,6 +24,7 @@
 
 #[cfg(feature = "engines")]
 pub mod agreement;
+pub mod command;
 pub mod descriptions;
 pub mod drawn;
 #[cfg(feature = "engines")]

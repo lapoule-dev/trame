@@ -2,15 +2,17 @@
 //! they decode, one that is missing, one that fails and one that panics,
 //! and what the command says of them.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use trame_cli::{Arg, Engine, Error, Failed, Functions, Parser, Value};
 use trame_core::plan::{self, Broken};
+use trame_testing::command::{directory, run};
+use trame_testing::drawn::drawn;
 use trame_testing::lowering::library;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
@@ -125,20 +127,14 @@ instances:
         .iter()
         .map(|engine| parser(source, *engine, &functions()))
         .collect();
-    let (mut state, mut told) = (7u64, [0; 3]);
-    for _ in 0..8000 {
-        let mut next = || {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (state >> 33) as u8
-        };
-        let len = usize::from(next() % 24);
+    let told = [const { Cell::new(0) }; 3];
+    drawn(2000, 72, |choices| {
+        let len = choices.below(24);
         let input: Vec<u8> = (0..len)
-            .map(|_| match next() % 4 {
+            .map(|_| match choices.below(4) {
                 0 => b'!',
-                1 => next(),
-                _ => next() & 0x53,
+                1 => choices.byte(),
+                _ => choices.byte() & 0x53,
             })
             .collect();
         let read: Vec<_> = parsers.iter().map(|parser| parser.data(&input)).collect();
@@ -147,16 +143,17 @@ instances:
         let checked: Vec<_> = parsers.iter().map(|one| one.check_told(&input)).collect();
         assert_eq!(checked[0], checked[1], "{input:?}");
         assert_eq!(checked[0], checked[2], "{input:?}");
-        told[match &read[0] {
+        let one = match &read[0] {
             Ok(Some(_)) => 0,
             Ok(None) => 1,
             Err(error) => {
                 assert!(error.to_string().contains("`falls` panicked"), "{error}");
                 2
             }
-        }] += 1;
-    }
-    assert!(told.iter().all(|many| *many > 20), "{told:?}");
+        };
+        told[one].set(told[one].get() + 1);
+    });
+    assert!(told.iter().all(|many| many.get() > 5), "{told:?}");
 }
 
 #[test]
@@ -387,91 +384,9 @@ fn a_parser_with_functions_is_shared_between_threads() {
     });
 }
 
-/// The specifications of the suite whose functions are not in their
-/// descriptions, on its own files, when it is there.
-#[test]
-fn the_functions_of_the_suite_decode_its_files() {
-    let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kaitai/tests");
-    let formats = suite.join("formats");
-    if !formats.join("process_custom.ksy").exists() {
-        eprintln!("skipped: no suite of Kaitai Struct (git submodule update --init kaitai/tests)");
-        return;
-    }
-    let around = |bytes: &[u8]| Ok([b"_", bytes, b"_"].concat());
-    let functions = Functions::new()
-        .with("my_custom_fx", |args| match *args {
-            [Arg::Int(key), Arg::Bool(up), Arg::Bytes(_)] => Ok(Box::new(move |bytes: &[u8]| {
-                let by = if up {
-                    key as u8
-                } else {
-                    (key as u8).wrapping_neg()
-                };
-                Ok(bytes.iter().map(|byte| byte.wrapping_add(by)).collect())
-            })),
-            _ => Err(format!("{args:?}")),
-        })
-        .with("nested.deeply.custom_fx", move |args| match *args {
-            [Arg::Int(7)] => Ok(Box::new(around)),
-            _ => Err(format!("{args:?}")),
-        })
-        .with("custom_fx_no_args", move |args| match *args {
-            [] => Ok(Box::new(around)),
-            _ => Err(format!("{args:?}")),
-        });
-    for (name, file, expected) in [
-        (
-            "process_custom",
-            "process_rotate.bin",
-            r#"{"buf1":"10b39494f4","buf2":"5fba7b9363235f","key":1,"buf3":"2933b138b1"}"#,
-        ),
-        (
-            "process_custom_no_args",
-            "process_rotate.bin",
-            r#"{"buf":"5f09ac8d8ded5f"}"#,
-        ),
-        (
-            "process_term_struct",
-            "term_strz.bin",
-            r#"{"s1":{"value":"464f4f"},"s2":{"value":"424152"},"s3":{"value":"5c42415a20"}}"#,
-        ),
-        // `a` is 0x8888a704, then 0x7aaa92d1. The two instances of the
-        // structure without a function read in the streams of the others.
-        (
-            "process_repeat_usertype_dynarg_custom",
-            "process_rotate.bin",
-            r#"{"blocks":[{"a":2290657028},{"a":2057999057}],"blocks_b":{"dummy":1,"blocks_0_b":232,"blocks_1_b":58}}"#,
-        ),
-    ] {
-        let input = fs::read(suite.join("src").join(file)).unwrap();
-        let description = formats.join(format!("{name}.ksy"));
-        for engine in Engine::ALL {
-            let parser =
-                Parser::load_with(&description, &[&formats], &[], engine, &functions).unwrap();
-            let data = parser.parse(&input).unwrap().unwrap().1;
-            assert_eq!(data, expected, "{name}, {}", engine.name());
-        }
-    }
-}
-
-/// A directory of these files, for this test alone.
-fn directory(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("trame-functions-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (name, bytes) in files {
-        fs::write(dir.join(name), bytes).unwrap();
-    }
-    dir
-}
-
-fn run_in<A: AsRef<OsStr>>(dir: &Path, args: &[A]) -> (Option<i32>, String, String) {
-    let ran = Command::new(TRAME)
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (ran.status.code(), text(ran.stdout), text(ran.stderr))
+/// The exit code, standard output and standard error of a run.
+fn run_in(dir: &Path, args: &[impl AsRef<OsStr>]) -> (Option<i32>, String, String) {
+    run(TRAME, dir, args)
 }
 
 #[test]

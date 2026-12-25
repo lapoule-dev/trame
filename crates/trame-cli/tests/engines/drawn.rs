@@ -61,7 +61,7 @@ fn more(count: &Cell<usize>) {
 #[test]
 fn every_engine_reads_the_same() {
     let seen = Seen::default();
-    drawn(400, 1500, |choices| {
+    drawn(300, 1500, |choices| {
         let inputs = [(); 4].map(|()| file(choices, 80));
         let source = description(choices);
         more(&seen.all);

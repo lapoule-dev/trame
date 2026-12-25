@@ -1,133 +1,13 @@
 //! Structures, streams and arrays that a type is handed as parameters, and
 //! where the stream of a structure stands, read by every engine: the
 //! library gives the same data on the same bytes, whichever ran.
-//!
-//! The descriptions and the bytes of Kaitai's test suite are read from its
-//! submodule when it is there. The other descriptions are written for this
-//! file, and some of them read the bytes of the suite.
 
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-use trame_cli::{Engine, Parser};
-use trame_testing::engines::{agreed, parsers};
-use trame_testing::files::kaitai;
-
-const TRAME: &str = env!("CARGO_BIN_EXE_trame");
+use trame_testing::agreement::json as agreed;
+use trame_testing::engines::parsers;
 
 /// The data of these bytes under a description, which every engine gives.
 fn read(source: &str, input: &[u8]) -> Option<String> {
     agreed(&parsers(source), input)
-}
-
-/// The data of a file of the suite read with one of its descriptions,
-/// which every engine gives.
-fn of_the_suite(suite: &Path, description: &str, file: &str) -> String {
-    let description = suite.join("formats").join(description);
-    let input = fs::read(suite.join("src").join(file)).unwrap();
-    let parsers = Engine::ALL.map(|engine| {
-        let dirs = [suite.join("formats")];
-        Parser::load_from(&description, &dirs, engine).unwrap_or_else(|error| panic!("{error}"))
-    });
-    for parser in &parsers {
-        assert_eq!(parser.unread(), Vec::<String>::new(), "{description:?}");
-    }
-    agreed(&parsers, &input).expect("the file is what its description says")
-}
-
-#[test]
-fn every_engine_reads_the_files_of_the_suite_that_hand_structures_and_streams() {
-    let Some(suite) = kaitai() else { return };
-    let cases = [
-        // A structure of any type, handed on to a third.
-        (
-            "params_pass_struct.ksy",
-            "enum_negative.bin",
-            r#"{"first":{"foo":255},"one":{"bar":{"qux":1}}}"#,
-        ),
-        // As many bytes as a field of the structure says.
-        (
-            "params_pass_usertype.ksy",
-            "position_in_seq.bin",
-            r#"{"first":{"foo":1},"one":{"buf":"02"}}"#,
-        ),
-        // As many bytes as the stream has.
-        (
-            "params_pass_io.ksy",
-            "enum_negative.bin",
-            r#"{"first":{"foo":255},"one":{"buf":"01"}}"#,
-        ),
-        // The same of the first stream of a list written out.
-        (
-            "params_pass_array_io.ksy",
-            "enum_negative.bin",
-            r#"{"first":{"foo":255},"one":{"buf":"01"}}"#,
-        ),
-        // As many bytes as each of two elements of an array says.
-        (
-            "params_pass_array_usertype.ksy",
-            "position_to_end.bin",
-            r#"{"blocks":[{"foo":1},{"foo":2}],"pass_blocks":{"one":"03","two":"0405"}}"#,
-        ),
-        // A structure of another description, seen as its type.
-        (
-            "imports_cast_to_imported.ksy",
-            "process_xor_4.bin",
-            r#"{"hw":{"one":236},"two":{"hw_one":236}}"#,
-        ),
-        (
-            "imports_cast_to_imported2.ksy",
-            "process_xor_4.bin",
-            r#"{"hw":{"one":236},"two":{"hw":{"path":"hw"}}}"#,
-        ),
-        (
-            "imports_params_def_usertype_imported.ksy",
-            "process_xor_4.bin",
-            r#"{"hw":{"one":236},"two":{"hw_one":236}}"#,
-        ),
-        // The first structure, handed to an instance of it.
-        (
-            "enum_to_i_class_border_1.ksy",
-            "enum_0.bin",
-            concat!(
-                r#"{"pet_1":{"name":"cat","value":7},"pet_2":{"name":"chicken","value":12},"#,
-                r#""some_dog":{"name":"dog","value":4},"checker":{"is_dog":true}}"#
-            ),
-        ),
-    ];
-    for (description, file, expected) in cases {
-        assert_eq!(
-            of_the_suite(&suite, description, file),
-            expected,
-            "{description}"
-        );
-    }
-}
-
-#[test]
-fn the_command_prints_what_a_type_reads_of_a_stream_it_is_handed() {
-    let Some(suite) = kaitai() else { return };
-    let description = suite.join("formats/params_pass_io.ksy");
-    let file = suite.join("src/enum_negative.bin");
-    let run = |engine: &str| {
-        let output = Command::new(TRAME)
-            .args(["parse", "--engine", engine])
-            .args([&description, &file])
-            .output()
-            .unwrap();
-        (
-            output.status.code(),
-            String::from_utf8(output.stdout).unwrap(),
-        )
-    };
-    let expected = (
-        Some(0),
-        "{\"first\":{\"foo\":255},\"one\":{\"buf\":\"01\"}}\n".to_string(),
-    );
-    for engine in ["reference", "compiled", "tiered"] {
-        assert_eq!(run(engine), expected, "{engine}");
-    }
 }
 
 /// A first structure, and a checker that is handed it, a structure of any
@@ -185,16 +65,12 @@ types:
 
 #[test]
 fn every_engine_gives_what_the_suite_asks_of_a_handed_structure() {
-    let Some(suite) = kaitai() else { return };
     // The byte of the first structure is 255: `a` is two bytes and `b`
     // one, were there any left. The stream of the first structure is one
     // byte long, and holds 255.
-    let negative = fs::read(suite.join("src/enum_negative.bin")).unwrap();
-    assert_eq!(read(ASKED, &negative), None);
-    let mut longer = negative.clone();
-    longer.extend(b"abc");
+    assert_eq!(read(ASKED, b"\xff\x01"), None);
     assert_eq!(
-        read(ASKED, &longer).as_deref(),
+        read(ASKED, b"\xff\x01abc").as_deref(),
         Some(
             r#"{"first":{"foo":255},"one":{"bar":{"qux":""}},"streams":{"buf":"","back":255},"a":"0161","b":"62"}"#
         )
@@ -420,18 +296,6 @@ fn every_engine_reads_in_a_stream_that_is_handed() {
 }
 
 // Where the stream of a structure stands.
-
-#[test]
-fn every_engine_skips_a_field_by_where_the_stream_of_an_instance_stands() {
-    let Some(suite) = kaitai() else { return };
-    // `always_null` is read if the stream of two bytes that the instance
-    // read nothing of stands before its start: it never is.
-    let data = of_the_suite(&suite, "io_local_var.ksy", "full256.bin");
-    assert_eq!(
-        data,
-        r#"{"skip":"000102030405060708090a0b0c0d0e0f10111213","followup":20,"mess_up":{}}"#
-    );
-}
 
 /// A taker that is handed the stream of a block, and the block.
 const PLACED: &str = "

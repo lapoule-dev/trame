@@ -5,47 +5,23 @@
 
 use std::path::Path;
 
-use trame_cli::{Engine, Parser};
+use trame_cli::Parser;
 use trame_core::lower::Missing;
-use trame_core::model::Library;
-use trame_ksy::import::import;
+use trame_testing::agreement::found;
 
-/// The parsers of a description, one for each engine: every instance of it
-/// is read.
+/// The parsers of a description, every instance of which is read.
 fn parsers(source: &str) -> [Parser; 3] {
-    let library = Library {
-        roots: vec![import(source).unwrap_or_else(|error| panic!("{error}\n{source}"))],
-        imports: vec![Vec::new()],
-    };
-    Engine::ALL.map(|engine| {
-        let parser = Parser::new(&library, engine);
-        let parser = parser.unwrap_or_else(|error| panic!("{error}\n{source}"));
-        assert_eq!(parser.unread(), [""; 0], "{source}");
-        parser
-    })
+    let parsers = trame_testing::engines::parsers(source);
+    assert_eq!(parsers[0].unread(), [""; 0], "{source}");
+    parsers
 }
 
 /// The data of these bytes and the paths of what was left out of it, each
-/// with why, which every engine gives: nothing when the bytes do not
-/// match.
+/// with why: nothing when the bytes do not match.
 fn agreed(parsers: &[Parser; 3], input: &[u8]) -> Option<(String, Vec<(String, Missing)>)> {
-    let [first, others @ ..] = parsers.each_ref().map(|parser| {
-        let data = parser.data(input).unwrap_or_else(|error| panic!("{error}"));
-        let told = parser.check_told(input).unwrap();
-        let data = data.map(|data| {
-            // Checking alone leaves out the same.
-            let told = told.as_ref().expect("checked");
-            assert_eq!(told.left_out.as_ref(), Ok(&data.left_out), "{input:?}");
-            let left = data.left_out.into_iter().map(|left| (left.path, left.why));
-            (data.json, left.collect())
-        });
-        assert!(data.is_some() || told.is_none(), "{input:?}");
-        data
-    });
-    for (other, engine) in others.iter().zip(&Engine::ALL[1..]) {
-        assert_eq!(*other, first, "{engine:?} on {input:?}");
-    }
-    first
+    let data = found(parsers, input)?;
+    let left = data.left_out.into_iter().map(|left| (left.path, left.why));
+    Some((data.json, left.collect()))
 }
 
 /// The data of these bytes, with nothing left out of it.

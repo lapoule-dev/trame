@@ -108,17 +108,22 @@ fn hold(more: &str, cases: &[(&str, &str, &str)]) {
 
 /// The same with more types.
 fn hold_in(types: &str, more: &str, cases: &[(&str, &str, &str)]) {
-    for (expr, value, same) in cases {
-        let holds = quoted(&format!("({expr}) == {same}"));
-        let source = format!(
-            "{SEQ}  - {{id: z, type: u1, if: {holds}}}\n{TYPES}{types}{INSTANCES}{more}  \
-             w: {{value: {}}}\n",
-            quoted(expr)
-        );
-        let parsers = parsers(&source).unwrap_or_else(|why| panic!("{expr}: {why}"));
+    // A few in each description: to compile one takes longer than to read.
+    for cases in cases.chunks(3) {
+        let (mut fields, mut values) = (String::new(), String::new());
+        for (at, (expr, _, same)) in cases.iter().enumerate() {
+            let holds = quoted(&format!("({expr}) == {same}"));
+            fields += &format!("  - {{id: z{at}, size: 0, if: {holds}}}\n");
+            values += &format!("  w{at}: {{value: {}}}\n", quoted(expr));
+        }
+        let source = format!("{SEQ}{fields}{TYPES}{types}{INSTANCES}{more}{values}");
+        let parsers = parsers(&source).unwrap_or_else(|why| panic!("{cases:?}: {why}"));
         let data = read(&parsers, &input(2));
-        assert_eq!(member(&data, "w"), Some(*value), "{expr}: {data}");
-        assert_eq!(member(&data, "z"), Some("122"), "{expr}: {data}");
+        for (at, (expr, value, _)) in cases.iter().enumerate() {
+            let [z, w] = ["z", "w"].map(|name| member(&data, &format!("{name}{at}")));
+            assert_eq!(w, Some(*value), "{expr}: {data}");
+            assert_eq!(z, Some("\"\""), "{expr}: {data}");
+        }
     }
 }
 

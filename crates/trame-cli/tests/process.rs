@@ -7,11 +7,11 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use trame_cli::{Checked, Engine, Failed, LeftOut, Missing};
 use trame_core::plan;
+use trame_testing::command::{directory, run};
 use trame_testing::engines::parser;
 
 const TRAME: &str = env!("CARGO_BIN_EXE_trame");
@@ -100,31 +100,9 @@ fn cloth(body: &[u8]) -> Vec<u8> {
     [b"TR\x20WARP", &[body.len() as u8][..], body, &[7]].concat()
 }
 
-/// A directory of its own for a test, with these files.
-fn directory(test: &str, files: &[(&str, &[u8])]) -> PathBuf {
-    let name = format!("trame-cli-process-{}-{test}", std::process::id());
-    let dir = std::env::temp_dir().join(name);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (name, content) in files {
-        fs::write(dir.join(name), content).unwrap();
-    }
-    dir
-}
-
 /// The exit code, standard output and standard error of a run.
-fn run_in<A: AsRef<OsStr>>(dir: &Path, args: &[A]) -> (Option<i32>, String, String) {
-    let output = Command::new(TRAME)
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (
-        output.status.code(),
-        text(output.stdout),
-        text(output.stderr),
-    )
+fn run_in(dir: &Path, args: &[impl AsRef<OsStr>]) -> (Option<i32>, String, String) {
+    run(TRAME, dir, args)
 }
 
 #[test]
@@ -517,108 +495,6 @@ fn checking_takes_away_the_fields_of_decoded_bytes_that_hold_no_instance() {
             left_out: Ok(Vec::new()),
         };
         assert_eq!(parser.check_told(&deeper), Ok(Some(checked)), "{engine:?}");
-    }
-}
-
-struct Drawn(u64);
-
-impl Drawn {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16
-    }
-
-    /// Bytes whose first one is small: it is a count, a key or the value
-    /// that chooses a type. The others hold only the bits of `mask`: with
-    /// few of them, a terminator or padding is met often.
-    fn input(&mut self, len: usize, mask: u8) -> Vec<u8> {
-        let mut input: Vec<u8> = (0..len).map(|_| self.next() as u8 & mask).collect();
-        if let Some(first) = input.first_mut() {
-            *first %= 5;
-        }
-        input
-    }
-}
-
-/// One description for each way bytes are decoded.
-const DESCRIPTIONS: [&str; 7] = [
-    // Counted bytes, with a key read before; what follows is read as it
-    // stands.
-    "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: buf\n    size: n\n    \
-     process: xor(n + 1)\n  - id: rest\n    type: u1\n    repeat: eos\n",
-    // A structure up to a terminator, rotated; bits inside it.
-    "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: body\n    terminator: 0\n    \
-     process: rol(n)\n    type: pair\n  - id: after\n    type: b4\ntypes:\n  pair:\n    seq:\n      \
-     - id: a\n        type: b3\n      - id: b\n        type: u1\n        if: _io.size > 1\n",
-    // Each element with bytes read before for key.
-    "meta:\n  id: t\nseq:\n  - id: key\n    size: 2\n  - id: blocks\n    size: 2\n    \
-     process: xor(key)\n    type: one\n    repeat: eos\ntypes:\n  one:\n    seq:\n      \
-     - id: a\n        type: u2le\n",
-    // One of several types, or bytes, in what was decoded.
-    "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: body\n    size: 3\n    \
-     process: ror(n)\n    type:\n      switch-on: n\n      cases:\n        0: wide\n        \
-     1: bits\n  - id: tail\n    size-eos: true\n    process: xor([1, 2, 3])\ntypes:\n  wide:\n    \
-     seq:\n      - id: x\n        type: u2be\n  bits:\n    seq:\n      - id: y\n        type: b3\n      \
-     - id: z\n        type: b5\n      - id: w\n        type: u1\n",
-    // A stream in a stream, a key that is bytes read before, and keys that
-    // depend on the position or on the structure above.
-    "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: key\n    size: 1\n  - id: body\n    \
-     size-eos: true\n    process: xor(key)\n    type: inner(n)\ntypes:\n  inner:\n    params:\n      \
-     - id: n\n        type: u1\n    seq:\n      - id: bufs\n        size: 2\n        \
-     process: xor(_index + _io.pos)\n        repeat: expr\n        repeat-expr: n\n      \
-     - id: last\n        size-eos: true\n        process: xor(_parent.n + 1)\n",
-    // Bytes that are cut at a terminator or of their padding, then decoded.
-    "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: buf\n    size: 4\n    \
-     terminator: 0x80\n    pad-right: 0\n    process: rol(n)\n  - id: more\n    size: n\n    \
-     pad-right: 0x80\n    process: xor(0x80)\n",
-    // What is read at a position, in the file and in what was decoded.
-    "meta:\n  id: t\nseq:\n  - id: n\n    type: u1\n  - id: body\n    size: 4\n    \
-     process: xor(0x55)\n    type: inner\ninstances:\n  far:\n    pos: n\n    size: 2\n    \
-     process: ror(3)\ntypes:\n  inner:\n    seq:\n      - id: a\n        type: u1\n    \
-     instances:\n      near:\n        pos: _parent.n\n        type: u1\n",
-];
-
-#[test]
-fn compiled_code_reads_decoded_bytes_as_the_reference_engine_does() {
-    let mut drawn = Drawn(0x9e37_79b9_7f4a_7c15);
-    for source in DESCRIPTIONS {
-        let compiled = parser(source, Engine::Compiled);
-        let reference = parser(source, Engine::Reference);
-        assert!(compiled.compiled() && !reference.compiled());
-        assert_eq!(reference.unread(), Vec::<String>::new(), "{source}");
-        let (mut matched, mut unmatched) = (0, 0);
-        for round in 0..300 {
-            let mask = if round % 2 == 0 { 0xff } else { 0x83 };
-            let input = drawn.input(round % 13, mask);
-            let fields = reference.fields(&input);
-            assert_eq!(compiled.fields(&input), fields, "{source}{input:02x?}");
-            let data = reference.parse(&input);
-            assert_eq!(compiled.parse(&input), data, "{source}{input:02x?}");
-            assert_eq!(
-                compiled.check(&input),
-                reference.check(&input),
-                "{source}{input:02x?}"
-            );
-            // What was left out is told the same, from the plan that
-            // checks as from the fields.
-            let told = reference.check_told(&input);
-            assert_eq!(compiled.check_told(&input), told, "{source}{input:02x?}");
-            if let (Ok(Some(told)), Ok(Some(fields))) = (&told, &fields) {
-                let left_out = Ok(reference.left_out(fields));
-                assert_eq!(told.left_out, left_out, "{source}{input:02x?}");
-            }
-            match data.unwrap() {
-                Some(_) => matched += 1,
-                None => unmatched += 1,
-            }
-        }
-        // Both ways are met: files that match, and files that do not.
-        assert!(
-            matched >= 20 && unmatched >= 20,
-            "{matched} {unmatched}\n{source}"
-        );
     }
 }
 

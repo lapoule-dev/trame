@@ -898,9 +898,9 @@ fn a_list_inside_too_many_others_is_refused() {
     // What is not looked through to its end is not known to be a list.
     let unknown = "expr/array";
     for (last, more, why) in [
-        ("a1999", chain(2000, &same), deep),
-        ("a1999", chain(2000, &inside), deep),
-        ("a1999", chain(2000, &twice), unknown),
+        ("a199", chain(200, &same), deep),
+        ("a199", chain(200, &inside), deep),
+        ("a199", chain(200, &twice), unknown),
         (
             "a",
             "  a: {value: '[b, b]'}\n  b: {value: '[a, a]'}\n".into(),

@@ -3,13 +3,10 @@
 //! languages of Kaitai that go past the end of a stream, as Python,
 //! JavaScript and Ruby do; Java does over a file, and not over bytes in
 //! memory. What each file holds is what the compiler of Kaitai gives for it
-//! in Python, and both engines find it.
+//! in Python, and every engine finds it.
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
-
-const ENGINES: [Engine; 2] = [Engine::Reference, Engine::Compiled];
+use trame_testing::agreement::{found, hex, json};
+use trame_testing::engines::parsers;
 
 /// Reads nothing, or what there is.
 const NOTHING: &str = "meta: {id: t, endian: le}
@@ -47,20 +44,6 @@ types:
       rest: {pos: x, size-eos: true}
       in_all: {io: _root._io, pos: _root.n, size: 0}
 ";
-
-/// What a file given in hexadecimal holds, or nothing when it is no match,
-/// and what was left out of it.
-fn read(source: &str, engine: Engine, hex: &str) -> (Option<String>, Vec<String>) {
-    let library = Library::alone(import(source).unwrap());
-    let parser = Parser::new(&library, engine).unwrap_or_else(|error| panic!("{error}"));
-    let digits = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).unwrap();
-    let input: Vec<u8> = (0..hex.len()).step_by(2).map(digits).collect();
-    let Some(data) = parser.data(&input).unwrap() else {
-        return (None, Vec::new());
-    };
-    let left = data.left_out.iter();
-    (Some(data.json), left.map(|one| one.to_string()).collect())
-}
 
 #[test]
 fn nothing_is_read_past_the_end() {
@@ -104,22 +87,20 @@ fn nothing_is_read_past_the_end() {
             ),
         ),
     ];
-    for (source, hex, wanted) in cases {
-        for engine in ENGINES {
-            let (found, _) = read(source, engine, hex);
-            assert_eq!(found, wanted, "{engine:?} {hex}\n{source}");
-        }
+    for (source, digits, wanted) in cases {
+        let found = json(&parsers(source), &hex(digits));
+        assert_eq!(found, wanted, "{digits}\n{source}");
     }
 }
 
 #[test]
 fn what_reads_a_byte_past_the_end_is_told_as_it_was_asked_for() {
-    for engine in ENGINES {
-        for (hex, names) in [("0109", &["many", "until"][..]), ("0009", &["until"])] {
-            let (_, left) = read(NOTHING, engine, hex);
-            let told = |name| format!("{name} (t/{name}): its position is not in its stream");
-            let wanted: Vec<String> = names.iter().map(told).collect();
-            assert_eq!(left, wanted, "{engine:?} {hex}");
-        }
+    let parsers = parsers(NOTHING);
+    for (digits, names) in [("0109", &["many", "until"][..]), ("0009", &["until"])] {
+        let data = found(&parsers, &hex(digits)).expect("a match");
+        let left: Vec<String> = data.left_out.iter().map(|one| one.to_string()).collect();
+        let told = |name| format!("{name} (t/{name}): its position is not in its stream");
+        let wanted: Vec<String> = names.iter().map(told).collect();
+        assert_eq!(left, wanted, "{digits}");
     }
 }

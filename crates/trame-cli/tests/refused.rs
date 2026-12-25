@@ -3,12 +3,12 @@
 //! unusual is told, and the files are read.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use trame_cli::{Engine, Error, Fault, Parser};
 use trame_core::model::Library;
 use trame_ksy::import::import;
+use trame_testing::command::{self, directory};
 
 /// Three things wrong, one of them in a type.
 const WRONG: &str = "\
@@ -65,29 +65,8 @@ const WARNED: [(usize, &str, &str); 2] = [
     ),
 ];
 
-/// A directory of its own for a test, with these files.
-fn directory(test: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("trame-cli-{}-{test}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (name, content) in files {
-        fs::write(dir.join(name), content).unwrap();
-    }
-    fs::canonicalize(dir).unwrap()
-}
-
 fn run(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    let command = Command::new(env!("CARGO_BIN_EXE_trame"))
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-    (
-        command.status.code(),
-        text(command.stdout),
-        text(command.stderr),
-    )
+    command::run(env!("CARGO_BIN_EXE_trame"), dir, args)
 }
 
 /// Faults as they are told of a file, or of a library that comes from none.

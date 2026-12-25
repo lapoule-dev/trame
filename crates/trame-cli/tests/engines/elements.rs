@@ -3,28 +3,17 @@
 //! them: every engine gives the same data, and the data is what Kaitai gives
 //! of these descriptions.
 
-use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
-use trame_ksy::import::import;
+use trame_testing::agreement::json;
+use trame_testing::engines::parsers;
 
 const INPUT: &[u8] = b"zyxwzyxwzyxwzyxw";
 
 /// What every engine gives of an input, or that it is no match.
 fn read(description: &str, input: &[u8]) -> Option<String> {
-    let source =
-        format!("meta: {{id: t, endian: le, bit-endian: be, encoding: UTF-8}}\n{description}");
-    let library = Library::alone(import(&source).unwrap_or_else(|e| panic!("{e}\n{source}")));
-    let given = Engine::ALL.map(|engine| {
-        let parser =
-            Parser::new(&library, engine).unwrap_or_else(|refused| panic!("{refused}\n{source}"));
-        assert_eq!(parser.unread(), Vec::<String>::new(), "{source}");
-        parser.data(input).unwrap().map(|data| data.json)
-    });
-    let [first, others @ ..] = given;
-    for other in others {
-        assert_eq!(other, first, "the engines differ\n{source}");
-    }
-    first
+    let head = "meta: {id: t, endian: le, bit-endian: be, encoding: UTF-8}";
+    let parsers = parsers(&format!("{head}\n{description}"));
+    assert_eq!(parsers[0].unread(), Vec::<String>::new(), "{description}");
+    json(&parsers, input)
 }
 
 /// Descriptions, each with an input and the data it gives.
@@ -357,18 +346,26 @@ types:
 
 #[test]
 fn an_array_that_takes_too_many_bytes_to_write_down_is_an_error_of_every_engine() {
-    // 40 bytes for each element of one byte: past the bytes that a run may
-    // hold it gives up, and says so.
-    let source = "meta: {id: t}
+    // Many bytes for each element of one byte, one number for each value
+    // that is asked of the first: past the bytes that a run may hold it
+    // gives up, and says so.
+    let each = |of: &dyn Fn(usize) -> String, by| (0..6).map(of).collect::<Vec<_>>().join(by);
+    let source = format!(
+        "meta: {{id: t}}
 seq:
-  - {id: x, type: p(_index), repeat: eos}
+  - {{id: x, type: p(_index), repeat: eos}}
 types:
-  p: {params: [{id: i, type: u4}], seq: [{id: a, type: u1}, {id: c, size: 0, if: 'i == 1 and _parent.x[0].a == 1'}]}";
-    let library = Library::alone(import(source).unwrap());
-    let input = vec![1; 300_000];
-    for engine in Engine::ALL {
-        let parser = Parser::new(&library, engine).unwrap();
-        assert!(parser.data(&input[..100_000]).unwrap().is_some());
+  p:
+    params: [{{id: i, type: u4}}]
+    seq: [{{id: a, type: u1}}, {{id: c, size: 0, if: 'i == 1 and {}'}}]
+    instances: {{{}}}",
+        each(&|at| format!("_parent.x[0].v{at} == a + {at}"), " and "),
+        each(&|at| format!("v{at}: {{value: a + {at}}}"), ", ")
+    );
+    let input = vec![1; 120_000];
+    // The first engine runs as one of the other two.
+    for parser in &parsers(&source)[1..] {
+        assert!(parser.data(&input[..5_000]).unwrap().is_some());
         let Err(error) = parser.data(&input) else {
             panic!("no error");
         };
