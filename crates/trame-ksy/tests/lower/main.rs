@@ -38,6 +38,7 @@ mod plans;
 mod process;
 mod quick_numbers;
 mod recorded;
+mod same_stream;
 mod shifts;
 mod stored;
 mod streams_around;

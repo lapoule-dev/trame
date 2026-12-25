@@ -387,7 +387,6 @@ types:
 ",
     );
     let takes = "t::part/far <- t::part/far: instance/with no position, in a stream that is not that of its structure";
-    let there = "t::part/far <- t::part/far: instance/with no position";
     unreads(
         &source.replace("MORE", ""),
         &format!(
@@ -410,8 +409,9 @@ types:
             type: one => {takes}
             type: u1, repeat: expr, repeat-expr: n => {takes}
             type: u1, repeat: eos => {takes}
-            io: _root._io, type: u1 => {there}
-            io: _root._io, type: one => {there}
+            # So does what names that stream, by the first type that has it.
+            io: _root._io, type: u1 => {takes}
+            io: _root._io, type: one => {takes}
             # What takes none is there as many times as the place says: none at
             # the end, and there is no end to it before.
             size: 0, repeat: eos => {takes}

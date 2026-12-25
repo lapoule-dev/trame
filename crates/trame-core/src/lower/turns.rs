@@ -280,7 +280,7 @@ impl Walk<'_, '_> {
         attr.cond.iter().for_each(|cond| self.expr(cond, how));
         let sure = how.sure && attr.cond.is_none();
         io.iter().for_each(|io| self.expr(io, How { sure, ..how }));
-        let own = self.lowerer.other_stream(self.ty, io).is_none();
+        let own = self.lowerer.other_stream(self.ty, (pos, io)).is_none();
         let back = (own && pos.is_some()).then_some(self.now);
         pos.iter()
             .for_each(|pos| self.expr(pos, How { sure, ..how }));

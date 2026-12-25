@@ -62,6 +62,9 @@ pub(super) struct Wandering {
     /// The types that may be read in another stream than a structure above
     /// is.
     apart: OnceCell<HashSet<usize>>,
+    /// The names of the instances that may move a stream when they are asked
+    /// for, or depend on where one is by then.
+    in_turn: OnceCell<HashSet<String>>,
 
     // What is learnt from one pass to the next.
     /// What a type gives back that is so where its sequence ends, and
@@ -402,6 +405,36 @@ impl Lowerer<'_> {
                 .apart
                 .get_or_init(|| self.apart())
                 .contains(&ty)
+    }
+
+    /// Whether it matters when a condition is worked out: it may ask for an
+    /// instance that moves a stream, or that keeps where one was when it was
+    /// first asked for.
+    pub(super) fn asks_in_turn(&self, ty: usize, cond: &Expr) -> bool {
+        let find = || {
+            let all = 0..self.nodes.len();
+            let taking = all.flat_map(|ty| self.that_take(ty).into_iter().map(move |at| (ty, at)));
+            by_name(&self.nodes, &taking.collect())
+        };
+        let names = self.wandering.in_turn.get_or_init(find);
+        let mut left = match names.is_empty() {
+            true => Vec::new(),
+            false => vec![cond],
+        };
+        while let Some(part) = left.pop() {
+            let named = match part {
+                Expr::Name(name) if names.contains(name) => self.instance_named(ty, name).is_some(),
+                Expr::Member(of, name) if names.contains(name) => self
+                    .struct_named(ty, of)
+                    .is_none_or(|inner| self.instance_named(inner, name).is_some()),
+                _ => false,
+            };
+            if named {
+                return true;
+            }
+            left.extend(part.parts());
+        }
+        false
     }
 
     /// The instance of a type that a name is, when no parameter and no field

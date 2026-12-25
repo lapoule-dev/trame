@@ -369,6 +369,7 @@ mod reached_by;
 mod refusals;
 mod roots;
 mod rules;
+mod same_stream;
 mod scope;
 mod shifts;
 mod sides;
@@ -1067,6 +1068,8 @@ struct Lowerer<'a> {
     unsigned: unsigned::Unsigned,
     /// What is known of the instances with no position.
     unplaced: unplaced::Unplaced<'a>,
+    /// The types whose stream may not be that of a structure above.
+    others: OnceCell<same_stream::Others>,
     /// What is known of how types start and end in a byte.
     bits: bits::Known,
     /// What is known of the instances that have a stream forget a byte.
@@ -1179,6 +1182,7 @@ impl<'a> Lowerer<'a> {
             floats: floats::Floats::default(),
             unsigned: unsigned::Unsigned::default(),
             unplaced: unplaced::Unplaced::default(),
+            others: OnceCell::new(),
             bits: bits::Known::default(),
             forgets: forgets::Known::default(),
             changing: RefCell::default(),

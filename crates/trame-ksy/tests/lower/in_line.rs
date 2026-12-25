@@ -2,11 +2,14 @@
 //! and what those that can be read cost. What is read rightly is held against
 //! Kaitai in the tests of the engines.
 
+use trame_core::plan::{Num, Op};
 use trame_testing::lowering::{lowered, refuses};
 
 const PERHAPS: &str = "instance/with no position, asked for by a field that may not ask";
 
 const ELSEWHERE: &str = "instance/with no position, asked for where its stream may be elsewhere";
+
+const BITS: &str = "instance/with no position, before or after part of a byte";
 
 #[test]
 fn only_the_fields_of_the_structure_may_ask_for_it() {
@@ -32,6 +35,10 @@ fn only_the_fields_of_the_structure_may_ask_for_it() {
         b4}}, {z}], instances: {{{w}}} => t/w: {PERHAPS}
         u1}}, {z}], instances: {{w: {{type: b4}}}} => t/w: {PERHAPS}
         b4}}, {{id: p, type: p}}], types: {{p: {{seq: [{{id: z, type: b4, if: _parent.n == 1 and w == 2}}], instances: {{{w}}}}}}} => t::p/w: {PERHAPS}
+        # The bits at the end are left to another when it was read before.
+        u1}}, {z}, {{id: c, type: b3}}], instances: {{{w}, x: {{type: b5}}}} => t/w: {BITS}
+        u1}}, {z}, {{id: c, type: b8}}], instances: {{{w}, x: {{type: b5}}}} => lowered
+        u1}}, {z}, {{id: c, type: b3}}], instances: {{{w}, x: {{type: u1}}}} => lowered
         # Something else is read of the stream after the structure.
         u1}}, {{id: p, type: p}}, {{id: k, type: u1}}], types: {{p: {{seq: [{{id: z, type: u1, if: _parent.n == 1 and w == 2}}], instances: {{{w}}}}}}} => t::p/w: {PERHAPS}
         "
@@ -57,4 +64,42 @@ fn only_what_waits_for_the_run_costs_more() {
     // What says where the stream stands keeps it where that field asks.
     let beside = |said: &str| format!("{perhaps}, {{id: y, type: u1, if: {said}}}");
     assert_eq!(kept(&beside("_io.pos == 3")), kept(&beside("n == 3")));
+}
+
+#[test]
+fn a_condition_is_worked_out_only_where_what_it_asks_for_moves_the_stream() {
+    // It says whether a value is there, and that is used as it is. The
+    // instance that has the name of an array is one of another structure.
+    // The number is recorded after the fields, and that asks whether it is
+    // there: the plan is looked at up to the field.
+    let plan = |cond: &str| {
+        let l = "{id: l, type: u1, repeat: expr, repeat-expr: 2}";
+        let seq = format!("{l}, {{id: n, type: q}}, {{id: m, type: p, size: 2}}");
+        let types = format!("p: {{instances: {{l: {{type: u1}}}}}}, q: {{seq: [{l}]}}");
+        let source = format!(
+            "{{meta: {{id: t}}, seq: [{seq}, {{id: z, type: u1, if: v == 1}}],
+              instances: {{v: {{value: 1{cond}}}}}, types: {{{types}}}}}"
+        );
+        let Op::Seq(all) = lowered(&source).plan.rules.remove(0).body else {
+            panic!("a rule of several fields");
+        };
+        // Where the array starts is kept for what is recorded.
+        let kept = |op: &Op| {
+            matches!(
+                op,
+                Op::Let {
+                    value: Num::Pos,
+                    ..
+                }
+            )
+        };
+        let asked = all.iter().position(|op| matches!(op, Op::Switch { .. }));
+        let upto = all
+            .into_iter()
+            .take(asked.expect("a field under a condition") + 1);
+        upto.filter(|op| !kept(op)).collect::<Vec<_>>()
+    };
+    assert_eq!(plan(", if: 'l[1] == 2'"), plan(""));
+    assert_eq!(plan(", if: 'n.l[1] == 2'"), plan(""));
+    assert_ne!(plan(", if: 'm.l == 2'"), plan(""));
 }

@@ -3,19 +3,7 @@
 //! of any type of a choice as one of the type it was read as: here it is no
 //! match where another type was read.
 
-use trame_testing::engines::read;
-use trame_testing::tables::{bytes, table};
-
-/// Descriptions with their bytes, and what every engine reads.
-#[track_caller]
-fn reads(lines: &str) {
-    table(lines, |cells| {
-        read(
-            &format!("{{meta: {{id: t}}, {}}}", cells[0]),
-            &bytes(cells[1]),
-        )
-    });
-}
+use trame_testing::engines::reads;
 
 #[test]
 fn one_type_of_a_choice_with_no_bytes_of_its_own_has_the_stream_around() {

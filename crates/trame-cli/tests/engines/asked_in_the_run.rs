@@ -2,19 +2,7 @@
 //! have: which of them asks first is only known when it is read. The values
 //! are those of Kaitai's reader in Python.
 
-use trame_testing::engines::read;
-use trame_testing::tables::{bytes, table};
-
-/// Descriptions with their bytes, and what every engine reads.
-#[track_caller]
-fn reads(lines: &str) {
-    table(lines, |cells| {
-        read(
-            &format!("{{meta: {{id: t}}, {}}}", cells[0]),
-            &bytes(cells[1]),
-        )
-    });
-}
+use trame_testing::engines::reads;
 
 #[test]
 fn one_that_a_field_may_ask_for_is_where_the_first_that_does_stands() {

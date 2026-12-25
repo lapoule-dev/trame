@@ -59,7 +59,7 @@ fn what_is_not_known_to_end_there_is_left_unread() {
         {id: x, type: p, if: false}], instances: {w: {type: u1}}, types: {p: {instances: {v: {type: u1}}}} => t/w <- t/w: BESIDE
         {id: n, type: u1}, {id: x, type: {switch-on: n, cases: {1: p, 2: q}}}], instances: {w: {type: u1}}, types: {p: {instances: {v: {type: u1}}}, q: {seq: [{id: a, type: u1}], instances: {v: {type: u2be}, u: {type: u1}}}} => t/w <- t/w: BESIDE
         {id: x, type: t2}], instances: {w: {type: u1}}, types: {t2: {seq: [{id: n, type: u1}, {id: y, type: t2, if: n < 3}], instances: {v: {type: u1}}}} => t/w <- t/w: BESIDE, t::t2/v <- t::t2/v: BESIDE
-        {id: x, type: p}], instances: {w: {type: u1}}, types: {p: {instances: {v: {io: _root._io, type: u1}}}} => t/w <- t/w: ELSEWHERE, t::p/v <- t::p/v: instance/with no position
+        {id: k, size: 2, type: q}, {id: x, type: p}], instances: {w: {type: u1}}, types: {p: {instances: {v: {io: _root.k._io, type: u1}}}, q: {seq: [{id: a, type: u1}]}} => t/w <- t/w: ELSEWHERE, t::p/v <- t::p/v: instance/with no position
         # The file says where those inside are read, or nothing does.
         {id: n, type: u1}, {id: x, type: p}], instances: {w: {type: u1}}, types: {p: {seq: [{id: z, type: u1, if: _parent.n == 1 and v == 2}], instances: {v: {type: u1}, u: {type: u1}}}} => t/w <- t/w: BESIDE
         {id: l, type: r, size: 2, repeat: expr, repeat-expr: 2}, {id: x, type: p}], instances: {w: {type: u1}}, types: {r: {seq: [{id: a, type: u1}]}, p: {instances: {v: {type: u1, if: '_root.l[0]._io.pos > 0'}}}} => t/w <- t/w: WHERE, t::p/v <- t::p/v: WHERE

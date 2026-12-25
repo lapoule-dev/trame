@@ -2,19 +2,7 @@
 //! run reads each where the first field that does stands, and that goes on
 //! after it. The values are those of Kaitai's reader in Python.
 
-use trame_testing::engines::read;
-use trame_testing::tables::{bytes, table};
-
-/// Descriptions with their bytes, and what every engine reads.
-#[track_caller]
-fn reads(lines: &str) {
-    table(lines, |cells| {
-        read(
-            &format!("{{meta: {{id: t}}, {}}}", cells[0]),
-            &bytes(cells[1]),
-        )
-    });
-}
+use trame_testing::engines::reads;
 
 #[test]
 fn a_field_goes_on_after_what_it_asks_for() {
@@ -93,6 +81,39 @@ fn what_starts_after_one_that_was_read_starts_where_that_would() {
         seq: [{id: n, type: u1}, {id: z, type: u1, if: n == 1 and u == 2}, {id: q, type: u1, if: w == 3}], instances: {u: {type: u1}, w: {type: u1}, x: {type: u1, if: _io.pos == 4}} => 00 03 01 02 03 04 => {"n":0,"q":1,"u":2,"w":3,"x":3}
         seq: [{id: n, type: u1}, {id: z, type: u1, if: n == 1 and v == 4}, {id: q, type: u1, if: v == 4}], instances: {y: {pos: _io.pos, type: u1}, v: {value: w + 1}, w: {type: u1}} => 01 03 01 02 03 04 => {"n":1,"z":1,"q":2,"y":3,"v":4,"w":3}
         => 00 03 01 02 03 04 => {"n":0,"q":1,"y":2,"v":4,"w":3}
+        "#,
+    );
+}
+
+#[test]
+fn the_condition_of_what_is_computed_asks_first() {
+    // What the condition of a computed instance asks for is read, or keeps
+    // where the stream was, from where the value is first asked for.
+    reads(
+        r#"
+        seq: [{id: z, type: u1}, {id: d, type: u1, if: v == 0}, {id: a, type: u1}], instances: {w: {type: l}, v: {value: '1 + 1', if: w.s != 3}}, types: {l: {seq: [{id: s, type: u1}]}} => 01 05 02 02 02 04 02 00 => {"z":1,"a":2,"w":{"s":5},"v":2}
+        seq: [{id: z, size: 1}, {id: a, type: u1, if: v == z}, {id: b, type: u1}], instances: {w: {type: u1}, v: {value: z, if: w > 0}} => 01 05 02 02 02 04 02 00 => {"z":"01","a":2,"b":2,"w":5,"v":"01"}
+        seq: [{id: z, type: u1, repeat: expr, repeat-expr: 2}, {id: a, type: u1, if: 'v[0] == 1'}, {id: b, type: u1}], instances: {w: {type: u1}, v: {value: z, if: w > 0}} => 01 05 02 02 02 04 02 00 => {"z":[1,5],"a":2,"b":2,"w":2,"v":[1,5]}
+        seq: [{id: z, type: str, size: 1, encoding: ASCII}, {id: a, type: u1, if: "v.length == 1"}, {id: b, type: u1}], instances: {w: {type: u1}, v: {value: z, if: w > 0}} => 41 05 02 02 02 04 02 00 => {"z":"A","a":2,"b":2,"w":5,"v":"A"}
+        seq: [{id: z, type: u1}, {id: a, type: u1, if: 'k == 2'}, {id: b, type: u1}], instances: {w: {type: u1}, k: {value: 'v ? 2 : 3'}, v: {value: 'z == 1', if: w > 0}} => 01 05 02 02 02 04 02 00 => {"z":1,"a":2,"b":2,"w":5,"k":2,"v":true}
+        seq: [{id: z, type: u1}, {id: a, type: u1, if: v == 1}, {id: b, type: u1, if: q == 1}, {id: c, type: u1}], instances: {q: {value: _io.pos}, v: {value: 1, if: q > 0}} => 01 05 02 02 02 04 02 00 => {"z":1,"a":5,"b":2,"c":2,"q":1,"v":1}
+        seq: [{id: z, type: u1}, {id: a, type: u1, if: v == 1}, {id: b, type: u1, if: q == 5}, {id: c, type: u1}], instances: {q: {pos: _io.pos, type: u1}, v: {value: 1, if: q > 0}} => 01 05 02 02 02 04 02 00 => {"z":1,"a":5,"b":2,"c":2,"q":5,"v":1}
+        seq: [{id: z, type: u1}, {id: a, type: u1, if: v == 1}, {id: b, type: u1}, {id: c, type: u1}], instances: {q: {value: _io.pos}, y: {pos: q, type: u1}, v: {value: 1, if: q > 0}} => 01 05 02 02 02 04 02 00 => {"z":1,"a":5,"b":2,"c":2,"q":1,"y":5,"v":1}
+        seq: [{id: z, type: u1}, {id: a, type: u1, if: v == 1}, {id: b, type: u1}, {id: c, type: u1}], instances: {y: {pos: _io.pos, type: u1}, v: {value: 1, if: y.to_s == '5'}} => 01 05 02 02 02 04 02 00 => {"z":1,"a":5,"b":2,"c":2,"y":5,"v":1}
+        seq: [{id: z, type: u1}, {id: n, type: p}, {id: a, type: u1, if: v == 1}, {id: b, type: u1}], instances: {v: {value: 1, if: n.y > 0}}, types: {p: {instances: {y: {pos: _io.pos, type: u1}}}} => 01 05 02 02 02 04 02 00 => {"z":1,"n":{"y":5},"a":5,"b":2,"v":1}
+        "#,
+    );
+}
+
+#[test]
+fn bits_are_read_beside_one_that_the_run_reads() {
+    // Whether it was read before the bits that end the sequence or after.
+    reads(
+        r#"
+        seq: [{id: z, type: u1}, {id: a, type: u1, if: z == 1 and u == 5}, {id: c, type: b3}], instances: {u: {type: u1}, x: {type: u1}} => 01 05 02 44 05 01 02 00 04 00 02 01 00 02 02 04 02 => {"z":1,"a":2,"c":2,"u":5,"x":5}
+        => 02 05 02 44 05 01 02 00 04 00 02 01 00 02 02 04 02 => {"z":2,"c":0,"u":2,"x":68}
+        seq: [{id: z, type: u1}, {id: a, type: u1, if: z == 1 and u == 5}, {id: c, type: b8}], instances: {u: {type: u1}, x: {type: b5}} => 01 05 02 44 05 01 02 00 04 00 02 01 00 02 02 04 02 => {"z":1,"a":2,"c":68,"u":5,"x":0}
+        => 02 05 02 44 05 01 02 00 04 00 02 01 00 02 02 04 02 => {"z":2,"c":5,"u":2,"x":8}
         "#,
     );
 }

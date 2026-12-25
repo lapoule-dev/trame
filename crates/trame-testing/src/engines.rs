@@ -3,6 +3,7 @@
 use trame_cli::{Engine, Failed, Parser};
 
 use crate::lowering::library;
+use crate::tables::{bytes, table};
 
 /// A parser of a description.
 pub fn parser(source: &str, engine: Engine) -> Parser {
@@ -48,4 +49,14 @@ pub fn read(source: &str, input: &[u8]) -> String {
         assert_eq!(*other, first, "{engine:?}\n{source}");
     }
     first.unwrap_or_else(|why| why)
+}
+
+/// Holds what is read: each line of the table is a description without its
+/// `meta`, as the inside of one map, the bytes, and what [`read`] says.
+#[track_caller]
+pub fn reads(lines: &str) {
+    table(lines, |cells| match cells {
+        [part, input] => read(&format!("{{meta: {{id: t}}, {part}}}"), &bytes(input)),
+        _ => panic!("so many cells: {cells:?}"),
+    });
 }

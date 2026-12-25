@@ -3,7 +3,6 @@
 # first asked for, by an expression or by who writes the data, which asks
 # for them in order once the fields are read.
 # gives z: 121
-# missing
 seq:
   - {id: x, type: p}
   - {id: z, type: u1, if: x.w == 122}

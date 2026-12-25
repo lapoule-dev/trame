@@ -491,7 +491,7 @@ impl<'a> Lowerer<'a> {
     /// `io` names.
     fn reads_apart(&self, ty: usize, place: usize, one: bool) -> Option<bool> {
         let attr = self.attr_at(ty, place);
-        let elsewhere = self.reads_elsewhere(ty, place);
+        let elsewhere = self.stream_named_by(ty, place).is_some();
         ((one || attr.repeat.is_none()) && (attr.extent.is_some() || !elsewhere))
             .then_some(attr.extent.is_some())
     }
