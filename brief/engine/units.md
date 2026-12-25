@@ -41,10 +41,17 @@ it is compiled once the time its runs in the reference executor are
 expected to have taken, plus the time the bytes that are announced
 would take there, reaches the time compiling its units that are not
 compiled yet is expected to take; unannounced, that is within twice
-the better choice. The times are computed from counts. The constants
-come from the report of 2026-12-22 on tiers, seven small files on one
-machine, and are to be fitted again on a corpus. The tier is part of no
-cache key and of no result.
+the better choice. The times are computed from counts. The tier is part
+of no cache key and of no result.
+
+The constants were set again on 2026-12-25, over 289 files of the corpus
+and 194 plans, 191 of the gallery and three of texts. Those before came
+from seven small files, and expected of the reference executor six tenths
+of the time it takes: a plan was compiled too late. With `cargo bench -p
+trame-bench --bench tiers -- <store> <descriptions>`, run twice on 4 cores
+that others were using, the time expected over the time measured, half of
+them below and half above, is 0.89 and 1.10 for a run of the reference
+executor, 0.84 and 0.98 for compiling a plan on one thread.
 
 Raised while measuring the checking command: a plan that has not run
 yet has no pace to go on, so its first input is read by the reference

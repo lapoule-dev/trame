@@ -507,9 +507,9 @@ fn what_engines_are_expected_to_take_is_computed_from_what_is_counted() {
     assert_eq!(nanos(0, 0, 0), 0);
     assert_eq!(
         [nanos(1, 0, 0), nanos(0, 100, 0), nanos(0, 0, 1)],
-        [6, 65, 150]
+        [10, 100, 100]
     );
-    assert_eq!(nanos(859, 407, 1), 150 + 5_154 + 264);
+    assert_eq!(nanos(859, 407, 1), 100 + 8_590 + 407);
     assert_eq!(nanos(u64::MAX, u64::MAX, u64::MAX), u128::from(u64::MAX));
     assert_eq!(compiling(0).as_nanos(), 100_000);
     assert_eq!(compiling(1_000).as_nanos(), 1_600_000);
@@ -613,11 +613,11 @@ fn a_tiered_plan_is_compiled_when_the_reference_engine_has_cost_as_much() {
     let json = known::json();
     let new = || Tiered::new(json.clone(), Arc::new(Units::new())).unwrap();
     // A file of `sample.json` is expected to take the reference engine
-    // 5.57 µs, and compiling the plan 4.19 ms: 753 files.
+    // 9.1 µs, and compiling the plan 4.19 ms: 461 files.
     let tiered = new();
     assert!(!tiered.compiled());
     assert_eq!(tiered.cost().as_nanos(), 4_193_000);
-    assert_eq!(compiled_at(&tiered, JSON, 0, 2_000), Some(753));
+    assert_eq!(compiled_at(&tiered, JSON, 0, 2_000), Some(461));
     // Machine code from there on: nothing more is spent in the reference
     // engine, and the answers are the same.
     let spent = tiered.spent();
@@ -630,15 +630,15 @@ fn a_tiered_plan_is_compiled_when_the_reference_engine_has_cost_as_much() {
     // for, until more of them come than were announced.
     let files = |count: u64| JSON.len() as u64 * count;
     let tiered = new();
-    tiered.expect(files(800));
-    assert_eq!(compiled_at(&tiered, JSON, files(800), 10), Some(2));
+    tiered.expect(files(500));
+    assert_eq!(compiled_at(&tiered, JSON, files(500), 10), Some(2));
     let tiered = new();
-    tiered.expect(files(700));
-    assert_eq!(compiled_at(&tiered, JSON, files(700), 2_000), Some(753));
+    tiered.expect(files(400));
+    assert_eq!(compiled_at(&tiered, JSON, files(400), 2_000), Some(461));
     // What is announced counts the runs already made.
     let tiered = new();
     assert_eq!(compiled_at(&tiered, JSON, 0, 400), None);
-    tiered.expect(files(800));
+    tiered.expect(files(500));
     let (answer, one_run) = run_counted(&json, JSON);
     assert_eq!(tiered.run(JSON), answer);
     assert!(tiered.compiled());

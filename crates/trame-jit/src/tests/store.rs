@@ -483,12 +483,12 @@ fn a_unit_in_the_store_costs_a_plan_that_waits_little() {
     let left = whole - compiling(alone.unwrap().unit().size) + taking();
     assert_eq!(dir.units().cost(&json).unwrap(), left);
     // All five are: 100 µs, where a file of `sample.json` is expected to
-    // take the reference engine 5.57 µs. Without a store it is 753 files.
+    // take the reference engine 9.1 µs. Without a store it is 461 files.
     dir.units().compile(&json).unwrap();
     assert_eq!(dir.units().cost(&json).unwrap(), taking() * 5);
     let tiered = Tiered::new(json.clone(), Arc::new(dir.units())).unwrap();
     assert!(!tiered.compiled());
-    assert_eq!(compiled_at(&tiered, JSON, 0, 100), Some(18));
+    assert_eq!(compiled_at(&tiered, JSON, 0, 100), Some(11));
     assert_eq!(tiered.units().counts(), counts(0, 5, 0, 0));
     // Once they are kept here they cost nothing.
     assert_eq!(tiered.units().cost(&json).unwrap(), Duration::ZERO);

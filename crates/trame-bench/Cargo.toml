@@ -41,6 +41,7 @@ simd-json = "0.19.0"
 symphonia-bundle-mp3 = { version = "0.6", default-features = false, features = ["mp3"] }
 symphonia-core = { version = "0.6", default-features = false }
 trame-codec = { path = "../trame-codec" }
+trame-jit = { path = "../trame-jit" }
 trame-testing = { path = "../trame-testing", features = ["engines"] }
 
 [[bench]]
@@ -49,4 +50,8 @@ harness = false
 
 [[bench]]
 name = "batch"
+harness = false
+
+[[bench]]
+name = "tiers"
 harness = false
