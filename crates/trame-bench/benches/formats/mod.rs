@@ -46,7 +46,7 @@ enums:
 ";
 
 /// JPEG: its segments up to the scan, and the scan.
-const JPEG: &str = "
+pub const JPEG: &str = "
 meta: {id: jpeg, endian: be}
 seq:
   - {id: start, contents: [0xff, 0xd8]}
@@ -109,7 +109,7 @@ types:
 ";
 
 /// Base64, decoded by the codec of this repository.
-const BASE64: &str = "
+pub const BASE64: &str = "
 meta: {id: base64}
 seq:
   - {id: data, size-eos: true, process: base64}
@@ -168,7 +168,12 @@ pub struct Format {
 }
 
 impl Format {
-    fn new(title: &'static str, library: Library, input: Vec<u8>, gives: &'static str) -> Format {
+    pub fn new(
+        title: &'static str,
+        library: Library,
+        input: Vec<u8>,
+        gives: &'static str,
+    ) -> Format {
         let base64 = |bytes: &[u8]| {
             let mut out = Vec::new();
             let used = decode(Codec::Base64, bytes, bytes.len(), &mut out);
