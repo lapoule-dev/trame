@@ -145,6 +145,7 @@ impl<'a> Lowerer<'a> {
         }
         if attr.repeat.is_some() {
             self.chain_started(scope, &mut ops);
+            self.none_taken(scope, &mut ops);
         }
 
         // An instance that has the name of a field cannot be named.
@@ -393,6 +394,7 @@ impl<'a> Lowerer<'a> {
                             .and_then(|ty| self.code(scope.ty, place, ty)),
                     };
                     body.extend(kind.map(|kind| set(kind, code.unwrap_or(0))));
+                    body.extend(self.adds(scope, true));
                     let body = Op::Seq(body);
                     match key {
                         None => default = Some(body),
@@ -405,6 +407,7 @@ impl<'a> Lowerer<'a> {
                     let mut body = self.perhaps(scope, |own, scope| own.of_no_case(scope, attr));
                     body.extend(self.none_read(scope, attr, value));
                     body.extend(kind.map(|kind| set(kind, 0)));
+                    body.extend(self.adds(scope, false));
                     Op::Seq(body)
                 });
                 ops.push(switch_or(on, cases, default));

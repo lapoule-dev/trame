@@ -27,6 +27,7 @@ mod outside;
 mod past_the_end;
 mod places;
 mod same_as_kaitai;
+mod skipped;
 mod strings_values;
 mod struct_values;
 mod terminators;

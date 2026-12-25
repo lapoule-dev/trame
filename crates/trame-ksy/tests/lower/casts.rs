@@ -537,7 +537,7 @@ seq:
       switch-on: kinds[_index]
       cases:
         1: two
-        2: one
+        _: one
     repeat: expr
     repeat-expr: 4
   - id: y

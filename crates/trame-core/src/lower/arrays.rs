@@ -27,6 +27,7 @@ use super::paths::{
 use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
 use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
+use super::skipped::SKIPPED;
 use super::unsigned::{HIGH, high_beside, is_high, signs_apart};
 use super::wandering::ELSEWHERE;
 use super::{Asked, Lowerer};
@@ -292,6 +293,7 @@ impl<'a> Lowerer<'a> {
             self.is_so_far(scope);
         }
         match stage {
+            _ if self.skips(owner, field) => self.taken(scope, field),
             Stage::Again | Stage::Before => self.name(scope, "_index"),
             Stage::After => self.name(scope, "_index") + 1,
             Stage::Past => {
@@ -308,7 +310,7 @@ impl<'a> Lowerer<'a> {
     fn count_in_the_end(&mut self, scope: &mut Scope, field: usize) -> Num {
         let attr = self.attr_at(scope.ty, field);
         let said = match (&attr.repeat, &attr.cond) {
-            (Some(Repeat::Times(count)), None) => Some(count),
+            (Some(Repeat::Times(count)), None) if !self.skips(scope.ty, field) => Some(count),
             _ => None,
         };
         // The count is worked out again: the same, unless it depends on
@@ -419,7 +421,9 @@ impl<'a> Lowerer<'a> {
         if let Some(name) = of_holder {
             return self.stream_of_one(scope, &array, &pick, name);
         }
-        let before = matches!(pick, Pick::At(index) if is_before(index));
+        // The round before is not the element before where it may add none.
+        let skips = self.skips(array.owner, array.field);
+        let before = !skips && matches!(pick, Pick::At(index) if is_before(index));
         let last = matches!(pick, Pick::Last);
         // The number that is kept of the element that was read last is
         // looked at where it is taken.
@@ -475,6 +479,11 @@ impl<'a> Lowerer<'a> {
     ) -> Num {
         if self.is_noted(&array) {
             return self.in_notes(scope, &array, pick, (member, size));
+        }
+        if self.skips(array.owner, array.field) {
+            let at = scope.at.clone();
+            self.refuse_again(&at, SKIPPED, (array.owner, array.field));
+            return num(0);
         }
         let named = self.array_as(&array);
         let index = pick.index(&named);

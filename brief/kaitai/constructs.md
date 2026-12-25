@@ -35,8 +35,6 @@ in it (point 82).
 `grep -l '^# missing' crates/trame-cli/tests/constructs/*` names them.
 
 Known besides, not in the list:
-- in a repeated choice, an element of no case and of no size is counted here,
-  while Kaitai adds nothing to the array: **a wrong value, to correct**;
 - an instance placed at `_io.pos` that nothing in the sequence asks for is read
   where its structure ends, while Kaitai reads it when the data is asked for,
   once all is read: **another value, to correct**;
