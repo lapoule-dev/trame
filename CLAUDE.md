@@ -117,6 +117,7 @@ keeps the stack in order.
 ### Checks before every commit
 
 ```sh
+cargo install cargo-nextest --locked   # once: it runs the tests
 cargo xtask check        # formatting, lints, every test
 cargo xtask each main    # formatting and lints of each commit after main
 ```
@@ -126,7 +127,9 @@ checked by whoever opens it, before it is opened.
 
 A step that passes prints one line, one that fails only what failed. While
 working, run the tests that the change concerns and print no more than that:
-`cargo test -q -p trame-ksy --test lower bits:: 2>&1 | tail -20`.
+`cargo nextest run -p trame-ksy bits::`. Each test runs in a process of its
+own, over all the cores, and `.config/nextest.toml` says what is shown and how
+long a test may take. What each took is in `target/nextest/default/junit.xml`.
 
 ### Tests
 

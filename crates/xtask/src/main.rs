@@ -1,7 +1,7 @@
 //! The commands of the repository.
 //!
 //! - `cargo xtask check`: what a commit must pass: formatting, lints and
-//!   every test, the test programs side by side.
+//!   every test, over all the cores (`cargo nextest`).
 //! - `cargo xtask each BASE`: formatting and lints of each commit after
 //!   `BASE`, in a worktree of its own.
 //!

@@ -20,6 +20,8 @@ env:
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_TERM_COLOR: never
   RUST: 1.97.0
+  NEXTEST: 0.9.154
+  NEXTEST_SHA256: 4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
 
 jobs:
   check:
@@ -32,4 +34,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install $RUST --profile minimal --component rustfmt,clippy && rustup default $RUST
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: |
+          curl -sSLf https://get.nexte.st/$NEXTEST/linux -o nextest.tgz
+          echo "$NEXTEST_SHA256  nextest.tgz" | sha256sum --check
+          tar -xzf nextest.tgz -C ~/.cargo/bin && rm nextest.tgz
       - run: cargo xtask check
