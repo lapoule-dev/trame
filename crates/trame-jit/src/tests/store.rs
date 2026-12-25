@@ -8,6 +8,7 @@ use crate::{Code, Counts, emit, machine};
 use cranelift_codegen::ir::{ExtFuncData, ExternalName, InstBuilder, LibCall, UserFuncName};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use std::mem::{offset_of, size_of};
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -71,7 +72,7 @@ fn the_known_plans_are_taken_from_the_store_and_not_compiled() {
     let distinct = first.len() as u64;
     assert_eq!(first.counts(), counts(distinct, 0, 0, 0));
     assert_eq!(dir.files().len(), first.len());
-    let second = dir.units();
+    let second = dir.units().side_by_side(NonZero::new(3).unwrap());
     for (plan, _) in known_plans() {
         let name = plan.rules[0].name.clone();
         let program = second.compile(&plan).unwrap();

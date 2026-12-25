@@ -51,6 +51,13 @@ yet has no pace to go on, so its first input is read by the reference
 executor however large it is. To refine: a first pace worked out from
 the size of the plan.
 
+As built, to confirm: the units of a plan can be compiled on several
+threads (`Units::side_by_side`), the longest first. A parser of a
+description uses as many as there are cores, whatever `--jobs` says, which
+is about files; what works on many plans at once has one thread for each.
+The rule above still counts the time of all the units, as if one thread
+compiled them.
+
 ## Point 19. What a unit is (5.8)
 
 Reading to confirm: a unit is a named piece,

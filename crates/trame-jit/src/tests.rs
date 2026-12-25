@@ -33,6 +33,7 @@ mod opaque;
 mod outside;
 mod room;
 mod same;
+mod side_by_side;
 mod store;
 mod streams_handed;
 mod trees_handed;
