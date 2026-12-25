@@ -1,17 +1,21 @@
 [package]
 name = "trame-codec"
 version = "0.0.0"
-description = "Byte codecs behind one interface: base64, hex, deflate, zlib, gzip, LZ4, Zstandard, Snappy"
+description = "Byte codecs behind one interface: base64, hex, deflate, zlib, gzip, LZ4, Zstandard, Snappy, and checksums"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
+crc = "3.4.0"
 faster-hex = { version = "2.1.0", default-features = false, features = ["std"] }
 lz4_flex = "0.14.2"
+md-5 = { version = "0.11.0", default-features = false }
 memchr = "2.8.4"
 ruzstd = "0.9.1"
+sha1 = { version = "0.11.0", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
 snap = "1.1.2"
 zlib-rs = "0.6.10"
 

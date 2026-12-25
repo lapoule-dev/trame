@@ -1,4 +1,4 @@
-//! Byte codecs behind one interface.
+//! Byte codecs behind one interface, and checksums ([`sums`]).
 //!
 //! ```
 //! use trame_codec::{Codec, Settings, decode, encode};
@@ -46,6 +46,7 @@ mod deflate;
 mod lz4;
 mod settings;
 mod snappy;
+pub mod sums;
 mod text;
 mod zstd;
 
