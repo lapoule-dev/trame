@@ -38,18 +38,18 @@ use trame_core::plan::{
     Error, Functions, Left, Parsed, Plan, Ready, Span, Stream, Work, most_steps,
 };
 
-// The constants are set from `cargo bench -p trame-jit --bench tiers`, whose
-// tables show what they expect next to what was measured: report of
-// 2026-12-22 on tiers. What matters is how the first three compare with the
-// last two, which a faster machine changes little.
+// The constants are set from `cargo bench -p trame-bench --bench tiers`, over
+// the files of the corpus and the plans of the gallery: it shows what they
+// expect next to what was measured. What matters is how the first three
+// compare with the last two, which a faster machine changes little.
 
 /// Nanoseconds the reference engine is expected to take for a run, before
 /// its first operation.
-const RUN: u64 = 150;
+const RUN: u64 = 100;
 /// The same for an operation.
-const OP: u64 = 6;
+const OP: u64 = 10;
 /// The same for a byte of a run of bytes, in hundredths of a nanosecond.
-const RUN_BYTE: u64 = 65;
+const RUN_BYTE: u64 = 100;
 /// Nanoseconds compiling a unit is expected to take whatever its size.
 const UNIT: u64 = 100_000;
 /// The same for each byte of the writing of a unit.

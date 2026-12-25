@@ -1419,6 +1419,7 @@ dependencies = [
  "trame-cli",
  "trame-codec",
  "trame-core",
+ "trame-jit",
  "trame-ksy",
  "trame-testing",
 ]
