@@ -8,6 +8,7 @@
 
 pub mod args;
 pub mod family;
+pub mod made;
 pub mod manifest;
 pub mod read;
 pub mod store;
