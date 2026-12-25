@@ -63,9 +63,10 @@ mod pages;
 mod several;
 
 use pages::{High, byte_of, char_of};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// An encoding of text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Encoding {
     Ascii,
     Utf8,
@@ -118,7 +119,8 @@ pub enum Encoding {
 }
 
 /// An encoding as a description names it, which may be known or not.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(from = "String")]
 pub struct Charset {
     name: String,
     known: Option<Encoding>,
@@ -131,6 +133,13 @@ impl Charset {
 
     pub fn known(&self) -> Option<Encoding> {
         self.known
+    }
+}
+
+/// Written as its name, which says the rest.
+impl Serialize for Charset {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.name.serialize(to)
     }
 }
 

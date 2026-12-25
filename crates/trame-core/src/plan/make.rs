@@ -23,6 +23,7 @@
 
 use super::Num;
 use crate::encoding::Encoding;
+use serde::{Deserialize, Serialize};
 
 /// The most pieces one operation joins. More are joined from streams that
 /// were made before.
@@ -32,7 +33,7 @@ pub const MAX_PIECES: usize = 64;
 pub const MAX_CHANGES: usize = 16;
 
 /// What [`Op::Make`](super::Op::Make) makes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Make {
     /// Joined in this order, [`MAX_PIECES`] at most. None is no byte.
     pub pieces: Vec<Piece>,
@@ -41,7 +42,7 @@ pub struct Make {
 }
 
 /// Bytes that others are joined to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Piece {
     /// These.
     Const(Vec<u8>),
@@ -60,7 +61,7 @@ pub enum Piece {
 
 /// What is made of all the bytes that were joined, or of what the change
 /// before gave.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// The same text, in another encoding.
     Encoding { from: Encoding, to: Encoding },

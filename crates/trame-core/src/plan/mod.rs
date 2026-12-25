@@ -186,6 +186,7 @@ mod parts;
 mod reader;
 mod run;
 mod same;
+mod stored;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -213,6 +214,7 @@ pub use stream::{
 pub use unit::Unit;
 
 use crate::prim::Prim;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Slots a rule may use, parameters included, and numbers it may give back.
@@ -267,7 +269,7 @@ pub const SHALLOW: usize = 32;
 pub const MAX_DEPTH: usize = 1024;
 
 /// A parsing program. Rule 0 is where it starts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub rules: Vec<Rule>,
     /// Names of the fields that spans refer to.
@@ -275,7 +277,7 @@ pub struct Plan {
 }
 
 /// One rule: a body, with slots to keep numbers in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rule {
     pub name: String,
     /// The first `params` slots receive the arguments of a call.
@@ -332,7 +334,8 @@ fn depth(slots: usize, operations: usize, numbers: usize) -> usize {
     levels(slots) + operations.max(numbers.saturating_sub(SHALLOW - 1))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub enum Op {
     /// Each operation after the other.
     Seq(Vec<Op>),
@@ -529,7 +532,7 @@ impl Op {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Case {
     pub lo: i64,
     pub hi: i64,
@@ -537,7 +540,8 @@ pub struct Case {
 }
 
 /// A number computed while parsing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub enum Num {
     Const(i64),
     Slot(usize),
@@ -557,7 +561,7 @@ pub enum Num {
     Bin(NumOp, Box<Num>, Box<Num>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NumOp {
     Add,
     Sub,
@@ -774,7 +778,7 @@ impl NumOp {
 }
 
 /// A set of byte values.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ByteSet([u64; 4]);
 
 impl ByteSet {

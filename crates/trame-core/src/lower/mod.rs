@@ -369,6 +369,7 @@ mod simpler;
 mod sized;
 mod sizes;
 mod skipped;
+pub mod stored;
 mod streams;
 mod strings;
 mod structures;
@@ -385,6 +386,7 @@ mod work;
 mod worth;
 
 use crate::encoding::Charset;
+use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -424,7 +426,7 @@ pub use left_out::LeftOut;
 const PASSES: usize = 64;
 
 /// A plan, what its fields are, and what it leaves aside.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lowered {
     pub plan: Plan,
     /// What each field of the plan is, in the order of [`Plan::fields`].
@@ -452,7 +454,7 @@ pub struct Lowered {
 }
 
 /// What a field of a plan is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Field {
     /// Its name in the structure that holds it. It is empty for a piece of
     /// text that has none and is worth something ([`Reading::Means`]).
@@ -467,7 +469,7 @@ pub struct Field {
 }
 
 /// How the bytes of a field are read.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Reading {
     /// A structure: it holds the fields found inside it.
     Structure,
@@ -527,7 +529,7 @@ pub enum Reading {
 }
 
 /// What the 64 bits of a number that a plan works out are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Worth {
     /// An integer with a sign.
     Int,
@@ -538,7 +540,7 @@ pub enum Worth {
 }
 
 /// Why an instance read at a position is not in the data of a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Missing {
     /// Where it is, or whether it is read, could not be worked out: what
     /// says so needs something that is not there.
@@ -567,7 +569,7 @@ pub enum Missing {
 /// What is taken off the end of the bytes of a field to get its value. The
 /// terminator is looked for first, as Kaitai does: the value ends at the
 /// first one. The padding is taken off only when there is none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
     /// Bytes of this value at the end are padding, when no terminator ends
     /// the value.
@@ -577,7 +579,7 @@ pub struct Cut {
 }
 
 /// A terminator inside the bytes of a field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ender {
     /// The byte it is made of.
     pub byte: u8,
@@ -591,7 +593,7 @@ pub struct Ender {
 }
 
 /// A construct that cannot be written as a plan yet.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Unsupported {
     /// The type, and the field when there is one: `png::chunk/len`.
     pub at: String,

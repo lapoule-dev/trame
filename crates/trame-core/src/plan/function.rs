@@ -44,6 +44,7 @@ use super::reader::TypeMaker;
 use super::run::Recorded;
 use super::stream::bytes_at;
 use super::{Decoder, Num, Op, Plan, RUN_STEP};
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -117,7 +118,7 @@ pub enum Arg<'a> {
 /// An argument of a function as a plan says it: numbers are worked out where
 /// the decoder stands; strings and bytes are constants of the plan, or stand
 /// somewhere in the run, where a list does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Given {
     Int(Num),
     /// False for zero, true for any other number.
@@ -203,7 +204,7 @@ impl Given {
 /// not read, and then 0. An element of a list of structures may be said by
 /// the list instead: the address of a record of it, then how many elements
 /// there are from the one that is meant to that record, both included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     /// How many lists hold one another there: none for a string or bytes,
     /// [`MAX_LISTS`] at most.
@@ -213,7 +214,7 @@ pub struct Held {
 }
 
 /// What each element of a list is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Each {
     Int,
     /// False for zero, true for any other number.
