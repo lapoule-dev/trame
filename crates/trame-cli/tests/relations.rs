@@ -112,6 +112,9 @@ fn a_relation_is_told_of_each_field_that_it_is_stated_of() {
         => 0102 0103 => a[1] is 2, and should be 3
         seq: [{id: a, type: a, repeat: eos}], types: {a: {seq: [{id: b, type: u1, -relation: {len: c}}, {id: c, type: strz}]}}
           => 02 'a' 00 02 'ab' 00 => a[1].b is 2, and should be 3
+        seq: [{id: b, size: 2, repeat: expr, repeat-expr: 2}, {id: a, type: a, repeat: eos}], types: {a: {seq: [{id: c, type: u1, -relation: {checksum: sum, field: '_root.b[_index]'}}]}}
+          => 0102 0304 03 07 => holds
+        => 0102 0304 04 08 => a[0].c is 0x04, and should be 0x03 | a[1].c is 0x08, and should be 0x07
         ## Of all the elements of a list, from inside one of them.
         seq: [{id: a, type: a, repeat: eos}], types: {a: {seq: [{id: b, type: u1, -relation: {value: _parent.a.size}}, {id: c, type: u1, -relation: {count: _parent.a}}]}}
           => 0202 0202 => holds

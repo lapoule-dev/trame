@@ -105,6 +105,12 @@ impl<'a> Values<'a, Spans<'a>> {
                 continue;
             };
             let at = index as At + 1;
+            // The number of the structure that holds a field that has none:
+            // the first structure is no field.
+            let holder = || {
+                let by = (read.held().by as usize).checked_sub(1)?;
+                reads.get(by)?.as_ref()?.held().index
+            };
             let one = Related {
                 leaf: (index, None),
                 relation,
@@ -115,7 +121,7 @@ impl<'a> Values<'a, Spans<'a>> {
                 place: Place {
                     within: read.held().by,
                     field: None,
-                    index: read.held().index,
+                    index: read.held().index.or_else(holder),
                     when: When::Unknown,
                 },
             };

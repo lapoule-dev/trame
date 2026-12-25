@@ -38,7 +38,8 @@
 //! says of which structures the relation is stated, and `base: 8` that the
 //! field is a text, of digits in that base. A relation of several things
 //! has a list of them, `of`: `{of: [{offset: end}, {offset: data}], value:
-//! '_[0] - _[1]'}`.
+//! '_[0] - _[1]'}`. `_index` is the number of the field among the elements
+//! of a repeated one, or else that of the structure that holds it.
 
 use trame_core::model::check::{self, Step, Wrong};
 use trame_core::model::deps::Place;

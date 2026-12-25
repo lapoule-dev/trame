@@ -197,6 +197,23 @@ instances:
     );
 }
 
+/// The number of what holds a field is one that all that hold it have.
+#[test]
+fn the_number_of_what_holds_a_field_is_known_when_it_is_always_repeated() {
+    let source = "\
+meta: {id: t}
+seq:
+  - {id: a, type: item, repeat: expr, repeat-expr: 2}
+  - {id: b, type: item$R}
+types:
+  item: {seq: [{id: x, type: u1, -relation: {offset: '_parent.a[_index]'}}]}
+";
+    assert_eq!(told(&source.replace("$R", ", repeat: eos")), "fine");
+    let why = "line 6: /types/item/seq/0/-relation: \
+        neither the field nor what holds it is repeated: it has no `_index`";
+    assert_eq!(told(&source.replace("$R", "")), why);
+}
+
 /// A field that is read elsewhere has a relation as another does, and what
 /// is computed is not read: it has none.
 #[test]
