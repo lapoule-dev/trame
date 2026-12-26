@@ -145,8 +145,7 @@ const BETWEEN: usize = 16;
 
 impl Rest {
     /// The file, from what its values make: nothing when they are others.
-    pub(super) fn put_in(&self, made: &[u8]) -> Option<Vec<u8>> {
-        let mut made = made.to_vec();
+    pub(super) fn put_in(&self, mut made: Vec<u8>) -> Option<Vec<u8>> {
         let Some((of, bytes)) = &self.other else {
             return Some(made);
         };
@@ -158,8 +157,16 @@ impl Rest {
         if is_in_place {
             made.resize(self.long, 0);
         }
-        let mut file = Vec::with_capacity(made.len());
         let mut from = 0;
+        if is_in_place {
+            for one in bytes {
+                let at = one.at.checked_sub(from).map(|_| one.at)?;
+                from = at.checked_add(one.over)?;
+                made.get_mut(at..from)?.copy_from_slice(&one.bytes);
+            }
+            return Some(made);
+        }
+        let mut file = Vec::with_capacity(self.long.min(made.len()));
         for one in bytes {
             file.extend(made.get(from..one.at)?);
             file.extend(&one.bytes);
@@ -280,7 +287,7 @@ mod tests {
     #[test]
     fn bytes_are_put_in_the_place_of_others() {
         let made = b"abcdef";
-        let put = |long, pieces: Vec<Piece>| rest(made, long, pieces).put_in(made);
+        let put = |long, pieces: Vec<Piece>| rest(made, long, pieces).put_in(made.to_vec());
         assert_eq!(put(6, vec![]).unwrap(), made);
         // In place, the file ends where it is said to.
         assert_eq!(put(8, vec![piece(1, 1, b"X")]).unwrap(), b"aXcdef\0\0");
@@ -296,7 +303,7 @@ mod tests {
         assert_eq!(put(6, vec![piece(usize::MAX, 1, b"X")]), None);
         assert_eq!(put(6, vec![piece(2, usize::MAX, b"X")]), None);
         // What other values make.
-        assert_eq!(rest(made, 6, vec![]).put_in(b"abcdeg"), None);
+        assert_eq!(rest(made, 6, vec![]).put_in(b"abcdeg".to_vec()), None);
     }
 
     #[test]
@@ -309,6 +316,6 @@ mod tests {
         let found = others(&made, &file);
         let places: Vec<_> = found.iter().map(|one| (one.at, one.over)).collect();
         assert_eq!(places, [(3, 20), (40, 1), (65, 1)]);
-        assert_eq!(rest(&made, 70, found).put_in(&made).unwrap(), file);
+        assert_eq!(rest(&made, 70, found).put_in(made.to_vec()).unwrap(), file);
     }
 }

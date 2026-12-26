@@ -422,7 +422,7 @@ impl Writing {
 
 struct Making<'t, 'a> {
     tree: &'t Tree<'a>,
-    tables: Vec<Table<'a>>,
+    tables: Vec<Table>,
     fields: Fields,
     typing: Typing<'a>,
     lowered: &'a Lowered,

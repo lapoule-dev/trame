@@ -186,9 +186,7 @@ impl Writer<'_> {
             spans,
             streams,
         } = splice;
-        let keys = self.look(input, parsed, |values, reads| {
-            self.keys(parsed, values, reads)
-        });
+        let keys = self.keys_of(input, parsed);
         let moved = Moved {
             at,
             gone,

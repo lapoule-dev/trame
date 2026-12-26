@@ -1654,7 +1654,7 @@ impl<'a> Lowerer<'a> {
 
 /// The types whose stream may be moved by an instance that has no position,
 /// for whoever says where a stream stands.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Moved {
     types: HashSet<usize>,
     /// Those that read one of these in their stream.

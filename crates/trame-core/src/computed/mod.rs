@@ -52,20 +52,20 @@
 //! - a value that waits for itself is an error
 //!   ([`EvalError::TooDeep`]).
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::expr::{self, EvalError, Expr, MAX_DEPTH, Value};
 use crate::found::Found;
-use crate::lower::{Sizes, reads_float};
-use crate::model::hash::Hashes;
+use crate::lower::{OfTypes, reads_float};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Endian, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What,
 };
 
+mod about;
 mod fits;
 mod growing;
 mod loose;
@@ -92,9 +92,13 @@ pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
 pub(crate) use truths::{Of, Truth};
 pub use turned::Among;
-pub(crate) use turned::{ALL, Becomes, HeldBits, Leaf, Numbers, Read, Short, Turned, Unturned};
+pub(crate) use turned::{
+    ALL, Becomes, HeldBits, Leaf, Numbers, Read, Reads, Short, Turned, Unturned,
+};
 pub(crate) use written::{Slot, is_name};
 
+use about::MayAsk;
+pub use about::Works;
 use places::Places;
 use streams::Stand;
 
@@ -380,25 +384,21 @@ pub struct Values<'a, S> {
     founds: RefCell<Places<At, Rc<Found>>>,
     loose: RefCell<Vec<loose::Loose>>,
     loose_at: RefCell<HashMap<(At, usize), At>>,
-    names: RefCell<Vec<Option<Rc<names::Table<'a>>>>>,
+    names: RefCell<Vec<Option<Arc<names::Table>>>>,
     enums: RefCell<names::Enums<'a>>,
     /// The types that each field may read, by its type and its place there.
     choices: RefCell<Places<(usize, usize), Rc<Choices<'a>>>>,
-    /// The first type of each description, by its hash.
-    hashes: OnceCell<Hashes>,
     /// The keys of the choices whose keys name nothing, by the address of
     /// each choice.
     keys: RefCell<Places<usize, Rc<Vec<Option<Value>>>>>,
     /// How deep and how long expressions are, by the address of each.
     measures: RefCell<Places<usize, (usize, usize)>>,
     library: &'a Library,
-    sizes: OnceCell<Sizes<'a>>,
     /// What may ask for the instances whose first asking was looked for.
-    naming: OnceCell<names::Naming<'a>>,
-    may_ask: RefCell<HashMap<&'a str, Rc<HashMap<&'a str, bool>>>>,
+    may_ask: RefCell<HashMap<&'a str, Arc<MayAsk>>>,
     /// What may be asked for while an array is read, by the type that has the
     /// array and the place of its field there.
-    asked_with: RefCell<Places<(usize, usize), growing::Asked<'a>>>,
+    asked_with: RefCell<Places<(usize, usize), growing::Asked>>,
     /// The structures that are still being read, once one was asked for.
     still: RefCell<Option<Vec<still::Still>>>,
 
@@ -436,7 +436,7 @@ impl<'a, S: Source> Values<'a, S> {
         unread: &'a [String],
         steps: u64,
     ) -> Values<'a, S> {
-        let tree = Tree::with_opaque(library);
+        let tree = known.about().tree(library);
         let first = Structure {
             ty: 0,
             held: None,
@@ -457,12 +457,9 @@ impl<'a, S: Source> Values<'a, S> {
             loose_at: RefCell::default(),
             enums: RefCell::default(),
             choices: RefCell::default(),
-            hashes: OnceCell::new(),
             keys: RefCell::default(),
             measures: RefCell::default(),
             library,
-            sizes: OnceCell::new(),
-            naming: OnceCell::new(),
             may_ask: RefCell::default(),
             asked_with: RefCell::default(),
             still: RefCell::default(),
@@ -725,26 +722,51 @@ impl<'a, S: Source> Values<'a, S> {
     }
 
     /// The members of a type, by their names.
-    fn table(&self, ty: usize) -> Rc<names::Table<'a>> {
+    fn table(&self, ty: usize) -> Arc<names::Table> {
         let mut names = self.names.borrow_mut();
         let new = || {
             let path = self.tree.path(ty);
-            Rc::new(names::Table::new(self.ty(ty), &path, self.unread))
+            names::Table::new(self.ty(ty), &path, self.unread)
         };
-        Rc::clone(names[ty].get_or_insert_with(new))
+        let known = || self.known.about().table(ty, self.unread, new);
+        Arc::clone(names[ty].get_or_insert_with(|| known().unwrap_or_else(|| Arc::new(new()))))
     }
 
-    fn sizes(&self) -> &Sizes<'a> {
-        self.sizes.get_or_init(|| Sizes::new(self.library))
+    /// What is known of the types of the library before anything is read.
+    fn sizes(&self) -> &OfTypes {
+        self.known.about().sizes(self.library)
+    }
+
+    /// The size of a type, in bits.
+    fn size_of_type(&self, ty: usize) -> Option<u64> {
+        let other = || self.known.about().other_sizes(self.library).of_type(ty);
+        self.sizes().of_type(ty).unwrap_or_else(other)
+    }
+
+    /// That of what an expression names, from the type that writes it.
+    fn size_named(&self, from: usize, named: &Expr) -> Option<u64> {
+        let other = || {
+            let sizes = self.known.about().other_sizes(self.library);
+            sizes.of(from, None, named)
+        };
+        self.sizes().of_named(from, named).unwrap_or_else(other)
+    }
+
+    /// That of what `sizeof<name>` names there.
+    fn size_of_name(&self, from: usize, name: &str) -> Option<u64> {
+        let other = || {
+            let sizes = self.known.about().other_sizes(self.library);
+            sizes.of_name(from, name)
+        };
+        self.sizes().of_name(from, name).unwrap_or_else(other)
     }
 
     /// The names of the instances that may ask for one of this name, and
     /// whether each is one that is read or may ask through one that is.
-    fn naming(&self, name: &'a str) -> Rc<HashMap<&'a str, bool>> {
-        let naming = self.naming.get_or_init(|| names::naming(&self.tree));
+    fn naming(&self, name: &'a str) -> Arc<MayAsk> {
         let mut known = self.may_ask.borrow_mut();
-        let new = || Rc::new(names::may_ask(naming, name));
-        Rc::clone(known.entry(name).or_insert_with(new))
+        let new = || self.known.about().may_ask(&self.tree, name);
+        Arc::clone(known.entry(name).or_insert_with(new))
     }
 
     fn structure(&self, at: At) -> Structure<'a> {
@@ -1027,7 +1049,7 @@ impl<'a, S: Source> Values<'a, S> {
         match what {
             What::User { path, .. } => self.tree.find_type(from, path),
             What::Composite { hash, .. } => {
-                let hashes = self.hashes.get_or_init(|| Hashes::of(&self.tree));
+                let hashes = self.known.about().hashes(&self.tree);
                 hashes.root(&self.tree, *hash)
             }
             _ => None,

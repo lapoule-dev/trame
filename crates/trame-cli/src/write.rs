@@ -1,12 +1,13 @@
 //! Writing a file back with other values.
 
 use std::fmt;
+use std::sync::Arc;
 
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
 use trame_core::write::{
-    self, Came, Change, Comes, Dropped, Edited, Other, Put, Refused, Rest, Said, Spot, Swap,
+    self, Came, Change, Comes, Dropped, Edited, Kept, Other, Put, Refused, Rest, Said, Spot, Swap,
     Unmade, Unsaid, Writer, Written,
 };
 
@@ -498,7 +499,8 @@ impl Parser {
 
     /// The description, which one of the program is not read for before.
     pub(crate) fn described(&self) -> Result<&Library, Damaged> {
-        let Some(stored) = self.stored else {
+        let is_here = !self.library.roots.is_empty();
+        let Some(stored) = self.stored.filter(|_| !is_here) else {
             return Ok(&self.library);
         };
         // What is in the program was checked when it was put there.
@@ -507,7 +509,19 @@ impl Parser {
     }
 
     pub(crate) fn writer<'a>(&'a self, library: &'a Library) -> Writer<'a> {
-        Writer::new(library, &self.lowered, self.given.clone()).with_functions(&self.functions)
+        let writer = Writer::keeping(library, &self.lowered, Arc::clone(self.writes(library)));
+        writer.with_functions(&self.functions)
+    }
+
+    /// What is known of the description for the files that are written: found
+    /// out once, with what the files that are read have found out of it.
+    fn writes(&self, library: &Library) -> &Arc<Kept> {
+        self.writes.get_or_init(|| {
+            Arc::new(match self.computed() {
+                Some(known) => Kept::knowing((**known).clone()),
+                None => Kept::new(library, &self.lowered, self.given.clone()),
+            })
+        })
     }
 
     fn written(
@@ -687,5 +701,93 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
         }
         Refused::OtherRest => format!("{REST}: {OTHER}"),
         Refused::Endless => "sizes and positions that never settle".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use trame_core::computed::Works;
+    use trame_testing::lowering::{described, library};
+
+    use super::*;
+    use crate::Engine;
+
+    /// Bits, sizes that are known before the file is, places that instances
+    /// ask for, and an array that is asked how long it is while it is read.
+    const COMPUTES: &str = "
+seq: [
+  {id: count, type: b3}, {id: more, type: b5}, {id: len, type: u1}, {id: all, type: u1},
+  {id: pairs, type: pair, repeat: expr, repeat-expr: count},
+  {id: text, size: len, if: more > 0},
+  {id: rest, type: rest}]
+types:
+  pair:
+    seq: [{id: a, type: u1}, {id: b, type: u2}]
+    instances: {place: {value: _io.pos}, of: {value: '_root.pairs.size + _sizeof'}}
+  rest:
+    seq: [{id: raw, size-eos: true}]
+    instances: {near: {pos: 0, size: sizeof<pair> - 2, if: raw.size > 0}, seen: {value: 'near.size + raw.size'}}
+instances:
+  first: {value: 'pairs[0].a + pairs[0]._sizeof'}
+  sum: {value: 'count * bitsizeof<pair> + all'}
+";
+
+    const SAYS_ONLY: &str = "
+seq: [{id: len, type: u1}, {id: text, size: len % 4}, {id: rest, size-eos: true}]
+";
+
+    const FILES: [&[u8]; 5] = [
+        b"\x21\x02\x09\x01\x02\x03hi",
+        b"\x41\x01\x00\x01\x02\x03\x04\x05\x06there",
+        b"\x20\x00\x01\x07\x08\x09",
+        b"\x63\x03\xff123456789abcdef",
+        b"\x2f\x00\x00\x00\x00\x00\x00",
+    ];
+
+    fn parser(description: &str) -> Parser {
+        Parser::new(&library(&described(description)), Engine::Compiled).unwrap()
+    }
+
+    /// Reads the data of each file, makes it from that, and writes it back
+    /// as it is.
+    fn reads_and_writes(parser: &Parser) {
+        for file in FILES {
+            let fields = parser.fields(file).unwrap().expect("a match");
+            let values = parser.values(file, &fields).unwrap();
+            let made = parser.make(&Put::from(values.contents.root())).unwrap();
+            assert_eq!(made.bytes, file);
+            assert_eq!(parser.write(file, &[]).unwrap().bytes, file);
+        }
+    }
+
+    fn works(parser: &Parser) -> Works {
+        parser.writes(parser.described().unwrap()).works()
+    }
+
+    #[test]
+    fn what_follows_from_a_description_alone_is_worked_out_once() {
+        for description in [COMPUTES, SAYS_ONLY] {
+            let one = parser(description);
+            reads_and_writes(&one);
+            let once = works(&one);
+            assert_eq!(once.lowerings, 1, "{once:?}");
+            // For what is read and for what is written together.
+            let read = one.computed().map(|known| known.works().lowerings);
+            assert!(read.is_none_or(|read| read == 1), "{read:?}, {once:?}");
+
+            reads_and_writes(&one);
+            assert_eq!(works(&one), once);
+
+            // And by all that begin at the same time.
+            let many = parser(description);
+            thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| reads_and_writes(&many));
+                }
+            });
+            assert_eq!(works(&many), once);
+        }
     }
 }

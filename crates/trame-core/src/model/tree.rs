@@ -27,6 +27,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 use super::{Attr, Endian, Enum, InstanceBody, Library, Path, Type, ValueType, What};
 use crate::prim::Order;
@@ -115,6 +116,13 @@ pub struct Tree<'a> {
     nodes: Vec<Node<'a>>,
     /// The root type of each description.
     roots: Vec<usize>,
+    names: Arc<Names>,
+}
+
+/// What the names of a library lead to, by the places of its types in a tree:
+/// the same for every tree of it that is made in the same way.
+#[derive(Clone, Debug)]
+pub struct Names {
     /// For each type, the types nested in it, sorted by name. Those of one
     /// name stay in the order they are written in.
     nested: Vec<Vec<usize>>,
@@ -148,6 +156,38 @@ static OPAQUE: Type = Type {
     evidence: None,
 };
 
+/// The node of one of those.
+const NOT_DEFINED: Node<'static> = Node {
+    ty: &OPAQUE,
+    parent: None,
+    file: 0,
+    children: Vec::new(),
+};
+
+/// The types of a library, and the first of each description.
+fn listed(library: &Library) -> (Vec<Node<'_>>, Vec<usize>) {
+    let (mut nodes, mut roots) = (Vec::<Node>::new(), Vec::new());
+    for (file, root) in library.roots.iter().enumerate() {
+        let mut todo = vec![(root, None::<usize>)];
+        while let Some((ty, parent)) = todo.pop() {
+            let index = nodes.len();
+            match parent {
+                Some(parent) => nodes[parent].children.push(index),
+                None => roots.push(index),
+            }
+            let children = Vec::new();
+            nodes.push(Node {
+                ty,
+                parent,
+                file,
+                children,
+            });
+            todo.extend(ty.types.iter().rev().map(|nested| (nested, Some(index))));
+        }
+    }
+    (nodes, roots)
+}
+
 impl<'a> Tree<'a> {
     pub fn new(library: &'a Library) -> Tree<'a> {
         Tree::new_counted(library).0
@@ -157,25 +197,7 @@ impl<'a> Tree<'a> {
     /// types by name: the work of making the tree that grows faster than
     /// the library, given for the tests of that work.
     pub fn new_counted(library: &'a Library) -> (Tree<'a>, usize) {
-        let (mut nodes, mut roots) = (Vec::<Node>::new(), Vec::new());
-        for (file, root) in library.roots.iter().enumerate() {
-            let mut todo = vec![(root, None::<usize>)];
-            while let Some((ty, parent)) = todo.pop() {
-                let index = nodes.len();
-                match parent {
-                    Some(parent) => nodes[parent].children.push(index),
-                    None => roots.push(index),
-                }
-                let children = Vec::new();
-                nodes.push(Node {
-                    ty,
-                    parent,
-                    file,
-                    children,
-                });
-                todo.extend(ty.types.iter().rev().map(|nested| (nested, Some(index))));
-            }
-        }
+        let (nodes, roots) = listed(library);
         let mut steps = 0;
         // A stable sort: the first written of one name stays the first.
         let mut sorted = |mut types: Vec<usize>| {
@@ -203,14 +225,17 @@ impl<'a> Tree<'a> {
         let is_loaded = (0..roots.len()).map(|file| loaded.binary_search(&file).is_ok());
         let is_loaded = is_loaded.collect();
         let loaded = sorted(loaded.iter().filter_map(root).collect());
-        let tree = Tree {
-            nodes,
-            roots,
+        let names = Arc::new(Names {
             nested,
             imported,
             loaded,
             is_loaded,
             opaque: BTreeMap::new(),
+        });
+        let tree = Tree {
+            nodes,
+            roots,
+            names,
         };
         (tree, steps)
     }
@@ -224,17 +249,32 @@ impl<'a> Tree<'a> {
     /// same type wherever it is written.
     pub fn with_opaque(library: &'a Library) -> Tree<'a> {
         let mut tree = Tree::new(library);
-        for name in tree.not_defined() {
-            tree.opaque.insert(name, tree.nodes.len());
-            tree.nodes.push(Node {
-                ty: &OPAQUE,
-                parent: None,
-                file: 0,
-                children: Vec::new(),
-            });
-            tree.nested.push(Vec::new());
+        let not_defined = tree.not_defined();
+        let names = Arc::make_mut(&mut tree.names);
+        for name in not_defined {
+            names.opaque.insert(name, tree.nodes.len());
+            names.nested.push(Vec::new());
+            tree.nodes.push(NOT_DEFINED);
         }
         tree
+    }
+
+    /// The names of this one, to make others of the same library with.
+    pub fn names(&self) -> &Arc<Names> {
+        &self.names
+    }
+
+    /// The tree of a library that these names are from: nothing is sorted or
+    /// looked up again.
+    pub fn with_names(library: &'a Library, names: &Arc<Names>) -> Tree<'a> {
+        let (mut nodes, roots) = listed(library);
+        nodes.extend(names.opaque.values().map(|_| NOT_DEFINED));
+        let names = Arc::clone(names);
+        Tree {
+            nodes,
+            roots,
+            names,
+        }
     }
 
     /// The names that [`Tree::with_opaque`] has a type for, in its order,
@@ -283,8 +323,9 @@ impl<'a> Tree<'a> {
     /// for, when it is one of those.
     pub fn opaque(&self, ty: usize) -> Option<&Path> {
         // They come after all the others, in the order of the names.
-        let first = self.nodes.len() - self.opaque.len();
-        self.opaque.keys().nth(ty.checked_sub(first)?)
+        let opaque = &self.names.opaque;
+        let first = self.nodes.len() - opaque.len();
+        opaque.keys().nth(ty.checked_sub(first)?)
     }
 
     pub fn nodes(&self) -> &[Node<'a>] {
@@ -337,13 +378,18 @@ impl<'a> Tree<'a> {
     pub fn find_type_counted(&self, from: usize, path: &[String]) -> (Option<usize>, usize) {
         let mut steps = 0;
         let found = self.find(from, path, &mut steps);
-        let opaque = || self.opaque.get(path).filter(|_| self.may_be_opaque(from));
+        let opaque = || {
+            self.names
+                .opaque
+                .get(path)
+                .filter(|_| self.may_be_opaque(from))
+        };
         (found.or_else(|| opaque().copied()), steps)
     }
 
     fn find(&self, from: usize, path: &[String], steps: &mut usize) -> Option<usize> {
         let steps = Cell::from_mut(steps);
-        let inside = |ty: usize, name: &str| self.named(&self.nested[ty], name, steps);
+        let inside = |ty: usize, name: &str| self.named(&self.names.nested[ty], name, steps);
         let beyond = |ty: usize, name: &str| self.beyond(ty, name, steps);
         self.look(from, path, inside, beyond, |ty, name| {
             let around = || self.nodes[ty].parent.is_none().then(|| beyond(ty, name));
@@ -377,9 +423,9 @@ impl<'a> Tree<'a> {
         match node.ty.id == name {
             true => Some(top),
             false => {
-                let own = self.named(&self.imported[node.file], name, steps);
-                let others = || self.named(&self.loaded, name, steps);
-                own.or_else(|| self.is_loaded[node.file].then(others)?)
+                let own = self.named(&self.names.imported[node.file], name, steps);
+                let others = || self.named(&self.names.loaded, name, steps);
+                own.or_else(|| self.names.is_loaded[node.file].then(others)?)
             }
         }
     }
@@ -401,7 +447,7 @@ impl<'a> Tree<'a> {
     /// looked for outwards as each type before it is.
     pub fn find_enum(&self, from: usize, path: &[String]) -> Option<&'a Enum> {
         let steps = Cell::new(0);
-        let inside = |ty: usize, name: &str| self.named(&self.nested[ty], name, &steps);
+        let inside = |ty: usize, name: &str| self.named(&self.names.nested[ty], name, &steps);
         let beyond = |ty: usize, name: &str| self.beyond(ty, name, &steps);
         self.look(from, path, inside, beyond, |ty, name| {
             self.nodes[ty].ty.enums.iter().find(|one| one.id == name)
