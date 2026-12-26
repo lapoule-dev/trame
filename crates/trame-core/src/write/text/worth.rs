@@ -1,6 +1,5 @@
 //! What a piece of text is to be worth, and what a value is written as.
 
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use super::super::given::DEEPEST;
@@ -298,45 +297,59 @@ pub fn printed(value: &Put) -> Put {
 /// was made from. Nothing is worked out in a text: each has to be there, as
 /// what it is, a text no number and a number no text.
 pub(in crate::write) fn other(given: &Put, read: Item<'_>) -> Option<Box<Other>> {
-    differs(given, read, "", 0)
+    differs(given, read, &mut Vec::new()).err()
 }
 
-fn differs(given: &Put, read: Item<'_>, path: &str, deep: usize) -> Option<Box<Other>> {
-    let differ = |path: String, given: String, is: String| {
-        let other = Other { path, given, is };
-        Some(Box::new(other))
-    };
-    let here = || differ(path.into(), short(given), short(&Put::from(read)));
-    if deep > DEEPEST {
-        return here();
+/// What leads from a value to one in it.
+enum Step<'v> {
+    Element(usize),
+    Name(&'v str),
+}
+
+fn path(at: &[Step]) -> String {
+    at.iter().fold(String::new(), |path, step| match step {
+        Step::Element(index) => format!("{path}[{index}]"),
+        Step::Name(name) => join(&path, name),
+    })
+}
+
+/// `at` is what leads here. A path is written for a value that differs, and
+/// for no other.
+fn differs<'v>(given: &'v Put, read: Item<'_>, at: &mut Vec<Step<'v>>) -> Result<(), Box<Other>> {
+    let differ = |path, given, is| Err(Box::new(Other { path, given, is }));
+    let here = |at: &[Step]| differ(path(at), short(given), short(&Put::from(read)));
+    if at.len() > DEEPEST {
+        return here(at);
     }
     let is_same = match (given, read.kind()) {
         (Put::List(items), Kind::List(list)) if items.len() == list.len() => {
-            let mut all = items.iter().zip(list).enumerate();
-            return all.find_map(|(index, (one, item))| {
-                differs(one, item, &format!("{path}[{index}]"), deep + 1)
-            });
+            for (index, (one, item)) in items.iter().zip(list).enumerate() {
+                at.push(Step::Element(index));
+                differs(one, item, at)?;
+                at.pop();
+            }
+            return Ok(());
         }
         (Put::Map(items), Kind::Map(all)) => {
-            let read: Vec<(Cow<str>, Item<'_>)> =
-                all.map(|(name, item)| (key(name.kind()), item)).collect();
             // What is null may be a field that is not there.
-            let mut left = read.iter().peekable();
+            let mut left = all.map(|(name, item)| (key(name.kind()), item)).peekable();
             for (name, one) in items {
                 let next = left.next_if(|(is, _)| is == name);
-                let path = join(path, name);
-                let other = match next {
-                    Some((_, item)) => differs(one, *item, &path, deep + 1),
-                    None if is_null(one) => None,
-                    None => differ(path, short(one), "nothing".into()),
-                };
-                if other.is_some() {
-                    return other;
+                at.push(Step::Name(name));
+                match next {
+                    Some((_, item)) => differs(one, item, at)?,
+                    None if is_null(one) => {}
+                    None => return differ(path(at), short(one), "nothing".into()),
                 }
+                at.pop();
             }
-            return left.next().and_then(|(name, item)| {
-                differ(join(path, name), "nothing".into(), short(&Put::from(*item)))
-            });
+            return match left.next() {
+                Some((name, item)) => {
+                    let path = join(&path(at), &name);
+                    differ(path, "nothing".into(), short(&Put::from(item)))
+                }
+                None => Ok(()),
+            };
         }
         (_, Kind::Null) => is_null(given),
         (_, Kind::Bool(is)) => truth_of(given) == Some(is),
@@ -357,7 +370,7 @@ fn differs(given: &Put, read: Item<'_>, path: &str, deep: usize) -> Option<Box<O
         _ => false,
     };
     match is_same {
-        true => None,
-        false => here(),
+        true => Ok(()),
+        false => here(at),
     }
 }

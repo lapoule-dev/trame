@@ -3,8 +3,11 @@
 //! refused.
 
 use trame_cli::{Engine, Making, Parser, given};
+use trame_core::contents::contents;
+use trame_core::lower::lower;
 use trame_core::model::{Attr, Library, Text, What, known};
-use trame_core::plan::ByteSet;
+use trame_core::plan::{ByteSet, run};
+use trame_core::write::Writer;
 use trame_testing::drawn::drawn;
 use trame_testing::model::{literal, named, ty, user};
 use trame_testing::tables::table;
@@ -135,6 +138,37 @@ fn lines_are_written() {
         [a] => its fields are given by their names
         "#,
     );
+}
+
+/// The first value that a text is not worth, though it was asked for.
+#[test]
+fn the_first_value_that_differs_is_told_by_its_path() {
+    let library = known::json();
+    let lowered = lower(&library).unwrap();
+    let writer = Writer::new(&library, &lowered, Vec::new());
+    let lines = r#"
+        [1, two, {a: null}] => [1,"two",{"a":null}] => the same
+        {a: 1, b: null, c: 2} => {"a":1,"c":2} => the same
+        1 => "1" => : 1, is 1
+        {a: {b c: [x, [1, 2]]}} => {"a":{"b c":["x",[1,3]]}} => a.b c[1][1]: 2, is 3
+        {a: [1, 2]} => {"a":[1]} => a: 2 elements, is 1 elements
+        {a: 1, b: {}} => {"a":1,"b":{"c":0}} => b.c: nothing, is 0
+        {a: 1, b: 2} => {"a":1} => b: 2, is nothing
+        [{a: x}, {a: y}] => [{"a":"x"},{"b":"y"}] => [1].a: y, is nothing
+    "#;
+    table(lines, |cells| {
+        let [values, text] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let given = given::values(values).unwrap().values;
+        let made = writer.make(&given, None).unwrap();
+        let fields = run(&lowered.plan, text.as_bytes()).unwrap().unwrap();
+        let read = contents(&lowered, &fields, text.as_bytes()).unwrap();
+        match made.same(&given, read.root()) {
+            Ok(others) => format!("the same{}", ".".repeat(others.len())),
+            Err(other) => format!("{}: {}, is {}", other.path, other.given, other.is),
+        }
+    });
 }
 
 /// A text is the same to the last byte with what its values do not say, and
