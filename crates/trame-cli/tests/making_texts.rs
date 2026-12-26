@@ -10,6 +10,7 @@ use trame_core::plan::{ByteSet, run};
 use trame_core::write::Writer;
 use trame_testing::drawn::drawn;
 use trame_testing::model::{literal, named, ty, user};
+use trame_testing::settings;
 use trame_testing::tables::table;
 use trame_testing::texts;
 
@@ -63,6 +64,8 @@ fn json_is_written() {
         1234567890123456789012345678901234567890123 => `1234567890123456700000000000000000000000000`
         1.5e-9 => `0.0000000015`
         .5 => `0.5`
+        1119869540911824.25 => `1119869540911824.3`
+        1234567890123.125 => `1234567890123.125`
         1e400 => number, at byte 0: a number too large for a float
         01 => `1`
         0x1f => `31`
@@ -116,6 +119,25 @@ fn yaml_is_written() {
         {a: "x\ny", b: "x\n", c: "\n", d: "x\n\ny\n", e: "a\tb"} => `a: "x\\ny"\nb: "x\\n"\nc: "\\n"\nd: "x\\n\\ny\\n"\ne: a\tb\n`
         {"a b": 1, "a:b": 2, "a: b": 3, "": 4, "1": 5} => `a b: 1\na:b: 2\n\'a: b\': 3\n\'\': 4\n\'1\': 5\n`
         {a: é} => `a: \xc3\xa9\n`
+        {a: [[[1], []], [[x: 1]]]} => `a:\n- - - 1\n  - []\n- - - x: 1\n`
+        "#,
+    );
+}
+
+/// A syntax that nothing knows but by its description.
+#[test]
+fn settings_are_written() {
+    makes(
+        &settings::settings(),
+        r#"
+        {} => ``
+        {host: {}} => `[host]\n`
+        {host: {id: 12, on: true, off: false, "no": null}, "a b": {}} => `[host]\nid=12\non=yes\noff=no\nno=none\n[\'a b\']\n`
+        {host: {title: "it's a reed", path: "a\\b\nc", empty: ""}} => `[host]\ntitle=\'it\\\'s a reed\'\npath=\'a\\\\b\\nc\'\nempty=\'\'\n`
+        {host: {ratio: -1.25, much: 1e21, tags: [a, 1, [], [null]]}} => `[host]\nratio=-1.25\nmuch=1000000000000000000000\ntags=(\'a\';1;();(none;);)\n`
+        {host: {a: {b: 1}}} => host.a: the description has no way to write it
+        {host: 1} => host: the description has no way to write it
+        {"it's": {"é=": "\r"}} => `[\'it\\\'s\']\n\'\xc3\xa9=\'=\'\\x0d\'\n`
         "#,
     );
 }
