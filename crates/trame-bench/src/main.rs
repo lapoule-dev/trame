@@ -60,6 +60,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use trame_bench::each;
 use trame_bench::made;
@@ -67,6 +68,7 @@ use trame_bench::manifest::{self, Entry};
 use trame_bench::read;
 use trame_bench::relations;
 use trame_bench::store::{self, State};
+use trame_bench::times;
 use trame_bench::written;
 use trame_ksy::gallery;
 use trame_ksy::relations::table;
@@ -80,6 +82,7 @@ usage: corpus fetch MANIFEST STORE
        corpus make MANIFEST STORE DESCRIPTIONS
        corpus each MANIFEST STORE DESCRIPTIONS
        corpus relations MANIFEST STORE DESCRIPTIONS
+       corpus times MANIFEST STORE DESCRIPTIONS MILLISECONDS
 
 fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
@@ -97,6 +100,8 @@ each    reads each file element by element, as it would come from a network,
 relations
         holds each line of formats/relations.tsv to the files of its format,
         and reports in Markdown
+times   reads each file and makes it again, each for so long, and reports the
+        best times of each type in Markdown
 ";
 
 enum Command {
@@ -127,6 +132,11 @@ enum Command {
     Relations {
         store: PathBuf,
         descriptions: PathBuf,
+    },
+    Times {
+        store: PathBuf,
+        descriptions: PathBuf,
+        long: Duration,
     },
 }
 
@@ -182,6 +192,14 @@ fn args(given: &[OsString]) -> Option<(Command, &Path)> {
             };
             (command, manifest)
         }
+        ("times", [manifest, store, descriptions, long]) => {
+            let command = Command::Times {
+                store: store.into(),
+                descriptions: descriptions.into(),
+                long: Duration::from_millis(long.to_str()?.parse().ok()?),
+            };
+            (command, manifest)
+        }
         ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
         ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
         ("list", [manifest]) => (Command::List, manifest),
@@ -218,7 +236,8 @@ fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
         | Command::Make { .. }
         | Command::Each { .. }
         | Command::Write { .. }
-        | Command::Relations { .. } => (None, true),
+        | Command::Relations { .. }
+        | Command::Times { .. } => (None, true),
     }
 }
 
@@ -333,6 +352,15 @@ fn main() -> ExitCode {
             let right = all.values().all(|tally| tally.wrong.is_empty());
             let told = out.write_all(written::render(&all).as_bytes());
             told.map(|()| right)
+        }
+        Command::Times {
+            store,
+            descriptions,
+            long,
+        } => {
+            let all = times::corpus(&entries, store, descriptions, *long);
+            let told = out.write_all(times::render(&all).as_bytes());
+            told.map(|()| true)
         }
         Command::Relations {
             store,
