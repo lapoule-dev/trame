@@ -68,6 +68,8 @@ impl fmt::Display for Fault {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Checked {
     pub library: Library,
+    /// The files it was read from, in the order of its roots.
+    pub files: Vec<PathBuf>,
     pub warnings: Vec<Fault>,
     /// The licence that each description of the library states
     /// (`meta/license`), in the order of its roots.
@@ -192,6 +194,7 @@ pub fn check_from<D: AsRef<Path>>(file: &Path, dirs: &[D]) -> Result<Checked, Re
             warnings,
             licences: files.iter().map(|read| licence(&read.doc)).collect(),
             notices: notices(&files),
+            files: files.into_iter().map(|read| read.file).collect(),
         }),
         false => Err(Refused::Faults { faults, load: None }),
     }

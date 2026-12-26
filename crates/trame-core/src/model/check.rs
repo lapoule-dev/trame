@@ -1224,6 +1224,8 @@ struct Use {
     /// Whether the type is given another `_parent` than the one that reads
     /// it.
     parent_set: bool,
+    /// Whether it is an element of a field that is repeated.
+    repeated: bool,
 }
 
 /// The field an enrichment stands on.
@@ -1308,6 +1310,7 @@ impl<'r, 'a> Checker<'r, 'a> {
                         place: entry.place,
                         to,
                         parent_set: piece.parent_set,
+                        repeated: piece.repeated,
                     });
                 }
             }
@@ -1733,6 +1736,14 @@ impl<'r, 'a> Checker<'r, 'a> {
         self.tree.roots()[self.tree.nodes()[ty].file]
     }
 
+    /// Whether every structure of the type is an element of a repeated field.
+    fn is_element(&self) -> bool {
+        let uses = &self.read_by[self.ty];
+        self.tree.roots().first() != Some(&self.ty)
+            && !uses.is_empty()
+            && uses.iter().all(|&at| self.uses[at].repeated)
+    }
+
     /// The types a name is looked up from.
     fn tops(&self, base: Base) -> Result<BTreeSet<usize>, Wrong> {
         let (from, up) = match base {
@@ -1897,7 +1908,7 @@ impl<'r, 'a> Checker<'r, 'a> {
         let once = !here.repeated;
         match name {
             "_" => Err(Wrong::Underscore),
-            "_index" if once => Err(Wrong::NoIndex),
+            "_index" if once && !self.is_element() => Err(Wrong::NoIndex),
             _ if of_the_language(name) => Ok(()),
             _ if is_value && once && here.attr.id.as_deref() == Some(name) => Err(Wrong::OwnValue),
             _ => match find(self.node(self.ty), name) {

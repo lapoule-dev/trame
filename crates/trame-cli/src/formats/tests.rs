@@ -12,6 +12,7 @@ use trame_testing::tag;
 
 use super::make::{Directory, Made, Source, make, pack, syntaxes};
 use super::*;
+use crate::Relations;
 
 fn library(source: &str) -> Library {
     Library::alone(import(source).unwrap_or_else(|error| panic!("{error}\n{source}")))
@@ -394,4 +395,61 @@ fn an_index_that_leads_nowhere_is_damage() {
     assert_eq!(changed(|index| index.formats[0].held.at = u64::MAX), None);
     assert_eq!(changed(|index| index.formats[0].held.len = u64::MAX), None);
     assert_eq!(changed(|index| index.formats[0].held.len = 4), None);
+}
+
+/// A PNG, as far as the relations that are known of it go.
+const PNG: &str = "\
+meta: {id: png, license: MIT, endian: be}
+seq:
+  - {id: magic, size: 12}
+  - {id: ihdr_type, size: 4}
+  - {id: ihdr, type: ihdr}
+  - {id: ihdr_crc, type: u4}
+  - {id: chunks, type: chunk, repeat: eos}
+types:
+  ihdr: {seq: [{id: width, type: u4}, {id: rest, size: 9}]}
+  chunk: {seq: [{id: len, type: u4}, {id: type_raw, size: 4}, {id: body, size: len}, {id: crc, type: u4}]}
+";
+
+/// What `formats/relations.tsv` says of a format is held in its files, and
+/// followed when they change.
+#[test]
+fn a_format_has_the_relations_that_are_known_of_it() {
+    let made = made("known", &[("image/png.ksy", PNG)]).unwrap();
+    assert!(made.left_out.is_empty(), "{:?}", made.left_out);
+    let input = include_bytes!("../../../trame-core/tests/data/tiny.png");
+    for engine in [Engine::Reference, Engine::Compiled] {
+        let parser = formats(&made).parser("image/png", engine).unwrap();
+        let relations = |input: &[u8]| {
+            let parsed = parser.fields(input).unwrap().unwrap();
+            parser.relations(input, &parsed).unwrap()
+        };
+        let all = Relations {
+            held: 3,
+            unheld: Vec::new(),
+        };
+        assert_eq!(relations(input), all);
+        let changes = [("ihdr.width", "4"), ("chunks[0].body", "00")];
+        let written = parser.write(input, &changes).unwrap().bytes;
+        assert_eq!(relations(&written), all);
+        // The two checksums by zlib.
+        assert_eq!(written[29..33], [0xf0, 0xca, 0xea, 0x34]);
+        assert_eq!(written[33..46], *b"\0\0\0\x01IDAT\0\x28\x38\x7d\xe8");
+    }
+}
+
+/// A format that they do not fit is left out, and why is told.
+#[test]
+fn a_format_that_its_known_relations_do_not_fit_is_left_out() {
+    let png = PNG.replace("id: crc, ", "id: sum, ");
+    let made = made("unfit", &[("image/png.ksy", &png), ("other.ksy", PNG)]).unwrap();
+    let [(name, why)] = &made.left_out[..] else {
+        panic!("{:?}", made.left_out);
+    };
+    assert_eq!(name, "image/png");
+    assert!(
+        why.ends_with("image/png: chunk.crc: the description has no such field"),
+        "{why}"
+    );
+    assert!(formats(&made).parser("other", Engine::Reference).is_ok());
 }

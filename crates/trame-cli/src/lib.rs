@@ -97,7 +97,7 @@ mod types;
 mod why;
 mod write;
 
-pub use relations::Unheld;
+pub use relations::{Relations, Unheld};
 pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
 pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
@@ -124,8 +124,9 @@ use trame_core::plan::{self, Parsed, Plan, Ready, Span, Trees};
 use trame_core::typing;
 use trame_jit::tier::Tiered;
 use trame_jit::{CompileError, Program, Units};
-use trame_ksy::check::{Refused, check_from};
+use trame_ksy::check::{self, Refused, check_from};
 use trame_ksy::load::LoadError;
+use trame_ksy::relations::table;
 
 /// What runs the plan of a description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +240,13 @@ fn faults(library: &Library) -> Vec<Fault> {
     let relations = trame_ksy::relations::faults(&tree);
     let relations = relations.map(|one| fault(one.file, one.path(), false, one.said));
     types.chain(relations).collect()
+}
+
+fn checked<D: AsRef<Path>>(description: &Path, dirs: &[D]) -> Result<check::Checked, Error> {
+    check_from(description, dirs).map_err(|refused| match refused {
+        Refused::Load { error, .. } => Error::Load(error),
+        Refused::Faults { faults, load } => Error::Faults { faults, load },
+    })
 }
 
 /// Every plan that a parser of a description may run: the one that finds the
@@ -535,11 +543,29 @@ impl Parser {
         engine: Engine,
         functions: &Functions,
     ) -> Result<Parser, Error> {
-        let checked = check_from(description, dirs).map_err(|refused| match refused {
-            Refused::Load { error, .. } => Error::Load(error),
-            Refused::Faults { faults, load } => Error::Faults { faults, load },
-        })?;
+        let checked = checked(description, dirs)?;
         Parser::made(checked.library, checked.warnings, params, engine, functions)
+    }
+
+    /// As [`Parser::load_from`], for a description that is at the path of a
+    /// format in one of these directories, as those that it imports may be:
+    /// with what trame knows of it and that it does not say
+    /// ([`trame_ksy::relations::table`]), as the formats that a program
+    /// carries.
+    pub fn load_format<D: AsRef<Path>>(
+        description: &Path,
+        dirs: &[D],
+        engine: Engine,
+    ) -> Result<Parser, Error> {
+        let mut checked = checked(description, dirs)?;
+        table::known()
+            .and_then(|known| {
+                let formats = table::formats(&checked.files, dirs);
+                table::give(&mut checked.library, &formats, &known)
+            })
+            .map_err(Error::Load)?;
+        let functions = &Functions::new();
+        Parser::made(checked.library, checked.warnings, &[], engine, functions)
     }
 
     /// The parser of the first description of a library.

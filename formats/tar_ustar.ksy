@@ -9,7 +9,13 @@ seq:
   - id: name
     size: 100
   - id: numbers
-    size: 157
+    size: 48
+  - id: checksum
+    type: str
+    size: 8
+    -relation: {checksum: sum, first: name, last: rest, self: 0x20, base: 8}
+  - id: link
+    size: 101
   - id: magic
     contents: [117, 115, 116, 97, 114]
   - id: rest

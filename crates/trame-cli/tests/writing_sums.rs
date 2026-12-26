@@ -172,6 +172,10 @@ fn what_cannot_be_worked_out_again_is_refused() {
             n: what it has to be cannot be worked out: invalid bytes that do not decode: a byte that is not a digit, at byte 0
         ## Nor did they, and they are others now.
         => 'yy' 01 => a: zz => n: what it has to be cannot be worked out: invalid bytes that do not decode: a byte that is not a digit, at byte 0
+        ## It is said that nothing here works it out: while it is of the same bytes, that is told.
+        seq: [{id: a, type: u1}, {id: c, type: u1, -relation: {checksum: unknown, field: a}}, {id: b, type: u1}] => 01 02 03 => a: 2 =>
+            c: what it has to be cannot be worked out: unsupported checksum: nothing here says how to work it out
+        => 01 02 03 => b: 4 => 010204 | as before: c: what it should be cannot be worked out: unsupported checksum: nothing here says how to work it out
         ## What it is of is not there.
         seq: [{id: n, type: u1, -relation: {len: 'a[1]'}}, {id: a, type: strz, repeat: eos}] => 01 'abc' 00 => a[0]: ab => n: what it has to be cannot be worked out: index 1 out of range for length 1
         seq: [{id: k, type: u1}, {id: a, type: u1, if: k == 1}, {id: c, type: u1, -relation: {checksum: sum, field: a}}, {id: b, type: u1}] => 00 00 00 => b: 1 =>

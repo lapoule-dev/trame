@@ -26,7 +26,9 @@
 //!   those from one to another (`first: type`, `last: body`), by one of the
 //!   algorithms of [`Algorithm::ALL`]. With `self: 0` the region may hold the
 //!   field of the checksum, whose bytes count for so many of this one, and
-//!   with `self: skipped` they count for nothing.
+//!   with `self: skipped` they count for nothing. `checksum: unknown` is one
+//!   that trame cannot work out: that is told, and what it is over is not
+//!   changed.
 //!
 //! `decoded: deflate`, beside the ends of a region, measures what its bytes
 //! decode to. `_io` is a stream: from its start, or to its end.
@@ -36,7 +38,8 @@
 //! says of which structures the relation is stated, and `base: 8` that the
 //! field is a text, of digits in that base. A relation of several things
 //! has a list of them, `of`: `{of: [{offset: end}, {offset: data}], value:
-//! '_[0] - _[1]'}`.
+//! '_[0] - _[1]'}`. `_index` is the number of the field among the elements
+//! of a repeated one, or else that of the structure that holds it.
 
 use trame_core::model::check::{self, Step, Wrong};
 use trame_core::model::deps::Place;
@@ -47,6 +50,8 @@ use trame_core::typing;
 
 use crate::import::{Res, byte, expression, integer, key_text, mapping, refuse, text};
 use crate::yaml::Yaml;
+
+pub mod table;
 
 /// The key of a field that says its relation.
 pub(crate) const KEY: &str = "-relation";

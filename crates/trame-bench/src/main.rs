@@ -8,6 +8,7 @@
 //! corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
 //! corpus make MANIFEST STORE DESCRIPTIONS
 //! corpus each MANIFEST STORE DESCRIPTIONS
+//! corpus relations MANIFEST STORE DESCRIPTIONS
 //! ```
 //!
 //! `fetch` puts in the store the files it does not hold, or holds wrong,
@@ -36,6 +37,11 @@
 //! be read so ([`trame_bench::each`]). It ends with 1 when the elements are
 //! not those of the whole file.
 //!
+//! `relations` holds each line of `formats/relations.tsv` to the files of its
+//! format, and says how many fields are what it says
+//! ([`trame_bench::relations`]). It ends with 1 when no file holds a line, or
+//! when something could not be looked at.
+//!
 //! They write to standard output, and what failed to standard error. They
 //! end with 0 when all went well (for `check`, every file is there and
 //! right; for `read`, both engines read every file and agree, whether or not
@@ -57,9 +63,11 @@ use trame_bench::each;
 use trame_bench::made;
 use trame_bench::manifest::{self, Entry};
 use trame_bench::read;
+use trame_bench::relations;
 use trame_bench::store::{self, State};
 use trame_bench::written;
 use trame_ksy::gallery;
+use trame_ksy::relations::table;
 
 const USAGE: &str = "\
 usage: corpus fetch MANIFEST STORE
@@ -69,6 +77,7 @@ usage: corpus fetch MANIFEST STORE
        corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
        corpus make MANIFEST STORE DESCRIPTIONS
        corpus each MANIFEST STORE DESCRIPTIONS
+       corpus relations MANIFEST STORE DESCRIPTIONS
 
 fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
@@ -82,6 +91,9 @@ write   writes each file back with no change, then with COUNT changes drawn
 make    makes each file again from its values alone, and reports in Markdown
 each    reads each file element by element, as it would come from a network,
         when its format can be read so, and reports in Markdown
+relations
+        holds each line of formats/relations.tsv to the files of its format,
+        and reports in Markdown
 ";
 
 enum Command {
@@ -107,6 +119,10 @@ enum Command {
         descriptions: PathBuf,
         seed: u64,
         count: usize,
+    },
+    Relations {
+        store: PathBuf,
+        descriptions: PathBuf,
     },
 }
 
@@ -148,6 +164,14 @@ fn args(given: &[OsString]) -> Option<(Command, &Path)> {
             };
             (command, manifest)
         }
+        ("relations", [manifest, store, descriptions]) => {
+            let (store, descriptions) = (store.into(), descriptions.into());
+            let command = Command::Relations {
+                store,
+                descriptions,
+            };
+            (command, manifest)
+        }
         ("fetch", [manifest, store]) => (Command::Fetch(store.into()), manifest),
         ("check", [manifest, store]) => (Command::Check(store.into()), manifest),
         ("list", [manifest]) => (Command::List, manifest),
@@ -183,7 +207,8 @@ fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
         | Command::Read { .. }
         | Command::Make { .. }
         | Command::Each { .. }
-        | Command::Write { .. } => (None, true),
+        | Command::Write { .. }
+        | Command::Relations { .. } => (None, true),
     }
 }
 
@@ -293,6 +318,22 @@ fn main() -> ExitCode {
             let all = written::corpus(&entries, store, descriptions, *seed, *count);
             let right = all.values().all(|tally| tally.wrong.is_empty());
             let told = out.write_all(written::render(&all).as_bytes());
+            told.map(|()| right)
+        }
+        Command::Relations {
+            store,
+            descriptions,
+        } => {
+            let known = match table::known() {
+                Ok(known) => known,
+                Err(error) => {
+                    eprintln!("corpus: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let all = relations::corpus(&known, &entries, store, descriptions);
+            let right = all.iter().all(|one| one.held > 0 && one.failed.is_empty());
+            let told = out.write_all(relations::render(&known, &all).as_bytes());
             told.map(|()| right)
         }
         _ => run(&command, &entries, out),

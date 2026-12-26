@@ -64,7 +64,10 @@
 //! (`-relation`). `check` works each out, and standard error says those that
 //! do not hold: where the field is, what it is and what it should be, or why
 //! that cannot be worked out. The file is what the description says all the
-//! same.
+//! same. A format of `--format` has those of the table
+//! `formats/relations.tsv` too, which its description does not say. One that
+//! is given by its path has only those that it states: nothing is said of
+//! another checksum, and `write` leaves it as it was.
 //!
 //! ```text
 //! trame: FILE: does not hold: chunks[2].crc is 0x00000000, and should be 0x2144df1c

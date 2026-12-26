@@ -8,6 +8,7 @@ mod imports;
 mod left_out;
 mod manifest;
 mod read;
+mod relations;
 mod text;
 
 use std::ffi::OsStr;
