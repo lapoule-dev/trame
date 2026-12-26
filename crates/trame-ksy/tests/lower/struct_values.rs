@@ -498,7 +498,7 @@ types:
 }
 
 #[test]
-fn where_a_stream_that_is_still_read_stands_is_not_told_to_another_structure() {
+fn where_a_stream_that_is_still_read_stands_is_where_that_of_its_holder_does() {
     // A kid that is as long as what it asks of the structure above it, and a
     // holder that gives a value back.
     let source = "
@@ -511,13 +511,13 @@ types:
 ";
     // The stream of a structure with bytes of its own stays where it is: the
     // kid is told, and so is whoever asks the holder. A structure with none
-    // reads from the stream of its holder, which is read on: neither a
-    // structure below nor one above is told where it stands.
+    // reads from the stream of its holder, which is read on: the kid is told
+    // where it stands itself, and what a structure gives back is not told.
     reads(
         &source.replace("GIVEN", "_root.sized._io.pos"),
         r#"
         _parent.sized._io.pos => 'ABCDE' => {"sized":{"foo":65},"loose":{"inner":{"foo":67}},"kid":{"q":"44"},"a":"45"}
-        _parent.loose._io.pos => => refused: t/kid: expr/place in a stream that is still read, asked from another structure
+        _parent.loose._io.pos => 'ABCDEFG' => {"sized":{"foo":65},"loose":{"inner":{"foo":67}},"kid":{"q":"444546"},"a":"47"}
         "#,
     );
     refuses(

@@ -67,6 +67,8 @@ fn what_is_not_one_stream_around_the_type_is_refused() {
         {id: p, type: b, size: 3}, {id: z, type: pb} => b: {seq: [{id: y, type: pb}]}, pb: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _root.p._io.pos == 1}]} => t::pb/w: MOVING
         {id: p, type: b, size: 5} => b: {seq: [{id: y, type: pb}, {id: x, type: pb, size: 2}]}, pb: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _root.p._io.pos == 1}]} => t::pb/w: MOVING
         {id: p, type: b, size: 3} => b: {seq: [{id: y, type: pb}], instances: {x: {io: _root._io, pos: 0, type: pb}}}, pb: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _root.p._io.pos == 1}]} => t::pb/w: MOVING
+        # In the stream of a structure above, by a field that is read later.
+        {id: z, type: pa}, {id: f, type: sub} => sub: {seq: [{id: q, type: u1}]}, pa: {seq: [{id: v, type: u1, if: _root.f._io.pos == 3}]} => t/z: expr/field that is not read yet
         # Looking for that, whichever way it does, leaves enough for the others.
         {id: y, type: b(_io)}, {id: z, type: pa(_io)} => b: {params: [{id: o, type: io}], seq: [{id: v, type: u1}, {type: b(o), if: o.pos == 4}, {type: b(o), if: o.pos == 5}, {type: b(o), if: o.pos == 6}]}, TYPES => t/y: MOVING
         ";

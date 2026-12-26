@@ -879,14 +879,17 @@ fn a_stream_above_that_is_the_same_stands_where_it_is_asked() {
 ";
     let data = read(&seq("  - {id: k, type: k}\n", types), &[0; 9]);
     assert!(data.contains(&format!("t::m/b: {moving}")), "{data}");
-    // A structure beside this one stood somewhere when it ended.
+    // A structure beside this one is read from the same stream, or stood
+    // somewhere in its own when it ended.
     let types = "types:
   l: {seq: [{id: a, type: u1}]}
   k: {seq: [{id: b, size: _parent.l._io.pos}]}
 ";
     let beside = "  - {id: l, type: l}\n  - {id: k, type: k}\n";
-    let data = read(&seq(beside, types), &[0; 9]);
-    assert!(data.contains(&format!("t/k: {moving}")), "{data}");
+    assert_eq!(
+        read(&seq(beside, types), &[1, 2, 3, 4]),
+        r#"{"l":{"a":1},"k":{"b":"02"}}"#
+    );
     let beside = beside.replace("type: l}", "type: l, size: 3}");
     assert_eq!(
         read(&seq(&beside, types), &[1, 2, 3, 4]),
