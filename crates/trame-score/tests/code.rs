@@ -2,7 +2,7 @@
 //! depend on its order, and the probabilities of all that may come add up
 //! to one.
 
-use trame_score::code::{Bytes, Whole};
+use trame_score::code::{Bytes, Whole, counted_bits};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::tag;
 
@@ -86,4 +86,28 @@ fn the_values_that_may_come_add_up_to_one() {
             .sum();
         close(all, 1.0, "the sum");
     });
+}
+
+#[tag(drawn)]
+#[test]
+fn bytes_cost_what_their_counts_say() {
+    drawn(300, 400, |choices| {
+        // Few values, so that some come many times.
+        let values = choices.bytes(6);
+        let count = choices.below(300);
+        let bytes: Vec<u8> = match values.is_empty() {
+            true => choices.bytes(count),
+            false => (0..count).map(|_| choices.pick(&values)).collect(),
+        };
+        let mut counts = [0; 256];
+        for byte in &bytes {
+            counts[usize::from(*byte)] += 1;
+        }
+        let coded = Bytes::new().take_all(&bytes);
+        close(counted_bits(&counts), coded, &format!("{bytes:?}"));
+    });
+    assert_eq!(counted_bits(&[0; 256]), 0.0);
+    let mut one = [0; 256];
+    one[7] = 1;
+    close(counted_bits(&one), 8.0, "one byte");
 }

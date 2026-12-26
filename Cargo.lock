@@ -1829,6 +1829,7 @@ dependencies = [
 name = "trame-score"
 version = "0.0.0"
 dependencies = [
+ "libm",
  "serde",
  "serde_json",
  "trame-cli",

@@ -11,6 +11,7 @@ name = "trame-score"
 path = "src/main.rs"
 
 [dependencies]
+libm = "0.2.16"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 trame-cli = { path = "../trame-cli" }

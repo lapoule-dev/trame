@@ -72,6 +72,22 @@ impl Bytes {
     }
 }
 
+/// What bytes cost a [`Bytes`] that has seen nothing, from how many there
+/// are of each value: the order they come in changes nothing, so their
+/// counts say it. It is what [`Bytes::take_all`] gives, to the rounding of
+/// the numbers, without reading the bytes one after the other.
+pub fn counted_bits(counts: &[u64; 256]) -> f64 {
+    // The product of `from`, `from + 1`, and so on, `count` times, as a
+    // logarithm.
+    let rising = |from: f64, count: u64| match count {
+        0 => 0.0,
+        count => libm::lgamma(from + count as f64) - libm::lgamma(from),
+    };
+    let all: u64 = counts.iter().sum();
+    let seen: f64 = counts.iter().map(|count| rising(0.5, *count)).sum();
+    (rising(128.0, all) - seen) / std::f64::consts::LN_2
+}
+
 /// A coder of whole values of a field that reads `width` bits:
 /// `P(v) = (seen(v) + 2^-width) / (n + 1)`, where `n` values were seen so
 /// far. A value is the bits that were read, as a number.
