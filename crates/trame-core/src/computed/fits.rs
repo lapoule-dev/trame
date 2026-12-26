@@ -12,6 +12,8 @@ use crate::expr::BinOp;
 enum Which {
     /// From one to another, both of them too.
     Between(i128, i128),
+    /// All but one.
+    Not(i128),
     /// Those whose bits under a mask are these.
     Bits { mask: i128, bits: i128 },
     /// Those that are this much past a multiple of a number above zero.
@@ -22,7 +24,8 @@ enum Which {
 pub(super) struct Fits {
     which: Which,
     /// Whether the least is taken when several do. It is when a number was
-    /// divided: nobody says what was left. It is not when it was rounded.
+    /// divided: nobody says what was left. It is not when it was rounded, or
+    /// when what is asked is that something holds.
     least: bool,
 }
 
@@ -58,9 +61,26 @@ impl Fits {
         Fits { which, least: true }
     }
 
+    /// Those for which a comparison with a number holds. None is chosen among
+    /// several.
+    pub fn compared(op: BinOp, with: i128) -> Option<Fits> {
+        let which = match op {
+            BinOp::Eq => Which::Between(with, with),
+            BinOp::Ne => Which::Not(with),
+            BinOp::Lt => Which::Between(i128::MIN, with.checked_sub(1)?),
+            BinOp::Le => Which::Between(i128::MIN, with),
+            BinOp::Gt => Which::Between(with.checked_add(1)?, i128::MAX),
+            BinOp::Ge => Which::Between(with, i128::MAX),
+            _ => return None,
+        };
+        let least = false;
+        Some(Fits { which, least })
+    }
+
     pub fn has(&self, number: i128) -> bool {
         match self.which {
             Which::Between(first, last) => (first..=last).contains(&number),
+            Which::Not(one) => number != one,
             Which::Bits { mask, bits } => number & mask == bits,
             Which::Every { by, past } => number.rem_euclid(by) == past.rem_euclid(by),
         }
@@ -116,6 +136,7 @@ impl Fits {
     pub fn ends(&self, (from, to): (i128, i128)) -> Option<(i128, i128)> {
         let (first, last) = match self.which {
             Which::Between(first, last) => (first.max(from), last.min(to)),
+            Which::Not(one) => (from + i128::from(from == one), to - i128::from(to == one)),
             Which::Every { by, past } => (
                 from.checked_add((past.checked_sub(from)?).rem_euclid(by))?,
                 to - (to.checked_sub(past)?).rem_euclid(by),
@@ -176,6 +197,7 @@ impl Fits {
                 0i128.saturating_sub(last),
                 0i128.saturating_sub(first),
             )),
+            Which::Not(number) => one.with(Which::Not(number.saturating_neg())),
             Which::Every { by, past } => one.with(Which::Every { by, past: -past }),
             Which::Bits { .. } => Err(Unturned::Several),
         }
@@ -185,6 +207,7 @@ impl Fits {
     pub fn flipped(self) -> Undone {
         match (self.which, self.as_bits()) {
             (Which::Between(first, last), _) => self.with(Which::Between(!last, !first)),
+            (Which::Not(number), _) => self.with(Which::Not(!number)),
             (_, Some((mask, bits))) => self.with(Which::Bits {
                 mask,
                 bits: !bits & mask,
@@ -201,6 +224,7 @@ impl Fits {
                 first.saturating_add(by),
                 last.saturating_add(by),
             )),
+            Which::Not(number) => one.with(Which::Not(number.saturating_add(by))),
             Which::Every { by: step, past } => {
                 let past = past.checked_add(by).ok_or(Unturned::OneWay)?;
                 one.with(Which::Every { by: step, past })
@@ -223,6 +247,7 @@ impl Fits {
             Which::Between(first, last) => {
                 one.with(Which::Between(up(first, by), last.div_euclid(by)))
             }
+            Which::Not(number) if number.rem_euclid(by) == 0 => one.with(Which::Not(number / by)),
             Which::Bits { mask, bits } if by & (by - 1) == 0 => match bits & mask & (by - 1) {
                 0 => one.with(Which::Bits {
                     mask: mask >> by.trailing_zeros(),
@@ -305,6 +330,7 @@ impl Fits {
             (Which::Between(first, last), _) if first == last => {
                 self.with(Which::Between(first ^ by, first ^ by))
             }
+            (Which::Not(number), _) => self.with(Which::Not(number ^ by)),
             (_, Some((mask, bits))) => self.with(Which::Bits {
                 mask,
                 bits: (bits ^ by) & mask,
@@ -422,8 +448,17 @@ mod tests {
     #[test]
     fn each_operation_is_undone_on_all_the_numbers_at_once() {
         let within = (-64, 63);
-        let wanted: Vec<Fits> = (-9..=20).map(Fits::one).collect();
-        let deeper = [Fits::one(0), Fits::one(6), Fits::one(8)];
+        let mut wanted: Vec<Fits> = (-9..=20).map(Fits::one).collect();
+        for op in [Eq, Ne, Lt, Le, Gt, Ge] {
+            wanted.extend([-3, 0, 1, 4, 6].map(|with| Fits::compared(op, with).unwrap()));
+        }
+        let deeper = [
+            Fits::one(0),
+            Fits::one(6),
+            Fits::one(8),
+            Fits::compared(Ne, 0).unwrap(),
+            Fits::compared(Ge, 4).unwrap(),
+        ];
         let undone = |fits: Fits, op, side: i128, is_left| match is_left {
             true => fits.of_left(op, side),
             false => fits.of_right(op, side),
@@ -530,12 +565,19 @@ mod tests {
         assert_eq!(rounded.pick(byte, Some(2), 0), Err(Unturned::Several));
         assert_eq!(rounded.pick(byte, Some(6), 0), Ok((6, Some(Among::Any))));
         assert_eq!(rounded.pick((0, 5), None, 0), Ok((5, None)));
-        // Nor is what is left.
+        // Nor is what is left, or what is asked to hold.
         let left = Fits::one(1).of_left(Rem, 4).unwrap();
         assert_eq!(left.pick(byte, Some(2), 0), Err(Unturned::Several));
         assert_eq!(left.pick((0, 3), Some(2), 0), Ok((1, None)));
+        let holds = Fits::compared(Ge, 2).unwrap();
+        assert_eq!(holds.pick(byte, Some(1), 0), Err(Unturned::Several));
+        assert_eq!(holds.pick(byte, Some(9), 0), Ok((9, Some(Among::Any))));
+        assert_eq!(
+            Fits::compared(Ne, 0).unwrap().pick((0, 1), Some(0), 0),
+            Ok((1, None))
+        );
         // The other bits stay.
-        let flag = Fits::one(4).of_left(BitAnd, 4).unwrap();
+        let flag = Fits::compared(Ne, 0).unwrap().of_left(BitAnd, 4).unwrap();
         assert_eq!(flag.pick(byte, Some(3), 0), Ok((7, Some(Among::Bits(4)))));
         assert_eq!(
             flag.pick((-128, 127), Some(-128), 0),

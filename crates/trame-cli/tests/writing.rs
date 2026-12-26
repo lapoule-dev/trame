@@ -199,6 +199,42 @@ fn what_says_a_size_that_is_rounded_follows_when_one_number_does() {
     );
 }
 
+/// A field that is there, or not, says what its condition is, and so do the
+/// elements of a list of what ends it.
+#[test]
+fn a_condition_is_what_its_field_says() {
+    writes(
+        "
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: a == 1}] => 00 => a: 1 => b is not there, and its condition holds: (a == 1), where a is 1
+        => 00 => a: 2 => 02
+        seq: [{id: v, type: u1}, {id: b, type: u1, if: v >= 2}] => 02 07 => v: 3; b: 8 => 0308
+        => 02 07 => v: 1 => b is there, and its condition does not hold: (v >= 2), where v is 1
+        seq: [{id: f, type: u1}, {id: a, type: u1, if: f & 1 == 1}, {id: b, type: u1, if: f & 2 != 0}] => 05 07 => f: 0x81 => 8107
+        => 05 07 => f: 7 => b is not there, and its condition holds: ((f & 2) != 0), where f is 7
+        ## What it names follows from another, and that is not what is there.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n}, {id: b, type: u1, if: n > 2}] => 02 'ab' => t: abc => b is not there, and its condition holds: (n > 2), where n is 3
+        => 02 'ab' => t: a => 0161 n
+        ## Another field makes it so again.
+        seq: [{id: a, type: b1}, {id: b, type: b1}, {id: c, type: b6}, {id: d, type: u1, if: a or b}] => 80 07 => a: 0 => 4007 b
+        => 80 07 => a: 0; b: 0 => d is there, and its condition does not hold: (a or b), where a is false and b is false
+        seq: [{id: a, type: u1}, {id: b, type: u1}, {id: c, type: u1, if: a + b == 3}] => 0102 07 => a: 2 => 020107 b
+        ## Of a structure that holds others, and of an instance.
+        seq: [{id: l, type: e, repeat: eos}], types: {e: {seq: [{id: k, type: u1}, {id: v, type: u1, if: k != 0}]}} => 0102 00 => l[1].k: 3 => l[1].v is not there, and its condition holds: (k != 0), where k is 3
+        => 0102 00 => l[0].k: 0 => l[0].v is there, and its condition does not hold: (k != 0), where k is 0
+        seq: [{id: a, type: u1}, {id: b, type: u1}], instances: {c: {pos: 1, type: u1, if: a == 1}} => 01 02 => a: 0 => c is there, and its condition does not hold: (a == 1), where a is 0
+        => 00 02 => a: 1 => with these values the file would be read otherwise, from its end on
+        ## The element that ends a list, and those before it.
+        seq: [{id: l, type: u1, repeat: until, repeat-until: _ == 0}] => 010200 => l[0]: 3 => 030200
+        => 010200 => l[0]: 0 => l[0] is not the last, and what ends its list holds: (_ == 0), where _ is 0
+        => 010200 => l[2]: 5 => l[2] is the last, and what ends its list does not hold: (_ == 0), where _ is 5
+        seq: [{id: l, type: e, repeat: until, repeat-until: _.k & 0x80 == 0}], types: {e: {seq: [{id: k, type: u1}, {id: v, type: strz}]}} => 81 'a' 00 01 00 => l[1].k: 2; l[0].v: bcd => 81626364000200
+        => 81 'a' 00 01 00 => l[0].k: 1 => l[0] is not the last, and what ends its list holds: ((_.k & 128) == 0), where _.k is 1
+        seq: [{id: n, type: u1}, {id: l, type: u1, repeat: until, repeat-until: _index == n}] => 01 0708 => n: 2 => l[1] is the last, and what ends its list does not hold: (_index == n), where _index is 1 and n is 2
+        => 01 0708 => l[0]: 1 => 010108
+        ",
+    );
+}
+
 #[test]
 fn an_end_and_a_room_are_kept() {
     writes(
@@ -244,7 +280,7 @@ fn what_nothing_can_say_is_refused() {
         seq: [{id: a, type: u2}], instances: {b: {pos: 0, size: 1}} => 0102 => a: 0x0202 => 0202
         => 0102 => b: 010203 => b would take 3 bytes, and its size is 1: no field of the file says it
         ## It would be another file.
-        seq: [{id: a, type: u1}, {id: b, type: u1, if: a == 1}] => 01 02 => a: 0 => with these values the file would be read otherwise, from b on
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: a == 1}] => 01 02 => a: 0 => b is there, and its condition does not hold: (a == 1), where a is 0
         seq: [{id: a, contents: [1]}, {id: b, type: u1}] => 01 02 => a: 02 => with these values the file would not be what the description says
         ",
     );

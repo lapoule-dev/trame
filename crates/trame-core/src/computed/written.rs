@@ -30,7 +30,7 @@ impl<'a> Slot<'a> {
     }
 
     /// Where its expressions stand.
-    fn beside(&self) -> Place {
+    pub(super) fn beside(&self) -> Place {
         Place {
             within: self.0.by,
             field: Some(self.0.place),

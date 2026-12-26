@@ -13,8 +13,13 @@
 //! it is done again until nothing moves.
 //!
 //! - A field that was changed by hand is never changed again, and neither is
-//!   one that chooses (`switch-on`, `if`): a description does not say what it
+//!   one that chooses with `switch-on`: a description does not say what it
 //!   comes from.
+//! - A field that is there says that its condition holds, and one that is not
+//!   that it does not. So does the last element of a list of what ends it
+//!   (`repeat-until`), and each before it that it does not hold yet. When one
+//!   number alone, or one bit, makes it so, it is that. Else the change is
+//!   refused.
 //! - Several numbers may give the size that is wanted, once divided as in
 //!   `size: len / 2`. The one that is there stays when it does. Else the
 //!   least is taken, and it is told ([`Written::chosen`]).
@@ -41,8 +46,8 @@ use std::sync::Arc;
 
 pub use crate::computed::Among;
 use crate::computed::{
-    ALL, At, Becomes, HeldBits, Known, Leaf, Numbers, Read, Spans, Turned, Unturned, Values,
-    most_work,
+    ALL, At, Becomes, HeldBits, Known, Leaf, Numbers, Of, Place, Read, Spans, Truth, Turned,
+    Unturned, Values, most_work,
 };
 use crate::contents::Item;
 use crate::expr::{Expr, Value};
@@ -215,6 +220,17 @@ pub enum Said {
     Size,
     Count,
     Position,
+    /// The condition of a field, which holds when it is there.
+    Condition,
+    /// What ends a list, which holds for its last element.
+    End,
+}
+
+impl Said {
+    /// Whether it is so or not, and no number.
+    fn is_truth(self) -> bool {
+        matches!(self, Said::Condition | Said::End)
+    }
 }
 
 impl fmt::Display for Said {
@@ -223,6 +239,8 @@ impl fmt::Display for Said {
             Said::Size => "size",
             Said::Count => "number of elements",
             Said::Position => "position",
+            Said::Condition => "condition",
+            Said::End => "end of a list",
         })
     }
 }
@@ -254,6 +272,22 @@ pub enum Refused {
         said: Said,
         by: usize,
         wanted: i128,
+    },
+    /// A field is there and its condition does not hold, or an element is the
+    /// last and what ends its list does not: or the other way round.
+    Untrue {
+        /// The field, or what holds the one that is not there: nothing for
+        /// the first structure.
+        field: Option<usize>,
+        number: Option<usize>,
+        /// The name of the one that is not there.
+        name: Option<String>,
+        said: Said,
+        holds: bool,
+        /// The expression, and what it names is worth.
+        expr: String,
+        /// Why what it names does not follow, when nobody said it.
+        why: Option<&'static str>,
     },
     /// What it has to be, by its relation, is not what it is said to be:
     /// by who gave it a value, or by the expressions that use it.
@@ -393,7 +427,7 @@ pub struct Writer<'a> {
 enum By {
     Hand,
     /// Something of this field says so.
-    Field(usize, Said),
+    Rule(Of, Said),
     /// Its own relation says so.
     Relation,
 }
@@ -465,10 +499,12 @@ type Choices = HashMap<Leaf, Option<(i128, Among)>>;
 
 /// Something of a field that an expression says.
 struct Rule<'a> {
-    field: usize,
+    of: Of,
     said: Said,
     expr: &'a Expr,
-    /// What the expression is worth.
+    /// Where the expression stands.
+    at: Place,
+    /// What the expression is worth: one when it holds, and else zero.
     is: i128,
     /// What it has to be worth.
     wanted: i128,
@@ -476,11 +512,22 @@ struct Rule<'a> {
     /// looked at when it is read: it is what the number takes when nothing
     /// else says what it is.
     must: bool,
+    /// Whether it only tells what a number is that nothing else says: that of
+    /// an instance that is not there, which may be one that nothing asks for.
+    is_only_told: bool,
 }
 
 impl Rule<'_> {
     fn is_wrong(&self) -> bool {
         self.is != self.wanted
+    }
+
+    /// The field that it is of, or what holds it when it is not there.
+    fn field(&self) -> Option<usize> {
+        match self.of {
+            Of::Read((field, _)) => Some(field),
+            Of::Absent(by, _) => (by as usize).checked_sub(1),
+        }
     }
 }
 
@@ -535,10 +582,10 @@ impl<'a> Writer<'a> {
         }
         // What this says of the file as it is and is not so is no business
         // of a change.
-        let before: HashSet<(usize, Said)> = self.look(input, parsed, |values, reads| {
+        let before: HashSet<(Of, Said)> = self.look(input, parsed, |values, reads| {
             let rules = rules(values, reads);
             let wrong = rules.iter().filter(|rule| rule.is_wrong());
-            wrong.map(|one| (one.field, one.said)).collect()
+            wrong.map(|one| (one.of, one.said)).collect()
         });
         self.settle(input, parsed, edits, (&before, true), &|_| false, None)
     }
@@ -730,11 +777,12 @@ impl<'a> Writer<'a> {
                 .iter()
                 .filter(|rule| (rule.must || !must) && !rule.is_wrong());
             for rule in rules {
-                let Some(read) = &reads[rule.field] else {
+                let ways = turn(values, rule, &|_| 0, true).ways.unwrap_or_default();
+                // One of several holds, and nothing says which.
+                if rule.said.is_truth() && ways.len() > 1 {
                     continue;
-                };
-                let turned = values.turn(rule.field, read, rule.expr, rule.wanted, &|_| 0);
-                for one in turned.ways.into_iter().flatten().flatten() {
+                }
+                for one in ways.into_iter().flatten() {
                     if one.among == Some(Among::Any) {
                         continue;
                     }
@@ -787,7 +835,7 @@ impl<'a> Writer<'a> {
         input: &[u8],
         parsed: &Parsed,
         mut edits: BTreeMap<Leaf, Edit>,
-        (before, must): (&HashSet<(usize, Said)>, bool),
+        (before, must): (&HashSet<(Of, Said)>, bool),
         kept: &dyn Fn(usize) -> bool,
         stays: Option<&Stays>,
     ) -> Result<Written, Refused> {
@@ -807,11 +855,14 @@ impl<'a> Writer<'a> {
         for _ in 0..ROUNDS {
             let settled = self.look(&now.0, &now.1, |values, reads| {
                 let mut rules = rules(values, reads);
-                rules.retain(|one| !before.contains(&(one.field, one.said)) && (one.must || !must));
+                rules.retain(|one| {
+                    let is_known = before.contains(&(one.of, one.said)) || one.is_only_told;
+                    !is_known && (one.must || !must)
+                });
                 let new = self.keys(parsed, values, reads);
                 let same = !rules.iter().any(Rule::is_wrong) && new == keys;
                 keys = new;
-                self.follow(input, parsed, (values, reads), &rules, &mut edits, kept)?;
+                self.follow(input, parsed, values, &rules, &mut edits, kept)?;
                 related = self.relate((values, reads), stays, same, &mut edits)?;
                 Ok(same && related.is_none())
             })?;
@@ -850,11 +901,13 @@ impl<'a> Writer<'a> {
                 };
                 let not_so = self.look(&now.0, &now.1, |values, reads| {
                     let rules = rules(values, reads).into_iter();
-                    let wrong = rules.filter(Rule::is_wrong).map(|rule| NotSo {
-                        field: rule.field,
-                        of: rule.said,
-                        said: rule.is,
-                        is: rule.wanted,
+                    let wrong = rules.filter(Rule::is_wrong).filter_map(|rule| {
+                        Some(NotSo {
+                            field: rule.field().filter(|_| !rule.said.is_truth())?,
+                            of: rule.said,
+                            said: rule.is,
+                            is: rule.wanted,
+                        })
                     });
                     wrong.collect()
                 });
@@ -1028,30 +1081,24 @@ impl<'a> Writer<'a> {
         &self,
         input: &[u8],
         parsed: &Parsed,
-        (values, reads): (&Values<'v, Spans<'v>>, &[Option<Read<'v>>]),
+        values: &Values<'v, Spans<'v>>,
         rules: &[Rule<'v>],
         edits: &mut BTreeMap<Leaf, Edit>,
         kept: &dyn Fn(usize) -> bool,
     ) -> Result<(), Refused> {
-        let turn = |rule: &Rule<'v>, held: &HeldBits<'_>| {
-            let none = Turned {
-                ways: Err(Unturned::OneWay),
-                rounds: false,
-            };
-            reads[rule.field].as_ref().map_or(none, |read| {
-                values.turn(rule.field, read, rule.expr, rule.wanted, held)
-            })
-        };
         // The fields that what is right as it is depends on, once a choice
         // asks for them.
         let held = OnceCell::new();
         let holds = |field: Leaf| {
             let held = held.get_or_init(|| {
                 let right = rules.iter().filter(|rule| !rule.is_wrong());
-                let fields = right.filter_map(|rule| match &turn(rule, &|_| 0).ways.ok()?[..] {
-                    [only] => Some(only.iter().map(|one| one.leaf).collect::<Vec<_>>()),
-                    _ => None,
-                });
+                let fields =
+                    right.filter_map(
+                        |rule| match &turn(values, rule, &|_| 0, true).ways.ok()?[..] {
+                            [only] => Some(only.iter().map(|one| one.leaf).collect::<Vec<_>>()),
+                            _ => None,
+                        },
+                    );
                 fields.flatten().collect::<HashSet<Leaf>>()
             });
             held.contains(&field)
@@ -1059,22 +1106,32 @@ impl<'a> Writer<'a> {
         let mut stuck = None;
         let mut moved = false;
         for one in rules.iter().filter(|rule| rule.is_wrong()) {
-            let by = By::Field(one.field, one.said);
+            let by = By::Rule(one.of, one.said);
+            let is_truth = one.said.is_truth();
             let edited = |edits: &BTreeMap<Leaf, Edit>, field: Leaf, to: i128| {
                 edits.get(&field).and_then(|edit| edit.against(by, to))
             };
             let held = |field| edits.get(&field).map_or(0, |edit: &Edit| edit.held(by));
-            let turned = turn(one, &|field| if kept(field.0) { ALL } else { held(field) });
+            let turned = turn(
+                values,
+                one,
+                &|field| if kept(field.0) { ALL } else { held(field) },
+                false,
+            );
             let rounds = turned.rounds;
-            let turned = turned.ways.or_else(|_| turn(one, &held).ways);
+            let turned = turned.ways.or_else(|why| match is_truth {
+                // One that is given is not what was meant to be so.
+                true => Err(why),
+                false => turn(values, one, &held, false).ways,
+            });
             let free = |way: &&Numbers| !way.iter().any(|one| holds(one.leaf));
             let padding = |edits: &mut BTreeMap<Leaf, Edit>| {
-                let long = match kept(one.field) {
-                    true => None,
-                    false => self.padding(input, parsed, one, edits),
-                };
-                let long = long.map(|long| Edit::new(Put::Bytes(long), by));
-                long.map(|edit| edits.insert((one.field, None), edit))
+                let field = one.field().filter(|field| !kept(*field));
+                let long = field.and_then(|field| {
+                    let long = self.padding(input, parsed, (one, field), edits)?;
+                    Some((field, Edit::new(Put::Bytes(long), by)))
+                });
+                long.map(|(field, edit)| edits.insert((field, None), edit))
                     .is_some()
             };
             if rounds && padding(edits) {
@@ -1094,6 +1151,11 @@ impl<'a> Writer<'a> {
                 Err(Unturned::OneWay) => Err("what says it cannot say that"),
                 Err(Unturned::Several) => Err(SEVERAL),
             };
+            // One of several was meant to say it, and none was given.
+            let among = chosen.err().filter(|_| {
+                let is_open = |why: &Unturned| *why == Unturned::Several;
+                turned.as_ref().map_or_else(is_open, |_| true)
+            });
             let is_against = |one: &Becomes| edited(edits, one.leaf, one.to).is_some();
             let why = match chosen {
                 Ok(way) if way.iter().any(is_against) => "what says it cannot say that",
@@ -1118,7 +1180,7 @@ impl<'a> Writer<'a> {
                 Err(why) => why,
             };
             // The same, were every field free: one that is not is why.
-            let asked = turn(one, &|_| 0).ways;
+            let asked = turn(values, one, &|_| 0, false).ways;
             let why = match asked {
                 Err(Unturned::Several) => SEVERAL,
                 _ => why,
@@ -1131,16 +1193,17 @@ impl<'a> Writer<'a> {
             if let Some((field, wanted, of)) = taken {
                 let wrong_too = |at, said| {
                     let mut all = rules.iter().filter(|rule| rule.is_wrong());
-                    all.any(|rule| (rule.field, rule.said) == (at, said))
+                    all.any(|rule| (rule.of, rule.said) == (at, said))
                 };
                 match of {
                     // What asked first asks for something else now.
-                    By::Field(at, said) if wrong_too(at, said) => continue,
+                    By::Rule(at, said) if wrong_too(at, said) => continue,
+                    _ if is_truth => return Err(untrue(values, one, among)),
                     _ => {
                         return Err(Refused::Twice {
                             field: field.0,
                             said: one.said,
-                            by: one.field,
+                            by: one.field().unwrap_or_default(),
                             wanted,
                         });
                     }
@@ -1150,12 +1213,15 @@ impl<'a> Writer<'a> {
                 moved = true;
                 continue;
             }
-            stuck.get_or_insert(Refused::Stuck {
-                field: one.field,
-                said: one.said,
-                is: one.is,
-                wanted: one.wanted,
-                why,
+            stuck.get_or_insert_with(|| match one.field() {
+                Some(field) if !is_truth => Refused::Stuck {
+                    field,
+                    said: one.said,
+                    is: one.is,
+                    wanted: one.wanted,
+                    why,
+                },
+                _ => untrue(values, one, among),
             });
         }
         match stuck {
@@ -1178,12 +1244,12 @@ impl<'a> Writer<'a> {
         &self,
         input: &[u8],
         parsed: &Parsed,
-        rule: &Rule<'_>,
+        (rule, field): (&Rule<'_>, usize),
         edits: &BTreeMap<Leaf, Edit>,
     ) -> Option<Vec<u8>> {
-        let span = &parsed.spans[rule.field];
+        let span = &parsed.spans[field];
         let plain = Reading::Bytes(Cut::default());
-        let by_hand = edits.get(&(rule.field, None)).is_some_and(Edit::is_by_hand);
+        let by_hand = edits.get(&(field, None)).is_some_and(Edit::is_by_hand);
         if rule.said != Said::Size
             || self.lowered.fields[span.field as usize].reading != plain
             || by_hand
@@ -1515,8 +1581,46 @@ fn zlib(read: &[u8], old: &[u8], new: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What the expressions of a description say of each field, of its size, its
-/// count and its position.
+/// The ways for something of a field to be what it has to be. `is_all`: with
+/// what is so already and could be otherwise.
+fn turn<'v>(
+    values: &Values<'v, Spans<'v>>,
+    rule: &Rule<'v>,
+    held: &HeldBits<'_>,
+    is_all: bool,
+) -> Turned {
+    match rule.said.is_truth() {
+        true => values.turn_truth(rule.expr, rule.at, rule.wanted == 1, held, is_all),
+        false => values.turn(rule.expr, rule.at, rule.wanted, held),
+    }
+}
+
+/// Why something is there, or is not, against what the description says.
+fn untrue<'v>(
+    values: &Values<'v, Spans<'v>>,
+    rule: &Rule<'v>,
+    why: Option<&'static str>,
+) -> Refused {
+    let (number, name) = match rule.of {
+        Of::Read((_, number)) => (number, None),
+        Of::Absent(by, place) => {
+            let name = values.name_at(values.type_at(by).0, place);
+            (None, Some(name.into_owned()))
+        }
+    };
+    Refused::Untrue {
+        field: rule.field(),
+        number,
+        name,
+        said: rule.said,
+        holds: rule.is == 1,
+        expr: values.told_truth(rule.expr, rule.at),
+        why,
+    }
+}
+
+/// What the expressions of a description say of each field: of its size, its
+/// count and its position, and that it is there, or is the last.
 fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &[Option<Read<'v>>]) -> Vec<Rule<'v>> {
     let mut rules = Vec::new();
     for (field, read) in reads.iter().enumerate() {
@@ -1524,33 +1628,29 @@ fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &[Option<Read<'v>>]) -> Vec<
             continue;
         };
         let attr = read.attr();
-        let mut hold = |said, expr, wanted: i128, is: Option<i128>| {
-            if let Some(is) = is {
+        let mut hold = |said, expr, wanted: i128| {
+            let at = values.beside_field(field, read);
+            if let Some(is) = values.whole_number(expr, at) {
                 rules.push(Rule {
-                    field,
+                    of: Of::Read((field, None)),
                     said,
                     expr,
-                    is,
+                    at,
+                    // Under zero there are none.
+                    is: if said == Said::Count { is.max(0) } else { is },
                     wanted,
                     must: said != Said::Size || !values.is_number(field),
+                    is_only_told: false,
                 });
             }
         };
         let taken = values.counted(field, read);
         if let (Some(taken), Some((expr, stream))) = (&taken, values.position_of(read)) {
             let wanted = i128::from(taken.start) - i128::from(stream);
-            hold(
-                Said::Position,
-                expr,
-                wanted,
-                values.number_of(field, read, expr),
-            );
+            hold(Said::Position, expr, wanted);
         }
         if let (true, Some(Repeat::Times(expr))) = (read.array, &attr.repeat) {
-            let count = values.elements(field) as i128;
-            // Under zero there are none.
-            let is = values.number_of(field, read, expr);
-            hold(Said::Count, expr, count, is.map(|is| is.max(0)));
+            hold(Said::Count, expr, values.elements(field) as i128);
         }
         if let (
             false,
@@ -1561,10 +1661,24 @@ fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &[Option<Read<'v>>]) -> Vec<
             }),
         ) = (read.array, &taken, &attr.extent)
         {
-            let long = i128::from(taken.end - taken.start);
-            hold(Said::Size, expr, long, values.number_of(field, read, expr));
+            hold(Said::Size, expr, i128::from(taken.end - taken.start));
         }
     }
+    let truths = values.truths(reads).into_iter();
+    rules.extend(truths.map(|one: Truth<'v>| Rule {
+        of: one.of,
+        said: if one.is_end {
+            Said::End
+        } else {
+            Said::Condition
+        },
+        expr: one.expr,
+        at: one.at,
+        is: one.holds.into(),
+        wanted: one.wanted.into(),
+        must: one.must,
+        is_only_told: !one.must,
+    }));
     rules
 }
 

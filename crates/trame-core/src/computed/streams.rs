@@ -285,8 +285,8 @@ impl<'a, S: Source> Values<'a, S> {
                     _ => return unknown(name),
                 }
             }
-            When::Unknown => return unknown(name),
-            When::Read(stand) => stand,
+            When::Unknown | When::Ended(None) => return unknown(name),
+            When::Read(stand) | When::Ended(Some(stand)) => stand,
             When::Asked(index) => {
                 let item = Item::Position(from.within, index);
                 match self.beside(item, || self.position(from.within, index))? {
@@ -751,6 +751,19 @@ impl<'a, S: Source> Values<'a, S> {
             }
         }
         Ok(false)
+    }
+
+    /// Where the stream stands once what is at a place was read.
+    pub(super) fn after(
+        &self,
+        spans: &Spans,
+        at: At,
+        held: Holding<'a>,
+    ) -> Result<Stand, EvalError> {
+        match self.shares(at, held)? {
+            true => self.last_read(spans, at),
+            false => self.past(spans, at, held),
+        }
     }
 
     /// Where a stream stands once a field is read from it, that is no
