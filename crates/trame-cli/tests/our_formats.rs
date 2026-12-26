@@ -1,5 +1,5 @@
 //! The relations that the descriptions of `formats/` state, over files that
-//! other programs made: GNU tar 1.35, and py7zr 1.1.5.
+//! other programs made: GNU tar 1.35, py7zr 1.1.5, XZ Utils 5.4 and Git 2.43.
 
 use std::path::Path;
 
@@ -64,4 +64,36 @@ fn the_checksums_of_a_7z_header_follow_a_change() {
     let other = file("1e75d523", "ab95cf31", "6f007400680065007200");
     let name = "header.files.properties[0].body.names[0].name";
     follows("seven_zip", &empty, (name, "other"), &other);
+}
+
+#[test]
+fn the_index_of_xz_follows_a_change() {
+    let file = |len: &str, data: &str, end: &str| {
+        bytes(&format!(
+            "fd377a585a000000ff12d9410200210116000000742fe5a301{len}{data}{end}\
+             06729e7a010000000000595a"
+        ))
+    };
+    // Its lengths take all the bits of a group of the index.
+    let long: String = (0..100).map(|at| format!("{:02x}", 2 * at)).collect();
+    let before = file("0004", "68656c6c6f", "0000000000011505b0a75967");
+    let after = file("0063", &long, "000001746498ac0a21");
+    let data = "stream.parts[0].block.chunks[0].data";
+    follows("xz", &before, (data, &long), &after);
+}
+
+#[test]
+fn the_index_of_git_follows_a_change() {
+    let entry = |rest: &str| {
+        let stat = "00".repeat(24);
+        bytes(&format!(
+            "444952430000000200000001{stat}000081a4{zeros}{rest}",
+            zeros = "00".repeat(12)
+        ))
+    };
+    let blob = "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0";
+    let before = "00046e616d65000000000000b42c89349e96f53b4c7324af13064ec82234cc58";
+    let after = "00066c6f6e67657200000000da920ccac09b82a4fb1cc1ae699508a5bb8b7c5d";
+    let [before, after] = [before, after].map(|rest| entry(&format!("{blob}{rest}")));
+    follows("git_index", &before, ("entries[0].name", "longer"), &after);
 }
