@@ -186,6 +186,43 @@ changing one field of a real file is far more favourable than one made by
 writing whole files (0.65 against 0.02 in one study of 2026), so both are to
 be measured. They are ranks 11, 12 and 19 of the review.
 
+## What a scorer gives, and how it is shown (to confirm)
+
+Discussed on 2026-12-26. Decided there (brief, sections 1, 6 and 8): a
+scorer with several criteria rather than a judge; a search gives candidates
+and not one; what is shown shows only what is possible. All the rest of this
+section is a proposal. What it takes from outside the review is from memory
+and is to be read again at the source: the set of confidence of universal
+inference, the version spaces, the scores that are proper.
+
+- *The candidates* are the descriptions that are possible: each claim holds
+  wherever it applies, and the writer makes the bytes again. One file that
+  is damaged makes the true format impossible: to be said in what is given.
+- *A score in bits* is what a candidate gains against the null, a sum over
+  its claims; the null is a candidate like another, with nothing gained.
+  Bits are the logarithmic score. An acceptance at a level is then a mark on
+  the score, not a verdict.
+- *Criteria proposed*, each kept apart: the bits gained on the files that
+  are seen; the bits of the description itself; the bits gained on what was
+  kept out; the share of the bytes that are explained; what holds under a
+  change, where a reader of the format exists (the section above). With
+  several, a candidate comes before another when it is at least as good on
+  each: the order is partial, and what comes first is a front and not one
+  candidate. To be measured first: whether the criteria tell different
+  things on formats that are known.
+- *A distance* between two candidates: the bits of the claims that one has
+  and the other has not. The candidates within so many bits of the best are
+  then a set around it; it is a ball only when the readings that are
+  credible share their claims, and islands when they do not.
+- *Three views of one object*: the bytes of a file, each claim shown with
+  its credibility; the tree in which the islands join as the level goes
+  down, which shows without distortion what a map in two dimensions would
+  distort; the bits of ambiguity that are left, file after file.
+- *Limits.* Only what a search explored can be shown, and what it did not
+  explore is not thereby impossible. Two descriptions that say the same of
+  every file there is are one point: an intervention or one more file tells
+  them apart (notebook 07).
+
 ## Order
 
 Done first, since they need the files and the true descriptions only:

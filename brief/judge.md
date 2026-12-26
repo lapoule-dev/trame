@@ -28,6 +28,23 @@ between the structures that pass), the acceptance (whether what comes first is
 supported enough to be claimed) and the confidence (how sure each field is).
 A search sees the gates and the cost, and neither of the others.
 
+Decision of the maintainer (2026-12-26): rather than a judge, a scorer is
+needed, and a scorer with several criteria. It goes with two others of the
+same day: a search gives candidates and not one candidate (section 8), and
+what is shown of them shows only what is possible (section 8.0).
+
+Readings, to confirm:
+
+- A scorer gives each candidate that is possible its scores and names no
+  winner. A candidate that is not possible has no score: it is never
+  proposed (section 8.0).
+- Several criteria are the answers kept apart of the decision above, and
+  they are never made one number. Which criteria, and what a search sees of
+  them, is not decided: a proposal is in
+  [`research/README.md`](../research/README.md).
+- The sections written before keep the word "judge" until the maintainer
+  says to rename them.
+
 ## 6.1 Hard gates
 
 Reject an individual if any of these fails:

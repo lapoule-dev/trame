@@ -43,6 +43,10 @@ and it returns **nothing** on random bytes.
 
 All searches share the engines, the judge and the budget accounting.
 
+Decision of the maintainer (2026-12-26): a search gives candidates, not one
+candidate. What is shown of them shows only what is possible (section 8.0):
+an impossible format is not shown.
+
 ## 8.0 Only the possible is proposed
 
 The extraordinary must stay reachable. The impossible must not be proposable.
