@@ -4,7 +4,7 @@
 use crate::encoding::Charset;
 use crate::encoding::Encoding;
 use crate::expr::Expr;
-use crate::model::{Attr, Extent, Terminator};
+use crate::model::{Attr, Extent, Size, Terminator};
 use crate::plan::build::{
     ahead, also, byte, bytes, choice, end, field, lit, many, not, seq, set, skip,
 };
@@ -124,6 +124,17 @@ fn width(byte: u8, unit: u8) -> u8 {
 /// whether a zero ends it of itself.
 pub(crate) fn ender_width(byte: u8, encoding: Option<&str>, zero_ended: bool) -> u8 {
     width(byte, unit(encoding, zero_ended))
+}
+
+/// What is taken off the end of a string that has all the bytes there are:
+/// the zero that ends it and what follows, when a zero does.
+pub(super) fn cut_by_zero(encoding: Option<&str>, zero_ended: bool) -> Cut {
+    let all = Extent::Sized {
+        size: Size::ToEnd,
+        terminator: None,
+        pad_right: None,
+    };
+    cut(&all, zero_ended, unit(encoding, zero_ended))
 }
 
 /// What reads a value up to its terminator.

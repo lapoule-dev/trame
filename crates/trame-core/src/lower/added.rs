@@ -105,7 +105,7 @@ impl Lowerer<'_> {
     ) -> Option<Attr> {
         let (ty, attr) = field;
         let checked = attr.valid.is_some();
-        if attr.repeat.is_some() || attr.process.is_some() || attr.parent.is_some() || checked {
+        if attr.repeat.is_some() || attr.is_decoded() || attr.parent.is_some() || checked {
             return None;
         }
         let mut read = Attr {

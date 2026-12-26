@@ -299,7 +299,8 @@ fn is_other(attr: &Attr) -> bool {
             _ => {}
         }
     }
-    !attr.layers.is_empty()
+    // A layer stands over counted bytes, as a `process` does.
+    false
 }
 
 impl<'a> Asks<'a> {

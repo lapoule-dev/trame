@@ -2,9 +2,10 @@
 //!
 //! Text is read, and so is a composite: the lowering writes each as a
 //! plan. A relation changes nothing of how a file is read: it is checked
-//! once the file is, and followed by who writes one ([`crate::write`]).
-//! Nothing else here is read or written yet: the lowering refuses each of
-//! the others by name.
+//! once the file is, and followed by who writes one ([`crate::write`]). A
+//! layer of bytes is decoded as a `process` is. Nothing else here is read
+//! yet: the lowering refuses each of the others by name, and a layer that is
+//! a syntax.
 
 use super::{Attr, InstanceBody, Library, Type, What};
 use crate::expr::{BinOp, Expr};

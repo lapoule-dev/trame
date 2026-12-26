@@ -1,5 +1,5 @@
-//! `process`: the bytes of a field are decoded before they are its value,
-//! or before a type is read in them.
+//! `process`, and the layers of a field: its bytes are decoded before they
+//! are its value, or before a type is read in them.
 //!
 //! The bytes are found as those of any field: by their count or up to
 //! their terminator, and a terminator or padding inside counted bytes cuts
@@ -22,6 +22,11 @@
 //!   plan names it, and whoever runs the plan gives it, written in Rust:
 //!   all the bytes in, any bytes out. The module `functions` says what it
 //!   may be handed.
+//!
+//! A layer ([`crate::model::Layer`]) is a codec of `trame-codec`. A field
+//! has any number of them, the outer one first: what one gives is what the
+//! next decodes ([`Decoder::Layer`]), each in a stream of its own, and the
+//! field is read in the last. A `process` is undone before them.
 //!
 //! A key, a count or an argument that depends on where the stream is
 //! (`_io.pos`) is worked out past the bytes of the field, and past their
@@ -58,9 +63,17 @@
 //! bytes of a structure, and those that no case names, are decoded: Kaitai
 //! reads a string or a number there as if nothing were said, and the key is
 //! not worked out for it.
+//!
+//! Under a layer anything is read in what comes out of the last, whatever a
+//! `process` would do of it: bytes, a string, contents that are all of what
+//! comes out, a number, a structure, and any case of a choice. A number or a
+//! structure need not fill it. A layer covers all the bytes of its field:
+//! where bytes are left after the stream there is no match, unless they are
+//! streams too and the codec has files made so, as gzip does. What is
+//! refused under a layer is a bit field, and a layer that is a syntax.
 
 use crate::expr::Expr;
-use crate::model::{Attr, Extent, Process, What};
+use crate::model::{self, Attr, Extent, Process, What};
 use crate::plan::build::{ahead, decode, field, num, set, skip, slot, sub};
 use crate::plan::{Codec, Decoder, Given, MAX_ARGS, Num, Op};
 
@@ -72,11 +85,6 @@ use super::paths::anchor;
 use super::scope::Scope;
 use super::{Cut, Lowerer};
 
-/// Whether a plan decodes the bytes of this attribute.
-pub(super) fn decodes(attr: &Attr) -> bool {
-    attr.process.is_some()
-}
-
 /// The bytes that are decoded: how many are counted, how many of those are
 /// the value when a terminator or padding cuts it, or how many come before
 /// a terminator.
@@ -87,6 +95,28 @@ enum Bytes {
 }
 
 impl Lowerer<'_> {
+    /// Refuses the layers that a plan cannot say, by name.
+    pub(super) fn layers(&mut self, scope: &Scope, attr: &Attr) {
+        for layer in &attr.layers {
+            match layer.codec {
+                model::Codec::Json => self.refuse(scope, "enrich/layer that is json"),
+                model::Codec::Yaml => self.refuse(scope, "enrich/layer that is yaml"),
+                _ => {}
+            }
+        }
+        if attr.is_layered() && attr.extent.is_none() {
+            self.refuse(scope, "enrich/layer with no size");
+        }
+        let bits = |what: &What| matches!(what, What::Bits { .. });
+        let any = match &attr.what {
+            What::Switch(choice) => choice.cases.iter().any(|(_, what)| bits(what)),
+            what => bits(what),
+        };
+        if attr.is_layered() && any {
+            self.refuse(scope, "enrich/layer over bits");
+        }
+    }
+
     /// Refuses the processing that a plan cannot say, by name.
     pub(super) fn process(&mut self, scope: &Scope, attr: &Attr, process: &Process) {
         if let Process::Custom { name, args } = process {
@@ -117,7 +147,8 @@ impl Lowerer<'_> {
                 _ => None,
             }
         }
-        if let Some(on) = other(&attr.what) {
+        // What a `process` gives a layer is bytes.
+        if let Some(on) = other(&attr.what).filter(|_| !attr.is_layered()) {
             self.refuse(scope, format!("process/on {on}"));
         }
     }
@@ -138,14 +169,20 @@ impl Lowerer<'_> {
                 let args = self.handed_inside(scope, rule, args, &mut before);
                 Op::Seq(vec![Op::Call { rule, args, into }, skip(Num::Left)])
             }
-            Op::Prim { .. } => return vec![self.no(scope, "process/on a number")],
-            read if reads_outside(&read) => Op::Seq(vec![read, skip(Num::Left)]),
+            Op::Prim { .. } if !attr.is_layered() => {
+                return vec![self.no(scope, "process/on a number")];
+            }
+            read if matches!(read, Op::Prim { .. }) || reads_outside(&read) => {
+                Op::Seq(vec![read, skip(Num::Left)])
+            }
             read => read,
         };
         let since = scope.busy.len();
         // The bytes of the field, what passes over them, and what they are
         // found by when that is a terminator.
         let (bytes, passes, ended) = match &attr.extent {
+            // The same is refused of a layer, where all of them are.
+            None if attr.is_layered() => return before,
             None => return vec![self.no(scope, "process/with no size")],
             Some(extent @ Extent::Sized { size, .. }) => {
                 let len = self.size(scope, size);
@@ -173,10 +210,11 @@ impl Lowerer<'_> {
                 )
             }
         };
-        let Some(decoder) = self.decoder(scope, attr, passes, &mut before) else {
+        let Some(decoders) = self.decoders(scope, attr, passes, &mut before) else {
             return before;
         };
-        let inside = decode(decoder, field(id, read));
+        let read = field(id, read);
+        let inside = (decoders.into_iter().rev()).fold(read, |read, one| decode(one, read));
         let read = vec![match bytes {
             Bytes::Counted(len) => sub(len, inside),
             Bytes::Cut(len, value) => sub(len, Op::Seq(vec![sub(value, inside), skip(Num::Left)])),
@@ -222,18 +260,38 @@ impl Lowerer<'_> {
         args
     }
 
-    /// How the bytes of an attribute are decoded, or nothing when that is
-    /// refused. `passes` is what passes over those bytes where they stand.
-    fn decoder(
+    /// What decodes the bytes of an attribute, the first one that does
+    /// first, or nothing when that is refused. `passes` is what passes over
+    /// those bytes where they stand.
+    fn decoders(
         &mut self,
         scope: &mut Scope,
         attr: &Attr,
         passes: Op,
         before: &mut Vec<Op>,
-    ) -> Option<Decoder> {
+    ) -> Option<Vec<Decoder>> {
         // What was put before the field for something else stays there.
         scope.flush(before);
-        let key = match attr.process.as_ref()? {
+        let mut all = Vec::new();
+        if let Some(process) = &attr.process {
+            all.push(self.processed(scope, process, passes, before)?);
+        }
+        for layer in &attr.layers {
+            let codec = layer.codec.of_bytes()?;
+            all.push(Decoder::Layer(num(codec as i64)));
+        }
+        Some(all)
+    }
+
+    /// What undoes a `process`, or nothing when it is refused.
+    fn processed(
+        &mut self,
+        scope: &mut Scope,
+        process: &Process,
+        passes: Op,
+        before: &mut Vec<Op>,
+    ) -> Option<Decoder> {
+        let key = match process {
             Process::Zlib => return Some(Decoder::Codec(Codec::Zlib)),
             Process::Custom { name, args } => {
                 return self.function(scope, name, args, passes, before);
@@ -255,9 +313,9 @@ impl Lowerer<'_> {
         };
         let mut value = self.once_read(scope, |own, scope| own.num(scope, key));
         past_the_bytes(scope, passes, vec![&mut value], before);
-        Some(match attr.process {
-            Some(Process::Xor(_)) => Decoder::Xor(value),
-            Some(Process::Ror(_)) => Decoder::Rotate(num(0) - value),
+        Some(match process {
+            Process::Xor(_) => Decoder::Xor(value),
+            Process::Ror(_) => Decoder::Rotate(num(0) - value),
             _ => Decoder::Rotate(value),
         })
     }

@@ -33,7 +33,6 @@ use super::arrays::Array;
 use super::at_last::{Asks, First};
 use super::by_run::{Once, Rounds};
 use super::paths::anchor;
-use super::process::decodes;
 use super::scope::Scope;
 use super::unplaced::{Said, said};
 use super::values::Sort;
@@ -670,7 +669,7 @@ impl Lowerer<'_> {
             return false;
         }
         let attr = self.attr_at(owner, field);
-        let shared = attr.extent.is_none() && !decodes(attr);
+        let shared = attr.extent.is_none() && !attr.is_decoded();
         shared && self.wandering.late.contains(&(*callee, value.to_string()))
     }
 

@@ -368,9 +368,33 @@ fn an_unknown_codec_level_or_setting_is_refused() {
 }
 
 #[test]
-fn the_lowering_refuses_a_layer_by_name() {
-    let json = under(vec![frozen(Codec::Json)]);
-    assert_eq!(refused(&json), ["t/_unnamed0: enrich/layer"]);
+fn the_lowering_refuses_by_name_the_layers_that_a_plan_cannot_say() {
+    let is = |library: Library, said: &str| {
+        assert_eq!(refused(&library), [format!("t/_unnamed0: enrich/{said}")]);
+    };
+    // A syntax gives a tree, wherever it is among the layers.
+    is(under(vec![frozen(Codec::Json)]), "layer that is json");
+    is(under(vec![frozen(Codec::Yaml)]), "layer that is yaml");
+    let both = vec![frozen(Codec::Gzip), frozen(Codec::Json)];
+    is(under(both), "layer that is json");
+    // Nothing says where its bytes end, and bits are no bytes.
+    let over = |attr| {
+        holding(vec![Attr {
+            layers: vec![frozen(Codec::Hex)],
+            ..attr
+        }])
+    };
+    is(over(Attr::new(What::Bytes)), "layer with no size");
+    let bits = What::Bits {
+        width: 3,
+        order: None,
+    };
+    let library = over(sized(bits));
+    let said = ["bits/with a size", "enrich/layer over bits"];
+    assert_eq!(
+        refused(&library),
+        said.map(|said| format!("t/_unnamed0: {said}"))
+    );
 }
 
 fn composite(hash: Hash, args: &[&str]) -> Attr {
