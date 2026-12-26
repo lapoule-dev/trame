@@ -43,6 +43,12 @@
 //! - a leaf whose bytes are not in the file, as those of a stream that was
 //!   decoded or made, is not paid: the bytes it was decoded from are
 //!   ([`Score::outside_leaves`]);
+//! - a leaf whose bytes are not those of a value of its field, as a number
+//!   found in more bytes or fewer than its width, numbers in a row whose
+//!   bytes do not divide into them, or bits found in fewer bytes than hold
+//!   them, pays nothing by itself and
+//!   explains nothing: its bytes are left to the coder of the bytes that no
+//!   leaf paid ([`Score::unvalued_leaves`]). Nothing is free;
 //! - an enumeration names values and claims nothing that the reader checks:
 //!   it costs nothing and gains nothing.
 //!
@@ -76,6 +82,7 @@ pub mod code;
 mod description;
 pub mod set;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZero;
 use std::ops::ControlFlow;
@@ -131,6 +138,12 @@ pub struct Score {
     pub repeated_leaves: u64,
     /// The leaves found whose bytes are not in the file: they paid nothing.
     pub outside_leaves: u64,
+    /// The leaves found whose bytes are not those of a value of their field:
+    /// a number in more bytes or fewer than its width, numbers in a row
+    /// whose bytes do not divide into them, bits in fewer bytes than hold
+    /// them. They explain nothing, and their
+    /// bytes are paid among those that no leaf paid ([`Score::gaps`]).
+    pub unvalued_leaves: u64,
     /// The files kept out.
     pub held: Held,
     /// Each field of the plan, in the order of the plan.
@@ -523,17 +536,28 @@ enum Kind {
     Means,
 }
 
-/// What pays the values of a field.
-enum Coder {
-    Bytes(Box<code::Bytes>),
-    Whole(code::Whole),
+/// What a leaf is worth to the code: what pays it.
+enum Worth {
+    /// The description fixes it: it costs nothing.
+    Fixed,
+    /// A value of so many bits.
+    Whole(u32, u64),
+    /// Values of so many bits each, paid as another field.
+    Wholes(usize, u32, Vec<u64>),
+    Bytes,
 }
 
 /// The coders, in the state that the files coded so far left them.
 struct Coding {
     kinds: Kinds,
-    /// One for each field of the plan, made when it first pays.
-    coders: Vec<Option<Coder>>,
+    /// The coders of whole values, made when they first pay: one for a
+    /// field of the plan and a width. A coder is so never given a value of
+    /// another width than its own, whatever the plan says of a field.
+    wholes: HashMap<(usize, u32), code::Whole>,
+    /// The coders of bytes, one for each field of the plan, made when they
+    /// first pay. They are apart from those of whole values: bytes are
+    /// never given to a coder of values, nor a value to a coder of bytes.
+    bytes: Vec<Option<Box<code::Bytes>>>,
     /// What pays the bytes that no leaf paid.
     gap: code::Bytes,
     null: code::Bytes,
@@ -567,6 +591,7 @@ struct Counts {
     loose_bits: u64,
     repeated: u64,
     outside: u64,
+    unvalued: u64,
     fields: Vec<Tally>,
 }
 
@@ -592,6 +617,7 @@ impl Counts {
             loose_bits: 0,
             repeated: 0,
             outside: 0,
+            unvalued: 0,
             fields: vec![Tally::default(); fields],
         }
     }
@@ -620,6 +646,7 @@ impl Counts {
             loose_bits: self.loose_bits,
             repeated_leaves: self.repeated,
             outside_leaves: self.outside,
+            unvalued_leaves: self.unvalued,
             held,
             fields: self.fields.iter().enumerate().map(field).collect(),
         }
@@ -773,9 +800,15 @@ fn mask_of(place: usize, taken: u8, width: u8, order: Order) -> u8 {
 
 impl Coding {
     fn new(lowered: &Lowered, library: &Library) -> Coding {
-        let kinds = kinds(lowered, library);
+        Coding::of(kinds(lowered, library))
+    }
+
+    /// The coders of fields that are these to the code, when nothing was
+    /// coded yet.
+    fn of(kinds: Kinds) -> Coding {
         Coding {
-            coders: kinds.kinds.iter().map(|_| None).collect(),
+            wholes: HashMap::new(),
+            bytes: kinds.kinds.iter().map(|_| None).collect(),
             kinds,
             gap: code::Bytes::new(),
             null: code::Bytes::new(),
@@ -874,6 +907,44 @@ impl Coding {
             to.repeated += 1;
             return 0.0;
         }
+        // What the leaf is worth, when its bytes are those of a value of
+        // its field. When they are not, they are left as they are: the
+        // coder of the bytes that no leaf paid pays them.
+        let fixed = self.kinds.fixed[field];
+        let worth = match kind {
+            _ if fixed => Some(Worth::Fixed),
+            Kind::Number(prim) => {
+                let value = prim.read(bytes).filter(|_| bytes.len() == prim.size());
+                value.map(|value| Worth::Whole(8 * prim.size() as u32, value))
+            }
+            Kind::Bits {
+                taken,
+                width,
+                order,
+            } => {
+                // Bytes that do not hold all its bits give it no value.
+                let held = 8 * bytes.len() >= usize::from(taken) + usize::from(width);
+                let value = held.then(|| bits_of(bytes, taken, width, order));
+                value.map(|value| Worth::Whole(u32::from(width), value))
+            }
+            Kind::Column { of, each } => {
+                // What is left after the last whole number is too short to
+                // be read: the leaf then has no value.
+                let numbers = bytes.chunks(of.size().max(1));
+                let values: Option<Vec<u64>> = numbers.map(|number| of.read(number)).collect();
+                values.map(|values| Worth::Wholes(each as usize, 8 * of.size() as u32, values))
+            }
+            Kind::Bytes
+            | Kind::Text
+            | Kind::Means
+            | Kind::Nothing
+            | Kind::Structure
+            | Kind::Array => Some(Worth::Bytes),
+        };
+        let Some(worth) = worth else {
+            to.unvalued += 1;
+            return 0.0;
+        };
         let (mut read_bits, mut null) = (0, 0.0);
         for (place, paid) in paid.iter_mut().enumerate() {
             let mask = mask(place);
@@ -882,47 +953,19 @@ impl Coding {
             read_bits += u64::from(mask.count_ones());
             null += share * (self.before[start + place + 1] - self.before[start + place]);
         }
-        let whole = |coder: &mut Option<Coder>, width: u32, value: u64| {
-            let coder = coder.get_or_insert_with(|| Coder::Whole(code::Whole::new(width)));
-            match coder {
-                Coder::Whole(coder) => coder.take(value),
-                Coder::Bytes(_) => 0.0,
-            }
+        let wholes = &mut self.wholes;
+        let mut whole = |field: usize, width: u32, value: u64| {
+            let coder = wholes.entry((field, width));
+            coder.or_insert_with(|| code::Whole::new(width)).take(value)
         };
-        let fixed = self.kinds.fixed[field];
-        let bits = match kind {
-            _ if fixed => 0.0,
-            Kind::Number(prim) => match prim.read(bytes) {
-                Some(value) => whole(&mut self.coders[field], 8 * prim.size() as u32, value),
-                None => 0.0,
-            },
-            Kind::Bits {
-                taken,
-                width,
-                order,
-            } => {
-                let value = bits_of(bytes, taken, width, order);
-                whole(&mut self.coders[field], u32::from(width), value)
+        let bits = match worth {
+            Worth::Fixed => 0.0,
+            Worth::Whole(width, value) => whole(field, width, value),
+            Worth::Wholes(each, width, values) => {
+                let each = values.iter().map(|value| whole(each, width, *value));
+                each.sum()
             }
-            Kind::Column { of, each } => {
-                let coder = &mut self.coders[each as usize];
-                let numbers = bytes.chunks_exact(of.size());
-                let each = numbers.filter_map(|number| of.read(number));
-                each.map(|value| whole(coder, 8 * of.size() as u32, value))
-                    .sum()
-            }
-            Kind::Bytes
-            | Kind::Text
-            | Kind::Means
-            | Kind::Nothing
-            | Kind::Structure
-            | Kind::Array => {
-                let coder = self.coders[field].get_or_insert_with(|| Coder::Bytes(Box::default()));
-                match coder {
-                    Coder::Bytes(coder) => coder.take_all(bytes),
-                    Coder::Whole(_) => 0.0,
-                }
-            }
+            Worth::Bytes => self.bytes[field].get_or_insert_default().take_all(bytes),
         };
         if fixed || kind != Kind::Bytes {
             to.explained_bits += read_bits;
@@ -949,5 +992,136 @@ impl Coding {
             tally.found += 1;
         }
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the code takes for one file in which these fields were found,
+    /// each given as its field of the plan and where its bytes are.
+    fn coded(kinds: Vec<Kind>, input: &[u8], found: &[(u32, u64, u64)]) -> Counts {
+        let fixed = vec![false; kinds.len()];
+        let mut counts = Counts::new(kinds.len());
+        let span = |(field, start, end): &(u32, u64, u64)| Span {
+            start: *start,
+            end: *end,
+            field: *field,
+            inside: 0,
+        };
+        let parsed = Parsed {
+            end: input.len(),
+            spans: found.iter().map(span).collect(),
+            streams: Vec::new(),
+        };
+        Coding::of(Kinds { kinds, fixed }).file(input, &parsed, &mut counts);
+        counts
+    }
+
+    fn prim(name: &str) -> Prim {
+        Prim::from_name(name).unwrap()
+    }
+
+    #[track_caller]
+    fn close(one: f64, other: f64) {
+        assert!(
+            (one - other).abs() <= 1e-9 * one.abs().max(1.0),
+            "{one} and {other}"
+        );
+    }
+
+    /// What bytes cost a coder of bytes that has seen nothing.
+    fn bytes_bits(bytes: &[u8]) -> f64 {
+        code::Bytes::new().take_all(bytes)
+    }
+
+    #[test]
+    fn a_number_found_in_bytes_that_are_not_of_its_width_is_not_free() {
+        // Three bytes, then one, where a number of two bytes is read.
+        for (input, end) in [(&b"abcd"[..], 3), (b"abcd", 1)] {
+            let counts = coded(vec![Kind::Number(prim("u2be"))], input, &[(0, 0, end)]);
+            assert_eq!((counts.unvalued, counts.explained_bits), (1, 0));
+            assert_eq!((counts.fields[0].found, counts.fields[0].read_bits), (1, 0));
+            // Its bytes are paid with those that no leaf reads.
+            assert_eq!(counts.gaps.bytes, 4);
+            close(counts.bits, counts.length_bits + bytes_bits(input));
+        }
+        // In two bytes it is a value, which its coder pays.
+        let counts = coded(vec![Kind::Number(prim("u2be"))], b"abcd", &[(0, 0, 2)]);
+        assert_eq!(
+            (counts.unvalued, counts.explained_bits, counts.gaps.bytes),
+            (0, 16, 2)
+        );
+        let value = code::Whole::new(16).take(0x6162);
+        close(counts.bits, counts.length_bits + value + bytes_bits(b"cd"));
+    }
+
+    #[test]
+    fn numbers_in_a_row_whose_bytes_do_not_divide_into_them_are_not_free() {
+        let column = Kind::Column {
+            of: prim("u2be"),
+            each: 1,
+        };
+        let kinds = vec![column, Kind::Number(prim("u2be"))];
+        let counts = coded(kinds.clone(), b"abcde", &[(0, 0, 5)]);
+        assert_eq!(
+            (counts.unvalued, counts.explained_bits, counts.gaps.bytes),
+            (1, 0, 5)
+        );
+        close(counts.bits, counts.length_bits + bytes_bits(b"abcde"));
+        let counts = coded(kinds, b"abcde", &[(0, 0, 4)]);
+        assert_eq!(
+            (counts.unvalued, counts.explained_bits, counts.gaps.bytes),
+            (0, 32, 1)
+        );
+        let mut coder = code::Whole::new(16);
+        let values = coder.take(0x6162) + coder.take(0x6364);
+        close(counts.bits, counts.length_bits + values + bytes_bits(b"e"));
+    }
+
+    #[test]
+    fn bits_found_in_fewer_bytes_than_hold_them_are_not_free() {
+        let bits = Kind::Bits {
+            taken: 4,
+            width: 8,
+            order: Order::Big,
+        };
+        let counts = coded(vec![bits], b"ab", &[(0, 0, 1)]);
+        assert_eq!(
+            (counts.unvalued, counts.explained_bits, counts.gaps.bytes),
+            (1, 0, 2)
+        );
+        close(counts.bits, counts.length_bits + bytes_bits(b"ab"));
+    }
+
+    #[test]
+    fn a_field_that_is_paid_as_values_and_as_bytes_has_a_coder_for_each() {
+        // The numbers of a row are paid as a field that is itself bytes.
+        let column = Kind::Column {
+            of: prim("u1"),
+            each: 1,
+        };
+        let found = [(0, 0, 2), (1, 2, 4)];
+        let counts = coded(vec![column, Kind::Bytes], b"aabb", &found);
+        let mut coder = code::Whole::new(8);
+        let values = coder.take(0x61) + coder.take(0x61);
+        close(counts.bits, counts.length_bits + values + bytes_bits(b"bb"));
+        assert_eq!((counts.unvalued, counts.gaps.bytes), (0, 0));
+    }
+
+    #[test]
+    fn a_field_that_is_paid_as_values_of_two_widths_has_a_coder_for_each() {
+        // The numbers of a row are paid as a field that is a wider number.
+        let column = Kind::Column {
+            of: prim("u1"),
+            each: 1,
+        };
+        let found = [(0, 0, 2), (1, 2, 4)];
+        let counts = coded(vec![column, Kind::Number(prim("u2be"))], b"aabb", &found);
+        let mut narrow = code::Whole::new(8);
+        let values = narrow.take(0x61) + narrow.take(0x61);
+        let wide = code::Whole::new(16).take(0x6262);
+        close(counts.bits, counts.length_bits + values + wide);
     }
 }
