@@ -220,7 +220,7 @@ impl<'f> Edits<'f> {
     }
 }
 
-/// Writes a file of the lines that `trame parse` prints, with the schema of
+/// Writes a file of what `trame parse` prints, one line or several for each, with the schema of
 /// another file and in the way that this one is written: each row group of
 /// the lines is one of it.
 pub fn from_lines(like: &[u8], lines: &str) -> Result<File, Error> {
@@ -465,11 +465,20 @@ type Printed = (usize, usize, Vec<Vec<Cell>>);
 /// all the columns of the schema, each with as many rows.
 fn printed(schema: &Schema, lines: &str, rounded: &mut [Rounded]) -> Result<Vec<Printed>, Error> {
     let mut all = Vec::new();
-    for (text, line) in lines.lines().zip(1..) {
-        let read: Line = serde_json::from_str(text).map_err(|error| {
+    // One may take several lines, as what `jq` prints does.
+    let mut given = serde_json::Deserializer::from_str(lines).into_iter::<Line>();
+    loop {
+        let from = &lines[given.byte_offset()..];
+        let blank = from.len() - from.trim_start().len();
+        let line = 1 + newlines(&lines[..given.byte_offset() + blank]);
+        let Some(read) = given.next() else {
+            break;
+        };
+        let read = read.map_err(|error| {
             let said = error.to_string();
             let why = said.split(" at line ").next().unwrap_or(&said);
-            bad(format!("line {line}, column {}: {why}", error.column()))
+            let (line, column) = (error.line(), error.column());
+            bad(format!("line {line}, column {column}: {why}"))
         })?;
         for group in read.row_groups {
             let index = group.index;
@@ -479,6 +488,10 @@ fn printed(schema: &Schema, lines: &str, rounded: &mut [Rounded]) -> Result<Vec<
         }
     }
     Ok(all)
+}
+
+fn newlines(text: &str) -> usize {
+    text.bytes().filter(|byte| *byte == b'\n').count()
 }
 
 fn columns_of(

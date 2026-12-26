@@ -11,6 +11,7 @@
 //! trame parse --each FIELD [the same options] DESCRIPTION FILE
 //! trame write [the same options] --from VALUES [--adjust] DESCRIPTION
 //! trame write --format parquet --set PATH=VALUE... FILE
+//! trame write --format parquet --from VALUES FILE
 //! trame formats
 //! ```
 //!
@@ -196,6 +197,7 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
                    DESCRIPTION FILE
        trame write [the options of parse] [--adjust] --from VALUES DESCRIPTION
        trame write --format parquet --set PATH=VALUE... FILE
+       trame write --format parquet --from VALUES FILE
        trame formats [--licences]
 
 parse   prints what each file holds as JSON, one line for each file
@@ -217,7 +219,8 @@ formats lists the formats that need no description: the name, the licence
 --from VALUES   of write: the values that the file is made from, in a file of
                 JSON or YAML as parse prints them (- for standard input); a
                 size, a count, a position or a checksum may be left out, and
-                one that is not what follows from the rest is refused
+                one that is not what follows from the rest is refused.
+                Of Parquet, the rows that it has, with the columns of FILE
 --adjust        of write --from: work out again what is given and is not what
                 follows from the rest, and tell it
 --whole         of parse: print what no value says of the file too, under
@@ -409,8 +412,16 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         if command != Command::Write {
             return Err("--from is for write".into());
         }
-        if !set.is_empty() || !files.is_empty() {
-            return Err("--from: it takes no file and no --set".into());
+        if !set.is_empty() {
+            return Err("--from: it takes no --set".into());
+        }
+        match (&by, files.len()) {
+            (By::Parquet(_), 1) => {}
+            (By::Parquet(_), _) => {
+                return Err("--from: a file of Parquet gives its columns".into());
+            }
+            (_, 0) => {}
+            _ => return Err("--from: it takes no file".into()),
         }
     } else if files.is_empty() {
         return Err("no file".into());
@@ -422,8 +433,8 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     if given > 0 && matches!(by, By::Parquet(_)) {
         return Err("--format parquet: - is not taken, a file is read by parts".into());
     }
-    if adjust && from.is_none() {
-        return Err("--adjust is for write --from".into());
+    if adjust && (from.is_none() || matches!(by, By::Parquet(_))) {
+        return Err("--adjust is for write --from, and not for --format parquet".into());
     }
     if whole && (command != Command::Parse || matches!(by, By::Parquet(_))) {
         return Err("--whole is for parse, and not for --format parquet".into());
@@ -443,10 +454,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         (Command::Write, false) if files.len() > 1 => {
             return Err("write: one file at a time".into());
         }
-        (Command::Write, _) if from.is_some() && matches!(by, By::Parquet(_)) => {
-            return Err("--format parquet: it is not made from values".into());
-        }
-        (Command::Write, false) if matches!(&by, By::Parquet(of) if *of != Selection::default()) => {
+        (Command::Write, _) if matches!(&by, By::Parquet(of) if *of != Selection::default()) => {
             let options = "--column, --column-index and --row-group";
             return Err(format!("write: {options} are for parse and check"));
         }
@@ -752,7 +760,12 @@ fn main() -> ExitCode {
     let parser = match &args.by {
         By::Description(description) => described(&args, description),
         By::Format(name) => Parser::known_with(name, args.engine.unwrap_or(Engine::Compiled)),
-        By::Parquet(_) if args.command == Command::Write => return written(&args, rewritten),
+        By::Parquet(_) if args.command == Command::Write => {
+            return written(&args, |input, set| match &args.from {
+                Some(from) => with_rows(input, from),
+                None => rewritten(input, set),
+            });
+        }
         By::Parquet(selection) => {
             return print(&args, |file| selected(selection, args.check(), file));
         }
@@ -831,6 +844,15 @@ fn rewritten(input: &[u8], set: &Set) -> Written {
         edits.write()
     };
     let made = made().map_err(|error| error.to_string())?;
+    Ok((made.bytes, made.told))
+}
+
+/// A file of Parquet with the rows of a text, and the columns of another.
+fn with_rows(input: &[u8], from: &Path) -> Written {
+    let said = |why: String| format!("{}: {why}", from.display());
+    let text = read(from).map_err(|error| said(error.to_string()))?;
+    let text = String::from_utf8(text).map_err(|_| said("it is not text in UTF-8".into()))?;
+    let made = parquet::from_lines(input, &text).map_err(|error| said(error.to_string()))?;
     Ok((made.bytes, made.told))
 }
 

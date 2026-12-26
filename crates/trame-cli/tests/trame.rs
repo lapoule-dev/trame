@@ -319,7 +319,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 34] = [
+    let cases: [(&[&str], &str); 36] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -388,16 +388,26 @@ fn arguments_that_make_no_command_are_refused() {
         (&["parse", "--from", "-", &format], "--from is for write"),
         (
             &["write", "--from", "-", &format, &png],
-            "--from: it takes no file and no --set",
+            "--from: it takes no file",
         ),
         (
             &["write", "--from", "-", "--set", "a=1", &format],
-            "--from: it takes no file and no --set",
+            "--from: it takes no --set",
         ),
         (&["write", &format, "--from"], "--from: no file"),
         (
             &["write", "--adjust", "--set", "a=1", &format, &png],
-            "--adjust is for write --from",
+            "--adjust is for write --from, and not for --format parquet",
+        ),
+        (
+            &["write", "--format", "parquet", "--from", "-"],
+            "--from: a file of Parquet gives its columns",
+        ),
+        (
+            &[
+                "write", "--adjust", "--format", "parquet", "--from", "-", &png,
+            ],
+            "--adjust is for write --from, and not for --format parquet",
         ),
         (&["parse", "--each"], "--each: no field"),
         (

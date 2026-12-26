@@ -212,3 +212,48 @@ fn what_a_written_file_loses_is_told() {
     assert!(bytes.starts_with(b"PAR1"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The rows that are printed of a file, changed, make another with the same
+/// columns, however they are laid out.
+#[test]
+fn a_file_is_made_of_the_rows_that_are_printed() {
+    let dir = directory("parquet-from", &[("f.parquet", file())]);
+    let parse = |file: &str| run(COMMAND, &dir, &["parse", "--format", "parquet", file]).1;
+    let write = |text: &str| {
+        std::fs::write(dir.join("rows.json"), text).unwrap();
+        let from = ["--from", "rows.json", "f.parquet"];
+        let args = [&["write", "--format", "parquet"][..], &from].concat();
+        run_bytes(COMMAND, &dir, &args)
+    };
+    let printed = parse("f.parquet");
+    let more = printed.replacen("\"values\":[1]", "\"values\":[1,5]", 1);
+    let more = more.replacen("\"values\":[2]", "\"values\":[2,6]", 1);
+    assert_ne!(more, printed);
+    for text in [&more, &more.replace(',', ",\n  ")] {
+        let (code, bytes, err) = write(text);
+        let told = "trame: f.parquet: the file is no longer said to be of ";
+        assert!(code == Some(0) && err.starts_with(told), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        std::fs::write(dir.join("new.parquet"), bytes).unwrap();
+        assert_eq!(parse("new.parquet"), more);
+    }
+    for (text, why) in [
+        (
+            more.replace("[1,5]", "[1,5.5]"),
+            "line 1: row group 0: a[1]: a whole number is asked for, and 5.5 is given",
+        ),
+        (
+            format!("\n\n{}", printed.replace("[2]", "[]")),
+            "line 3: row group 0: b: 0 rows, where there are 1",
+        ),
+        (
+            format!("{printed}\n{{"),
+            "line 3, column 1: EOF while parsing an object",
+        ),
+    ] {
+        let (code, out, err) = write(&text);
+        let said = format!("trame: f.parquet: rows.json: {why}\n");
+        assert_eq!((code, out, err), (Some(1), vec![], said));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
