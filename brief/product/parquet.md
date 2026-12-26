@@ -145,8 +145,9 @@ The grammar lacks five things for it, none of which is only Parquet's:
 | The element of a list that has a given key | the field of a structure of Thrift by its number | Protobuf, TIFF, the metadata of Avro |
 | Reading only what is asked for | `--column`, `--row-group` | archives, databases, GGUF |
 
-Two of the enrichments of section 5.2 are in the model and refused by the
-lowering until now: layers, which the third line needs, and opaque regions.
+Two of the enrichments of section 5.2 were in the model and refused by the
+lowering: layers, which the third line needs, and opaque regions. Both are
+read since [point 127](../representation/layers.md).
 
 What was learnt in writing the reader by hand is worth as much for any
 description, and goes into the engines as the kernels of these constructs
