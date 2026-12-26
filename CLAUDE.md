@@ -346,7 +346,11 @@ crates/
                 description put around the one it judges; and
                 `benches/values`, from the bytes of a file to its values
                 next to other parsers, the table of the README, and
-                `benches/batch`, twenty files of one format; and the
+                `benches/batch`, twenty files of one format,
+                `benches/writing`, from values to the bytes of a file;
+                `corpus write`, `make` and `each`, which write the files
+                of the corpus with other values, from their values alone,
+                and read them while they come; and the
                 `family` command, which puts the known formats in one
                 graph (`family`): forms, proofs and the kernel that takes
                 them again, what forms have in common, the page

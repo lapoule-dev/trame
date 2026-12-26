@@ -136,6 +136,32 @@ tables are in [`reports/2026-12-25-values.md`](reports/2026-12-25-values.md):
 cargo bench -p trame-bench --bench values
 ```
 
+### Writing
+
+Time to make the same files from their values. trame then reads each file
+again and compares it with what was given, and that is in its times.
+
+| Input | trame, compiled | trame, reference | Next to it | |
+|---|---:|---:|---|---:|
+| PNG, checksums worked out | 1.66 ms | 3.59 ms | img-parts | 114.3 µs |
+| JPEG, its segments | 1.13 ms | 2.03 ms | img-parts | 32.9 µs |
+| WAV, every sample a number | 61.85 ms | 59.30 ms | hound, sample by sample | 1.37 ms |
+| Lines of ASCII, a list | 20.03 ms | 20.99 ms | `join` | 125.3 µs |
+| Base64, encoded | 3.48 ms | 3.36 ms | base64-simd | 64.4 µs |
+| JSON, compact | 331.53 ms | 353.36 ms | serde_json, `to_vec` | 1.88 ms |
+| YAML, block style | 2.62 s | 2.62 s | saphyr, `YamlEmitter` | 5.41 ms |
+
+Writing was asked to be right first, not fast: every crate beside it is
+faster.
+Compiled code halves the time of files made of structures. It does nothing
+for a text, which is written by trying the alternatives of its description:
+a mebibyte of YAML takes seconds. The
+[report](reports/2026-12-26-writing.md) says where the time goes.
+
+```sh
+cargo bench -p trame-bench --bench writing
+```
+
 ### A demonstration: Parquet, by column
 
 `trame parse --format parquet` gives everything a file of Parquet holds: every
