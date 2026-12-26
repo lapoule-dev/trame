@@ -200,7 +200,7 @@ impl Source for Given<'_> {
             return unsupported(NOT);
         };
         Ok(Some(match what {
-            What::User { .. } => match value {
+            What::User { .. } | What::Composite { .. } => match value {
                 Put::Map(_) => return Ok(None),
                 _ => return unsupported(NOT),
             },
@@ -236,7 +236,7 @@ impl Source for Given<'_> {
                     }
                 }
             },
-            What::Switch(_) | What::Composite { .. } | What::TypeParam(_) | What::Text(_) => {
+            What::Switch(_) | What::TypeParam(_) | What::Text(_) => {
                 return unsupported("what has no value of its own");
             }
         }))

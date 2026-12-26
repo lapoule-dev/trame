@@ -430,7 +430,7 @@ impl Host for Maker<'_, '_> {
             Reading::Number(_) => leaf::whole(lowered, of, to).ok(),
             _ => None,
         };
-        let bytes = self.spelled(Some(value), bytes);
+        let bytes = self.spelled(Some(value), bytes, false);
         self.put(stood.window, stood.at, &bytes, None, NONE)?;
         let number = number.and_then(|number| i64::try_from(number).ok());
         Ok((number, stood.at + bytes.len()))
