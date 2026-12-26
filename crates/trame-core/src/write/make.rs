@@ -13,7 +13,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,10 +36,12 @@ use crate::prim::Order;
 pub mod code;
 mod placed;
 mod unplaced;
+mod window;
 
 pub(super) use placed::{Here, placed};
 pub(super) use unplaced::Waiting;
 use unplaced::is_unplaced;
+use window::Windows;
 
 /// How many bytes of a file may be said by no value: the room that a size or
 /// a position leaves.
@@ -99,30 +101,6 @@ struct With<'r> {
 }
 
 type Rooms = HashMap<usize, usize>;
-
-/// Bytes that are written apart from those around them.
-struct Window {
-    bytes: Vec<u8>,
-    /// The bits that a value says.
-    said: Vec<u8>,
-    /// What holds it, and where it is there: nothing for the file itself.
-    stands: Option<(usize, usize)>,
-    /// How many bytes it takes there.
-    long: usize,
-    /// Where what is read in sequence ends.
-    end: usize,
-    /// What they are decoded with, for a stream of its own.
-    undo: Option<Undo>,
-    closed: bool,
-    /// Where others stand in it.
-    held: Vec<Range<usize>>,
-    /// Whose bytes it has: what is said of them is said of this value.
-    of: Option<At>,
-    /// Whether what no value says of it is given.
-    is_filled: bool,
-    /// The instances that stand in it, which come after all the rest.
-    later: VecDeque<Later>,
-}
 
 /// An instance that is read at a position.
 struct Later {
@@ -193,7 +171,7 @@ struct Maker<'m, 'a> {
     /// The types, when something in them is text, and which are nothing else.
     texts: Option<Types<'a>>,
     are_text: HashMap<usize, bool>,
-    windows: Vec<Window>,
+    windows: Windows,
     nodes: Vec<Node>,
     /// Those of the first structure.
     first: Vec<usize>,
@@ -467,6 +445,7 @@ fn once_here(
     levels: usize,
 ) -> Option<Once> {
     let made = Maker::new(writer, data, with, more).map(|maker| Maker {
+        windows: Windows::new(code.is_some()),
         run: code.map(|code| code.start()),
         ..maker
     });
@@ -512,7 +491,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             used: RefCell::default(),
             texts: (writer.kept.has_text(writer.library)).then(|| Types::new(writer.library)),
             are_text: HashMap::new(),
-            windows: Vec::new(),
+            windows: Windows::default(),
             nodes: Vec::new(),
             first: Vec::new(),
             free: Vec::new(),
@@ -621,29 +600,23 @@ impl<'m, 'a> Maker<'m, 'a> {
         of: Option<At>,
     ) -> usize {
         self.values.source().add_stream(long);
-        self.windows.push(Window {
-            bytes: Vec::new(),
-            said: Vec::new(),
-            stands,
-            long: 0,
-            end: 0,
-            undo,
-            closed: false,
-            held: Vec::new(),
-            of,
-            is_filled: false,
-            later: VecDeque::new(),
-        });
-        self.windows.len() - 1
+        self.windows.open(stands, undo, of)
     }
 
     /// Makes a window as long as this at least.
     fn reach(&mut self, window: usize, long: usize, node: usize) -> Result<(), Refused> {
-        let one = &mut self.windows[window];
-        let more = long.saturating_sub(one.bytes.len());
+        self.has_room(window, long, node)?;
+        self.windows.resize(window, long);
+        Ok(())
+    }
+
+    /// Whether a window may be this long.
+    fn has_room(&mut self, window: usize, long: usize, node: usize) -> Result<(), Refused> {
+        let more = long.saturating_sub(self.windows.long(window));
         if more == 0 {
             return Ok(());
         }
+        let one = &self.windows[window];
         // What stands in it could be there only once what follows it was.
         if one.closed && one.stands.is_some() {
             let room = self.more.entry(window).or_insert(0);
@@ -653,8 +626,6 @@ impl<'m, 'a> Maker<'m, 'a> {
             Some(room) => self.room = room,
             None => return self.at(node, "", "there is no room for it where it stands"),
         }
-        one.bytes.resize(long, 0);
-        one.said.resize(long, 0);
         Ok(())
     }
 
@@ -669,24 +640,28 @@ impl<'m, 'a> Maker<'m, 'a> {
     ) -> Result<(), Refused> {
         let end = at.saturating_add(bytes.len());
         self.room = self.room.saturating_add(bytes.len());
+        if self.run.is_some() && self.windows.goes_on(window, at) {
+            // Nothing is there: it is not made of zeros first.
+            self.has_room(window, end, node)?;
+            self.windows.add(window, at, bytes, mask);
+            return Ok(());
+        }
         self.reach(window, end, node)?;
-        let one = &mut self.windows[window];
-        let (old, said) = (&mut one.bytes[at..end], &mut one.said[at..end]);
-        let mut is_new = false;
-        for (index, new) in bytes.iter().enumerate() {
-            let mask = mask.map_or(0xff, |mask| mask[index]);
-            if (old[index] ^ new) & mask & said[index] != 0 {
+        let (old, said) = self.windows.from(window, at);
+        let is_new = match window::over(old, said, bytes, mask) {
+            Ok(is_new) => is_new,
+            Err(index) => {
+                let (old, new) = (old[index], bytes[index]);
                 let why = format!(
-                    "another value says {:#04x} where it says {new:#04x}, at {}",
-                    old[index],
+                    "another value says {old:#04x} where it says {new:#04x}, at {}",
                     at + index
                 );
                 return self.at(node, "", why);
             }
-            is_new |= (old[index] ^ new) & mask != 0 || mask & !said[index] != 0;
-            old[index] = old[index] & !mask | new & mask;
-            said[index] |= mask;
-        }
+        };
+        // What is among the bytes of another window is written there too.
+        let (window, base) = self.windows.owner(window);
+        let (one, at) = (&self.windows[window], base + at);
         if !one.closed || !is_new || self.more.contains_key(&window) {
             return Ok(());
         }
@@ -705,21 +680,23 @@ impl<'m, 'a> Maker<'m, 'a> {
         }
         self.fill_gaps(window, node)?;
         let functions = &self.writer.functions;
-        let one = &mut self.windows[window];
-        one.closed = true;
+        if self.windows.close(window) {
+            return Ok(());
+        }
+        let (one, decoded) = (&self.windows[window], self.windows.bytes(window));
         let Some((into, at)) = one.stands else {
             return Ok(());
         };
         let (bytes, mask) = match &one.undo {
-            None => (one.bytes.clone(), one.said.clone()),
+            None => (decoded.to_vec(), Some(self.windows.said(window).to_vec())),
             Some(undo) => {
                 let known = match self.with.encoded.is_empty() {
                     true => None,
-                    false => self.with.encoded.get(&Hash::of(&one.bytes)),
+                    false => self.with.encoded.get(&Hash::of(decoded)),
                 };
                 let bytes = match known {
                     Some(bytes) => Ok(Some(bytes.to_vec())),
-                    None => undo.encode(&[], &[], Some(&one.bytes), functions, node),
+                    None => undo.encode(&[], &[], Some(decoded), functions, node),
                 };
                 let bytes = match bytes {
                     Ok(Some(bytes)) => bytes,
@@ -729,14 +706,15 @@ impl<'m, 'a> Maker<'m, 'a> {
                         return self.at(node, "", why);
                     }
                 };
-                let mask = vec![0xff; bytes.len()];
-                (bytes, mask)
+                (bytes, None)
             }
         };
-        one.long = bytes.len();
+        self.windows[window].takes = bytes.len();
         self.windows[into].held.push(at..at + bytes.len());
-        self.put(into, at, &bytes, Some(&mask), node)?;
-        self.put_beside(into, at, &bytes);
+        self.put(into, at, &bytes, mask.as_deref(), node)?;
+        if mask.is_some() {
+            self.put_beside(into, at, &bytes);
+        }
         Ok(())
     }
 
@@ -754,14 +732,14 @@ impl<'m, 'a> Maker<'m, 'a> {
             if is_open {
                 self.reach(window, bytes.len(), node)?;
             }
-            let one = &self.windows[window];
-            let (places, end) = gaps(&one.said, &one.held);
-            let long = one.bytes.len();
+            let said = self.windows.said(window);
+            let (places, end) = gaps(said, &self.windows[window].held);
+            let long = said.len();
             if long != bytes.len() {
                 return Ok(());
             }
             let of_none = |place: Range<usize>| {
-                let (bytes, said) = (&bytes[place.clone()], &one.said[place]);
+                let (bytes, said) = (&bytes[place.clone()], &said[place]);
                 let bytes = bytes.iter().zip(said).map(|(byte, said)| byte & !said);
                 Gap::of(&bytes.collect::<Vec<u8>>())
             };
@@ -785,9 +763,9 @@ impl<'m, 'a> Maker<'m, 'a> {
             return Ok(());
         };
         self.beside.remove(&of);
-        let one = &self.windows[window];
-        let (places, end) = gaps(&one.said, &one.held);
-        let long = one.bytes.len();
+        let said = self.windows.said(window);
+        let (places, end) = gaps(said, &self.windows[window].held);
+        let long = said.len();
         let after = given.after.as_ref().map_or(0, Gap::long);
         let is_same = given
             .gaps
@@ -825,11 +803,12 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// Puts bytes in a window, which is long enough, and in those that have it
     /// in them already, where no value says them.
     fn put_beside(&mut self, window: usize, at: usize, bytes: &[u8]) {
-        let one = &mut self.windows[window];
-        let there = one.bytes[at..].iter_mut().zip(&one.said[at..]);
-        for ((old, said), new) in there.zip(bytes) {
-            *old = *old & said | new & !said;
+        let (old, said) = self.windows.from(window, at);
+        for ((old, said), new) in old.iter_mut().zip(said).zip(bytes) {
+            *old = *old & *said | new & !*said;
         }
+        let (window, base) = self.windows.owner(window);
+        let (one, at) = (&self.windows[window], base + at);
         // One that had to be longer has no room yet where it stands.
         if let (true, Some((into, from)), None) = (one.closed, one.stands, &one.undo)
             && !self.more.contains_key(&window)
@@ -850,27 +829,27 @@ impl<'m, 'a> Maker<'m, 'a> {
 
     /// The bytes of a value that is read as one piece, as it is spelled beside
     /// it. Only a text may be spelled in more bytes, or in fewer.
-    fn spelled(&mut self, value: Option<At>, bytes: Vec<u8>, is_text: bool) -> Vec<u8> {
+    fn spelled(&mut self, value: Option<At>, bytes: Cow<'m, [u8]>, is_text: bool) -> Cow<'m, [u8]> {
         let Some(of) = value else {
             return bytes;
         };
         if let Some(original) = &self.original {
             let is = original.bytes(of);
             let is = is.filter(|is| (is_text || is.len() == bytes.len()) && **is != bytes[..]);
-            let Some(is) = is.map(<[u8]>::to_vec) else {
+            let Some(is) = is else {
                 return bytes;
             };
-            let spelled = Some((is.clone(), bytes));
+            let spelled = Some((is.to_vec(), bytes.into_owned()));
             let left = Left {
                 spelled,
                 ..Left::default()
             };
             self.found.push((of, left));
-            return is;
+            return is.into();
         }
         let given = self.beside.get(&of).and_then(|left| left.spelled.as_ref());
         match given {
-            Some((is, instead)) if *instead == bytes => is.clone(),
+            Some((is, instead)) if *instead == *bytes => is.into(),
             Some(_) => {
                 let why = "the bytes given for it are of another value";
                 self.drop_beside(of, true, why.into());
@@ -1093,7 +1072,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             // long.
             None => {
                 let placed = self.with.placed.get(&(later.by, later.place));
-                let end = placed.map_or(self.windows[window].bytes.len(), |at| at.start);
+                let end = placed.map_or(self.windows.long(window), |at| at.start);
                 if self.windows[window].stands.is_none() && self.with.long.is_none() {
                     self.last.insert((later.by, later.place), end..end);
                 }
@@ -1484,7 +1463,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             return self.no(holder, slot, format!("its type is not known: {why}"));
         }
         let text = self.text(slot, (at, value), what, holder)?;
-        let text = text.map(|text| self.spelled(value, text, true));
+        let text = text.map(|text| self.spelled(value, text.into(), true));
         if let (None, Some(given)) = (&text, value.and_then(|at| self.values.source().get(at)))
             && !matches!(given, Put::Map(_))
         {
@@ -1536,7 +1515,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             }) if !is_decoded => self.values.source().left(cursor.window, cursor.at),
             _ => size,
         };
-        let room = self.with.rooms.get(&self.windows.len()).copied();
+        let room = self.with.rooms.get(&self.windows.how_many()).copied();
         let long = long.max(room);
         let window = self.open(Some((cursor.window, cursor.at)), undo, long, value);
         let mut inner = Cursor::start(window, 0);
@@ -1549,8 +1528,8 @@ impl<'m, 'a> Maker<'m, 'a> {
             self.fill(attr.extent.as_ref(), window, long, node)?;
         }
         self.close(window, node, deep)?;
-        self.nodes[node].end = self.windows[window].bytes.len();
-        cursor.at += self.windows[window].long;
+        self.nodes[node].end = self.windows.long(window);
+        cursor.at += self.windows[window].takes;
         if let Some(Extent::Terminated(ender)) = &attr.extent {
             self.ended(ender, 1, cursor, node)?;
         }
@@ -1588,7 +1567,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         else {
             return Ok(());
         };
-        let long = self.windows[window].bytes.len();
+        let long = self.windows.long(window);
         if long >= size {
             return Ok(());
         }
@@ -1695,11 +1674,11 @@ impl<'m, 'a> Maker<'m, 'a> {
         value: Option<At>,
         what: &What,
         holder: usize,
-    ) -> Result<(Put, bool), Refused> {
+    ) -> Result<(Cow<'m, Put>, bool), Refused> {
         match value.and_then(|at| self.values.source().get(at)) {
-            Some(value) => Ok((value.clone(), false)),
+            Some(value) => Ok((Cow::Borrowed(value), false)),
             None => match self.missing(slot, what) {
-                Some(value) => Ok(value),
+                Some((value, is_free)) => Ok((Cow::Owned(value), is_free)),
                 None => self.no(holder, slot, "it is not given"),
             },
         }
@@ -1820,7 +1799,12 @@ impl<'m, 'a> Maker<'m, 'a> {
             _ => self.size(slot),
         };
         let room = room.filter(|_| undo.is_none());
-        let bytes = match leaf::fresh(self.writer.lowered, of, &to, room) {
+        let lowered = self.writer.lowered;
+        let bytes = match &to {
+            Cow::Borrowed(to) => leaf::fresh(lowered, of, to, room),
+            Cow::Owned(to) => leaf::fresh(lowered, of, to, room).map(|one| one.into_owned().into()),
+        };
+        let bytes = match bytes {
             Ok(bytes) => bytes,
             Err(why) => return self.no(holder, slot, why),
         };
@@ -1841,7 +1825,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             let node = self.add(holder, node);
             self.put(window, 0, &bytes, None, node)?;
             self.close(window, node, 0)?;
-            cursor.at += self.windows[window].long;
+            cursor.at += self.windows[window].takes;
             if let Some((ender, width)) = ender(slot.attr(), what) {
                 self.ended(&ender, width, cursor, node)?;
             }
@@ -1863,11 +1847,27 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// window that is decoded is a stream, after those that hold it.
     fn laid_out(mut self, end: usize) -> Made {
         let mut unsaid: Option<Unsaid> = None;
-        for one in self.windows.iter().filter(|one| !one.is_filled) {
-            let (gaps, end) = gaps(&one.said, &one.held);
+        for window in 0..self.windows.how_many() {
+            let one = &self.windows[window];
+            if one.is_filled {
+                continue;
+            }
+            // What holds one may be written where it stands once it is over:
+            // it has all that is said there, but when there is no room for
+            // the window in it, and the file is made again.
+            let (mut around, mut base) = (window, 0);
+            while let Some((into, at)) = self.windows[around].stands
+                && self.windows[around].undo.is_none()
+                && !self.more.contains_key(&around)
+            {
+                (around, base) = (into, base + at);
+            }
+            let long = self.windows.long(window);
+            let said = &self.windows.said(around)[base..base + long];
+            let (gaps, end) = gaps(said, &one.held);
             let mut gaps = gaps
                 .into_iter()
-                .chain(Some(end..one.said.len()).filter(|after| !after.is_empty()))
+                .chain(Some(end..long).filter(|after| !after.is_empty()))
                 .peekable();
             let Some(first) = gaps.peek().map(|first| first.start) else {
                 continue;
@@ -1893,21 +1893,23 @@ impl<'m, 'a> Maker<'m, 'a> {
             self.drop_beside(of, false, why);
         }
         let found = gathered(self.values.source(), std::mem::take(&mut self.found));
-        let mut bases = Vec::with_capacity(self.windows.len());
+        let mut bases = Vec::with_capacity(self.windows.how_many());
         let mut streams: Vec<Stream> = Vec::new();
-        let mut next = self.windows[0].bytes.len() as u64 + 1;
-        for one in &mut self.windows {
+        let mut next = self.windows.long(0) as u64 + 1;
+        for window in 0..self.windows.how_many() {
+            let one = &self.windows[window];
             let stands = one.stands.map(|(window, at)| bases[window] + at as u64);
             bases.push(match (stands, &one.undo) {
                 (None, _) => 0,
                 (Some(at), None) => at,
                 (Some(at), Some(_)) => {
                     let start = next;
-                    next += one.bytes.len() as u64 + 1;
+                    next += self.windows.long(window) as u64 + 1;
+                    let read = at..at + one.takes as u64;
                     streams.push(Stream {
                         start,
-                        bytes: std::mem::take(&mut one.bytes),
-                        read: at..at + one.long as u64,
+                        bytes: self.windows.take(window),
+                        read,
                     });
                     start
                 }
@@ -1949,7 +1951,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             }
         }
         Made {
-            bytes: std::mem::take(&mut self.windows[0].bytes),
+            bytes: self.windows.take(0),
             fields: Parsed {
                 end,
                 spans,
