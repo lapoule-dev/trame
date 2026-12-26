@@ -9,6 +9,7 @@ use trame_core::write::{Change, Dropped, Other, Put, Refused, Rest, Said, Unmade
 
 use crate::formats::Damaged;
 use crate::given::REST;
+use crate::relations::{Unheld, shown};
 use crate::{Failed, Parser, why};
 
 /// Why a file is not written.
@@ -32,6 +33,9 @@ pub enum NotWritten {
     /// What was given beside a value, that no value says, does not go with it
     /// any more.
     NotBeside(Vec<Dropped>),
+    /// Once written, the file would have a relation that does not hold, and
+    /// that is not one of those that did not before.
+    Unheld(Unheld),
     /// The description that the program carries cannot be read.
     Damaged,
 }
@@ -62,6 +66,7 @@ impl fmt::Display for NotWritten {
                 let all = all.iter().map(|one| one.told(REST));
                 f.write_str(&all.collect::<Vec<_>>().join("; "))
             }
+            NotWritten::Unheld(one) => write!(f, "with these values {one}"),
             NotWritten::ReadsAnother(None) => {
                 f.write_str("with these values the file would not be what the description says")
             }
@@ -91,8 +96,13 @@ pub struct Rewritten {
     /// same order.
     pub fields: Parsed,
     /// The fields that changed because of those that were asked for: a
-    /// size, a count or a position ([`Parser::path_of`]).
+    /// size, a count, a position or a checksum ([`Parser::path_of`]).
     pub followed: Vec<usize>,
+    /// The relations that did not hold in the file before, and that are left
+    /// as they were: nothing that they measure changed.
+    pub unheld: Vec<Unheld>,
+    /// Those that did not hold before, as they were then, and that do now.
+    pub repaired: Vec<Unheld>,
 }
 
 /// A file that was made from its values, and read again.
@@ -310,10 +320,19 @@ impl Parser {
         if let Some(field) = writer.differs(&written, &again) {
             return Err(NotWritten::ReadsAnother(Some(self.path_of(parsed, field))));
         }
+        let unheld = writer.unheld(&written.bytes, &again);
+        if let Some(new) = unheld.iter().find(|one| !written.unheld.contains(one)) {
+            return Err(NotWritten::Unheld(self.named(&again, new.clone())));
+        }
+        let (unheld, repaired): (Vec<_>, Vec<_>) =
+            (written.unheld.into_iter()).partition(|one| unheld.contains(one));
+        let named = |all: Vec<_>| all.into_iter().map(|one| self.named(parsed, one)).collect();
         Ok(Rewritten {
             bytes: written.bytes,
             fields: again,
             followed: written.followed,
+            unheld: named(unheld),
+            repaired: named(repaired),
         })
     }
 }
@@ -381,6 +400,27 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
             path(field),
             path(by)
         ),
+        Refused::Unlike {
+            field,
+            number,
+            is_checksum,
+            is_given,
+            is,
+            wanted,
+        } => {
+            let shown = |put| shown(lowered, parsed, *field, *is_checksum, put);
+            let number = number.map(|number| format!("[{number}]"));
+            let path = path(field) + &number.unwrap_or_default();
+            let (is, wanted) = (shown(is), shown(wanted));
+            match is_given {
+                true => format!("{path} is given {is}, and {wanted} follows from the rest"),
+                false => {
+                    format!(
+                        "{path} is asked to be {is} by what uses it, and {wanted} by its relation"
+                    )
+                }
+            }
+        }
         Refused::Overlap { field } => {
             format!("{}: its bytes are also those of another field", path(field))
         }

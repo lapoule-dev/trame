@@ -78,7 +78,7 @@ mod written;
 pub use names::Known;
 pub(crate) use names::Member;
 pub(crate) use quick::{Computes, Number, Quick, Scratch, computes};
-pub(crate) use related::{Related, Worth};
+pub(crate) use related::{Related, Worked, Worth};
 pub use spans::Spans;
 pub(crate) use spans::same;
 pub(crate) use told::{Needs, Seen, brief, of_the_file};
