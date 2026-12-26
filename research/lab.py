@@ -124,6 +124,18 @@ def spans(description, files, dirs=(GALLERY,), timeout=600):
     return list(records(out))
 
 
+def follows(description, files, dirs=(GALLERY,), most=200, timeout=900):
+    """What of each of these files follows from the rest of it: for each
+    file, whether the writer makes it again from its values, and the
+    classes of values that can all be left out at once (`trame-lab
+    follows`)."""
+    include = [part for directory in dirs for part in ("-I", directory)]
+    out, code, err = run(LAB, "follows", *include, "--most", most, description, *files, timeout=timeout)
+    if code != 0:
+        raise RuntimeError(err.strip())
+    return [json.loads(line) for line in out.splitlines()]
+
+
 # The codes. Each is the length in bits of a message that a decoder reads
 # back, given how many bytes there are where the code says so.
 
@@ -256,14 +268,16 @@ def classes(record, data):
     return out
 
 
-def owner(record):
+def owner(record, without=()):
     """For each byte of the file, the field of the plan that names it, -1
     for none. A byte that several fields name, as when an instance reads
-    again what a field took as bytes, goes to the shortest of them."""
+    again what a field took as bytes, goes to the shortest of them. The
+    fields of `without` name nothing."""
     size = record.head["len"]
     out = np.full(size, -1, np.int64)
     leaves = record.leaves()
     leaves = leaves[(leaves["end"] <= size) & (leaves["end"] > leaves["start"])]
+    leaves = leaves[~np.isin(leaves["field"], list(without))]
     lengths = (leaves["end"] - leaves["start"]).astype(np.int64)
     leaves, lengths = leaves[np.argsort(-lengths, kind="stable")], np.sort(lengths)[::-1]
     index = np.repeat(leaves["start"].astype(np.int64) - np.cumsum(lengths) + lengths, lengths)
