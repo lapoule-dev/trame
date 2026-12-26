@@ -79,3 +79,16 @@ fn what_would_take_too_much_to_write_is_refused() {
     assert_eq!(refused(&nested(8)), long);
     assert_eq!(refused(&nested(28)), long);
 }
+
+/// A choice that is made on where the stream stands takes a case or not by
+/// when it is asked for.
+#[test]
+fn a_choice_that_may_take_a_case_later_is_refused() {
+    refuses(
+        "{meta: {id: t}, seq: [{id: a, type: u1}, {id: z, type: u1, if: r == 0}], instances: {r: {pos: 0, type: {switch-on: $, cases: {1: u1}}}}}",
+        "
+        a => lowered
+        _io.pos => t/z: expr/instance that may be nothing, where a plan needs a value
+        ",
+    );
+}
