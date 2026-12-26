@@ -30,6 +30,8 @@
 //! equal to nothing already where they are not there, and what is asked of
 //! a member or of an element is no match (see `under_if`).
 //!
+//! An instance that is read and whose choice takes no case is nothing too.
+//!
 //! A field of the sequence is another matter: Kaitai's languages do not
 //! agree on what one that was not read is, and it is 0 here.
 
@@ -127,7 +129,7 @@ struct Absent<'a> {
 /// The library with what is made of such instances written so. Nothing when
 /// there is none.
 pub(super) fn written_out(source: Source) -> Option<Rewritten> {
-    let conditional = |ty: &Type| ty.instances.iter().any(|one| cond_of(one).is_some());
+    let conditional = |ty: &Type| ty.instances.iter().any(may_say_no);
     if !to_copy(source)?.iter().any(|(ty, _)| conditional(ty)) {
         return None;
     }
@@ -174,6 +176,27 @@ pub(super) fn written_out(source: Source) -> Option<Rewritten> {
         }
     });
     Some(written)
+}
+
+/// Whether an instance may be nothing: its `if` may say no, or its choice may
+/// take no case.
+fn may_say_no(instance: &Instance) -> bool {
+    cond_of(instance).is_some() || choice_of(instance).is_some()
+}
+
+/// The choice of an instance that is read, when it may take no case: what has
+/// a size is bytes then, and an array is there with no element.
+fn choice_of(instance: &Instance) -> Option<&Switch<What>> {
+    let InstanceBody::Read { attr, .. } = &instance.body else {
+        return None;
+    };
+    match &attr.what {
+        What::Switch(choice) if attr.extent.is_none() && attr.repeat.is_none() => {
+            let any_other = choice.cases.iter().any(|(key, _)| key.is_none());
+            (!any_other).then_some(choice)
+        }
+        _ => None,
+    }
 }
 
 /// The condition of an instance, when it may say no.
@@ -341,7 +364,7 @@ impl<'a> Absent<'a> {
                 if shadowed {
                     continue;
                 }
-                if cond_of(one).is_some() {
+                if may_say_no(one) {
                     found.push((ty, &one.id));
                 }
                 if let InstanceBody::Value { value, .. } = &one.body {
@@ -413,6 +436,7 @@ impl<'a> Absent<'a> {
         };
         let says = |cond: Expr| under.iter().any(|one| implies(one, &cond));
         alone
+            && choice_of(one).is_none()
             && cond_of(one)
                 .is_some_and(|cond| !self.goes_on(cond) && each_of(cond).into_iter().all(says))
     }
@@ -524,9 +548,23 @@ impl<'a> Absent<'a> {
         let cond = cond_of(one).map_or(Expr::Bool(true), |cond| self.truth(&at, cond));
         let value = match &one.body {
             InstanceBody::Value { value, .. } => self.there(&self.under(&at, &cond), value),
-            InstanceBody::Read { .. } => None,
+            InstanceBody::Read { .. } => {
+                choice_of(one).map(|choice| self.any_case(&self.under(&at, &cond), choice))
+            }
         };
         Some(and(cond, value.unwrap_or(Expr::Bool(true))))
+    }
+
+    /// What says that a choice takes one of its cases. One that goes on takes
+    /// another at another time, and Kaitai asks again where it took none.
+    fn any_case(&self, at: &At<'a>, choice: &Switch<What>) -> Expr {
+        if self.goes_on(&choice.on) {
+            return Expr::Name(UNSAID.into());
+        }
+        let is = |key: &Expr| self.truth(at, &two(BinOp::Eq, choice.on.clone(), key.clone()));
+        let keys = choice.cases.iter().filter_map(|(key, _)| key.as_ref());
+        let any = keys.map(is).reduce(|one, other| two(BinOp::Or, one, other));
+        self.counted(any.unwrap_or(Expr::Bool(false)))
     }
 
     /// What was written, when there is as much left to write: it is counted

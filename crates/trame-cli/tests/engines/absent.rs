@@ -160,3 +160,36 @@ fn the_data_has_what_is_made_of_one() {
         "#,
     );
 }
+
+/// What is read by a choice that takes no case is nothing too.
+#[test]
+fn an_instance_whose_choice_takes_no_case_is_nothing() {
+    reads(
+        r#"
+        seq: [{id: n, type: u1}, {id: z, type: u1, if: r != n}], instances: {r: {pos: 0, type: {switch-on: n, cases: {1: u1, 2: u1}}}, v: {value: 'r == n'}}
+            => 01 05 => {"n":1,"r":1,"v":true}
+        => 00 05 => {"n":0,"z":5,"v":false}
+        => 03 05 => {"n":3,"z":5,"v":false}
+        seq: [{id: n, type: u1}, {id: z, type: u1, if: r == 0}], instances: {r: {pos: 0, type: {switch-on: n, cases: {1: u1, 0: u1}}, if: n < 9}}
+            => 00 05 => {"n":0,"z":5,"r":0}
+        => 03 05 => {"n":3}
+        => 09 05 => {"n":9}
+        seq: [{id: n, type: u1}, {id: z, type: u1, if: r == 0}], instances: {r: {pos: 0, type: {switch-on: n, cases: {1: u1, _: u2le}}}}
+            => 00 00 => {"n":0,"z":0,"r":0}
+        => 01 00 => {"n":1,"r":1}
+        seq: [{id: n, type: u1}, {id: o, type: p(r), if: n < 9}], instances: {r: {pos: 0, type: {switch-on: n, cases: {1: u1, 0: u1}}, if: n < 9}}, types: {p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1, if: i == 0}, {id: b, type: u1}]}}
+            => 00 05 06 => {"n":0,"o":{"a":5,"b":6},"r":0}
+        => 03 05 => {"n":3,"o":{"b":5}}
+        => 01 05 => {"n":1,"o":{"b":5},"r":1}
+        seq: [{id: n, type: u1}, {id: z, type: u1, if: a.size == 0}], instances: {a: {pos: 1, type: {switch-on: n, cases: {1: u1}}, repeat: expr, repeat-expr: 1}}
+            => 03 05 => {"n":3,"z":5,"a":[]}
+        => 01 05 => {"n":1,"a":[5]}
+        seq: [{id: n, type: u1}, {id: z, size: r}], instances: {r: {pos: 0, type: {switch-on: n, cases: {1: u1}}}}
+            => 01 05 => {"n":1,"z":"05","r":1}
+        => 00 05 => no match
+        seq: [{id: n, type: u1}, {id: o, type: p(r)}], instances: {r: {pos: 0, type: {switch-on: n, cases: {1: u1}}}}, types: {p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}, {id: b, type: u1, if: i == 0}], instances: {v: {value: i}, w: {value: 'i != 1'}}}}
+            => 01 05 => {"n":1,"o":{"a":5,"v":1,"w":false},"r":1}
+        => 00 05 => {"n":0,"o":{"a":5,"w":true}}
+        "#,
+    );
+}
