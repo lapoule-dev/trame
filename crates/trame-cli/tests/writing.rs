@@ -367,11 +367,30 @@ fn what_nothing_can_say_is_refused() {
         seq: [{id: n, type: u1}, {id: t, type: str, size: n}] => ff 00*255 => t: abc; n: 3 => 03616263
         seq: [{id: m, type: u1}, {id: n, type: u1}, {id: t, type: str, size: n + m}] => 0101 'ab' => t: abc => t would take 3 bytes, and its size is 2: several fields say it together
         ## Another field reads the same bytes.
-        seq: [{id: a, type: u2}], instances: {b: {pos: 0, size: 1}} => 0102 => a: 0x0202 => 0202
-        => 0102 => b: 010203 => b would take 3 bytes, and its size is 1: no field of the file says it
+        seq: [{id: a, type: u2}], instances: {b: {pos: 0, size: 1}} => 0102 => b: 010203 => b would take 3 bytes, and its size is 1: no field of the file says it
         ## It would be another file.
         seq: [{id: a, type: u1}, {id: b, type: u1, if: a == 1}] => 01 02 => a: 0 => b is there, and its condition does not hold: (a == 1), where a is 0
         seq: [{id: a, contents: [1]}, {id: b, type: u1}] => 01 02 => a: 02 => with these values the file would not be what the description says
+        ",
+    );
+}
+
+/// A field that is read from bytes of another one changes with it, and is
+/// told with what follows.
+#[test]
+fn what_reads_the_same_bytes_is_told() {
+    writes(
+        "
+        seq: [{id: a, type: u2}], instances: {b: {pos: 0, size: 1}} => 0102 => a: 0x0202 => 0202 b
+        => 0102 => a: 0x0103 => 0103
+        seq: [{id: a, type: b4}, {id: b, type: b4}], instances: {c: {pos: 0, type: b2}, d: {pos: 0, type: b4le}} => 12 => a: 5 => 52 c
+        => 12 => a: 3 => 32
+        => 12 => b: 3 => 13 d
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n}], instances: {h: {pos: 0, type: u1}} => 02 'ab' => t: abc => 03616263 n h
+        seq: [{id: n, type: u1}, {id: a, type: u1, repeat: expr, repeat-expr: 3}], instances: {b: {pos: 1, type: u2, repeat: expr, repeat-expr: 1}} => 02 010203 => a[1]: 7 => 02010703 b
+        => 02 010203 => a[2]: 7 => 02010207
+        ## In bytes that are decoded, and in those that they are decoded from.
+        seq: [{id: a, size: 2, process: xor(1), type: a}], instances: {r: {pos: 0, type: u1}, s: {pos: 1, type: u1}}, types: {a: {seq: [{id: x, type: u2}], instances: {y: {pos: 1, type: u1}}}} => 0102 => a.x: 5 => 0104 a.y s
         ",
     );
 }

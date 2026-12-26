@@ -18,7 +18,7 @@ use super::{
     given_unheld, layout, steps, sums,
 };
 use crate::computed::{At, FIRST, Leaf, Read};
-use crate::contents::Item;
+use crate::contents::{Item, bits};
 use crate::lower::{Lowered, Reading, ender_width};
 use crate::model::{Attr, Extent, What};
 use crate::plan::{Parsed, Span};
@@ -527,11 +527,23 @@ impl Writer<'_> {
             Box::new(Unmade { refused, fields })
         })?;
         now.moves.extend(moves);
-        if let Some(field) = self.other_bytes((input, parsed), changes, &now, &written) {
+        let to = |field: usize| (now.moves.iter()).try_fold(field, |field, moved| moved.to(field));
+        let known = changes.iter().filter_map(|one| to(one.field));
+        let known: BTreeSet<usize> = known.chain(written.followed.iter().copied()).collect();
+        let lists = now.lists.keys().filter_map(|list| to(*list));
+        let others = known.iter().copied().chain(lists).collect();
+        let others = self.others((input, parsed), to, &others, &written);
+        let is_shared = |field: &usize| {
+            let (fields, spans) = (&written.fields, &written.fields.spans);
+            let is = |other: &usize| layout::share(fields, &spans[*field], &spans[*other]);
+            known.iter().any(is)
+        };
+        if let Some(field) = others.iter().find(|field| !is_shared(field)) {
+            let refused = Refused::Overlap { field: *field };
             let fields = written.fields;
-            let refused = Refused::Overlap { field };
             return Err(Box::new(Unmade { refused, fields }));
         }
+        written.followed.extend(others);
         // What nobody gave is told with what followed: it is worked out too.
         written.followed.extend(&now.free);
         written.followed.sort_unstable();
@@ -575,35 +587,42 @@ impl Writer<'_> {
         Ok(edited)
     }
 
-    /// The first field that stayed and whose bytes are others: nobody asked for
-    /// that and nothing follows from it, but for what reads bytes that are
-    /// also those of a field that is another.
-    fn other_bytes(
+    /// The fields that stayed and whose bytes are others, though nobody asked
+    /// for that and nothing makes it follow: in a file that is sound, those
+    /// that read bytes which are also of a field that is another. `to` gives
+    /// the place of a field in the file that was written, and `known` the
+    /// places there of those that are others.
+    pub(super) fn others(
         &self,
         (input, parsed): (&[u8], &Parsed),
-        changes: &[Change],
-        now: &Now<'_>,
+        to: impl Fn(usize) -> Option<usize>,
+        known: &BTreeSet<usize>,
         written: &Written,
-    ) -> Option<usize> {
-        let fields = &written.fields;
-        let to = |field: usize| (now.moves.iter()).try_fold(field, |field, moved| moved.to(field));
-        let others = changes.iter().filter_map(|one| to(one.field));
-        let others: BTreeSet<usize> = others.chain(written.followed.iter().copied()).collect();
-        let is_same = |old: usize| {
-            let (span, reading) = (&parsed.spans[old], self.reading(&parsed.spans[old]));
-            let holds = matches!(reading, Reading::Structure | Reading::Array)
-                || span.inside > 0
-                || now.lists.contains_key(&old);
-            let new = to(old).filter(|new| !holds && !others.contains(new))?;
-            if self.is_number(span) {
+    ) -> Vec<usize> {
+        let is_other = |old: usize| {
+            let span = &parsed.spans[old];
+            let holds = matches!(self.reading(span), Reading::Structure | Reading::Array);
+            if holds || span.inside > 0 || self.is_number(span) {
                 return None;
             }
-            let now = &fields.spans[new];
-            let is_same = parsed.bytes(input, span) == fields.bytes(&written.bytes, now);
-            let again = |other: &usize| layout::share(fields, now, &fields.spans[*other]);
-            (!is_same && !others.iter().any(again)).then_some(new)
+            let new = to(old).filter(|new| !known.contains(new))?;
+            let now = &written.fields.spans[new];
+            let now = written.fields.bytes(&written.bytes, now);
+            let was = parsed.bytes(input, span);
+            let is_same = match *self.reading(span) {
+                Reading::Bits {
+                    taken,
+                    width,
+                    order,
+                } => {
+                    let bits = |bytes: Option<&[u8]>| bits(bytes?, taken, width, order).ok();
+                    bits(was) == bits(now)
+                }
+                _ => was == now,
+            };
+            (!is_same).then_some(new)
         };
-        (0..parsed.spans.len()).find_map(is_same)
+        (0..parsed.spans.len()).filter_map(is_other).collect()
     }
 
     /// The way to what came by one of the swaps, once all is done.

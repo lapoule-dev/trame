@@ -186,7 +186,8 @@ pub struct Written {
     /// where they stand now.
     pub fields: Parsed,
     /// The fields that changed because of others, by their places among
-    /// those of the run, in order.
+    /// those of the run, in order: what follows from them, and what reads
+    /// bytes of theirs.
     pub followed: Vec<usize>,
     /// The numbers that follow from others and that could be different ones:
     /// nothing in the file says which.
@@ -657,7 +658,15 @@ impl<'a> Writer<'a> {
         }
         let was = self.was(input, parsed);
         let settled = self.settled((input, parsed), edits, true, was, &|_| false);
-        settled.map(|(written, _)| written)
+        let (mut written, moves) = settled?;
+        // What reads bytes that changed is another too.
+        let to = |field: usize| (moves.iter()).try_fold(field, |field, moved| moved.to(field));
+        let known = changes.iter().filter_map(|one| to(one.field));
+        let known = known.chain(written.followed.iter().copied()).collect();
+        let others = self.others((input, parsed), to, &known, &written);
+        written.followed.extend(others);
+        written.followed.sort_unstable();
+        Ok(written)
     }
 
     /// What this says of a file as it is and is not so: it is no business of
