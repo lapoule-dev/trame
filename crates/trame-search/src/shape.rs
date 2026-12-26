@@ -325,6 +325,48 @@ pub(crate) fn replace(library: &Library, place: &Place, mut fields: Vec<Attr>) -
     Some(library)
 }
 
+/// Makes a number of a field of plain bytes that is read before a leaf, of
+/// as many bytes as the number: it keeps its name and its condition.
+fn number_at(ty: &mut Type, number: Option<(usize, Prim)>) -> Option<()> {
+    let Some((at, prim)) = number else {
+        return Some(());
+    };
+    let attr = ty.seq.get_mut(at)?;
+    let as_many = reach(attr)? == Reach::Fixed(prim.size() as u64);
+    (as_many && attr.what == What::Bytes).then_some(())?;
+    attr.what = What::Number(Number::Exact(prim));
+    attr.extent = None;
+    Some(())
+}
+
+/// The description with the first bytes of a leaf of plain bytes as a leaf
+/// of their own, as many as an expression says: the two are in the place
+/// of the leaf, in its sequence, where the expression can name the fields
+/// read before. What is left is the size of the leaf less the expression.
+/// A field of plain bytes that the expression names becomes the number
+/// that it is read as.
+pub(crate) fn with_sized(
+    library: &Library,
+    place: &Place,
+    size: &Expr,
+    number: Option<(usize, Prim)>,
+) -> Option<Library> {
+    let mut library = library.clone();
+    let ty = type_at_mut(&mut library, &place.types)?;
+    let attr = ty.seq.get(place.attr)?;
+    let less = |all: Expr| Expr::Binary(BinOp::Sub, Box::new(all), Box::new(size.clone()));
+    let rest = match reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())? {
+        Reach::ToEnd => to_end(),
+        Reach::Fixed(count) => worked(less(Expr::Int(i128::from(count)))),
+        Reach::Worked(all) => worked(less(all)),
+    };
+    ty.seq
+        .splice(place.attr..=place.attr, [worked(size.clone()), rest]);
+    number_at(ty, number)?;
+    name(&mut library);
+    Some(library)
+}
+
 /// The description with one case more where a leaf is: the bytes that are
 /// read there when the tag of the record is worth `value` are a type of
 /// their own, which is bytes to the end.
@@ -377,12 +419,39 @@ pub(crate) fn name(library: &mut Library) {
     }
 }
 
+/// Gives the names of an expression the names that their fields took: all
+/// at once, so that a name that one field left and another took is not
+/// mistaken.
+fn rename(expr: &mut Expr, fields: &[(String, String)]) {
+    match expr {
+        Expr::Name(name) => {
+            if let Some((_, new)) = fields.iter().find(|(old, _)| old == name) {
+                *name = new.clone();
+            }
+        }
+        Expr::Unary(_, inner) => rename(inner, fields),
+        Expr::Binary(_, left, right) => {
+            rename(left, fields);
+            rename(right, fields);
+        }
+        _ => {}
+    }
+}
+
 fn name_type(ty: &mut Type) {
     let mut renamed: Vec<(String, String)> = Vec::new();
+    // The fields that change their name: an expression of the sequence
+    // that names one follows it.
+    let mut fields: Vec<(String, String)> = Vec::new();
     for (place, attr) in ty.seq.iter_mut().enumerate() {
         let keeps = matches!(attr.id.as_deref(), Some(TAG | LENGTH));
         if !keeps {
-            attr.id = Some(format!("f{place}"));
+            let new = format!("f{place}");
+            if let Some(old) = attr.id.replace(new.clone())
+                && old != new
+            {
+                fields.push((old, new));
+            }
         }
         let mut rename = |what: &mut What, new: String| {
             if let What::User { path, .. } = what
@@ -402,6 +471,18 @@ fn name_type(ty: &mut Type) {
                 }
             }
             what => rename(what, format!("t{place}")),
+        }
+    }
+    for attr in &mut ty.seq {
+        if let Some(Extent::Sized {
+            size: Size::Bytes(size),
+            ..
+        }) = &mut attr.extent
+        {
+            rename(size, &fields);
+        }
+        if let What::Switch(switch) = &mut attr.what {
+            rename(&mut switch.on, &fields);
         }
     }
     // Each type takes the name of the field that reads it, whatever the
@@ -618,6 +699,97 @@ mod tests {
         assert_eq!(ids(&whole), [TAG, LENGTH, "f2"]);
         let two = replace(&chain, &length, vec![bits(3), bits(13)]).unwrap();
         assert_eq!(ids(&two), [TAG, "f1", "f2", "f3"]);
+    }
+
+    #[test]
+    fn a_part_sized_by_a_field_leaves_what_the_leaf_had_more() {
+        let one = Prim::from_name("u1").unwrap();
+        let size = parse("4 * f0 - 1").unwrap();
+        let rest = |text: &str| worked(parse(text).unwrap());
+        // Of bytes to the end, of bytes of a fixed size, and of bytes of
+        // a size that is worked out.
+        let leaves = [
+            (to_end(), to_end()),
+            (bytes(40), rest("40 - (4 * f0 - 1)")),
+            (rest("f0 + 9"), rest("f0 + 9 - (4 * f0 - 1)")),
+        ];
+        for (leaf, left) in leaves {
+            let library = of(vec![bytes(1), leaf]);
+            let sized = with_sized(&library, &at(1), &size, Some((0, one))).unwrap();
+            // The field that the size names becomes a number.
+            let expected = of(vec![number(one), worked(size.clone()), left]);
+            assert_eq!(sized, expected);
+        }
+        // A field that is a number already stays as it is.
+        let library = of(vec![number(one), to_end()]);
+        let sized = with_sized(&library, &at(1), &size, None).unwrap();
+        assert_eq!(sized, of(vec![number(one), worked(size.clone()), to_end()]));
+        // A field that is there when there is room keeps its condition.
+        let library = of(vec![when_room(bytes(1), 1), to_end()]);
+        let sized = with_sized(&library, &at(1), &size, Some((0, one))).unwrap();
+        assert_eq!(
+            sized.roots[0].seq[0],
+            named("f0", when_room(number(one), 1))
+        );
+        // Not of a leaf that has a condition, of what is no plain bytes,
+        // nor by a field that is no bytes of a fixed size.
+        let library = of(vec![
+            bytes(1),
+            when_room(bytes(8), 8),
+            number(one),
+            to_end(),
+        ]);
+        assert_eq!(with_sized(&library, &at(1), &size, None), None);
+        assert_eq!(with_sized(&library, &at(2), &size, None), None);
+        assert_eq!(with_sized(&library, &at(3), &size, Some((2, one))), None);
+        assert_eq!(with_sized(&library, &at(3), &size, Some((9, one))), None);
+        // Nor by bytes that are not as many as the number.
+        let two = Prim::from_name("u2be").unwrap();
+        assert_eq!(with_sized(&library, &at(3), &size, Some((0, two))), None);
+        assert!(with_sized(&library, &at(3), &size, Some((0, one))).is_some());
+        assert_eq!(with_sized(&library, &at(9), &size, None), None);
+    }
+
+    #[test]
+    fn an_expression_follows_the_fields_that_it_names() {
+        let one = Prim::from_name("u1").unwrap();
+        // A size that names two fields, and bytes read by one of them.
+        let size = worked(parse("-f1 + 2 * f2").unwrap());
+        let on = Expr::Name("f2".into());
+        let read_by = |on: Expr| Attr {
+            what: What::Switch(Switch {
+                on,
+                cases: vec![(None, What::Bytes)],
+            }),
+            ..to_end()
+        };
+        let seq = vec![bytes(4), number(one), number(one), size, read_by(on)];
+        let mut library = of(seq);
+        // A field more before them: each takes the name that another
+        // had, and the expressions name the same fields as before.
+        library.roots[0].seq.insert(0, bytes(1));
+        name(&mut library);
+        let size = worked(parse("-f2 + 2 * f3").unwrap());
+        let on = Expr::Name("f3".into());
+        let seq = vec![
+            bytes(1),
+            bytes(4),
+            number(one),
+            number(one),
+            size,
+            read_by(on),
+        ];
+        assert_eq!(library, of(seq));
+        // A field fewer.
+        library.roots[0].seq.remove(0);
+        library.roots[0].seq.remove(0);
+        name(&mut library);
+        let size = worked(parse("-f0 + 2 * f1").unwrap());
+        let on = Expr::Name("f1".into());
+        assert_eq!(
+            library,
+            of(vec![number(one), number(one), size, read_by(on)])
+        );
     }
 
     #[test]

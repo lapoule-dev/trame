@@ -1,5 +1,5 @@
 //! The moves that depend on what is around a leaf: the stream that holds
-//! it, and the fields of bits next to it.
+//! it, and the fields that are read before it in its sequence.
 //!
 //! - **whole**: a leaf of one, two or four bytes in every view, plain bytes
 //!   or a number, is the size of the stream that holds it, less a constant
@@ -13,6 +13,12 @@
 //!   field that is there when there is room for it: the first field of
 //!   bits keeps that condition and the second cannot, so the two claim
 //!   that the field is there.
+//! - **sized**: the first `a * N + b` bytes of a leaf of plain bytes are a
+//!   leaf of their own, where `N` is a field read before it in its
+//!   sequence, `a` one of [`TIMES`], and `b` nothing, or less the bytes
+//!   from the start of `N` to the leaf, or less the bytes from the start of
+//!   the sequence to the leaf, when the views all have as many. It is a
+//!   claim: a file where the leaf is shorter than that is refused.
 //!
 //! Each holds in every view seen, and a relation needs something that
 //! varies: a number that takes one value is the size of nothing. Nothing
@@ -25,11 +31,18 @@ use trame_score::code::Whole;
 
 use crate::moves::{Change, Draft, Kind, Reached, Seen};
 use crate::shape::{self, Reach};
-use crate::views::Is;
+use crate::views::{Before, Counts, Is, View};
 
 /// The most fields of bits in a row: one that is in a row of as many is
 /// not cut again ([`Reached::bits`]).
 pub const MAX_BITS_ROW: usize = 8;
+
+/// What a number may be multiplied by to be a size.
+pub const TIMES: [u64; 4] = [1, 2, 4, 8];
+
+/// How many sizes of a part of one leaf are proposed at one time: those
+/// that cost least ([`Reached::sized`]).
+pub const SIZED_AT_ONCE: usize = 4;
 
 /// What numbers cost the coder of numbers of the scorer, one after the
 /// other, when each is read from so many bits.
@@ -170,6 +183,176 @@ pub(crate) fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         claims: (plain && leaf.room).then_some(Kind::Bits),
         shown: None,
     }]
+}
+
+/// A field before a leaf read as a number: its name, what makes it a
+/// number when it is plain bytes, and what it is worth in each view.
+struct Number<'a> {
+    before: &'a Before,
+    /// The number that it becomes, when it is plain bytes.
+    made: Option<Prim>,
+    values: Vec<u64>,
+    /// What it costs more as that number than as plain bytes, in the views
+    /// of the leaf: less than nothing when the number costs less.
+    more: f64,
+}
+
+/// The numbers that a field before a leaf may be read as: itself, or for
+/// plain bytes a number of each order. None when it is not read in every
+/// view, takes one value only, or is one bit.
+fn numbers(before: &Before, orders: bool) -> Vec<Number<'_>> {
+    let values: Option<Vec<u64>> = before.at.iter().map(|at| at.map(|at| at.0)).collect();
+    let Some(values) = values.filter(|values| varies(values)) else {
+        return Vec::new();
+    };
+    let swapped = || {
+        values
+            .iter()
+            .map(|value| (value & 0xff) << 8 | value >> 8)
+            .collect()
+    };
+    // Its bytes, as the coder of bytes counts them now.
+    let mut counts = Counts::default();
+    for value in &values {
+        let bytes = value.to_be_bytes();
+        counts.add_bytes(&bytes[bytes.len() - before.bytes.min(bytes.len())..]);
+    }
+    let made = |name: &str, values: Vec<u64>| Number {
+        before,
+        made: Prim::from_name(name),
+        more: whole_bits(values.iter().copied(), 8 * before.bytes as u32) - counts.bits(),
+        values,
+    };
+    match (before.is, before.bytes) {
+        (Is::Bytes, 1) => vec![made("u1", values)],
+        (Is::Bytes, 2) if orders => vec![made("u2le", swapped()), made("u2be", values)],
+        (Is::Bytes, 2) => vec![made("u2be", values)],
+        (Is::Bytes, _) => Vec::new(),
+        // One bit is true or false, and no number: nothing is so many
+        // times it.
+        (Is::Bits { width: 1, .. }, _) => Vec::new(),
+        _ => vec![Number {
+            before,
+            made: None,
+            values,
+            more: 0.0,
+        }],
+    }
+}
+
+impl Number<'_> {
+    /// What the move does to the field, in words, and for the description.
+    fn told(&self) -> String {
+        match self.made {
+            Some(prim) => format!(", {} being a number, {}", self.before.name, prim.name()),
+            None => String::new(),
+        }
+    }
+
+    fn change(&self) -> Option<(usize, Prim)> {
+        self.made.map(|prim| (self.before.attr, prim))
+    }
+}
+
+/// How many bytes of each value the first bytes of each view have: so many
+/// in each.
+fn firsts(seen: &Seen, lens: &[usize]) -> Counts {
+    let mut counts = Counts::default();
+    for (view, len) in seen.leaf.views.iter().zip(lens) {
+        counts.add(&seen.sums.counts(view, 0, *len));
+    }
+    counts
+}
+
+/// The first `a * N + b` bytes of the leaf, as a leaf of their own: the
+/// sizes that cost least, [`SIZED_AT_ONCE`] at most.
+pub(crate) fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
+    let leaf = seen.leaf;
+    let plain = leaf.context.is == Is::Bytes && leaf.cases == 0 && !leaf.room;
+    if !plain {
+        return Vec::new();
+    }
+    // The bytes from a place to the start of the leaf, when the views all
+    // have as many.
+    let apart = |from: &dyn Fn(usize) -> Option<usize>| {
+        let far = |(at, view): (usize, &View)| view.start.checked_sub(from(at)?);
+        let mut all = leaf.views.iter().enumerate().map(far);
+        let first = all.next()??;
+        all.all(|one| one == Some(first)).then_some(first as u64)
+    };
+    let seqs = &leaf.context.seqs;
+    let from_seq = apart(&|at| seqs.get(at).copied());
+    let mut drafts = Vec::new();
+    for before in &leaf.context.before {
+        let from_field = apart(&|at| before.at.get(at).copied().flatten().map(|at| at.1));
+        let mut less = vec![Some(0), from_field, from_seq];
+        less.dedup();
+        for number in numbers(before, true) {
+            for (times, less) in TIMES
+                .iter()
+                .flat_map(|times| less.iter().flatten().map(move |less| (*times, *less)))
+            {
+                let part = |(value, view): (&u64, &View)| {
+                    let part = value.checked_mul(times)?.checked_sub(less)?;
+                    usize::try_from(part)
+                        .ok()
+                        .filter(|part| *part <= view.bytes.len())
+                };
+                let lens: Option<Vec<usize>> =
+                    number.values.iter().zip(&leaf.views).map(part).collect();
+                let Some(lens) = lens.filter(|lens| lens.len() == leaf.views.len()) else {
+                    continue;
+                };
+                // The part leaves something in one view at least: a part
+                // that is the whole leaf in every view tells its bytes no
+                // better. It is something in one view, as the number
+                // takes two values.
+                let left = lens
+                    .iter()
+                    .zip(&leaf.views)
+                    .any(|(len, view)| *len < view.bytes.len());
+                if !left {
+                    continue;
+                }
+                let counts = firsts(seen, &lens);
+                let name = Expr::Name(before.name.clone());
+                let size = match times {
+                    1 => name,
+                    times => Expr::Binary(
+                        BinOp::Mul,
+                        Box::new(Expr::Int(i128::from(times))),
+                        Box::new(name),
+                    ),
+                };
+                let size = shape::less(size, less);
+                drafts.push(Draft {
+                    kind: Kind::Sized,
+                    words: format!(
+                        "its first {} bytes apart{}",
+                        crate::outline::told(&size),
+                        number.told()
+                    ),
+                    change: Change::Sized {
+                        size,
+                        number: number.change(),
+                    },
+                    after: counts.bits() + seen.bits_without(&counts) + number.more,
+                    claims: Some(Kind::Sized),
+                    shown: None,
+                });
+            }
+        }
+    }
+    drafts.sort_by(|one, other| {
+        one.after
+            .total_cmp(&other.after)
+            .then_with(|| one.words.cmp(&other.words))
+    });
+    if drafts.len() > SIZED_AT_ONCE {
+        reached.sized += 1;
+        drafts.truncate(SIZED_AT_ONCE);
+    }
+    drafts
 }
 
 #[cfg(test)]
