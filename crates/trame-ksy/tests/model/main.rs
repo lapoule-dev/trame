@@ -5,6 +5,7 @@
 
 mod drawn;
 mod hash;
+mod joins;
 mod layers;
 mod opaque;
 mod store;

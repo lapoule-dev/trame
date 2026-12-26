@@ -8,7 +8,7 @@
 
 use crate::import::{Res, refuse};
 use crate::yaml::Yaml;
-use crate::{layers, relations};
+use crate::{joins, layers, relations};
 
 /// The key of a field of bytes that nothing explains
 /// ([`What::Opaque`](trame_core::model::What::Opaque)), whose value is then
@@ -16,10 +16,11 @@ use crate::{layers, relations};
 pub(crate) const OPAQUE: &str = "-opaque";
 
 /// The keys that are ours, and where each is read.
-const OURS: [(&str, &str); 3] = [
+const OURS: [(&str, &str); 4] = [
     (relations::KEY, "a field that is read"),
     (layers::KEY, "a field that is read"),
     (OPAQUE, "a field that is read"),
+    (joins::KEY, "an instance that is read"),
 ];
 
 pub(crate) fn is(name: &str) -> bool {
@@ -86,6 +87,9 @@ mod tests {
             ("relatoin", "relation", true),
             ("rotation", "relation", false),
             ("revision", "relation", false),
+            ("joins", "join", true),
+            ("joined", "join", false),
+            ("jon", "join", true),
         ] {
             assert_eq!(near(written, ours), expected, "{written} {ours}");
         }
