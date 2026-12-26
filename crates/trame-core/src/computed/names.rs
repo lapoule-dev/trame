@@ -204,7 +204,7 @@ impl Known {
 
     /// Whether an expression of a type is the side of a `?:` that is a
     /// float where the other is an integer.
-    fn is_float_side(&self, ty: usize, expr: &Expr) -> bool {
+    pub(super) fn is_float_side(&self, ty: usize, expr: &Expr) -> bool {
         !self.floats.is_empty() && self.floats.contains(&(ty, expr.to_string()))
     }
 
@@ -1054,7 +1054,7 @@ impl<S: Source> Scope<'_, '_, S> {
 }
 
 /// The type of numbers of this name, whatever its order.
-fn number(name: &str) -> Option<Prim> {
+pub(super) fn number(name: &str) -> Option<Prim> {
     Prim::from_name(name).or_else(|| Prim::from_name(&format!("{name}le")))
 }
 

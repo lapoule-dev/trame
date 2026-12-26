@@ -757,7 +757,7 @@ fn of_kind(prim: Prim, word: u64, kind: Kind) -> Option<i64> {
 
 /// An operation of integers, as the evaluator does it, when 64 bits hold
 /// what it gives.
-fn whole(op: BinOp, a: i64, b: i64) -> Option<i64> {
+pub(super) fn whole(op: BinOp, a: i64, b: i64) -> Option<i64> {
     Some(match op {
         BinOp::Add => a.checked_add(b)?,
         BinOp::Sub => a.checked_sub(b)?,

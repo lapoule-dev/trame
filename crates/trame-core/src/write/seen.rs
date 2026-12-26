@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{Rule, Unheld, Writer, rules, sums};
-use crate::computed::{Leaf, Read, Reads, Related, Spans, Values, Worked, most_work};
+use crate::computed::{
+    Leaf, Looked, Read, Reads, Related, Sought, Spans, Values, Worked, most_work,
+};
 use crate::plan::Parsed;
 
 /// A file, and what its description says of its fields.
@@ -16,8 +18,13 @@ pub(super) struct Seen<'v> {
     /// Its bytes and its fields.
     pub file: (&'v [u8], &'v Parsed),
     pub values: Values<'v, Spans<'v>>,
-    /// The fields that something may be said of.
-    pub reads: Reads<'v>,
+    /// What was looked for in it, and the fields that are that: nothing when
+    /// only the evaluator says which.
+    looked: Looked,
+    sought: Option<Sought<'v>>,
+    /// All the fields that something may be said of.
+    reads: OnceCell<Reads<'v>>,
+    wrong: OnceCell<Vec<Rule<'v>>>,
     /// Whether the description states relations.
     has_relations: bool,
     rules: OnceCell<Vec<Rule<'v>>>,
@@ -30,29 +37,80 @@ impl<'v> Seen<'v> {
     fn new(
         file: (&'v [u8], &'v Parsed),
         values: Values<'v, Spans<'v>>,
-        reads: Reads<'v>,
+        looked: Looked,
+        sought: Option<Sought<'v>>,
         has_relations: bool,
     ) -> Seen<'v> {
         Seen {
             file,
             values,
-            reads,
+            looked,
+            sought,
             has_relations,
+            reads: OnceCell::new(),
+            wrong: OnceCell::new(),
             rules: OnceCell::new(),
             related: OnceCell::new(),
             worked: RefCell::default(),
         }
     }
 
+    /// All the fields that something may be said of.
+    pub fn reads(&self) -> &Reads<'v> {
+        self.reads.get_or_init(|| self.values.all_met())
+    }
+
+    /// Those that hold something that was looked for, and maybe others.
+    fn that<'s>(
+        &'s self,
+        what: Looked,
+        of: impl Fn(&'s Sought<'v>) -> &'s Reads<'v>,
+    ) -> &'s Reads<'v> {
+        match &self.sought {
+            Some(sought) if self.looked.has(what) => of(sought),
+            _ => self.reads(),
+        }
+    }
+
+    /// Those that are decoded, and maybe others.
+    pub fn decoded(&self) -> &Reads<'v> {
+        self.that(Looked::KEYS, |sought| &sought.keys)
+    }
+
     /// What the expressions say of each field ([`rules`]).
     pub fn rules(&self) -> &[Rule<'v>] {
-        self.rules.get_or_init(|| rules(&self.values, &self.reads))
+        self.rules.get_or_init(|| rules(&self.values, self.reads()))
+    }
+
+    /// How many fields the evaluator is asked of, for what is not so.
+    pub fn suspects(&self) -> usize {
+        self.that(Looked::RULES, |sought| &sought.rules).len()
+    }
+
+    /// What they say that is not so.
+    pub fn wrong(&self) -> &[Rule<'v>] {
+        self.wrong.get_or_init(|| {
+            let of = self.that(Looked::RULES, |sought| &sought.rules);
+            let sought = self
+                .sought
+                .as_ref()
+                .filter(|_| self.looked.has(Looked::RULES));
+            if sought.is_some_and(|sought| of.is_empty() && !sought.is_first) {
+                return Vec::new();
+            }
+            let mut wrong = rules(&self.values, of);
+            wrong.retain(Rule::is_wrong);
+            wrong
+        })
     }
 
     /// The relations of the fields, in their order.
     pub fn related(&self) -> &[Related<'v>] {
         self.related.get_or_init(|| match self.has_relations {
-            true => self.values.related(&self.reads),
+            true => {
+                let of = self.that(Looked::RELATED, |sought| &sought.related);
+                self.values.related(of)
+            }
             false => Vec::new(),
         })
     }
@@ -95,11 +153,22 @@ impl Writer<'_> {
         Values::new(self.library, known, spans, &self.lowered.unread, steps)
     }
 
-    /// Looks at all the fields of a file.
-    pub(super) fn seen<'v>(&'v self, file: (&'v [u8], &'v Parsed)) -> Seen<'v> {
+    /// Looks at a file for this, and for no more than there is.
+    pub(super) fn seen<'v>(&'v self, file: (&'v [u8], &'v Parsed), what: Looked) -> Seen<'v> {
         let values = self.values(file.0, file.1);
-        let reads = values.all_met();
-        Seen::new(file, values, reads, self.library.has_relations())
+        let has_relations = self.library.has_relations();
+        let mut looked = what;
+        if file.1.streams.is_empty() {
+            looked = looked.but(Looked::KEYS);
+        }
+        if !has_relations {
+            looked = looked.but(Looked::RELATED);
+        }
+        let sought = match self.by_evaluator {
+            true => None,
+            false => values.sought(looked),
+        };
+        Seen::new(file, values, looked, sought, has_relations)
     }
 
     /// Looks at a file with how each of its fields was read.

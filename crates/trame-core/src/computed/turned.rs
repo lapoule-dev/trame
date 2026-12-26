@@ -19,7 +19,7 @@ pub(super) const FAR: usize = 64;
 /// How a field of a run was read.
 #[derive(Clone, Copy)]
 pub(crate) struct Read<'a> {
-    held: Holding<'a>,
+    pub(super) held: Holding<'a>,
     /// Whether it is all the elements of a repeated field.
     pub array: bool,
 }

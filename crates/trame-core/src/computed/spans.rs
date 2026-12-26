@@ -212,8 +212,7 @@ impl<'r> Spans<'r> {
     /// nothing for bytes that were made, which were decoded from none.
     pub(super) fn decoded_from(&self, at: At) -> Option<Range<u64>> {
         let start = self.range(at).start;
-        let mut streams = self.run.streams.iter().rev();
-        let found = streams.find(|stream| stream.start <= start)?;
+        let found = stream_at(self.run.streams, start)?;
         (!found.is_made()).then(|| found.read.clone())
     }
 

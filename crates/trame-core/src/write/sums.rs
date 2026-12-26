@@ -27,8 +27,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::spliced::Moved;
-use super::{By, Edit, Leaf, Put, Refused, Seen, Was, Writer, digits_like};
-use crate::computed::{Related, Spans, Values, Worked, Worth};
+use super::{By, Edit, Leaf, Put, Refused, Said, Seen, Was, Writer, digits_like};
+use crate::computed::{Looked, Related, Spans, Values, Worked, Worth};
 use crate::expr::EvalError;
 use crate::plan::Parsed;
 
@@ -134,7 +134,7 @@ impl Writer<'_> {
         if unheld.is_empty() {
             return Stays::Known(HashMap::new());
         }
-        let seen = self.seen((input, parsed));
+        let seen = self.seen((input, parsed), Looked::RELATED);
         let known = seen.related().iter().filter_map(|one| {
             let (was, wanted) = unheld.get(&one.leaf)?;
             let values = &seen.values;
@@ -157,8 +157,23 @@ impl Writer<'_> {
         if !self.library.has_relations() {
             return (0, Vec::new());
         }
-        let (held, unheld) = self.seen((input, parsed)).not_held();
+        let (held, unheld) = self.seen((input, parsed), Looked::RELATED).not_held();
         (held, unheld.into_iter().map(|(unheld, _)| unheld).collect())
+    }
+
+    /// Every size, count, position, condition and end of a list that is not
+    /// what the file says: what it is, and of which field, or in which one
+    /// what it is of is not there. That one is nothing for the file itself.
+    pub fn not_so(&self, input: &[u8], parsed: &Parsed) -> Vec<(Option<usize>, Said)> {
+        let seen = self.seen((input, parsed), Looked::RULES);
+        let wrong = seen.wrong().iter().map(|rule| (rule.field(), rule.said));
+        wrong.collect()
+    }
+
+    /// Of how many fields the evaluator is asked whether what is said of them
+    /// is so: for the tests of that work.
+    pub fn asked_again(&self, input: &[u8], parsed: &Parsed) -> usize {
+        self.seen((input, parsed), Looked::RULES).suspects()
     }
 
     /// Changes the fields that are not what their relation says once the file
