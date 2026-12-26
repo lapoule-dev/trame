@@ -183,6 +183,81 @@ fn a_file_is_written_with_other_values() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Rows come and go by their places in the file as it is.
+#[test]
+fn rows_are_added_and_removed() {
+    let dir = directory("parquet-rows", &[("f.parquet", file())]);
+    let write = |args: &[&str]| {
+        let args = [&["write", "--format", "parquet"], args, &["f.parquet"]].concat();
+        run_bytes(COMMAND, &dir, &args)
+    };
+    let rows = [
+        "--add",
+        r#"[1]:={"b":6,"a":5}"#,
+        "--add",
+        r#"[]:={"a":7,"b":8}"#,
+        "--set",
+        "[1].b=9",
+        "--remove",
+        "[0]",
+        "--add",
+        r#"[-1]:={"a":-1,"b":-2}"#,
+    ];
+    let (code, bytes, told) = write(&rows);
+    assert_eq!(code, Some(0), "{told}");
+    std::fs::write(dir.join("new.parquet"), bytes).unwrap();
+    let args = ["parse", "--format", "parquet", "new.parquet"];
+    let (_, out, _) = run(COMMAND, &dir, &args);
+    let values: Vec<&str> = out.split("\"values\":").skip(1).collect();
+    let values = values.iter().map(|rest| rest.split('}').next().unwrap());
+    assert_eq!(
+        values.collect::<Vec<_>>().join(" "),
+        "[5,-1,11,7] [6,-2,9,8]"
+    );
+    for (args, why) in [
+        (
+            ["--add", r#"[1]:={"a":1}"#],
+            "[1]: b is not given: null says that it has no value",
+        ),
+        (
+            ["--add", r#"[1]:={"a":1,"a":1,"b":2}"#],
+            "[1]: a is given twice",
+        ),
+        (
+            ["--add", r#"[1]:={"a":1,"b":2,"c":3}"#],
+            "[1]: no such column: c",
+        ),
+        (
+            ["--add", r#"[1]:={"a":1.5,"b":2}"#],
+            "[1]: a: a whole number is asked for, and 1.5 is given",
+        ),
+        (
+            ["--add", "[1]:=[1,2]"],
+            "[1]: invalid type: sequence, expected an object with the names of the columns",
+        ),
+        (["--add", "[1]:={"], "[1]: EOF while parsing an object"),
+        (["--add", "[3]:={}"], "[3]: no row 3: the file has 2"),
+        (
+            ["--add", "[1].a:=1"],
+            "[1].a: a row is given by its number, as [3]",
+        ),
+        (["--remove", "[2]"], "no row 2: the file has 2"),
+        (
+            ["--remove", "[]"],
+            "[]: a row is given by its number, as [3]",
+        ),
+        (
+            ["--remove", "[0].a"],
+            "[0].a: a row is given by its number, as [3]",
+        ),
+    ] {
+        let (code, out, told) = write(&args);
+        let said = format!("trame: f.parquet: {why}\n");
+        assert_eq!((code, out, told), (Some(1), vec![], said));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A number that its column has no room for is told, and so is what the file
 /// had and has no more.
 #[test]
