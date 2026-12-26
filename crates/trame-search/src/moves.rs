@@ -132,6 +132,13 @@ impl Kind {
             Kind::Number => "number",
         }
     }
+
+    /// Whether the move claims of every file something that a file never
+    /// seen may not have: bytes that are always the same, or records that
+    /// walk.
+    pub fn claims(self) -> bool {
+        matches!(self, Kind::Prefix | Kind::Suffix | Kind::Chain)
+    }
 }
 
 /// What a leaf would become.
@@ -161,6 +168,9 @@ pub struct Proposal {
     pub library: Library,
     /// The bits it would gain in all, data and description.
     pub estimate: f64,
+    /// How many of the files seen have one view at least of the leaf that
+    /// it changes.
+    pub files: usize,
 }
 
 /// A leaf as an engine sees it.
@@ -444,6 +454,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
         }
     };
     let before = seen.all.bits();
+    let files = leaf.files();
     for draft in drafts {
         *proposed.drafted.entry(draft.kind).or_default() += 1;
         let library = match draft.change {
@@ -456,6 +467,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 words: format!("{}: {}", leaf.path, draft.words),
                 estimate: before - draft.after - (description_bits(&library) - described),
                 library,
+                files,
             });
         }
     }
@@ -527,6 +539,20 @@ mod tests {
             cases: 0,
             views: vec![view],
         }
+    }
+
+    #[test]
+    fn a_constant_and_a_chain_are_claims_and_no_other_move_is() {
+        let claims = Kind::ALL.map(|kind| (kind.name(), kind.claims()));
+        let expected = [
+            ("prefix", true),
+            ("suffix", true),
+            ("chain", true),
+            ("case", false),
+            ("cut", false),
+            ("number", false),
+        ];
+        assert_eq!(claims, expected);
     }
 
     #[test]

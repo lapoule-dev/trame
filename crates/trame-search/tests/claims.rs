@@ -1,14 +1,17 @@
 //! A move claims only what the files show: a relation needs something that
 //! varies, a constant needs two views, and a field cut out refuses no file.
+//! A candidate tells what it claims, and the share of new files that it is
+//! expected to read.
 
 mod common;
 
 use common::{ONE, Random, holds, proposed, record, recorded, slices};
+use serde_json::json;
 use trame_core::model::Library;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
 use trame_search::views::leaves;
-use trame_search::{outline, start};
+use trame_search::{Limits, outline, predicted_read, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -320,4 +323,114 @@ fn a_field_that_is_absent_has_no_view() {
     assert_eq!((apart.views.len(), rest.views.len()), (10, 11));
     assert!(apart.views.iter().all(|view| view.bytes.len() == 3));
     assert_eq!(rest.views[10].bytes, [0, 1]);
+}
+
+/// Four files seen and two never seen. Each starts with `MAGIC` and goes
+/// on with records to its end. Two of the four have three records of the
+/// tag 0xb0, whose bodies all start with `IDENT:` and go on with bytes of
+/// four values.
+fn claimed() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let mut random = Random::new(13);
+    let file = |number: usize, random: &mut Random| {
+        let mut file = b"MAGIC".to_vec();
+        for at in 0..6 {
+            let len = 20 + random.below(12);
+            let (tag, body) = match number.is_multiple_of(2) && at % 2 == 1 {
+                true => (0xb0, random.among(b"\x00\x01\x02\x03", len)),
+                false => (0xa0 + ((number + at) % 3) as u8, random.bytes(len)),
+            };
+            let ident: &[u8] = if tag == 0xb0 { b"IDENT:" } else { b"" };
+            file.extend(record(tag, &[ident, &body].concat()));
+        }
+        file
+    };
+    let seen = [0, 1, 2, 3].map(|number| file(number, &mut random));
+    let held = [4, 5].map(|number| file(number, &mut random));
+    (seen.to_vec(), held.to_vec())
+}
+
+#[test]
+fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_read() {
+    let (seen, held) = claimed();
+    let limits = Limits {
+        budget: 40,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &slices(&held), &limits).unwrap();
+    // The null claims nothing: every new file is read.
+    let start = &found.nodes[0];
+    assert_eq!((start.claims.len(), start.predicted_read), (0, 1.0));
+    // A candidate has the claims of the one it was made from, and one more
+    // when its move is a prefix, a suffix or a chain. The files that count
+    // are the four seen, not the two that are kept out.
+    let mut claiming = 0;
+    for node in &found.nodes[1..] {
+        let parent = &found.nodes[node.parent.unwrap()];
+        let own = matches!(node.kind, "prefix" | "suffix" | "chain");
+        let (before, last) = node.claims.split_at(node.claims.len() - usize::from(own));
+        assert_eq!(before, parent.claims, "{}", node.words);
+        for claim in last {
+            assert_eq!((claim.kind.name(), &claim.words), (node.kind, &node.words));
+            claiming += 1;
+        }
+        assert_eq!(node.predicted_read, predicted_read(&node.claims, 4));
+    }
+    assert!(
+        claiming > 10 && claiming < found.nodes.len() - 10,
+        "{claiming}"
+    );
+    // One way: the start of every file, its records, the bodies of the tag
+    // 0xb0 apart, and what these bodies start with.
+    let made = |from: usize, words: &str| {
+        let is = |node: &&trame_search::Node| node.parent == Some(from) && node.words == words;
+        let node = found.nodes.iter().find(is);
+        node.unwrap_or_else(|| panic!("no move {words}")).id
+    };
+    let magic = "null/f0: starts with the 5 bytes 4d 41 47 49 43";
+    let records = "null/f1: records of a tag of one byte, a length u2be and length - 2 bytes, \
+                   to the end";
+    let ident = "null::t1::t2_176/f0: starts with the 6 bytes 49 44 45 4e 54 3a";
+    let chain = made(made(0, magic), records);
+    let case = made(chain, "null::t1/f2: the bodies of the tag 0xb0 apart");
+    let last = &found.nodes[made(case, ident)];
+    // The four files seen start with the constant and have the records.
+    // Two of them have bodies of the tag 0xb0, three each: the files count,
+    // not the views. The case is no claim.
+    let claims = &last.claims;
+    let told: Vec<(Kind, &str, usize)> = claims
+        .iter()
+        .map(|claim| (claim.kind, claim.words.as_str(), claim.files))
+        .collect();
+    let expected = [
+        (Kind::Prefix, magic, 4),
+        (Kind::Chain, records, 4),
+        (Kind::Prefix, ident, 2),
+    ];
+    assert_eq!(told, expected);
+    assert_eq!(found.nodes[case].claims, found.nodes[chain].claims);
+    // With n = 4 files seen, a claim that the four show holds in a new
+    // file with 1 - (4 + 1) / ((4 + 2) * (4 + 2)) = 31 / 36, and one that
+    // two show with 1 - (2 + 1) / ((4 + 2) * (2 + 2)) = 7 / 8.
+    // 31 / 36 * 31 / 36 * 7 / 8 = 6727 / 10368, about 0.6488.
+    assert!((last.predicted_read - 6727.0 / 10368.0).abs() < 1e-12);
+    assert!((found.nodes[chain].predicted_read - 961.0 / 1296.0).abs() < 1e-12);
+    // What is kept tells the same, and so does what is printed.
+    let printed = json!(found);
+    for (at, kept) in found.kept.iter().enumerate() {
+        let node = &found.nodes[kept.id];
+        assert_eq!(kept.claims, node.claims);
+        assert_eq!(kept.predicted_read, node.predicted_read);
+        assert_eq!(printed["kept"][at]["claims"], json!(node.claims));
+        assert_eq!(
+            printed["kept"][at]["predicted_read"],
+            json!(node.predicted_read)
+        );
+    }
+    let best = &found.kept[0];
+    assert_eq!((best.id, best.score.held.possible), (last.id, 2));
+    let third = json!({"kind": "prefix", "move": ident, "files": 2});
+    assert_eq!(printed["nodes"][last.id]["claims"][2], third);
+    assert_eq!(printed["nodes"][0]["claims"], json!([]));
+    assert_eq!(printed["nodes"][0]["predicted_read"], json!(1.0));
 }

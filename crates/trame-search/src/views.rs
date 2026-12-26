@@ -158,6 +158,16 @@ pub struct Leaf<'f> {
     pub views: Vec<View<'f>>,
 }
 
+impl Leaf<'_> {
+    /// How many files have one view of it at least.
+    pub fn files(&self) -> usize {
+        let mut files: Vec<usize> = self.views.iter().map(|view| view.file).collect();
+        files.sort_unstable();
+        files.dedup();
+        files.len()
+    }
+}
+
 /// The type that the field of a path is in, and its place: the path is
 /// `first::nested/name`.
 fn place_of<'a>(library: &'a Library, path: &str) -> Option<(&'a Type, Place)> {
