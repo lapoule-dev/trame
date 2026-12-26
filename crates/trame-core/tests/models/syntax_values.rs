@@ -1207,6 +1207,14 @@ fn a_scalar_of_yaml_is_what_the_core_schema_says() {
         }
         let items = format!("- {written}\n-   {written}\n");
         assert_eq!(yaml.of(&items), format!("[{expected},{expected}]"));
+        // Alone in its document.
+        for text in [
+            written.to_string(),
+            format!("{written}\t\r\n"),
+            format!("---\n# a\n\n{written} # b\n\n#"),
+        ] {
+            assert_eq!(yaml.of(&text), expected, "{text:?}");
+        }
     }
 }
 
@@ -1227,6 +1235,14 @@ fn a_block_of_yaml_is_the_lists_and_the_maps_it_writes() {
         ("- - 1\n  - 2\n-   - 3\n", "[[1,2],[3]]"),
         ("-\n  a: 1\n-\n  - 2\n", r#"[{"a":1},[2]]"#),
         ("- a:\n    - 1\n  b:\n  - 2\n", r#"[{"a":[1],"b":[2]}]"#),
+        // What holds nothing, where a scalar may stand.
+        ("[]", "[]"),
+        ("# a\n{ } # b\n", "{}"),
+        ("a: []\nb: {}\nc:\t[ \t] # d\n", r#"{"a":[],"b":{},"c":[]}"#),
+        (
+            "- {}\n- - []\n- a: {}\n  b: []",
+            r#"[{},[[]],{"a":{},"b":[]}]"#,
+        ),
         // What is missing is null.
         ("a:\nb:\n", r#"{"a":null,"b":null}"#),
         ("-\n- 1\n-", "[null,1,null]"),
@@ -1299,11 +1315,28 @@ fn what_is_not_the_block_style_of_yaml_is_no_match() {
         "a: 1\n b: 2\n",
         "a:\n  b: 1\n c: 2\n",
         "- 1\n - 2\n",
-        // A document that is a scalar, or nothing.
-        "a",
-        "12",
+        // A document that is nothing, or more than a value.
         "",
         "# a\n",
+        "a\nb\n",
+        "a\n- b\n",
+        "a\nb: 1\n",
+        "[]\n{}\n",
+        "a: 'b",
+        "'a' b",
+        "-- - a\n...\n",
+        "--- a\n",
+        "...\n",
+        // What holds nothing is on one line, and nothing follows it.
+        "[",
+        "[ ",
+        "{\n}",
+        "[}",
+        "a: [] b",
+        "a: {}b",
+        "- [], b",
+        "[]: a",
+        "{}: a",
         // One kind of entry after the other.
         "a: 1\n- 2\n",
         "- 1\na: 2\n",

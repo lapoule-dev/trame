@@ -90,7 +90,7 @@ fn text_that_the_model_knows_is_read_by_both_engines_without_a_description() {
         ("`text/json` | `two.json`", "at byte 8, after map: "),
         (
             "`text/yaml` | `flow.yaml`",
-            "at byte 3, in map, after map/key 0: ",
+            "at byte 4, in map/value 0: expected the bytes 5d (\"]\"), found 31 (\"1\")",
         ),
         ("`text/plain` | `caf\u{e9}.txt`", "at byte 3, in lines/0, "),
     ] {

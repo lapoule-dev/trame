@@ -343,7 +343,9 @@ pub fn json() -> Library {
 
 /// One document of the block style of YAML that emitters write, with what
 /// the core schema of YAML 1.2 says each scalar is. A type that reads lines
-/// is given the number of spaces they start with, `n`.
+/// is given the number of spaces they start with, `n`. A list or a mapping
+/// that holds nothing is `[]` or `{}`, and a document may be one value alone,
+/// which starts and ends as a line does.
 ///
 /// It is the part of YAML that [`crate::plan::known::yaml`] reads, but for
 /// what that plan takes and YAML refuses (a collection of the flow style
@@ -366,6 +368,14 @@ pub fn yaml() -> Library {
     let list = |attr: Attr| means(attr, Meaning::List);
     let map = |attr: Attr| means(attr, Meaning::Map);
     let measured = || named("next", ahead(user("measured", &[])));
+    // What stands on one line: a list or a mapping there holds nothing.
+    let no_item = || list(of("empty_list"));
+    let no_entry = || map(of("empty_map"));
+    let value = || plain(choice([no_item(), no_entry(), scalar()]));
+    let nothing_in = |id: &str, open: &[u8], close: &[u8]| {
+        let inside = plain(run(WHITE, 0));
+        ty(id, &[], vec![plain(lit(open)), inside, plain(lit(close))])
+    };
     // Entries at one indentation, blank lines between them. The first may
     // follow something on its line.
     let entries = |id: &str, before: Vec<Attr>, first: &str, line: &str| {
@@ -397,7 +407,7 @@ pub fn yaml() -> Library {
     let file = vec![
         blanks(),
         plain(opt(of("marker"))),
-        plain(user("block", &["0"])),
+        plain(choice([plain(user("block", &["0"])), of("alone")])),
         blanks(),
         // The last line may lack its end.
         plain(run(WHITE, 0)),
@@ -449,6 +459,35 @@ pub fn yaml() -> Library {
                 map(of_n("mapping")),
             ]))],
         ),
+        // A document that is one value, which starts its line.
+        ty(
+            "alone",
+            &[],
+            vec![
+                blanks(),
+                plain(choice([
+                    no_item(),
+                    no_entry(),
+                    of("single"),
+                    of("double"),
+                    of("bare"),
+                ])),
+                of("trailing"),
+                eol(),
+            ],
+        ),
+        ty(
+            "bare",
+            &[],
+            vec![
+                plain(not(user("edge", &[]))),
+                plain(either(
+                    ["constant", "number", "text"].map(|name| user(name, &[])),
+                )),
+            ],
+        ),
+        nothing_in("empty_list", b"[", b"]"),
+        nothing_in("empty_map", b"{", b"}"),
         entries("mapping", vec![blanks()], "map_line", "map_line"),
         entries("sequence", vec![blanks()], "seq_line", "seq_line"),
         indented("map_line", "map_entry"),
@@ -466,7 +505,7 @@ pub fn yaml() -> Library {
         ty(
             "value_here",
             &[],
-            vec![plain(run(WHITE, 1)), scalar(), of("trailing"), eol()],
+            vec![plain(run(WHITE, 1)), value(), of("trailing"), eol()],
         ),
         below("value_below", "deeper_or_level"),
         ty(
@@ -510,7 +549,7 @@ pub fn yaml() -> Library {
         ty(
             "item_of_one",
             &[],
-            vec![plain(run(WHITE, 1)), scalar(), of("trailing"), eol()],
+            vec![plain(run(WHITE, 1)), value(), of("trailing"), eol()],
         ),
         entries("compact_seq", vec![], "seq_entry", "seq_line"),
         entries("compact_map", vec![], "map_entry", "map_line"),

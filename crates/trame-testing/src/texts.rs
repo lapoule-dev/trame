@@ -167,18 +167,28 @@ fn yaml_known() -> Vec<Vec<u8>> {
         "-\n  - a\n",
         "a: b # c\n",
         "a: b#c  \n",
+        "key value\n",
+        "a:1\n",
+        "# c\n\n'a: b' # c\n",
+        "---\n12",
+        "[]\n",
+        "a: {}\nb: [ ] # c\n",
+        "- []\n- - { }\n- a: []\n",
         "- null\n- -1.5e3\n- 0x1F\n- .inf\n- a b:c#d\n- \"\\u00e9\\\\\" : ~\n  True: +7\n- - -\n",
     ]));
     all.extend(bytes(&[
         "",
         "a:\n\tb: 1\n",
         "a: 1\n  b: 2\n",
-        "key value\n",
+        "key value\nb\n",
         "- a\nb: 1\n",
         "a: 1\n b: 2\n",
         "  a: 1\nb: 2\n",
         "a: 'open\n",
-        "a:1\n",
+        "'open\n",
+        "a: []b\n",
+        "a: [\n",
+        "[]\n{}\n",
         "a: 1\n- b\n",
         "a:\n  b: 1\n c: 2\n",
         "-\na: 1\n",
@@ -297,6 +307,15 @@ struct Yaml<'r> {
 }
 
 impl Yaml<'_> {
+    /// A value on one line.
+    fn value(&mut self) {
+        match self.c.below(8) {
+            0 => self.out.push_str(self.c.pick(&["[]", "[ ]", "[  ]"])),
+            1 => self.out.push_str(self.c.pick(&["{}", "{ }"])),
+            _ => self.scalar(),
+        }
+    }
+
     fn scalar(&mut self) {
         let scalar = self.c.pick(&[
             "1",
@@ -363,7 +382,7 @@ impl Yaml<'_> {
         match self.c.below(if depth == 0 { 3 } else { 6 }) {
             0 | 1 => {
                 self.out.push(' ');
-                self.scalar();
+                self.value();
                 self.end();
             }
             2 => self.end(),
@@ -372,7 +391,7 @@ impl Yaml<'_> {
                 // A sequence under a key may stay at its indentation.
                 self.indent(by);
                 self.out.push_str("- ");
-                self.scalar();
+                self.value();
                 self.end();
             }
             _ => {
@@ -388,7 +407,7 @@ impl Yaml<'_> {
         match self.c.below(if depth == 0 { 3 } else { 6 }) {
             0 | 1 => {
                 self.out.push(' ');
-                self.scalar();
+                self.value();
                 self.end();
             }
             2 => self.end(),
@@ -422,7 +441,13 @@ fn yaml(c: &mut Choices) -> String {
             yaml.out.push_str(eol);
         }
     }
-    yaml.block(0, 2, false);
+    match yaml.c.one_in(8) {
+        true => {
+            yaml.value();
+            yaml.end();
+        }
+        false => yaml.block(0, 2, false),
+    }
     let mut out = yaml.out;
     // The last line may lack its end.
     if c.one_in(4) {

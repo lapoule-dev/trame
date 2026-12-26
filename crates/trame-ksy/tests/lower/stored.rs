@@ -120,7 +120,7 @@ enums: {e: {1: one}}
     all.extend(to_bytes(&lowered(source)));
     assert_eq!(
         Hash::of(&all).to_string(),
-        "aee19f487e86210b55615f00eeab4a04116d3e2c1aa6571a56bddcb941df6327"
+        "abe1a26b8d71de9ba0bdd67afad5ab6af216f2356b99b01d8c7261d715f6e4c3"
     );
 }
 
