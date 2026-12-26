@@ -41,7 +41,8 @@ use trame_core::plan::{
 // The constants are set from `cargo bench -p trame-bench --bench tiers`, over
 // the files of the corpus and the plans of the gallery: it shows what they
 // expect next to what was measured. What matters is how the first three
-// compare with the last two, which a faster machine changes little.
+// compare with the last two, which a faster machine changes little. Those of
+// what writes ([`crate::write::tier`]) are set from the same.
 
 /// Nanoseconds the reference engine is expected to take for a run, before
 /// its first operation.
@@ -90,15 +91,11 @@ pub(crate) fn due(spent: u64, bytes: u64, coming: u64, cost: u64) -> bool {
     spent.saturating_add(ahead) >= cost
 }
 
-/// A plan that runs in the reference engine until compiling it pays.
-pub struct Tiered {
-    plan: Ready,
+/// Units that wait to be compiled, all at once.
+pub(crate) struct Waits {
     units: Arc<Units>,
-    /// The key and the size of each unit of the plan.
+    /// The key and the size of each.
     parts: Vec<(Hash, usize)>,
-    /// What the plan calls by name, in either engine.
-    functions: Functions,
-    program: OnceLock<Program>,
     /// Raised by the thread that compiles. The others go on in the
     /// reference engine meanwhile.
     compiling: AtomicBool,
@@ -106,6 +103,51 @@ pub struct Tiered {
     /// changes `units` had seen when that was worked out.
     cost: AtomicU64,
     seen: AtomicU64,
+}
+
+impl Waits {
+    pub fn new(units: Arc<Units>, parts: Vec<(Hash, usize)>) -> Waits {
+        Waits {
+            units,
+            parts,
+            compiling: AtomicBool::new(false),
+            cost: AtomicU64::new(0),
+            // No store has seen this many changes: the cost is worked out
+            // at the first question.
+            seen: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    /// What compiling them is expected to take, now: nothing for the
+    /// units that are compiled already, whoever had them compiled, and
+    /// little for those that are in the store.
+    pub fn cost(&self) -> Duration {
+        let changes = self.units.changes();
+        if self.seen.load(Ordering::Relaxed) != changes {
+            let cost = self.units.expected(&self.parts).as_nanos() as u64;
+            self.cost.store(cost, Ordering::Relaxed);
+            self.seen.store(changes, Ordering::Relaxed);
+        }
+        Duration::from_nanos(self.cost.load(Ordering::Relaxed))
+    }
+
+    /// What `make` gives, for the first who asks. What cannot be compiled
+    /// here goes on in the reference engine: nothing tries again.
+    pub fn compile<T>(&self, make: impl FnOnce(&Units) -> T) -> Option<T> {
+        match self.compiling.swap(true, Ordering::AcqRel) {
+            true => None,
+            false => Some(make(&self.units)),
+        }
+    }
+}
+
+/// A plan that runs in the reference engine until compiling it pays.
+pub struct Tiered {
+    plan: Ready,
+    waits: Waits,
+    /// What the plan calls by name, in either engine.
+    functions: Functions,
+    program: OnceLock<Program>,
     /// The runs made in the reference engine: how many, what they asked of
     /// it, and the bytes they were given.
     runs: AtomicU64,
@@ -126,15 +168,9 @@ impl Tiered {
             .collect();
         let tiered = Tiered {
             plan: Ready::new(plan).map_err(CompileError::Plan)?,
-            units,
-            parts,
+            waits: Waits::new(units, parts),
             functions: Functions::new(),
             program: OnceLock::new(),
-            compiling: AtomicBool::new(false),
-            cost: AtomicU64::new(0),
-            // No store has seen this many changes: the cost is worked out
-            // at the first question.
-            seen: AtomicU64::new(u64::MAX),
             runs: AtomicU64::new(0),
             ops: AtomicU64::new(0),
             run_bytes: AtomicU64::new(0),
@@ -165,7 +201,7 @@ impl Tiered {
 
     /// Where the code of the plan is kept.
     pub fn units(&self) -> &Arc<Units> {
-        &self.units
+        &self.waits.units
     }
 
     /// Says how many bytes the plan will run over in all, runs already made
@@ -183,13 +219,7 @@ impl Tiered {
     /// units that are compiled already, whoever had them compiled, and
     /// little for those that are in the store.
     pub fn cost(&self) -> Duration {
-        let changes = self.units.changes();
-        if self.seen.load(Ordering::Relaxed) != changes {
-            let cost = self.units.expected(&self.parts).as_nanos() as u64;
-            self.cost.store(cost, Ordering::Relaxed);
-            self.seen.store(changes, Ordering::Relaxed);
-        }
-        Duration::from_nanos(self.cost.load(Ordering::Relaxed))
+        self.waits.cost()
     }
 
     /// What the runs made in the reference engine are expected to have
@@ -203,12 +233,8 @@ impl Tiered {
     }
 
     fn compile(&self) {
-        if self.compiling.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        // A plan that cannot be compiled here goes on in the reference
-        // engine: the flag stays up and nothing tries again.
-        if let Ok(program) = self.units.compile(self.plan()) {
+        let program = self.waits.compile(|units| units.compile(self.plan()));
+        if let Some(Ok(program)) = program {
             let program = program.with_functions(self.functions.clone());
             let _ = self.program.set(program);
         }

@@ -2,6 +2,7 @@
 //! from the same values, or the same refusal.
 
 use std::cell::Cell;
+use std::time::Duration;
 
 use trame_core::computed::Known;
 use trame_core::contents;
@@ -15,7 +16,10 @@ use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::{library, made};
 use trame_testing::tag;
 
+use super::tier::{Tiered, saved};
 use super::*;
+use crate::pack::Packing;
+use crate::tests::store::{Dir, counts};
 
 /// The writer of a description, and its code.
 struct Both {
@@ -166,6 +170,12 @@ fn list(items: impl IntoIterator<Item = i128>) -> Put {
     Put::List(items.into_iter().map(Put::Int).collect())
 }
 
+/// So many structures of a type, each in the field `a` of the one before.
+fn nested(deep: usize) -> Put {
+    let last = map(&[("n", Put::Int(0))]);
+    (1..deep).fold(last, |held, _| map(&[("n", Put::Int(1)), ("a", held)]))
+}
+
 #[test]
 fn structures_nest_as_deep_as_values_do_and_no_deeper() {
     // One inside another in the code, then through the reference each time.
@@ -173,10 +183,6 @@ fn structures_nest_as_deep_as_values_do_and_no_deeper() {
         let both = Both::new(&format!(
             "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, {{id: a, type: t, if: n != 0{how}}}]}}"
         ));
-        let nested = |deep: usize| {
-            let last = map(&[("n", Put::Int(0))]);
-            (1..deep).fold(last, |held, _| map(&[("n", Put::Int(1)), ("a", held)]))
-        };
         for deep in [1, 2, DEEPEST - 2, DEEPEST - 1] {
             let made = bytes(&both, &nested(deep)).expect("no deeper than values nest");
             assert_eq!(made.len(), deep);
@@ -198,6 +204,22 @@ fn structures_nest_no_deeper_where_nothing_is_given() {
         ));
         assert_eq!(bytes(&both, &map(&[])), None, "{how:?}");
     }
+    // The levels of those that are given, which code writes, count too.
+    let long = 40;
+    let chain = (1..long).map(|at| {
+        let next = if at + 1 < long { at + 1 } else { 0 };
+        format!("c{at}: {{seq: [{{id: x, type: c{next}}}]}}, ")
+    });
+    let both = Both::new(&format!(
+        "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, {{id: a, type: t, if: n != 0}}, \
+         {{id: c, type: c1, if: n == 0}}], \
+         types: {{{}c0: {{seq: [{{id: x, contents: [7]}}]}}}}}}",
+        chain.collect::<String>()
+    ));
+    for (deep, is_made) in [(DEEPEST - long, true), (DEEPEST - long + 1, false)] {
+        let made = bytes(&both, &nested(deep));
+        assert_eq!(made.is_some(), is_made, "{deep}");
+    }
 }
 
 /// What two fields say of the same bytes is the same, or there is no file.
@@ -213,6 +235,36 @@ fn what_the_window_has_is_not_written_over() {
         let data = map(&[("n", Put::Int(1)), ("m", Put::Int(2)), ("a", a)]);
         assert_eq!(bytes(&both, &data).as_deref(), is);
     }
+}
+
+/// Other bytes are read as each of these values: they are given beside.
+#[test]
+fn a_value_is_spelled_as_it_was() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be, encoding: UTF-8}, seq: [{id: d, type: f8}, {id: f, type: f4}, \
+         {id: l, type: f4, repeat: expr, repeat-expr: 2}, {id: s, type: str, size: 2}, \
+         {id: z, type: strz, size: 3}, {id: n, type: u1}]}",
+    );
+    let nan = [0x7f, 0xc0, 0, 1];
+    let input = [
+        &[0x7f, 0xf8, 0, 0, 0, 0, 0, 3][..],
+        &nan,
+        &nan,
+        &[0; 4],
+        b"\xffa",
+        b"b\0c",
+        &[9],
+    ];
+    let input = input.concat();
+    let parsed = plan::run(&both.lowered.plan, &input).unwrap().unwrap();
+    let data = both.data(&parsed, &input);
+    let rest = both.writer().rest(&input, &parsed, &data).unwrap();
+    let made = both.made(&data, Some(&rest)).unwrap();
+    assert_eq!(made.written.bytes, input);
+    assert_ne!(
+        both.made(&data, None).ok().map(|made| made.written.bytes),
+        Some(input)
+    );
 }
 
 #[test]
@@ -239,6 +291,80 @@ fn there_is_room_for_many_values() {
         }
     }
     assert_eq!(both.asked(), []);
+}
+
+/// A structure of two types, and the values of a file of it.
+fn small() -> (Library, Arc<Writing>, Lowered, Put) {
+    let library = library(
+        "{meta: {id: t, endian: be}, seq: [{id: n, type: u1}, {id: a, type: a, size: n}], \
+         types: {a: {seq: [{id: b, type: u2}, {id: c, type: strz, encoding: ASCII}]}}}",
+    );
+    let lowered = made(&library).unwrap();
+    let writing = Arc::new(Writing::of(&library, &lowered));
+    let a = map(&[("b", Put::Int(1)), ("c", Put::Str("x".into()))]);
+    let data = map(&[("n", Put::Int(4)), ("a", a)]);
+    (library, writing, lowered, data)
+}
+
+#[test]
+fn a_unit_that_writes_is_kept_in_a_store_and_in_a_pack() {
+    let (library, writing, lowered, data) = small();
+    let makes = |units: &Units| {
+        let program = units.compile_writing(Arc::clone(&writing)).unwrap();
+        let writer = Writer::new(&library, &lowered, Vec::new()).with_code(&program);
+        let made = writer.make(&data, None).unwrap().written.bytes;
+        assert_eq!(made, [4, 0, 1, b'x', 0]);
+        assert!(program.asked().is_empty());
+        units.counts()
+    };
+    let dir = Dir::new();
+    assert_eq!(makes(&dir.units()), counts(2, 0, 0, 0));
+    assert_eq!(makes(&dir.units()), counts(0, 2, 0, 0));
+    // What reads the same file is beside it, with names of its own.
+    let count = lowered.plan.rules.len() as u64;
+    let units = dir.units();
+    units.compile(&lowered.plan).unwrap();
+    assert_eq!(units.counts(), counts(count, 0, 0, 0));
+    assert_eq!(makes(&units), counts(count, 2, 0, 0));
+    let packing = Packing::new().unwrap();
+    assert_eq!(packing.add_writing(&writing).unwrap(), 0);
+    assert_eq!(packing.add(&lowered.plan).unwrap(), 0);
+    assert_eq!(packing.len() as u64, count + 2);
+    let units = Units::new().with_pack(packing.bytes().leak());
+    assert_eq!(makes(&units), counts(0, 2, 0, 0));
+    units.compile(&lowered.plan).unwrap();
+    assert_eq!(units.counts(), counts(0, count + 2, 0, 0));
+    // One that is damaged is compiled again, and right.
+    let names = dir.files();
+    for name in &names {
+        let path = dir.path().join(name);
+        let mut entry = std::fs::read(&path).unwrap();
+        *entry.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, entry).unwrap();
+    }
+    assert_eq!(makes(&dir.units()), counts(2, 0, 2, 0));
+}
+
+#[test]
+fn a_writer_is_compiled_when_that_pays() {
+    let (_, writing, ..) = small();
+    let units = Arc::new(Units::new());
+    let new = || Tiered::new(Arc::clone(&writing), Arc::clone(&units));
+    let tiered = new();
+    let cost = tiered.cost();
+    let pays = (1..).find(|values| saved(*values) >= cost).unwrap();
+    assert!((1_000..100_000).contains(&pays), "{pays}");
+    // The values that the reference wrote count, and those to come.
+    assert!(tiered.program(pays - 1).is_none());
+    tiered.made(pays - 10);
+    assert!(tiered.program(9).is_none() && tiered.compiled().is_none());
+    assert!(tiered.program(10).is_some() && tiered.compiled().is_some());
+    // From there on whatever is to come, and for whoever has the same units.
+    assert!(tiered.program(0).is_some());
+    assert!(tiered.failed().is_none());
+    assert_eq!(new().cost(), Duration::ZERO);
+    assert!(new().program(0).is_some());
+    assert_eq!(units.counts(), counts(2, 0, 0, 0));
 }
 
 /// What an expression takes for a structure of a type is one, or is left to

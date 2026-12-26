@@ -19,7 +19,7 @@
 //! features that are damaged give other names.
 
 use crate::store::{Found, Loose, Maker, chunk, entry_name, take, take_chunk};
-use crate::{CompileError, Part, Reads, generate, generator, units};
+use crate::{CompileError, Part, Reads, generate, generator, units, write};
 use cranelift_codegen::Context as Compiler;
 use cranelift_codegen::isa::{self, OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::Configurable;
@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use trame_core::hash::Hash;
 use trame_core::plan::Plan;
+use trame_core::write::writing::Writing;
 
 /// The first line of a pack: another way of writing one has another line.
 const VERSION: &[u8] = b"trame pack of units 1\n";
@@ -107,6 +108,11 @@ impl Packing {
         let units = units(plan)?;
         let all = plan.rules.iter().zip(&units);
         self.add_parts(all.map(|(rule, unit)| Reads { rule, unit }))
+    }
+
+    /// The same of what writes the files of a description.
+    pub fn add_writing(&self, writing: &Writing) -> Result<usize, CompileError> {
+        self.add_parts(write::parts(writing))
     }
 
     fn add_parts(&self, parts: impl IntoIterator<Item = impl Part>) -> Result<usize, CompileError> {
