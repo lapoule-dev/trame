@@ -832,6 +832,39 @@ impl<'a> Lowerer<'a> {
         Some(true)
     }
 
+    /// The same of a structure of the type `above` that a field names, as
+    /// `_root.p` does in what `p` reads: it is above when all that reads the
+    /// type that asks is in one of its type, and that is the one named when
+    /// nothing else reads its type.
+    pub(super) fn is_in_stream_with(&mut self, scope: &Scope, above: usize) -> Option<bool> {
+        let asks = self.who_asks();
+        let (mut left, mut seen) = (BTreeSet::from([scope.ty]), BTreeSet::new());
+        let (mut inside, mut outside, mut steps) = (false, false, 1);
+        while let Some(ty) = left.pop_first() {
+            if ty == above {
+                inside = true;
+                continue;
+            }
+            if !seen.insert(ty) {
+                continue;
+            }
+            outside |= self.nodes[ty].parent.is_none() || asks.apart.contains_key(&ty);
+            for &(reader, place) in asks.shared.get(&ty).into_iter().flatten() {
+                steps += 1;
+                match self.stream_named_by(reader, place) {
+                    Some(_) => outside = true,
+                    None => _ = left.insert(reader),
+                }
+            }
+        }
+        self.spend(&scope.at, steps);
+        match (inside, outside) {
+            (false, _) => Some(false),
+            (true, false) if self.readers[above] == 1 => Some(true),
+            (true, _) => None,
+        }
+    }
+
     /// Whether the stream was moved by an instance with no position when an
     /// instance that is read once the sequence is asks where it stands,
     /// before it goes to its own place: by one that is written before it,

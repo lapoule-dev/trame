@@ -183,6 +183,16 @@ fn instances_are_in_the_order_they_are_declared_with_the_names_they_say() {
             ; all/0/at (t::one/at): not known how to work it out: `_io.pos` that depends on when it is asked, and so are 2 others
             ; all/0/sum (t::one/sum): not known how to work it out: `+` does not apply to int and str, and so are 2 others
             ; stream (t/stream): not known how to work it out: a stream as a value
+        # Where the stream of `m` stands is told by none of its names. The one
+        # of `l`, which has bytes of its own, stays where it ended.
+        seq: [{id: a, type: u1}, {id: m, type: m}, {id: z, type: u1}],
+            types: {m: {seq: [{id: l, type: l}, {id: b, type: u1}], instances: {i: {value: _root.m.l._io.pos}, j: {value: _root.m._io.pos}, size: {value: _root.m.l._io.size}}}, l: {seq: [{id: x, type: u1}]}}
+          => 0203010504 => {"a":2,"m":{"l":{"x":3},"b":1,"size":5},"z":5}
+            ; m/i (t::m/i): not known how to work it out: `_io.pos` that depends on when it is asked
+            ; m/j (t::m/j): not known how to work it out: `_io.pos` that depends on when it is asked
+        seq: [{id: a, type: u1}, {id: m, type: m}, {id: z, type: u1}],
+            types: {m: {seq: [{id: l, type: l, size: 2}, {id: b, type: u1}], instances: {i: {value: _root.m.l._io.pos}, eof: {value: _root.m.l._io.eof}}}, l: {seq: [{id: x, type: u1}]}}
+          => 0203010504 => {"a":2,"m":{"l":{"x":3},"b":5,"i":1,"eof":false},"z":4}
         # One computed from itself is an error and not a hang.
         seq: [{id: a, type: u1}], instances: {itself: {value: itself}, one: {value: two + 1}, two: {value: three}, three: {value: one, if: one > 0}, good: {value: a}}
           => 01 => {"a":1,"good":1}; itself (t/itself): it is computed from itself; one (t/one): it is computed from itself; two (t/two): it is computed from itself; three (t/three): it is computed from itself

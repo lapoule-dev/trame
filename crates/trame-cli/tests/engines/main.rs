@@ -42,6 +42,7 @@ mod limits;
 mod lists_of_floats;
 mod lists_values;
 mod lost_with_another;
+mod named_by_a_field;
 mod not_called;
 mod not_reached;
 mod not_there;
