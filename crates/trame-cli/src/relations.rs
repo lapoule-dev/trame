@@ -49,6 +49,12 @@ impl fmt::Display for Chosen {
         let Chosen { path, is, among } = self;
         match among {
             Among::To(last) => write!(f, "{path} is {is}, and any number up to {last} would do"),
+            Among::Bits(bits) => {
+                write!(
+                    f,
+                    "{path} is {is}, and only its bits {bits:#x} follow from the rest"
+                )
+            }
             Among::Any => write!(f, "{path} is {is}, and others would do"),
         }
     }

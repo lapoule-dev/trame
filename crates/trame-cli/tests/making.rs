@@ -174,6 +174,28 @@ fn what_is_divided_is_chosen_and_told() {
     );
 }
 
+/// One that was rounded is chosen by nobody.
+#[test]
+fn what_is_rounded_is_told_or_asked_for() {
+    makes(
+        "
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n & 0x0f}] => {t: abc} => 03616263 (n is 3, and only its bits 0xf follow from the rest)
+        => {n: 0xa3, t: abc} => a3616263
+        => {n: 0xa2, t: abc} => n: 0xa2 is given, and 163 follows from the rest / a3616263 n: 163, not 0xa2
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n & 0x0f}, {id: r, type: str, size: n >> 4}] => {t: abc, r: d} => 1361626364
+        seq: [{id: n, type: b4}, {id: m, type: b4}, {id: t, type: str, size: n & 0x0f}] => {t: abc, m: 1} => 31616263
+        seq: [{id: n, type: u1}, {id: a, size: (n + 3) & ~3}] => {a: '01020304'} => a would take 4 bytes, and its size is 0: several numbers would say it
+        => {a: ''} => 00
+        => {n: 2, a: '01020304'} => 0201020304
+        => {n: 5, a: '01020304'} => a would take 4 bytes, and its size is 8: several numbers would say it
+        seq: [{id: n, type: u1}, {id: a, size: n % 4}] => {a: ''} => n: it is not given
+        => {n: 4, a: ''} => 04
+        seq: [{id: n, type: u1}, {id: a, size: n}, {id: p, size: (4 - n % 4) % 4}] => {a: '01', p: '000000'} => 0101000000
+        => {a: '01', p: '0000'} => p would take 2 bytes, and its size is 3: several numbers would say it
+        ",
+    );
+}
+
 #[test]
 fn an_instance_stands_where_its_position_says() {
     makes(

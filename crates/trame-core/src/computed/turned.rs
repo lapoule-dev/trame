@@ -2,7 +2,7 @@
 //! what for one to be worth a number. Who writes a file again asks
 //! ([`crate::write`]); who reads one never does.
 
-use super::fits::Fits;
+use super::fits::{Fits, least_with};
 use super::names::Member;
 use super::{At, FIRST, Handle, Held, Holding, Place, Source, Spans, Values, When, names};
 use crate::expr::{self, BinOp, Expr, UnOp, Value};
@@ -56,6 +56,8 @@ pub(crate) type Numbers = Vec<Becomes>;
 pub enum Among {
     /// Every one from it to this one: it is the least of them, or was there.
     To(i128),
+    /// Every one that has the same bits under this mask.
+    Bits(i128),
     /// Some others. It was there.
     Any,
 }
@@ -65,16 +67,24 @@ impl Among {
     pub(crate) fn takes(self, is: i128, other: i128) -> bool {
         match self {
             Among::To(last) => (is..=last).contains(&other),
+            Among::Bits(mask) => is & mask == other & mask,
             Among::Any => is == other,
         }
     }
 
-    /// Which numbers do as well for two that ask.
-    pub(crate) fn and(self, other: Among) -> Among {
-        match (self, other) {
+    /// Which numbers do as well as `is` for two that ask: nothing when no
+    /// other does.
+    pub(crate) fn and(self, is: i128, other: Among) -> Option<Among> {
+        Some(match (self, other) {
             (Among::To(one), Among::To(other)) => Among::To(one.min(other)),
+            (Among::Bits(one), Among::Bits(other)) => Among::Bits(one | other),
+            (Among::To(last), Among::Bits(mask)) | (Among::Bits(mask), Among::To(last)) => {
+                let next = is.checked_add(1)?;
+                let next = least_with(next, mask, is & mask)?;
+                return (next <= last).then_some(Among::Bits(mask));
+            }
             (Among::Any, one) | (one, Among::Any) => one,
-        }
+        })
     }
 }
 
@@ -113,9 +123,16 @@ enum Leads<'a> {
     Computes,
 }
 
+/// Which bits of the number of a field may not change.
+pub(crate) type HeldBits<'s> = dyn Fn(Leaf) -> i128 + 's;
+
+/// All of them.
+pub(crate) const ALL: i128 = -1;
+
 /// Turning one expression round.
 struct Aim<'s> {
-    settled: &'s dyn Fn(Leaf) -> bool,
+    /// Which bits of a field may not change: all, for one that is settled.
+    held: &'s HeldBits<'s>,
     /// Each way that was found to have the number that is wanted.
     ways: Vec<Numbers>,
     /// Why there is none, as far as was seen.
@@ -315,18 +332,17 @@ impl<'a> Values<'a, Spans<'a>> {
 
     /// Every way for an expression of the attribute of a field to be worth
     /// `wanted` by changing what one part of it names: the fields that have
-    /// to be other numbers, all together. `settled` says which fields may
-    /// not change.
+    /// to be other numbers, all together. `held` says what may not change.
     pub(crate) fn turn(
         &self,
         index: usize,
         read: &Read<'a>,
         expr: &'a Expr,
         wanted: i128,
-        settled: &dyn Fn(Leaf) -> bool,
+        held: &HeldBits<'_>,
     ) -> Turned {
         let mut aim = Aim {
-            settled,
+            held,
             ways: Vec::new(),
             why: Unturned::Fixed,
             rounds: false,
@@ -369,6 +385,7 @@ impl<'a> Values<'a, Spans<'a>> {
         }
         match expr {
             Expr::Unary(UnOp::Neg, inner) => self.aim(inner, at, fits.negated(), aim, far),
+            Expr::Unary(UnOp::BitNot, inner) => self.aim(inner, at, fits.flipped(), aim, far),
             Expr::Binary(op, left, right) => {
                 let mut digits = Vec::new();
                 if self.digits(expr, at, 0, &mut digits, far).is_some() && apart(&mut digits) {
@@ -390,7 +407,8 @@ impl<'a> Values<'a, Spans<'a>> {
 
     /// A field that is to be one of some numbers.
     fn aim_leaf(&self, at: At, leaf: Leaf, fits: Fits, aim: &mut Aim<'_>) {
-        if (aim.settled)(leaf) {
+        let held = (aim.held)(leaf);
+        if held == ALL {
             return;
         }
         let Some(within) = self.ends(at) else {
@@ -405,12 +423,13 @@ impl<'a> Values<'a, Spans<'a>> {
                 among,
             }]
         };
-        aim.found(fits.pick(within, self.number_at(at)).map(one));
+        aim.found(fits.pick(within, self.number_at(at), held).map(one));
     }
 
     /// A text that is to say one of some numbers.
     fn aim_text(&self, leaf: Leaf, base: u32, fits: Fits, aim: &mut Aim<'_>) {
-        if (aim.settled)(leaf) {
+        let held = (aim.held)(leaf);
+        if held == ALL {
             return;
         }
         let text = self.source().whole(leaf.0 as At + 1);
@@ -430,12 +449,12 @@ impl<'a> Values<'a, Spans<'a>> {
                 among,
             }]
         };
-        aim.found(fits.pick((0, i128::MAX), now).map(one));
+        aim.found(fits.pick((0, i128::MAX), now, held).map(one));
     }
 
     /// Fields that are side by side in a number.
     fn aim_digits(&self, digits: &[Digits], fits: Fits, aim: &mut Aim<'_>) {
-        if digits.iter().any(|one| (aim.settled)(one.leaf)) {
+        if digits.iter().any(|one| (aim.held)(one.leaf) == ALL) {
             return;
         }
         let mask = |one: &Digits| (1i128 << one.width) - 1;
@@ -444,7 +463,9 @@ impl<'a> Values<'a, Spans<'a>> {
             let number = self.number_at(one.at)?;
             Some((number & mask(one)) << one.shift)
         });
-        let picked = fits.pick((0, most), now.sum());
+        let held = digits.iter();
+        let held = held.map(|one| ((aim.held)(one.leaf) & mask(one)) << one.shift);
+        let picked = fits.pick((0, most), now.sum(), held.sum());
         aim.found(picked.and_then(|(number, among)| {
             let one = |one: &Digits| Becomes {
                 leaf: one.leaf,

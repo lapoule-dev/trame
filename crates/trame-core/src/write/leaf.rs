@@ -43,6 +43,15 @@ pub(super) fn bytes(
     Ok((written, None))
 }
 
+/// How many bits the number of a field takes.
+pub(super) fn width(field: &Field) -> Option<u32> {
+    match field.reading {
+        Reading::Number(prim) => Some(8 * prim.size() as u32),
+        Reading::Bits { width, .. } => Some(u32::from(width)),
+        _ => None,
+    }
+}
+
 /// The bytes of a field that takes whole ones, where there was none: in a
 /// room of so many bytes, when that is known.
 pub(super) fn fresh(

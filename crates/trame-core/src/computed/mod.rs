@@ -87,7 +87,7 @@ pub(crate) use spans::same;
 pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
 pub use turned::Among;
-pub(crate) use turned::{Becomes, Leaf, Numbers, Read, Turned, Unturned};
+pub(crate) use turned::{ALL, Becomes, HeldBits, Leaf, Numbers, Read, Turned, Unturned};
 pub(crate) use written::{Slot, is_name};
 
 use places::Places;
