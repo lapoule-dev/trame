@@ -19,6 +19,34 @@ pub struct Other {
     pub is: String,
 }
 
+/// The names that lead to a value, one step for each that holds it: they are
+/// put together once one is told.
+struct Way<'w> {
+    up: Option<&'w Way<'w>>,
+    step: Step<'w>,
+}
+
+#[derive(Clone, Copy)]
+enum Step<'w> {
+    Name(&'w str),
+    Nth(usize),
+}
+
+impl Way<'_> {
+    fn told(mut self: &Self) -> String {
+        let mut steps = vec![self.step];
+        while let Some(up) = self.up {
+            steps.push(up.step);
+            self = up;
+        }
+        let steps = steps.iter().rev();
+        steps.fold(String::new(), |path, step| match step {
+            Step::Name(name) => join(&path, name),
+            Step::Nth(nth) => format!("{path}[{nth}]"),
+        })
+    }
+}
+
 /// Values, and those of a file.
 pub(super) struct Same<'s, 'p> {
     pub given: &'s Given<'p>,
@@ -32,14 +60,17 @@ impl Same<'_, '_> {
     /// The first value that the file is not worth, and that is to be what
     /// was given.
     pub fn look(&mut self, read: Item<'_>) -> Result<(), Box<Other>> {
-        self.one(FIRST, "", read)
+        self.one(FIRST, None, read)
     }
 
     /// It nests no deeper than the values ([`super::given::DEEPEST`]).
-    fn one(&mut self, at: At, path: &str, read: Item<'_>) -> Result<(), Box<Other>> {
+    fn one(&mut self, at: At, up: Option<&Way<'_>>, read: Item<'_>) -> Result<(), Box<Other>> {
         let Some(value) = self.given.get(at) else {
             return Ok(());
         };
+        if is_column(value, read) {
+            return Ok(());
+        }
         let held = self.given.held(at).to_vec();
         let follows = self.follow.contains(&at);
         let is_same = match (value, read.kind()) {
@@ -48,18 +79,20 @@ impl Same<'_, '_> {
                 if follows {
                     self.follow.extend(&held);
                 }
-                for (index, (at, item)) in held.into_iter().zip(list).enumerate() {
-                    self.one(at, &format!("{path}[{index}]"), item)?;
+                for (nth, (at, item)) in held.into_iter().zip(list).enumerate() {
+                    let step = Step::Nth(nth);
+                    self.one(at, Some(&Way { up, step }), item)?;
                 }
                 true
             }
             (Put::Map(items), Kind::Map(_)) if !follows => {
                 for (at, (name, value)) in held.into_iter().zip(items) {
-                    let path = join(path, name);
+                    let step = Step::Name(name);
+                    let way = Some(&Way { up, step });
                     match read.get(name) {
-                        Some(item) => self.one(at, &path, item)?,
+                        Some(item) => self.one(at, way, item)?,
                         None if *value == Put::Null => {}
-                        None => self.other(at, path, "nothing".into())?,
+                        None => self.other(at, way, "nothing".into())?,
                     }
                 }
                 true
@@ -68,11 +101,12 @@ impl Same<'_, '_> {
         };
         match is_same {
             true => Ok(()),
-            false => self.other(at, path.into(), short(&Put::from(read))),
+            false => self.other(at, up, short(&Put::from(read))),
         }
     }
 
-    fn other(&mut self, at: At, path: String, is: String) -> Result<(), Box<Other>> {
+    fn other(&mut self, at: At, way: Option<&Way<'_>>, is: String) -> Result<(), Box<Other>> {
+        let path = way.map_or(String::new(), Way::told);
         let given = self.given.get(at).map_or(String::new(), short);
         let other = Other { path, given, is };
         match self.follow.contains(&at) {
@@ -83,6 +117,16 @@ impl Same<'_, '_> {
             false => Err(Box::new(other)),
         }
     }
+}
+
+/// Whether a list that was given is a column that was read, looked at all at
+/// once: the numbers that were given take the same bytes. When they do not,
+/// each says by itself whether it is another.
+fn is_column(value: &Put, read: Item<'_>) -> bool {
+    let (Put::List(items), Some(column)) = (value, read.as_column()) else {
+        return false;
+    };
+    leaf::column(column.prim(), items.iter()).is_some_and(|bytes| bytes == column.bytes())
 }
 
 /// How many characters of a value are told.

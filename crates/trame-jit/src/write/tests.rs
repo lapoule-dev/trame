@@ -21,6 +21,8 @@ use super::*;
 use crate::pack::Packing;
 use crate::tests::store::{Dir, counts};
 
+mod columns;
+
 /// The writer of a description, and its code.
 struct Both {
     library: Library,
