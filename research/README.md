@@ -69,7 +69,8 @@ cd research/notebooks
 The binaries are looked for in `target/release`, or where `TRAME` and
 `TRAME_LAB` say. A notebook writes nothing but itself.
 
-`lab.py` has its tests, on records written by hand:
+`lab.py` and `claims.py`, the numbers of a file with the fields they may
+measure, have their tests, on records and descriptions written by hand:
 
 ```sh
 .venv/bin/python -m unittest discover -s research
@@ -94,6 +95,7 @@ in the order to test them.
 | `05-what-follows` | What is it worth in bits that a value which follows from others need not be sent, with the writer as decoder? (ranks 1 and 7) | As predicted: the writer makes again 186 files of 186; a value follows in 185; the data of 116 files is shorter, against 41; with its own cost the description still beats the null for 2 types of 91. The claim pays, not the description. |
 | `06-relations` | With one to five files, does a true relation gather enough bits to be believed, and how often does a false one, drawn by Monte Carlo, gather as much? (rank 9) | What the bits are counted against decides: by width, false claims pass 7000 times too often; by a code that learns from the same number and from the numbers of other formats, under the bound. That code accepts 175 of 275 true relations from one file, the rule of the brief 41. A margin of 4 bits leaves 10 % false, e-BH 4 %. Half of the stated relations are outside the family tried. |
 | `07-claims-in-file` | With the candidates taken among all the fields of the file, does a true relation still pay for the choice, and do the claims that hold by accident in the same file stay under the bound? (what notebook 06 leaves open) | The choice is the cost that matters: 18 candidates at the median, and 42 % of the true relations accepted with one file, against 64 %; 31 % with a thousand candidates. The strongest claims that no description states are true ones, stated in another form. On a number that has one value, a true relation met once and a coincidence cannot be told by bits. |
+| `08-price-of-a-claim` | Can a price learnt from the descriptions of other formats make the likely candidates of a number cheap enough, and what does it do to the relations that no description states? (what notebook 07 leaves open) | |
 
 ## The instrument
 
