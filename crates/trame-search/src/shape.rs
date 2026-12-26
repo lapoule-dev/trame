@@ -180,6 +180,32 @@ pub(crate) fn type_at<'a>(library: &'a Library, types: &[String]) -> Option<&'a 
     Some(ty)
 }
 
+/// Whether a description reads the field of a place once in a file, and
+/// no more: its type is the first, or what one field reads that is neither
+/// repeated, nor there on a condition, nor a case of a `switch-on`, in a
+/// type that is read once.
+pub(crate) fn once(library: &Library, place: &Place) -> bool {
+    let Some(mut ty) = library.roots.first() else {
+        return false;
+    };
+    for id in &place.types {
+        let reads = |attr: &&Attr| match &attr.what {
+            What::User { path, .. } => path.first() == Some(id),
+            _ => false,
+        };
+        let mut fields = ty.seq.iter().filter(reads);
+        let (Some(field), None) = (fields.next(), fields.next()) else {
+            return false;
+        };
+        let nested = ty.types.iter().find(|one| one.id == *id);
+        match nested {
+            Some(nested) if field.repeat.is_none() && field.cond.is_none() => ty = nested,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// The type at a place, to change it.
 fn type_at_mut<'a>(library: &'a mut Library, types: &[String]) -> Option<&'a mut Type> {
     let mut ty = library.roots.first_mut()?;
@@ -408,6 +434,67 @@ mod tests {
         let all_but = crate::moves::all_but(3);
         assert_eq!(all_but, parse("_io.size - _io.pos - 3").unwrap());
         assert_eq!(room(8), parse("_io.size - _io.pos >= 8").unwrap());
+    }
+
+    #[test]
+    fn a_field_is_read_once_when_no_type_above_it_is_read_many_times() {
+        // The first type reads a structure once, one many times, one when
+        // there is room, one twice, and one as the case of a tag.
+        let structure = |id: &str| Attr {
+            what: user(id),
+            ..bytes(4)
+        };
+        let leaf = || Parts {
+            seq: vec![to_end()],
+            types: Vec::new(),
+        };
+        let inner = Parts {
+            seq: vec![structure("deep")],
+            types: vec![ty("deep", leaf())],
+        };
+        let many = Attr {
+            repeat: Some(Repeat::ToEnd),
+            ..structure("many")
+        };
+        let case = Attr {
+            what: What::Switch(Switch {
+                on: Expr::Name(TAG.into()),
+                cases: vec![(Some(Expr::Int(1)), user("case")), (None, What::Bytes)],
+            }),
+            ..to_end()
+        };
+        let seq = vec![
+            structure("once"),
+            many,
+            when_room(structure("room"), 4),
+            structure("twice"),
+            structure("twice"),
+            case,
+        ];
+        let ids = ["once", "many", "room", "twice", "case"];
+        let mut types: Vec<Type> = ids[1..].iter().map(|id| ty(id, leaf())).collect();
+        types.push(ty("once", inner));
+        let library = Library::alone(ty("null", Parts { seq, types }));
+        let once = |types: &[&str]| {
+            let types = types.iter().map(|id| id.to_string()).collect();
+            super::once(&library, &Place { types, attr: 0 })
+        };
+        assert!(once(&[]));
+        assert!(once(&["once"]));
+        assert!(once(&["once", "deep"]));
+        for id in &ids[1..] {
+            assert!(!once(&[id]), "{id}");
+        }
+        // A type that the description does not have.
+        assert!(!once(&["none"]));
+        assert!(!once(&["once", "none"]));
+        assert!(!super::once(
+            &Library::default(),
+            &Place {
+                types: Vec::new(),
+                attr: 0
+            }
+        ));
     }
 
     #[test]

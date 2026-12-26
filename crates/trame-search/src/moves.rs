@@ -48,6 +48,18 @@
 //! leaf had as many bytes as the number, and nothing in the description
 //! says so: a file where the leaf has fewer is refused. A number put on
 //! bytes of a fixed size claims nothing: it reads the same bytes.
+//!
+//! A constant at an end of the file is a claim of its own kind, a
+//! **signature** ([`Kind::Signature`]): a prefix of the leaf that starts at
+//! the first byte of the file, or a suffix of the leaf that ends at its
+//! last byte, when every file seen has the leaf there, two files at least
+//! are seen, and the description reads the leaf once in a file: it is in
+//! the first type, or in a structure that the first type reads once. It is
+//! proposed and verified as any constant is. What tells it apart is where
+//! its bytes are, the two ends of the file, and never what they are. A
+//! constant anywhere else is a plain claim: so are the bytes that the
+//! bodies of records all start with, wherever the bodies are in the files
+//! seen.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -115,7 +127,7 @@ impl Reached {
     }
 }
 
-/// Which move.
+/// Which move, and which kind of claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -125,9 +137,14 @@ pub enum Kind {
     Case,
     Cut,
     Number,
+    /// No move of its own: the kind of the claim of a prefix or of a suffix
+    /// that is at an end of the file in every file seen. It is taken as a
+    /// rule of the format, and not as a habit of the files seen.
+    Signature,
 }
 
 impl Kind {
+    /// The moves.
     pub const ALL: [Kind; 6] = [
         Kind::Prefix,
         Kind::Suffix,
@@ -145,6 +162,7 @@ impl Kind {
             Kind::Case => "case",
             Kind::Cut => "cut",
             Kind::Number => "number",
+            Kind::Signature => "signature",
         }
     }
 }
@@ -165,9 +183,9 @@ pub(crate) struct Draft {
     pub change: Change,
     /// The bits that the bytes of the leaf would take.
     pub after: f64,
-    /// Whether it claims of every file something that a file never seen
-    /// may not have.
-    pub claims: bool,
+    /// The kind of its claim, when it claims of every file something that
+    /// a file never seen may not have.
+    pub claims: Option<Kind>,
     /// For a move that is proposed only when what the views show is worth
     /// more than saying it: the surprise of what they show, in bits. The
     /// move is dropped, and is not counted as proposed, unless this is more
@@ -187,10 +205,12 @@ pub struct Proposal {
     /// How many of the files seen have one view at least of the leaf that
     /// it changes.
     pub files: usize,
-    /// Whether the move claims of every file something that a file never
-    /// seen may not have: bytes that are always the same, records that
-    /// walk, the width of a leaf whose size the description does not fix.
-    pub claims: bool,
+    /// The kind of its claim, when the move claims of every file something
+    /// that a file never seen may not have: bytes that are always the same,
+    /// records that walk, the width of a leaf whose size the description
+    /// does not fix. It is the kind of the move, or
+    /// [`Kind::Signature`] for a prefix or a suffix at an end of the file.
+    pub claims: Option<Kind>,
 }
 
 /// A leaf as an engine sees it.
@@ -202,6 +222,9 @@ pub(crate) struct Seen<'a, 'f> {
     /// How many places of its views hold each pair of bytes, the first byte
     /// highest: counted when it is first asked for.
     pub pairs: OnceCell<Vec<u64>>,
+    /// Whether the description reads the leaf once in a file, and no more
+    /// ([`shape::once`]): what an end of the file needs to be a signature.
+    pub once: bool,
 }
 
 impl<'a, 'f> Seen<'a, 'f> {
@@ -216,6 +239,7 @@ impl<'a, 'f> Seen<'a, 'f> {
             sums,
             all,
             pairs,
+            once: false,
         }
     }
 
@@ -252,6 +276,32 @@ impl<'a, 'f> Seen<'a, 'f> {
 }
 
 impl Seen<'_, '_> {
+    /// Whether the description reads the leaf once in a file and every
+    /// file seen has one view of it, two files at least being seen.
+    fn in_every_file(&self) -> bool {
+        let (leaf, files) = (self.leaf, self.sums.files());
+        self.once && files >= 2 && leaf.views.len() == files && leaf.files() == files
+    }
+
+    /// Whether the leaf starts at the first byte of the file, in every file
+    /// seen: a constant that it starts with is a signature.
+    pub(crate) fn at_start(&self) -> bool {
+        self.in_every_file() && self.leaf.views.iter().all(|view| view.start == 0)
+    }
+
+    /// Whether the leaf ends at the last byte of the file, in every file
+    /// seen: a constant that it ends with is a signature.
+    pub(crate) fn at_end(&self) -> bool {
+        let ends = |view: &View| self.sums.len(view.file) == Some(view.start + view.bytes.len());
+        self.in_every_file() && self.leaf.views.iter().all(ends)
+    }
+
+    /// The kind of the claim of a constant: a signature at an end of the
+    /// file, and the kind of its move anywhere else.
+    fn constant(&self, kind: Kind, at_end: bool) -> Option<Kind> {
+        Some(if at_end { Kind::Signature } else { kind })
+    }
+
     /// How many bytes of each value the views have in a part of each.
     fn counts(&self, part: impl Fn(&[u8]) -> &[u8]) -> Counts {
         let mut counts = Counts::default();
@@ -329,7 +379,8 @@ pub(crate) fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut
     shared.min(MAX_CONSTANT)
 }
 
-/// The longest run of bytes that every view starts with, as a constant.
+/// The longest run of bytes that every view starts with, as a constant. At
+/// the first byte of the file in every file seen, it is a signature.
 pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let shared = shared(leaf, starts, reached);
@@ -342,7 +393,7 @@ pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("starts with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
-        claims: true,
+        claims: seen.constant(Kind::Prefix, seen.at_start()),
         shown: None,
     }]
 }
@@ -355,7 +406,8 @@ pub(crate) fn all_but(count: usize) -> Expr {
 
 /// The longest run of bytes that every view ends with, as a constant, on a
 /// leaf that goes to the end of its stream. What comes before it is given
-/// the size that leaves it room.
+/// the size that leaves it room. At the last byte of the file in every file
+/// seen, it is a signature.
 pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     if matches!(leaf.reach, Reach::Fixed(_)) {
@@ -378,7 +430,7 @@ pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("ends with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(parts),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
-        claims: true,
+        claims: seen.constant(Kind::Suffix, seen.at_end()),
         shown: None,
     }]
 }
@@ -407,7 +459,7 @@ pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
             words: format!("its first {first} bytes apart"),
             change: Change::Parts(then_rest(leaf, vec![apart], first)),
             after: firsts.bits() + seen.bits_without(&firsts),
-            claims: false,
+            claims: None,
             shown: None,
         }
     };
@@ -454,7 +506,7 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
         after,
         // Nothing but the views says that the leaf has so many bytes, when
         // the description does not fix its size: the number claims it.
-        claims: !matches!(leaf.reach, Reach::Fixed(_)),
+        claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Kind::Number),
         shown: None,
     };
     least.map(draft).into_iter().collect()
@@ -487,7 +539,7 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("the bodies of the tag {value:#x} apart"),
         change: Change::Case(*value),
         after: counts.bits() + seen.bits_without(counts),
-        claims: false,
+        claims: None,
         shown: None,
     };
     values.iter().take(CASES_AT_ONCE).map(draft).collect()
@@ -520,7 +572,8 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
         reached.depth += u64::from(matches!(part, Part::Others));
         return proposed;
     }
-    let seen = Seen::new(leaf, sums);
+    let mut seen = Seen::new(leaf, sums);
+    seen.once = shape::once(library, &leaf.place);
     let drafts = match part {
         Part::Chains(from) => chains(&seen, from, reached),
         Part::Others => {
@@ -628,6 +681,91 @@ mod tests {
             cases: 0,
             views: vec![view],
         }
+    }
+
+    /// A leaf of the first type, found in these files: where each view
+    /// starts, and how many bytes it has.
+    fn first<'f>(files: &[&'f [u8]], views: &[(usize, usize, usize)]) -> Leaf<'f> {
+        let view = |&(file, start, len): &(usize, usize, usize)| View {
+            file,
+            start,
+            bytes: &files[file][start..start + len],
+            tag: None,
+        };
+        Leaf {
+            path: "null/f0".into(),
+            place: Place {
+                types: Vec::new(),
+                attr: 0,
+            },
+            reach: Reach::ToEnd,
+            room: false,
+            tag: None,
+            cases: 0,
+            views: views.iter().map(view).collect(),
+        }
+    }
+
+    #[test]
+    fn a_leaf_is_at_an_end_of_the_file_when_it_is_there_in_every_file_seen() {
+        let files: [&[u8]; 3] = [b"abcdef", b"abcd", b"abcdefgh"];
+        let sums = Sums::of(&files);
+        let ends = |leaf: &Leaf| {
+            let mut seen = Seen::new(leaf, &sums);
+            seen.once = true;
+            (seen.at_start(), seen.at_end())
+        };
+        // From the first byte, to the last, and both.
+        assert_eq!(
+            ends(&first(&files, &[(0, 0, 2), (1, 0, 2), (2, 0, 2)])),
+            (true, false)
+        );
+        assert_eq!(
+            ends(&first(&files, &[(0, 2, 4), (1, 2, 2), (2, 2, 6)])),
+            (false, true)
+        );
+        assert_eq!(
+            ends(&first(&files, &[(0, 0, 6), (1, 0, 4), (2, 0, 8)])),
+            (true, true)
+        );
+        // One file where it starts later, or ends sooner: neither.
+        assert_eq!(
+            ends(&first(&files, &[(0, 0, 2), (1, 1, 2), (2, 0, 2)])),
+            (false, false)
+        );
+        assert_eq!(
+            ends(&first(&files, &[(0, 2, 4), (1, 2, 2), (2, 2, 5)])),
+            (false, false)
+        );
+        // A file that has no view of it: neither.
+        assert_eq!(
+            ends(&first(&files, &[(0, 0, 6), (2, 0, 8)])),
+            (false, false)
+        );
+        // As many views as files, two of them in one file: neither.
+        assert_eq!(
+            ends(&first(&files, &[(0, 0, 6), (0, 0, 6), (2, 0, 8)])),
+            (false, false)
+        );
+        // Nor with a view in every file, and two in one.
+        let twice = [(0, 0, 6), (0, 0, 6), (1, 0, 4), (2, 0, 8)];
+        assert_eq!(ends(&first(&files, &twice)), (false, false));
+        // A leaf that the description may read many times in a file:
+        // neither.
+        let whole = first(&files, &[(0, 0, 6), (1, 0, 4), (2, 0, 8)]);
+        let seen = Seen::new(&whole, &sums);
+        assert_eq!((seen.at_start(), seen.at_end()), (false, false));
+        // One file seen is no rule: neither. With two, both.
+        let one = Sums::of(&files[..1]);
+        let leaf = first(&files, &[(0, 0, 6)]);
+        let mut seen = Seen::new(&leaf, &one);
+        seen.once = true;
+        assert_eq!((seen.at_start(), seen.at_end()), (false, false));
+        let two = Sums::of(&files[..2]);
+        let leaf = first(&files, &[(0, 0, 6), (1, 0, 4)]);
+        let mut seen = Seen::new(&leaf, &two);
+        seen.once = true;
+        assert_eq!((seen.at_start(), seen.at_end()), (true, true));
     }
 
     #[test]

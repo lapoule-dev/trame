@@ -43,7 +43,9 @@ fn the_structure_that_files_were_made_with_is_found() {
     for line in [
         ": structure, repeated until _.tag == 0xee\n  tag: u1\n  length: u2be\n",
         "    0xa0:\n",
-        ": constant 45 4e 44 2e\n",
+        // What every file starts with and ends with is its signature.
+        "f0: signature 48 44 52 21\n",
+        ": signature 45 4e 44 2e\n",
     ] {
         assert!(best.outline.contains(line), "{line:?} in\n{}", best.outline);
     }
