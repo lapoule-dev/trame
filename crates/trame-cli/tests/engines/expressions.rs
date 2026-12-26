@@ -1073,10 +1073,10 @@ fn an_instance_with_no_position_is_refused_where_its_place_is_not_known() {
              types: {s: {instances: {x: {pos: _parent.w, type: u1}}}}",
             format!("t/w: {elsewhere}"),
         ),
-        // `x` asks for it while the stream is where `x` is.
+        // `x` asks for it while the stream is where `x` is, when it is read.
         (
             "seq: [{id: n, type: u1}]\n\
-             instances: {x: {pos: 0, type: s}, w: {type: u1}}\n\
+             instances: {x: {pos: 0, type: s, if: n > 1}, w: {type: u1}}\n\
              types: {s: {seq: [{id: k, type: u1, if: _parent.w == 5}]}}",
             format!("t/w: {elsewhere}"),
         ),

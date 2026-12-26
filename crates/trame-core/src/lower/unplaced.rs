@@ -84,7 +84,8 @@ pub(super) const BESIDE: &str =
 
 pub(super) const IN_A_BYTE: &str = "instance/with no position, before or after part of a byte";
 
-const ELSEWHERE: &str = "instance/with no position, asked for where its stream may be elsewhere";
+pub(super) const ELSEWHERE: &str =
+    "instance/with no position, asked for where its stream may be elsewhere";
 
 const PERHAPS: &str = "instance/with no position, asked for by a field that may not ask";
 
@@ -1268,10 +1269,12 @@ impl<'a> Lowerer<'a> {
             }
             _ => (0, false),
         };
-        // What was read before the field, and what an instance reads, may
-        // have asked before it.
+        // What was read before the field, and what an instance reads that was
+        // asked for by then, may have asked before it.
         let after = this.seq.len();
-        let read = asks.below(ty, false, |place| place < field || place >= after);
+        let read = asks.below(ty, false, |place| {
+            self.may_be_read_by(ty, place, field, asks)
+        });
         let elsewhere =
             |&(of, asker): &(usize, Asker)| read.contains(&of) && !matches!(asker, Asker::Value(_));
         let itself = asks.below(ty, false, |place| place == after + index);
@@ -1301,6 +1304,24 @@ impl<'a> Lowerer<'a> {
         } else {
             Ok(Stands::Before { field, last: None })
         }
+    }
+
+    /// Whether what is at this place of a type may have been read before one
+    /// of its fields has, or before all of them have where that is how many
+    /// there are: a field before it, or an instance that one of these asks
+    /// for, or something that is read elsewhere.
+    fn may_be_read_by(&self, ty: usize, place: usize, field: usize, asks: &Asks<'a>) -> bool {
+        let Some(index) = place.checked_sub(self.nodes[ty].ty.seq.len()) else {
+            return place < field;
+        };
+        // Who asks for an instance that asks is among them too.
+        let askers = asks.askers(&self.nodes, ty, index);
+        askers.iter().any(|&(of, asker)| match asker {
+            Asker::Value(_) => false,
+            Asker::Place(_) | Asker::Placed(_) if of == ty => false,
+            Asker::Field(one) | Asker::Reading(one) if of == ty => one <= field,
+            _ => true,
+        })
     }
 
     /// Puts the instances that one field asks for in the order in which it
@@ -1397,15 +1418,20 @@ impl<'a> Lowerer<'a> {
             return Some(SEVERAL);
         }
         // What is read in the structure asks before the structure is read
-        // whole, and an instance once its place is found asks from there.
-        let read = asks.below(ty, false, |_| true);
-        let elsewhere = |last: usize, &(of, asker): &(usize, Asker)| match asker {
-            Asker::Value(_) => false,
-            Asker::Place(index) | Asker::Placed(index) if of == ty && index > last => false,
-            _ => read.contains(&of),
+        // whole, and an instance once its place is found asks from there: but
+        // for what those read that come after, and that no field asks for.
+        let seq = self.nodes[ty].ty.seq.len();
+        let elsewhere = |last: usize, askers: &BTreeSet<(usize, Asker)>| {
+            let read = asks.below(ty, false, |place| {
+                place <= seq + last || self.may_be_read_by(ty, place, seq, asks)
+            });
+            askers.iter().any(|&(of, asker)| match asker {
+                Asker::Value(_) => false,
+                Asker::Place(index) | Asker::Placed(index) if of == ty && index > last => false,
+                _ => read.contains(&of),
+            })
         };
-        let mut all = after.iter();
-        if all.any(|(last, askers)| askers.iter().any(|one| elsewhere(*last, one))) {
+        if after.iter().any(|(last, askers)| elsewhere(*last, askers)) {
             return Some(ELSEWHERE);
         }
         // Where a stream stands is told as if nothing had moved it, but to

@@ -372,6 +372,7 @@ mod paths;
 mod process;
 mod reached;
 mod reached_by;
+mod read_inside;
 mod refusals;
 mod roots;
 mod rules;
@@ -437,6 +438,7 @@ use constants::Fixed;
 use lists_handed::DROPPED;
 use refusals::NOT_YET;
 use simpler::simpler;
+use unplaced::ELSEWHERE;
 use work::out_of_work;
 
 pub use left_out::LeftOut;
@@ -735,12 +737,13 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     // for: the library with such values written there, made once.
     let awaited = OnceCell::new();
     // So may a structure that a function is handed before it is read, by who
-    // hands it.
-    let handed_later = OnceCell::new();
+    // hands it, and an instance that another structure asks for, in that one.
+    let (handed_later, read_inside) = (OnceCell::new(), OnceCell::new());
     type Way = fn(Source) -> Option<Rewritten>;
-    let ways: [(&str, &OnceCell<Option<Rewritten>>, Way); 2] = [
+    let ways: [(&str, &OnceCell<Option<Rewritten>>, Way); 3] = [
         (NOT_YET, &awaited, awaited::written_out),
         (DROPPED, &handed_later, handed_later::read_again),
+        (ELSEWHERE, &read_inside, read_inside::read_inside),
     ];
     let written_out = |refused: &[Unsupported]| {
         ways.iter().find_map(|(construct, made, write)| {
