@@ -7,9 +7,11 @@
 //! `doc-ref`), the descriptive entries of `meta`, the keys that start with
 //! `-`, which Kaitai's own tools ignore, and those that its compiler takes
 //! and makes nothing of where they stand, such as `consume` with no
-//! terminator. One key that starts with `-` is read, on a field:
+//! terminator. Two keys that start with `-` are read, on a field:
 //! `-relation`, which says what its value is worth
-//! ([`crate::relations`]).
+//! ([`crate::relations`]), and `-layers`, which says what its bytes are
+//! decoded by ([`crate::layers`]). One of them where it is not read is
+//! refused, and so is one that is nearly one of them.
 //!
 //! Names are not resolved here: a type or an enum that is used is kept as
 //! the path that was written.
@@ -23,6 +25,8 @@ use trame_core::model::{
 };
 use trame_core::prim::{Kind, Order, Prim};
 
+use crate::layers;
+use crate::ours;
 use crate::relations;
 use crate::scalar::{self, Plain};
 use crate::yaml::{self, Scalar, Yaml, YamlError};
@@ -96,15 +100,16 @@ const DESCRIPTIVE: [&str; 8] = [
     "ks-debug",
 ];
 
-/// Whether a key is a note, passed over wherever it stands.
+/// Whether a key is a note, passed over wherever it stands, but for one
+/// that is trame's own ([`ours::passed`]).
 fn note(key: &str) -> bool {
     key.starts_with('-')
 }
 
-/// Whether a key is a note, or documents what has some: a type, a field, a
+/// Whether a key documents what has some documentation: a type, a field, a
 /// parameter, a value of an enum. `meta` and a choice have none.
-fn silent(key: &str) -> bool {
-    note(key) || key == "doc" || key == "doc-ref"
+fn document(key: &str) -> bool {
+    key == "doc" || key == "doc-ref"
 }
 
 /// What a scalar is, and its text: what stands between quotes is a text.
@@ -250,7 +255,8 @@ fn spec(node: &Yaml, id: &str) -> Res<Type> {
             }
             // How a value of the type is shown: not structure.
             "to-string" => {}
-            other if silent(other) => {}
+            other if document(other) => {}
+            other if note(other) => ours::passed(key, other)?,
             other => return refuse(key, format!("unknown key/type: {other}"), "not known"),
         }
     }
@@ -307,7 +313,8 @@ fn meta(node: &Yaml, ty: &mut Type) -> Res<()> {
             // The root takes its name from here. A nested type has it from
             // its key, whatever this says.
             "id" => drop(path(value, text(value, "meta/id")?, "meta/id")?),
-            other if DESCRIPTIVE.contains(&other) || note(other) => {}
+            other if DESCRIPTIVE.contains(&other) => {}
+            other if note(other) => ours::passed(key, other)?,
             other => return refuse(key, format!("unknown key/meta: {other}"), "not known"),
         }
     }
@@ -335,7 +342,7 @@ fn switch<T>(
                     cases.push((key, case(value)?));
                 }
             }
-            other if note(other) => {}
+            other if note(other) => ours::passed(key, other)?,
             other => return refuse(key, format!("unknown key/switch: {other}"), "not known"),
         }
     }
@@ -532,7 +539,8 @@ fn parameter(node: &Yaml, index: usize) -> Res<Param> {
             "id" => id = Some(text(value, "param/id")?.to_string()),
             "type" => ty = Some(value_type(value, text(value, "param/type")?)?),
             "enum" => enum_name = Some(path(value, text(value, "param/enum")?, "param/enum")?),
-            other if silent(other) => {}
+            other if document(other) => {}
+            other if note(other) => ours::passed(key, other)?,
             other => return refuse(key, format!("unknown key/param: {other}"), "not known"),
         }
     }
@@ -549,6 +557,11 @@ fn enumeration(name: &Yaml, values: &Yaml) -> Res<Enum> {
     let mut named = Vec::new();
     for (key, value) in mapping(values, "enum/not a mapping")? {
         let int = integer(key, "enum/value")?;
+        for (key, _) in value.pairs() {
+            if let Some(name) = key.text().filter(|name| note(name)) {
+                ours::passed(key, name)?;
+            }
+        }
         let value = value.get("id").unwrap_or(value);
         named.push((int, text(value, "enum/label")?.to_string()));
     }
@@ -632,7 +645,10 @@ fn valid(at: &Yaml, value: &Yaml) -> Res<Valid> {
                     valid.any_of.push(expression(item, "valid/any-of")?);
                 }
             }
-            other if note(other) => continue,
+            other if note(other) => {
+                ours::passed(key, other)?;
+                continue;
+            }
             other => return refuse(key, format!("unknown key/valid: {other}"), "not known"),
         }
         let way = match name {
@@ -773,7 +789,9 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             "pos" if instance => field.pos = Some(expression(value, "attr/pos")?),
             "io" if instance => field.io = Some(expression(value, "attr/io")?),
             relations::KEY => attr.relation = Some(relations::relation(value)?),
-            other if silent(other) => {}
+            layers::KEY => attr.layers = layers::layers(key, value)?,
+            other if document(other) => {}
+            other if note(other) => ours::passed(key, other)?,
             other => {
                 return refuse(key, format!("unknown key/attribute: {other}"), "not known");
             }
@@ -789,7 +807,13 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
 /// passed over: how `contents` would end or be padded, and what size it
 /// would have, a terminator on a number, how a terminator is treated where
 /// there is none, and padding where nothing has a size.
+///
+/// Under layers the size, the terminator and the padding are those of the
+/// bytes in the file, whatever is read in what they decode to: `contents`, a
+/// number and a string have them too, and a `strz` ends at a zero of what
+/// comes out.
 fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
+    let layered = attr.is_layered();
     attr.repeat = match (raw.repeat.as_deref(), raw.repeat_expr, raw.repeat_until) {
         (None, None, None) => None,
         (Some("expr"), Some(count), None) => Some(Repeat::Times(count)),
@@ -831,10 +855,10 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         What::Switch(switch) => switch.cases.iter().any(|(_, case)| zero_ended(case)),
         other => zero_ended(other),
     };
-    let magic = matches!(what, What::Magic(_));
+    let magic = matches!(what, What::Magic(_)) && !layered;
     let mut counted = None;
     if let (What::Magic(bytes), Some(_)) = (&what, &attr.process)
-        && !bytes.is_empty()
+        && !(bytes.is_empty() || layered)
     {
         // As many bytes as are written, and compared once they are decoded:
         // a field that has the size and the value of these.
@@ -847,15 +871,19 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         counted = Some(Size::Bytes(count));
         what = What::Bytes;
     }
-    let number = matches!(what, What::Number(_) | What::Bits { .. });
+    let number = matches!(what, What::Number(_) | What::Bits { .. }) && !layered;
     // The three flags of a `strz` with no terminator written are kept on a
     // terminator of zero: the one that ends the string of itself, as wide
     // as its characters. With one written, it is that byte that ends the
     // string, as it does any other.
-    if raw.terminator.is_some() {
+    if raw.terminator.is_some() && !layered {
         ended_as_written(&mut what);
     }
     let flags = [raw.include, raw.consume, raw.eos_error];
+    if layered && ends && raw.terminator.is_none() && flags.iter().any(Option::is_some) {
+        let said = "how a terminator is treated goes with one that is written, under layers";
+        return refuse(node, "layers/no terminator", said);
+    }
     let terminator = match ends && flags.iter().any(Option::is_some) {
         _ if magic || number => None,
         true => raw.terminator.or(Some(0)),
@@ -893,6 +921,10 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         *encoding = Some(written);
     }
     attr.what = what;
+    if layered && attr.extent.is_none() {
+        let said = "layers are over bytes that a size or a terminator ends";
+        return refuse(node, "layers/with no size", said);
+    }
     // What cannot delimit itself needs an extent, and what has a fixed width
     // takes none.
     let construct = match (&attr.what, &attr.extent) {
@@ -903,9 +935,11 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
             },
             None,
         ) => "attr/string with no size",
-        (What::Number(_) | What::Bits { .. }, Some(_)) => "attr/size on a fixed width",
+        (What::Number(_) | What::Bits { .. }, Some(_)) if !layered => "attr/size on a fixed width",
         // What decodes bytes, and what is given to a structure.
-        (What::Str { .. } | What::Number(_) | What::Bits { .. }, _) if attr.process.is_some() => {
+        (What::Str { .. } | What::Number(_) | What::Bits { .. }, _)
+            if attr.process.is_some() && !layered =>
+        {
             "attr/process"
         }
         (What::Str { .. } | What::Number(_) | What::Bits { .. }, _) if attr.parent.is_some() => {
@@ -951,8 +985,9 @@ fn instance(name: &Yaml, body: &Yaml) -> Res<Instance> {
         let allowed = ["value", "enum", "if"];
         for (key, _) in mapping(body, "instance/not a mapping")? {
             let key_name = key_text(key, "instance")?;
-            let passed = silent(key_name) && key_name != relations::KEY;
-            if !allowed.contains(&key_name) && !passed {
+            if note(key_name) && !ours::is(key_name) {
+                ours::passed(key, key_name)?;
+            } else if !allowed.contains(&key_name) && !document(key_name) {
                 let construct = format!("instance/value with {key_name}");
                 return refuse(key, construct, "a computed value is not read");
             }

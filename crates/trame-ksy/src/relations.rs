@@ -31,7 +31,8 @@
 //!   changed.
 //!
 //! `decoded: deflate`, beside the ends of a region, measures what its bytes
-//! decode to. `_io` is a stream: from its start, or to its end.
+//! decode to, by a codec of [`crate::layers`]. `_io` is a stream: from its
+//! start, or to its end.
 //!
 //! Beside what is measured, `value` is the value of the field, in which
 //! `_[0]` is what is measured: that is what it is when nothing says. `if`
@@ -45,30 +46,17 @@ use trame_core::model::check::{self, Step, Wrong};
 use trame_core::model::deps::Place;
 use trame_core::model::enrich::measured;
 use trame_core::model::tree::Tree;
-use trame_core::model::{Algorithm, Alphabet, Codec, Own, Quantity, Region, Relation};
+use trame_core::model::{Algorithm, Own, Quantity, Region, Relation};
 use trame_core::typing;
 
 use crate::import::{Res, byte, expression, integer, key_text, mapping, refuse, text};
+use crate::layers;
 use crate::yaml::Yaml;
 
 pub mod table;
 
 /// The key of a field that says its relation.
 pub(crate) const KEY: &str = "-relation";
-
-/// What the codecs of a region are named.
-const CODECS: [(&str, Codec); 10] = [
-    ("deflate", Codec::Deflate),
-    ("zlib", Codec::Zlib),
-    ("gzip", Codec::Gzip),
-    ("lz4", Codec::Lz4),
-    ("lz4-block", Codec::Lz4Block),
-    ("zstd", Codec::Zstd),
-    ("snappy", Codec::Snappy),
-    ("base64", Codec::Base64(Alphabet::Standard)),
-    ("base64url", Codec::Base64(Alphabet::Url)),
-    ("hex", Codec::Hex),
-];
 
 /// The keys that say one thing to measure.
 const MEASURES: [&str; 9] = [
@@ -204,12 +192,7 @@ fn region<'y>(node: &Yaml, get: impl Fn(&str) -> Option<&'y Yaml>) -> Res<Region
             return refuse(node, "relation/region", said);
         }
     };
-    let codec = |node: &Yaml| {
-        let name = text(node, "relation/decoded")?;
-        let known = CODECS.iter().find(|(known, _)| *known == name);
-        let said = || refuse(node, "relation/decoded", format!("`{name}` is no codec"));
-        known.map_or_else(said, |(_, codec)| Ok(*codec))
-    };
+    let codec = |node: &Yaml| layers::codec(node, "relation/decoded");
     Ok(Region {
         decoded: get("decoded").map(codec).transpose()?,
         ..Region::between(first, last)
@@ -232,14 +215,18 @@ impl Fault {
     }
 }
 
-/// What cannot mean anything in the relations of a library.
+/// What cannot mean anything in the relations and in the layers of a
+/// library.
 pub fn faults(tree: &Tree) -> impl Iterator<Item = Fault> {
-    let related = tree.nodes().iter().any(|node| node.ty.has_relation());
-    let mut found = match related {
+    let mut nodes = tree.nodes().iter();
+    let mut found = match nodes.any(|node| node.ty.has_relation() || node.ty.has_layer()) {
         true => check::faults(tree),
         false => Vec::new(),
     };
-    found.retain(|fault| fault.inside.contains(&Step::Relation));
+    found.retain(|fault| {
+        let mut inside = fault.inside.iter();
+        inside.any(|step| matches!(step, Step::Relation | Step::Layer(_)))
+    });
     found.into_iter().map(|fault| Fault {
         file: tree.nodes()[fault.ty].file,
         at: way(tree, &fault),
@@ -247,10 +234,17 @@ pub fn faults(tree: &Tree) -> impl Iterator<Item = Fault> {
     })
 }
 
-/// The way of keys to the relation that a fault is in.
+/// The way of keys to the relation, or to the layer, that a fault is in.
 fn way(tree: &Tree, fault: &check::Fault) -> Vec<typing::Step> {
     let node = &tree.nodes()[fault.ty];
-    let mut way = vec![typing::Step::Key(KEY)];
+    let layer = fault.inside.iter().find_map(|step| match step {
+        Step::Layer(index) => Some(*index),
+        _ => None,
+    });
+    let mut way = match layer {
+        Some(index) => vec![typing::Step::Item(index), typing::Step::Key(layers::KEY)],
+        None => vec![typing::Step::Key(KEY)],
+    };
     way.extend(match fault.place {
         Some(Place::Seq(index)) => vec![typing::Step::Item(index), typing::Step::Key("seq")],
         Some(Place::Instance(index)) => {
@@ -269,7 +263,7 @@ fn way(tree: &Tree, fault: &check::Fault) -> Vec<typing::Step> {
     way
 }
 
-/// What is told of something wrong in a relation.
+/// What is told of something wrong in a relation, or in a layer.
 fn said(wrong: &Wrong) -> String {
     let said = match wrong {
         Wrong::NoField(name) => return format!("`{name}` is no field here"),
@@ -293,6 +287,15 @@ fn said(wrong: &Wrong) -> String {
         Wrong::MidByte => "what is measured starts or ends inside a byte",
         Wrong::HoldsItself => {
             "the region holds the field itself: `self` says what its bytes count for"
+        }
+        Wrong::ForeignSetting(knob) => {
+            return format!("this codec is not told `{}`", layers::told(*knob));
+        }
+        Wrong::SettingTwice(knob) => {
+            return format!("`{}` is said twice", layers::told(*knob));
+        }
+        Wrong::SettingValue(knob) => {
+            return format!("`{}` has no such value", layers::told(*knob));
         }
         other => return format!("{other:?}"),
     };
