@@ -15,6 +15,7 @@
 //!             --remove [N]... FILE
 //! trame write --format parquet --from VALUES FILE
 //! trame formats
+//! trame corpus COMMAND ARGUMENT...
 //! ```
 //!
 //! `--format` takes the place of the description: it names a format that the
@@ -201,6 +202,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use trame_cli::corpus;
 use trame_cli::formats::{Format, Formats};
 use trame_cli::parquet::{self, Selection};
 use trame_cli::{
@@ -228,6 +230,7 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
                    [--add [N]:=JSON]... [--remove [N]]... FILE
        trame write --format parquet --from VALUES FILE
        trame formats [--licences]
+       trame corpus COMMAND ARGUMENT...
 
 parse   prints what each file holds as JSON, one line for each file
 check   says whether each file is what the description says, and which of its
@@ -238,6 +241,8 @@ write   prints a file again with other values, or a file made from its values,
 formats lists the formats that need no description: the name, the licence
         and the source of each. With --licences: the text of each licence,
         and what the descriptions say of a copyright
+corpus  fetches the files of a corpus, reads them, writes them and times
+        that, and reports in Markdown: trame corpus says how
 
 --format NAME   a format of that list, in place of DESCRIPTION
 --set PATH=VALUE
@@ -825,6 +830,9 @@ fn listed(formats: &[Format]) -> String {
 
 fn main() -> ExitCode {
     let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if given.first().is_some_and(|name| name == "corpus") {
+        return corpus::command(&given[1..]);
+    }
     if given == ["formats"] || given == ["formats", "--licences"] {
         return formats(given.len() == 2);
     }

@@ -233,18 +233,18 @@ licence its source states, its size and its hash. They are fetched into a
 directory outside the repository, and checked there:
 
 ```sh
-cargo run -p trame-bench --bin corpus -- fetch corpus/manifest.tsv <store>
-cargo run -p trame-bench --bin corpus -- check corpus/manifest.tsv <store>
+cargo run -p trame-cli -- corpus fetch corpus/manifest.tsv <store>
+cargo run -p trame-cli -- corpus check corpus/manifest.tsv <store>
 ```
 
-`corpus read [-I <directory>]... corpus/manifest.tsv <store> <descriptions>`
+`trame corpus read [-I <directory>]... corpus/manifest.tsv <store> <descriptions>`
 then reads each file with the description of its type, by both engines,
 and writes the report. A type of text with no description is read with
 the structure `model::known` holds for it. With the same arguments,
-`corpus write` writes each file again with other values, `corpus make`
-makes it again from what is printed of it, `corpus each` reads it element
-by element, `corpus relations` holds the lines of
-`formats/relations.tsv` to it, and `corpus times`, with a time in
+`trame corpus write` writes each file again with other values, `trame corpus make`
+makes it again from what is printed of it, `trame corpus each` reads it element
+by element, `trame corpus relations` holds the lines of
+`formats/relations.tsv` to it, and `trame corpus times`, with a time in
 milliseconds at the end, tells how long reading it and making it again
 take. A test that needs the files
 of the corpus finds the store in `TRAME_CORPUS_STORE` and is skipped,
@@ -359,23 +359,20 @@ crates/
                 description: `types`; the known formats that a build
                 carries, compiled, with the texts of their licences:
                 `formats`; Parquet by column, its metadata by a description
-                and its values in Rust, and its writing: `parquet`) and the
-                `trame` command: `parse`, `check`, `write`, `formats`
-  trame-bench   the benchmark; for now the corpus: its manifest, and
-                the `corpus` command that fetches the files into a store,
-                checks it, and reads each file with both engines: where
-                those that do not match stop, how many bytes are given
-                to a field, how many instances each was read without; and
+                and its values in Rust, and its writing: `parquet`; the
+                corpus: its manifest, its store, and what comes of reading
+                its files with both engines, writing them with other
+                values, making them from their values alone and reading
+                them while they come: `corpus`) and the `trame` command:
+                `parse`, `check`, `write`, `formats`, `corpus`
+  trame-bench   the benchmark; for now
                 the `suite` command, which reads Kaitai's test suite and
                 judges the values it expects, asking the engines from a
                 description put around the one it judges; and
                 `benches/values`, from the bytes of a file to its values
                 next to other parsers, the table of the README, and
                 `benches/batch`, twenty files of one format,
-                `benches/writing`, from values to the bytes of a file;
-                `corpus write`, `make` and `each`, which write the files
-                of the corpus with other values, from their values alone,
-                and read them while they come; and the
+                `benches/writing`, from values to the bytes of a file; and the
                 `family` command, which puts the known formats in one
                 graph (`family`): forms, proofs and the kernel that takes
                 them again, what forms have in common, the page

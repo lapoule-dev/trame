@@ -16,15 +16,15 @@ use std::fs;
 use std::num::NonZero;
 use std::path::Path;
 
-use trame_cli::{Change, NotWritten, Parser, Put};
+use crate::{Change, NotWritten, Parser, Put};
 use trame_core::lower::{Field, Reading};
 use trame_core::plan::{Parsed, Span};
 use trame_core::prim::Kind;
 
-use crate::manifest::Entry;
-use crate::read::Parsers;
-use crate::store;
-use crate::swapped;
+use super::manifest::Entry;
+use super::read::Parsers;
+use super::store;
+use super::swapped;
 
 /// The largest file that is changed.
 pub const CHANGED: usize = 1 << 20;
@@ -261,7 +261,7 @@ pub fn file(parser: &Parser, name: &str, input: &[u8], seed: u64, count: usize, 
 
 /// The files of a corpus, by their types: those whose type has a
 /// description. `elements`: what changes are the elements of their lists
-/// ([`crate::swapped`]), and not the values of fields.
+/// ([`super::swapped`]), and not the values of fields.
 pub fn corpus(
     entries: &[Entry],
     store: &Path,
@@ -288,13 +288,7 @@ pub fn by_type<T: Default + Send + PartialEq>(
     descriptions: &Path,
     file: impl Fn([&Parser; 2], &str, &[u8], &mut T) + Sync,
 ) -> BTreeMap<String, T> {
-    by_type_on(
-        trame_cli::batch::cores(),
-        entries,
-        store,
-        descriptions,
-        file,
-    )
+    by_type_on(crate::batch::cores(), entries, store, descriptions, file)
 }
 
 /// As [`by_type`], with so many types at a time.
@@ -324,7 +318,7 @@ pub(crate) fn by_type_on<T: Default + Send + PartialEq>(
         tally
     };
     let mut all = BTreeMap::new();
-    trame_cli::batch::in_order(types.len(), cores, of, |at, tally| {
+    crate::batch::in_order(types.len(), cores, of, |at, tally| {
         if tally != T::default() {
             all.insert(types[at].0.to_string(), tally);
         }

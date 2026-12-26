@@ -86,6 +86,7 @@
 #![forbid(unsafe_code)]
 
 pub mod batch;
+pub mod corpus;
 pub mod each;
 pub mod formats;
 pub mod given;

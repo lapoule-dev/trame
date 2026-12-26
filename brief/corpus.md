@@ -68,7 +68,7 @@ not copied.
 
 ## Point 35. Reading the corpus (9)
 
-As built, to confirm. `corpus read` reads
+As built, to confirm. `trame corpus read` reads
 each file with the description of its type by both engines, compares
 their answers, and their data for a file of at most 1 MiB. It ends
 with 0 when both engines read every file and agree, whether or not a
@@ -89,7 +89,7 @@ It is point 41.
 
 ## Point 63. The corpus reads the text the model knows, and takes `-I` (points 35, 49, 53)
 
-As built in `trame-bench`, to confirm.
+As built, in `trame-cli` since 2026-12-26, to confirm.
 
 **Text.** A type with no description is read with the
 structure the model holds for it, when it is text that the model
@@ -115,7 +115,7 @@ The last two are what the structures of `known` lack on real
 files: they are written by hand, and what they are to read is for
 the maintainer to say (point 53).
 
-**Imports.** `corpus read` takes `-I`, as the other commands do
+**Imports.** `trame corpus read` takes `-I`, as the other commands do
 (point 49): the directories given come first, in their order, then
 the directory of the descriptions. `fetch`, `check` and `list`
 refuse it. No description of the gallery that the corpus names

@@ -27,8 +27,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use trame_bench::args::given;
 use trame_bench::suite::{Row, read_from, render};
+use trame_cli::corpus::args::given;
 use trame_ksy::gallery;
 
 const USAGE: &str =

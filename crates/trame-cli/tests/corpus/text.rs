@@ -6,8 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trame_bench::manifest::{self, Entry};
-use trame_bench::read::{self, Data, Left, NotRun, Outcome, Parsers, Row};
+use trame_cli::corpus::manifest::{self, Entry};
+use trame_cli::corpus::read::{self, Data, Left, NotRun, Outcome, Parsers, Row};
 use trame_core::model::known;
 use trame_core::plan;
 
@@ -139,7 +139,10 @@ fn text_that_the_model_does_not_know_has_no_description() {
             "| `{kind}` | `{path}` | {size} | {missing} | {missing} | - | - | - |"
         ));
         ran.has(&format!("| `{kind}` | 1 | 0 | 0 | 0 | 1 | 0 | - | - | - |"));
-        has_line(&ran.err, &format!("corpus: {kind}: description missing"));
+        has_line(
+            &ran.err,
+            &format!("trame corpus: {kind}: description missing"),
+        );
     }
     assert_eq!(ran.err.lines().count(), 5, "{}", ran.err);
 }

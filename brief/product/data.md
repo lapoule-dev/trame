@@ -217,7 +217,7 @@ network that goes on among them. As built, to confirm:
   of it comes, and one that never ends is kept in memory for as long as it
   grows.
 
-`corpus each corpus/manifest.tsv <store> <descriptions>` reads so
+`trame corpus each corpus/manifest.tsv <store> <descriptions>` reads so
 the 258 files that have a description, in pieces of 1 to 65 536 bytes: 18 types can be, and the 61 741
 elements of their 39 files are those of the whole files. Of the 222 formats
 that the command carries, 38 can be.

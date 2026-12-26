@@ -1,6 +1,6 @@
 //! What a manifest may say, and what it says of a file.
 
-use trame_bench::manifest::{Error, HEADER, parse};
+use trame_cli::corpus::manifest::{Error, HEADER, parse};
 use trame_core::hash::Hash;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";

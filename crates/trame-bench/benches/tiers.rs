@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trame_bench::{manifest, read, store};
+use trame_cli::corpus::{manifest, read, store};
 use trame_cli::{Engine, Parser, Put};
 use trame_core::lower::lower;
 use trame_core::model::Library;

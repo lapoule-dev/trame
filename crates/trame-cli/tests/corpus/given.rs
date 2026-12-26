@@ -2,7 +2,7 @@
 //! finds: with descriptions, and with plans written by hand where some are
 //! decoded before they are read, or are made by the run.
 
-use trame_bench::read::given;
+use trame_cli::corpus::read::given;
 use trame_core::model::Library;
 use trame_core::plan::build::*;
 use trame_core::plan::{self, Codec, Decoder, Num, Op, Parsed, Plan, Rule, Span};

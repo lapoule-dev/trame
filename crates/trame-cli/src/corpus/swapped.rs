@@ -1,7 +1,7 @@
 //! The files of the corpus written back with elements that go and that come,
 //! drawn at random: one of a list is taken out, a copy of one comes at
 //! another place or in the place of another, and a field that is there at
-//! times is taken out. The report is that of [`crate::written`].
+//! times is taken out. The report is that of [`super::written`].
 //!
 //! What is written was read again by the engine ([`Parser::edit`]). It is held
 //! here to more, from the file as it was read before:
@@ -17,12 +17,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use trame_cli::{Comes, Edit, NotWritten, Parser, Put, Rewritten, given};
+use crate::{Comes, Edit, NotWritten, Parser, Put, Rewritten, given};
 use trame_core::lower::Reading;
 use trame_core::plan::{Parsed, Span};
 use trame_core::write::Left;
 
-use crate::written::{CHANGED, Drawn, Tally, share, why};
+use super::written::{CHANGED, Drawn, Tally, share, why};
 
 /// A file and what is known of it.
 struct Of<'f> {

@@ -13,8 +13,8 @@ use trame_bench::family::form::{
 };
 use trame_bench::family::proof::{Proof, Step, prove};
 use trame_bench::family::tree::{Kind, Tree, described, of_the_model, page, render};
-use trame_bench::manifest;
-use trame_bench::store;
+use trame_cli::corpus::manifest;
+use trame_cli::corpus::store;
 use trame_core::model::Library;
 use trame_ksy::import::import;
 use trame_testing::drawn::{Choices, drawn};
@@ -522,7 +522,7 @@ fn real_files_are_read_by_all_that_is_above_their_format() {
             continue;
         };
         let bytes = std::fs::read(store::place(&place, &entry)).unwrap();
-        let parsers = trame_bench::read::Parsers::new(&gallery, &entry.kind);
+        let parsers = trame_cli::corpus::read::Parsers::new(&gallery, &entry.kind);
         let Ok(parser) = parsers.reference else {
             continue;
         };

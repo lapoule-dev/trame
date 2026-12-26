@@ -6,8 +6,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trame_bench::args::given;
-use trame_bench::manifest;
+use trame_cli::corpus::args::given;
+use trame_cli::corpus::manifest;
 use trame_ksy::load::load;
 
 use crate::{Run, Scratch, corpus, fixture, held, named};
@@ -174,7 +174,7 @@ fn nothing_is_run_when_the_option_is_not_what_the_command_takes() {
     for not_listed in [fixture.at("nowhere"), manifest.clone()] {
         let said = nothing(&[&["-I", &lib, "-I", &not_listed], &read[..]].concat());
         assert!(
-            said.starts_with(&format!("corpus: {not_listed}: ")),
+            said.starts_with(&format!("trame corpus: {not_listed}: ")),
             "{said}"
         );
         assert_eq!(said.lines().count(), 1, "{said}");

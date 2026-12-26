@@ -747,6 +747,12 @@ cargo run --release -p trame-jit --example png -- crates/trame-core/tests/data/t
 cargo bench -p trame-bench --bench values   # the table above
 ```
 
+`trame corpus` holds trame to real files: it fetches those that
+`corpus/manifest.tsv` names, reads each with both engines, writes it with
+other values, makes it again from its values alone, and times all that. Each
+command prints a report in Markdown; `trame corpus` alone says how to call
+them.
+
 Rust stable, edition 2024.
 
 ```
@@ -757,8 +763,8 @@ crates/
   trame-jit     plans compiled to machine code with Cranelift
   trame-ksy     the only crate that reads .ksy files
   trame-cli     a parser from a description, the known formats, Parquet by
-                column, the command
-  trame-bench   the corpus and the benches
+                column, the corpus, the command
+  trame-bench   the benches and the test suite of Kaitai
 reports/        dated reports, with the command behind every number
 ```
 

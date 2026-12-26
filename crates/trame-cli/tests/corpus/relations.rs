@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use trame_bench::{manifest, relations};
+use trame_cli::corpus::{manifest, relations};
 use trame_ksy::relations::table;
 
 use crate::{corpus, fixture};

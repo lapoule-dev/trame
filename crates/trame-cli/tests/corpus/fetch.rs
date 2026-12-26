@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use trame_bench::manifest::HEADER;
+use trame_cli::corpus::manifest::HEADER;
 use trame_core::hash::Hash;
 
 use crate::{Run, Scratch, corpus};
@@ -171,7 +171,7 @@ fn check_tells_a_store_it_cannot_look_into_from_a_missing_file() {
     let ran = fixture.corpus("check");
     assert_eq!(ran.code, Some(1));
     assert_eq!(ran.out, "0 of 2 files right\n");
-    let line = format!("corpus: text/test/{} (files/one of ", Hash::of(ONE));
+    let line = format!("trame corpus: text/test/{} (files/one of ", Hash::of(ONE));
     assert!(ran.err.starts_with(&line), "{}", ran.err);
     assert_eq!(ran.err.lines().count(), 2, "{}", ran.err);
 }
