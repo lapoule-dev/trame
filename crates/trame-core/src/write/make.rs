@@ -49,6 +49,8 @@ pub(super) struct Made {
     pub fields: Parsed,
     /// The numbers that were not given, by their places among the fields.
     pub free: Vec<usize>,
+    /// The lists that were not given and that have an element.
+    pub lists: Vec<usize>,
     /// Where each field is among the values, when it was given.
     pub given: Vec<Option<At>>,
     /// The values that were given and that the description works out.
@@ -175,6 +177,7 @@ struct Maker<'m, 'a> {
     /// Those of the first structure.
     first: Vec<usize>,
     free: Vec<usize>,
+    lists: Vec<usize>,
     computed: HashSet<At>,
     /// The place of the next thing that was not given.
     next: At,
@@ -402,6 +405,7 @@ fn once_here(
         nodes: Vec::new(),
         first: Vec::new(),
         free: Vec::new(),
+        lists: Vec::new(),
         computed: HashSet::new(),
         next: At::MAX / 2,
         room: ROOM,
@@ -1012,19 +1016,6 @@ impl<'a> Maker<'_, 'a> {
         let Some(repeat) = &attr.repeat else {
             return self.one(slot, value, holder, cursor, deep);
         };
-        // What ends it is asked of an element.
-        if let Repeat::Until(end) = repeat {
-            let is_none = match value.and_then(|at| self.values.source().get(at)) {
-                None => Some("it is not given".to_string()),
-                Some(Put::List(items)) if items.is_empty() => Some(format!(
-                    "it has one element at least, for which {end} holds"
-                )),
-                Some(_) => None,
-            };
-            if let Some(why) = is_none {
-                return self.no(holder, slot, why);
-            }
-        }
         let items: Vec<At> = match value.map(|at| (at, self.values.source().get(at))) {
             Some((at, Some(Put::List(_)))) => self.values.source().held(at).to_vec(),
             Some(_) => return self.no(holder, slot, "a list is asked for"),
@@ -1032,9 +1023,17 @@ impl<'a> Maker<'_, 'a> {
                 Repeat::Times(times) if self.number(slot, times) != Some(0) => {
                     return self.no(holder, slot, "it is not given");
                 }
+                // Its elements may say a number together.
+                Repeat::Until(_) if matches!(attr.what, What::User { .. }) => vec![At::MAX],
+                Repeat::Until(_) => return self.no(holder, slot, "it is not given"),
                 _ => Vec::new(),
             },
         };
+        // What ends it is asked of an element.
+        if let (Repeat::Until(end), true) = (repeat, items.is_empty()) {
+            let why = format!("it has one element at least, for which {end} holds");
+            return self.no(holder, slot, why);
+        }
         let is_array = |of: &Reading| matches!(of, Reading::Array | Reading::Column { .. });
         let Some(field) = self.field(slot, is_array) else {
             return self.no(holder, slot, "no file that is read gives it");
@@ -1064,6 +1063,9 @@ impl<'a> Maker<'_, 'a> {
             return Ok(());
         }
         let node = self.add(holder, node);
+        if value.is_none() && !items.is_empty() {
+            self.lists.push(node);
+        }
         for (index, at) in items.into_iter().enumerate() {
             let at = Some(at).filter(|at| self.values.source().get(*at).is_some());
             self.one(slot.element(index), at, node, cursor, deep)?;
@@ -1681,6 +1683,7 @@ impl<'a> Maker<'_, 'a> {
                 streams,
             },
             free: self.free.iter().map(|node| places[*node]).collect(),
+            lists: self.lists.iter().map(|node| places[*node]).collect(),
             given,
             computed: self.computed,
             unsaid,

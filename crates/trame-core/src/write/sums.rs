@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::spliced::Moved;
 use super::{By, Edit, Leaf, Put, Refused, Writer, digits_like};
 use crate::computed::{Read, Related, Spans, Values, Worked, Worth};
 use crate::expr::EvalError;
@@ -47,6 +48,7 @@ pub struct Unheld {
 }
 
 /// Which fields stay what they are although their relation does not hold.
+#[derive(Clone)]
 pub(super) enum Stays {
     /// In a file that changes: those of which that was so before, while what
     /// they measure is the same.
@@ -65,6 +67,15 @@ impl Stays {
             .iter()
             .map(|(one, worked)| (leaf(one), worked.clone()));
         Stays::Before(all.collect())
+    }
+
+    /// The same once the places of the fields moved.
+    pub(super) fn moved(self, moved: &Moved) -> Stays {
+        match self {
+            Stays::Before(all) => Stays::Before(moved.leaves(all)),
+            Stays::Known(all) => Stays::Known(moved.leaves(all)),
+            Stays::All => Stays::All,
+        }
     }
 
     fn stays<'v>(

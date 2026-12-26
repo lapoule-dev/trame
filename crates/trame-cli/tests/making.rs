@@ -244,6 +244,26 @@ fn what_a_field_depends_on_follows_from_it() {
     );
 }
 
+/// A number in as many bytes as it takes is in the fewest that say it, when
+/// it is not given.
+#[test]
+fn a_number_that_is_not_given_takes_the_fewest_bytes() {
+    let rows = "
+        seq: [{id: n, type: n}, {id: t, size: n.v}], types: {n: {seq: [{id: g, type: g, repeat: until, repeat-until: not _.more}],
+          instances: {v: {value: 'g[0].v + (g.size > 1 ? g[1].v << 7 : 0) + (g.size > 2 ? g[2].v << 14 : 0)'}},
+          types: {g: {seq: [{id: more, type: b1}, {id: v, type: b7}]}}}} => {t: bb} => 01bb
+        => {t: ''} => 00
+        => {t: X300} => ac02X300
+        => {n: {g: [{v: 1}]}, t: bb} => 01bb
+        => {n: {g: [{v: 1}, {v: 0}]}, t: bb} => 8100bb
+        => {n: {g: [{v: 1}]}, t: X300} => t would take 300 bytes, and its size is 1: what says it cannot say that
+        => {n: {g: []}, t: bb} => n.g: it has one element at least, for which (not _.more) holds
+        ## Nothing says what it is.
+        seq: [{id: l, type: e, repeat: until, repeat-until: _.last}], types: {e: {seq: [{id: last, type: b1}, {id: v, type: b7}]}} => {} => l: it is not given
+        ";
+    makes(&rows.replace("X300", &"bb".repeat(300)));
+}
+
 #[test]
 fn an_instance_stands_where_its_position_says() {
     makes(

@@ -37,6 +37,30 @@ pub(super) fn bytes_of<'a>(input: &'a [u8], parsed: &'a Parsed, stream: usize) -
     }
 }
 
+/// Puts bytes in the place of others, by their addresses, wherever they are
+/// decoded.
+pub(super) fn put(
+    parsed: &Parsed,
+    patches: &mut [Vec<Patch>],
+    at: Range<u64>,
+    (bytes, mask): (Vec<u8>, Option<Vec<u8>>),
+    field: usize,
+) {
+    let stream = stream_of(parsed, at.start);
+    let start = start_of(parsed, stream);
+    let patch = Patch {
+        at: (at.start - start) as usize..(at.end - start) as usize,
+        bytes,
+        mask,
+        field,
+    };
+    for (one, patches) in patches.iter_mut().enumerate() {
+        if one == stream || (one != 0 && copies(parsed, one, stream)) {
+            patches.push(patch.clone());
+        }
+    }
+}
+
 /// Whether two streams are the same bytes decoded twice.
 pub(super) fn copies(parsed: &Parsed, one: usize, other: usize) -> bool {
     let (mut one, mut other) = (one, other);

@@ -403,12 +403,12 @@ impl Parser {
         changes: &[Change],
     ) -> Result<Rewritten, NotWritten> {
         let written = writer.write(input, parsed, changes);
-        let written = written
-            .map_err(|refused| NotWritten::Refused(told(&self.lowered, parsed, &refused)))?;
+        let written = written.map_err(|why| self.unmade(&why))?;
         let again = self.fields(&written.bytes).map_err(failed)?;
         let again = again.ok_or(NotWritten::ReadsAnother(None))?;
         if let Some(field) = writer.differs(&written, &again) {
-            return Err(NotWritten::ReadsAnother(Some(self.path_of(parsed, field))));
+            let path = self.path_of(&written.fields, field);
+            return Err(NotWritten::ReadsAnother(Some(path)));
         }
         let unheld = writer.unheld(&written.bytes, &again);
         if let Some(new) = unheld.iter().find(|one| !written.unheld.contains(one)) {
@@ -416,15 +416,15 @@ impl Parser {
         }
         let (unheld, repaired): (Vec<_>, Vec<_>) =
             (written.unheld.into_iter()).partition(|one| unheld.contains(one));
-        let named = |all: Vec<_>| all.into_iter().map(|one| self.named(parsed, one)).collect();
+        let named = |all: Vec<_>| all.into_iter().map(|one| self.named(&again, one)).collect();
         Ok(Rewritten {
-            bytes: written.bytes,
-            fields: again,
             followed: written.followed,
-            chosen: self.chosen(parsed, &written.chosen),
+            chosen: self.chosen(&again, &written.chosen),
             unheld: named(unheld),
             repaired: named(repaired),
-            not_so: self.sizes_not_so(parsed, &written.not_so),
+            not_so: self.sizes_not_so(&again, &written.not_so),
+            bytes: written.bytes,
+            fields: again,
         })
     }
 }
