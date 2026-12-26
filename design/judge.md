@@ -7,6 +7,11 @@ where a question says so.** Each has a proposal, there to be discussed. What
 is agreed goes into section 6 of the brief (`brief/judge.md`), and this file
 goes away when all of it is settled.
 
+**Waiting since 2026-12-26.** The maintainer asked for a stage of research
+before this design: [`research/README.md`](../research/README.md). Questions
+3 to 15 wait for its results, and their proposals are to be derived from
+what holds there.
+
 It brings together two texts: the questions this file was opened with, and
 the proposals of point 110, which came from a study of the
 literature and of the tools of section 2 of the brief. The constants are
