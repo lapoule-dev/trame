@@ -127,7 +127,7 @@ impl<'v> Seen<'v> {
     }
 
     /// How many of the relations hold, and those that do not, each with what
-    /// was worked out.
+    /// was worked out and what tells the bytes that were measured.
     pub fn not_held(&self) -> (usize, Vec<(Unheld, Worked)>) {
         let mut held = 0;
         let wrong = self.related().iter().filter_map(|one| {
@@ -137,7 +137,7 @@ impl<'v> Seen<'v> {
             let holds = is.is_ok() && is == wanted;
             held += usize::from(holds);
             let told = || sums::told(one, self.values.text_said(one), is, wanted);
-            (!holds).then(|| (told(), worked))
+            (!holds).then(|| (told(), self.values.digested(one, &worked)))
         });
         let wrong = wrong.collect();
         (held, wrong)
