@@ -290,3 +290,119 @@ fn what_layers_decode_to_is_bounded() {
     let source = "{meta: {id: t}, seq: [{id: a, size-eos: true, -layers: [gzip, gzip]}]}";
     assert_eq!(read(source, &bomb), "more than 4196064 bytes decoded");
 }
+
+/// Where the stream stands after a field with layers is after the bytes that
+/// it has in the file, their terminator included when it is consumed, and
+/// not after what they decode to. A computed instance prints it.
+#[test]
+fn the_stream_stands_after_the_bytes_of_the_file() {
+    let stands = |layers: &str, keys: &str, input: &[u8]| {
+        let source = format!(
+            "{{meta: {{id: t, encoding: ASCII, endian: le}}, seq: [{{id: h, size: 2}}, \
+             {{id: a, -layers: [{layers}], {keys}}}], \
+             types: {{p: {{seq: [{{id: x, type: u1}}], instances: {{at: {{value: _io.pos}}}}}}, \
+             q: {{seq: [{{id: x, type: u1}}, {{id: y, type: u1, if: at == 1}}], \
+             instances: {{at: {{value: _io.pos}}, of: {{value: _io.size}}}}}}}}, \
+             instances: {{at: {{value: _io.pos}}, of: {{value: _io.size}}}}}}"
+        );
+        let data = read(&source, &[b"..", input, b"more"].concat());
+        let from = data.find(r#""a":"#).unwrap_or(0);
+        data[from..].trim_end_matches('}').to_string()
+    };
+    let base64 = under("base64", b"warp");
+    let both = under("base64 gzip", b"warp");
+    let (all, end) = (both.len() + 6, both.len() + 2);
+    for (layers, keys, input, expected) in [
+        (
+            "base64",
+            "size: 8",
+            &base64[..],
+            r#""a":"77617270","at":10,"of":14"#.to_string(),
+        ),
+        (
+            "base64",
+            "size: 8, type: str",
+            &base64,
+            r#""a":"warp","at":10,"of":14"#.into(),
+        ),
+        (
+            "base64",
+            "size: 8, type: u2",
+            &base64,
+            r#""a":24951,"at":10,"of":14"#.into(),
+        ),
+        (
+            "base64",
+            "size: 8, type: p",
+            &base64,
+            r#""a":{"x":119,"at":1},"at":10,"of":14"#.into(),
+        ),
+        (
+            "base64, gzip",
+            &format!("size: {}", both.len()),
+            &both,
+            format!(r#""a":"77617270","at":{end},"of":{all}"#),
+        ),
+        (
+            "base64, gzip",
+            &format!("size: {}, type: p", both.len()),
+            &both,
+            format!(r#""a":{{"x":119,"at":1}},"at":{end},"of":{all}"#),
+        ),
+        (
+            "base64",
+            "terminator: 0x2e",
+            b"d2FycA==.",
+            r#""a":"77617270","at":11,"of":15"#.into(),
+        ),
+        (
+            "base64",
+            "terminator: 0x2e, type: str",
+            b"d2FycA==.",
+            r#""a":"warp","at":11,"of":15"#.into(),
+        ),
+        (
+            "base64",
+            "terminator: 0x2e, type: u1",
+            b"d2FycA==.",
+            r#""a":119,"at":11,"of":15"#.into(),
+        ),
+        (
+            "base64",
+            "terminator: 0x2e, consume: false, type: u1",
+            b"d2FycA==.",
+            r#""a":119,"at":10,"of":15"#.into(),
+        ),
+        // The zero that ends it is one of what comes out.
+        (
+            "base64",
+            "size: 8, type: strz",
+            b"d2EAcnA=",
+            r#""a":"wa","at":10,"of":14"#.into(),
+        ),
+        (
+            "base64",
+            "size: 8, type: {switch-on: 'h[0]', cases: {46: str}}",
+            &base64,
+            r#""a":"warp","at":10,"of":14"#.into(),
+        ),
+        (
+            "base64",
+            "size: 8, type: {switch-on: 'h[0]', cases: {46: u1}}",
+            &base64,
+            r#""a":119,"at":10,"of":14"#.into(),
+        ),
+        (
+            "base64",
+            "process: rol(8), size: 8, type: {switch-on: 'h[0]', cases: {46: u1}}",
+            &base64,
+            r#""a":119,"at":10,"of":14"#.into(),
+        ),
+    ] {
+        assert_eq!(stands(layers, keys, input), expected, "{layers}: {keys}");
+    }
+    // Asked while what they decode to is read, of the stream that this is.
+    let keys = format!("size: {}, type: q", both.len());
+    let expected = format!(r#""a":{{"x":119,"y":97,"at":1,"of":4}},"at":{end},"of":{all}"#);
+    assert_eq!(stands("base64, gzip", &keys, &both), expected);
+}

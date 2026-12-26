@@ -62,6 +62,7 @@ use crate::encoding::Charset;
 use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
 use crate::lower::{Reading, cut, ender_width, says_where};
 use crate::model::{Attr, Extent, InstanceBody, Terminator, What};
+use crate::plan::stream_at;
 
 /// How many structures inside one another are walked along to find who asks
 /// first. An expression of the innermost still fits in [`DEPTH`].
@@ -105,7 +106,7 @@ impl<'a, S: Source> Values<'a, S> {
             let Some(held) = one.held else {
                 return Ok(at);
             };
-            if held.attr.extent.is_some() || held.attr.process.is_some() {
+            if held.attr.extent.is_some() || held.attr.is_decoded() {
                 return Ok(at);
             }
             if self.elsewhere(held).is_some() {
@@ -170,7 +171,7 @@ impl<'a, S: Source> Values<'a, S> {
 
     pub(super) fn when_chosen(&self, at: At, held: Holding<'a>) -> When {
         match self.source.spans() {
-            Some(spans) if held.attr.process.is_none() && self.elsewhere(held).is_none() => {
+            Some(spans) if !held.attr.is_decoded() && self.elsewhere(held).is_none() => {
                 let stand = self.begins(spans, at, held);
                 stand.map_or(When::Unknown, When::Read)
             }
@@ -417,7 +418,7 @@ impl<'a, S: Source> Values<'a, S> {
     /// Where the stream of a structure stands before its sequence is read.
     fn enters(&self, spans: &Spans, at: At) -> Result<Stand, EvalError> {
         match self.structure(at).held {
-            Some(held) if held.attr.extent.is_none() && held.attr.process.is_none() => {
+            Some(held) if held.attr.extent.is_none() && !held.attr.is_decoded() => {
                 self.begins(spans, at, held)
             }
             _ => Ok(Stand {
@@ -430,7 +431,7 @@ impl<'a, S: Source> Values<'a, S> {
     /// Whether what was read at a place is a structure that has no stream of
     /// its own.
     fn shares(&self, at: At, held: Holding<'a>) -> Result<bool, EvalError> {
-        if held.attr.extent.is_some() || held.attr.process.is_some() {
+        if held.attr.extent.is_some() || held.attr.is_decoded() {
             return Ok(false);
         }
         let Some(Held::Structure(ty)) = self.source.held(at) else {
@@ -641,8 +642,10 @@ impl<'a, S: Source> Values<'a, S> {
                     return Err(asked_when("pos"));
                 };
                 // A number that a choice takes has no use for the bytes of
-                // its field, and a string for what decodes them.
+                // its field, and a string for what decodes them, but for one
+                // under a layer.
                 let reading = spans.field(element).map(|field| &field.reading);
+                let reading = reading.filter(|_| !attr.is_layered());
                 let number = reading.is_some_and(is_number);
                 let decodes = !reading.is_some_and(is_undecoded);
                 if !number && self.any_asks(&size, look, place(false, stand))? {
@@ -721,7 +724,7 @@ impl<'a, S: Source> Values<'a, S> {
         let look = Look { nested, ..look };
         // What an expression in it asks for nests that much deeper.
         let depth = self.depth.get();
-        let stand = match held.attr.extent.is_some() || held.attr.process.is_some() {
+        let stand = match held.attr.extent.is_some() || held.attr.is_decoded() {
             true => self.enters(spans, at)?,
             false => stand,
         };
@@ -777,8 +780,8 @@ impl<'a, S: Source> Values<'a, S> {
         at: At,
         held: Holding<'a>,
     ) -> Result<Stand, EvalError> {
-        let range = match held.attr.process {
-            None if spans.is_open(at) => Some(self.still_given(spans, at)?.0),
+        let range = match held.attr.is_decoded() {
+            false if spans.is_open(at) => Some(self.still_given(spans, at)?.0),
             _ => taken_from(spans, at, held.attr),
         };
         let (Some(Range { start, mut end }), Some(field)) = (range, spans.field(at)) else {
@@ -791,6 +794,9 @@ impl<'a, S: Source> Values<'a, S> {
         // A terminator that is not part of the value comes after it, unless
         // the stream ended first.
         let text = match (&field.reading, &held.attr.extent) {
+            // Under layers it ends the bytes that they decode, whatever is
+            // read of them, and one byte says it.
+            (_, Some(Extent::Terminated(_))) if held.attr.is_layered() => None,
             (Reading::Text { encoding, .. }, _) => encoding.as_ref().map(Charset::name),
             (_, Some(Extent::Terminated(_))) if !is_number(&field.reading) => None,
             _ => {
@@ -905,7 +911,7 @@ enum Part<'a> {
 /// The addresses that a stream has of those of the field it is given: less
 /// what is taken off their end, when they are counted.
 pub(super) fn kept_of(spans: &Spans, all: Range<u64>, held: Option<Holding>) -> Range<u64> {
-    let counted = held.filter(|held| held.attr.process.is_none());
+    let counted = held.filter(|held| !held.attr.is_decoded());
     let extent = counted.and_then(|held| held.attr.extent.as_ref());
     match (extent, spans.between(all.start, all.end)) {
         (Some(extent @ Extent::Sized { .. }), Some(bytes)) => {
@@ -931,10 +937,19 @@ fn is_undecoded(reading: &Reading) -> bool {
 /// The addresses that a field takes, in the stream it is read from.
 pub(super) fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<Range<u64>> {
     let undecoded = (spans.field(at)).is_some_and(|field| is_undecoded(&field.reading));
-    match attr.process {
-        Some(_) if !undecoded => spans.decoded_from(at),
-        _ => Some(spans.range(at)),
+    // A layer decodes these too.
+    if !attr.is_decoded() || undecoded && !attr.is_layered() {
+        return Some(spans.range(at));
     }
+    let mut range = spans.decoded_from(at)?;
+    // Each of what decodes it, but the last, gave a stream that the next one
+    // read.
+    let decoders = usize::from(attr.process.is_some()) + attr.layers.len();
+    for _ in 1..decoders {
+        let read = stream_at(spans.recorded().streams, range.start)?;
+        range = read.read.clone();
+    }
+    Some(range)
 }
 
 /// Where the first of them is.

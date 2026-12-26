@@ -185,6 +185,16 @@ fn the_codec_is_chosen_by_any_value() {
             r#"{"n":[1,0],"a":["wa","7761"]}"#,
         ),
         (
+            "seq: [{id: a, size: 4, type: str, -layers: [CHOICE]}, {id: z, type: u1}], instances: {k: {value: _io.pos - 3}}",
+            b"7761\x05",
+            r#"{"a":"wa","z":5,"k":1}"#,
+        ),
+        (
+            "seq: [{id: a, size: k + 4, type: u2le, -layers: [hex]}, {id: z, type: u1}], instances: {k: {value: _io.pos}}",
+            b"7761\x05",
+            r#"{"a":24951,"z":5,"k":0}"#,
+        ),
+        (
             "seq: [{id: h, type: u1}, {id: a, size: 4, type: str, -layers: [{switch-on: _io.pos, cases: {5: hex}}]}]",
             b"\x007761",
             r#"{"h":0,"a":"wa"}"#,
