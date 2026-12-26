@@ -24,6 +24,9 @@ fn made(parser: &Parser, values: &str, adjust: bool) -> String {
     let read = parser.values(&made.bytes, &made.fields).unwrap();
     let again = parser.make(&Put::from(read.contents.root())).unwrap();
     assert_eq!((&again.bytes, again.others), (&made.bytes, vec![]));
+    // What does not hold is that, however it was found.
+    let unheld = parser.unheld(&made.bytes, &made.fields).unwrap();
+    assert_eq!(made.unheld, unheld);
     // Code makes all that the reference makes.
     let gave_up = parser.wrote().gave_up;
     assert!(gave_up.is_empty(), "{gave_up:?}");

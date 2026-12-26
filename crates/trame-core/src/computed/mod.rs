@@ -101,7 +101,7 @@ pub(crate) use written::{Slot, is_name};
 
 use about::MayAsk;
 pub use about::Works;
-use places::Places;
+use places::{AtPlaces, Places};
 use streams::Stand;
 
 /// How deep the expressions in progress nest, all together. An expression
@@ -375,7 +375,7 @@ pub struct Values<'a, S> {
     unread: &'a [String],
 
     /// What is found out as it is asked for.
-    structures: RefCell<Places<At, Structure<'a>>>,
+    structures: RefCell<AtPlaces<Structure<'a>>>,
     holdings: RefCell<Places<At, Holding<'a>>>,
     items: RefCell<Places<Item, State>>,
     /// The arrays that were worked out.
@@ -444,13 +444,15 @@ impl<'a, S: Source> Values<'a, S> {
             held: None,
             root: u64::from(FIRST),
         };
+        let mut structures = AtPlaces::new();
+        structures.insert(FIRST, first);
         Values {
             names: RefCell::new(vec![None; tree.nodes().len()]),
             tree,
             known,
             source,
             unread,
-            structures: RefCell::new(Places::from_iter([(FIRST, first)])),
+            structures: RefCell::new(structures),
             holdings: RefCell::default(),
             items: RefCell::default(),
             kept: RefCell::default(),
@@ -772,7 +774,11 @@ impl<'a, S: Source> Values<'a, S> {
     }
 
     fn structure(&self, at: At) -> Structure<'a> {
-        self.structures.borrow()[&at]
+        *self
+            .structures
+            .borrow()
+            .get(at)
+            .expect("a structure that was opened")
     }
 
     fn ty(&self, ty: usize) -> &'a Type {
@@ -1100,7 +1106,7 @@ impl<'a, S: Source> Values<'a, S> {
     /// Keeps what a structure is, the first time that it is come to. `ty`
     /// is its type, when the source knows it.
     fn open(&self, at: At, held: Holding<'a>, ty: Option<usize>) -> Result<(), EvalError> {
-        if self.structures.borrow().contains_key(&at) {
+        if self.structures.borrow().get(at).is_some() {
             return Ok(());
         }
         let choices = self.choices(held);
