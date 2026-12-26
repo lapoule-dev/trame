@@ -43,6 +43,7 @@ mod quick_numbers;
 mod read_inside;
 mod recorded;
 mod same_stream;
+mod shared;
 mod shifts;
 mod stored;
 mod streams_around;

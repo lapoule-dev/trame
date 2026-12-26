@@ -1,6 +1,5 @@
 # expr/array that is still being read, for a value worked out when it is asked for
 # gives z: 122
-# missing
 seq:
   - {id: x, type: p(_index), repeat: expr, repeat-expr: 3}
   - {id: z, type: u1, if: "x[2].c == 119"}

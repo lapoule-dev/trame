@@ -1,6 +1,5 @@
 # expr/element asked for what depends on where its stream stands when it is asked for
 # gives z: 122
-# missing
 seq:
   - {id: x, type: p(_index), repeat: expr, repeat-expr: 3}
   - {id: z, type: u1, if: "x[2].c == 119"}

@@ -227,6 +227,7 @@ impl<'a> Lowerer<'a> {
             one.extend(bits.map(|bits| set(bits, slot(value))));
             one.extend(widened(&attr.what, Some(value)));
         }
+        one.extend(self.shared_after(scope, attr));
         self.kept_as_read(scope, value, &mut one);
         self.carry(scope, &mut one);
         scope.settle(&attr.what);
