@@ -6,7 +6,7 @@
 //! run code again: nothing of the state is borrowed while it works.
 
 use std::cell::UnsafeCell;
-use std::mem::size_of;
+use std::mem::{ManuallyDrop, align_of, size_of};
 use std::ptr::null_mut;
 
 use trame_core::write::code::{Entered, Given, Host, Note, Run, Stood};
@@ -36,6 +36,9 @@ const TOLD: usize = 1 << 8;
 /// How many fields there is room for at first.
 const NOTES: usize = 1 << 8;
 
+/// How many elements a list has whose cells wait until they are asked for.
+const LONG: usize = 1 << 6;
+
 type Structure = unsafe extern "C" fn(*mut Context, i64, i64, i64) -> i64;
 
 /// The writer of one file.
@@ -51,8 +54,10 @@ struct State<'p> {
     /// Whether the values were looked at.
     is_ready: bool,
     cells: Vec<Cell>,
-    /// The places of the elements of every list.
+    /// The places of the elements of the lists that were looked at first, then
+    /// of each that was left for later.
     items: Vec<u32>,
+    late: Vec<Box<[u32]>>,
     /// The records, and how many words of the last piece are taken. A piece
     /// is never moved.
     pieces: Vec<Vec<u64>>,
@@ -100,6 +105,7 @@ impl<'p> Running<'p> {
             digits,
             more,
             ends,
+            fill,
         };
         let context = Context {
             bytes: null_mut(),
@@ -124,6 +130,7 @@ impl<'p> Running<'p> {
                 is_ready: false,
                 cells: Vec::new(),
                 items: Vec::new(),
+                late: Vec::new(),
                 pieces: Vec::new(),
                 taken: 0,
                 records: Vec::new(),
@@ -188,6 +195,19 @@ impl Run for Running<'_> {
             Some(Ok((*state).end(one.ty, one.stood.window, end as usize)))
         }
     }
+}
+
+/// So many cells of values that are not given. Memory of zeros costs nothing
+/// until it is used, and that of long lists may never be.
+fn blank(count: usize) -> Vec<Cell> {
+    const {
+        assert!(size_of::<Cell>() == 24 && align_of::<Cell>() == align_of::<u64>());
+    }
+    let mut words = ManuallyDrop::new(vec![[0u64; 3]; count]);
+    // SAFETY: a cell is as long as three words, as was just checked, and is
+    // aligned as they are. It is made of integers, so zeros are one. The memory
+    // has one owner: the other is not dropped.
+    unsafe { Vec::from_raw_parts(words.as_mut_ptr().cast(), words.len(), words.capacity()) }
 }
 
 /// The ways in which a value can be taken.
@@ -279,26 +299,35 @@ fn cell(value: &Put) -> Cell {
 }
 
 impl State<'_> {
-    /// Looks at every value once.
+    /// Looks at every value once, but for the elements of long lists that hold
+    /// no others: most of these are columns, which are written with no cells.
     fn look(&mut self, host: &dyn Host) {
         let given = host.given();
         let count = given.how_many();
-        self.cells = (0..count as u32)
-            .map(|at| given.get(at).map_or(Cell::default(), cell))
-            .collect();
-        let lists = |cells: &[Cell]| {
-            let of = |at: usize| cells[at].kind == kind::LIST;
-            (0..cells.len()).filter(|at| of(*at)).collect::<Vec<_>>()
-        };
-        let lists = lists(&self.cells);
-        self.items = Vec::with_capacity(count);
-        let mut starts = Vec::with_capacity(lists.len());
-        for at in &lists {
-            starts.push(self.items.len());
+        self.cells = blank(count);
+        let (mut lists, mut long, mut at) = (Vec::new(), 0, 0);
+        while at < count {
+            let is = given.get(at as u32).map_or(Cell::default(), cell);
+            self.cells[at] = is;
+            if is.kind == kind::LIST {
+                let held = given.held(at as u32);
+                // They follow it at once when they hold nothing.
+                if held.len() >= LONG && held.last() == Some(&((at + held.len()) as u32)) {
+                    self.cells[at].kind |= kind::LATE;
+                    at += held.len();
+                } else {
+                    lists.push((at, long));
+                    long += held.len();
+                }
+            }
+            at += 1;
+        }
+        self.items = Vec::with_capacity(long);
+        for (at, _) in &lists {
             self.items.extend_from_slice(given.held(*at as u32));
         }
         // They are moved no more.
-        for (at, start) in lists.into_iter().zip(starts) {
+        for (at, start) in lists {
             self.cells[at].word = self.items[start..].as_ptr() as u64;
         }
         // The bytes of these are given beside them.
@@ -309,6 +338,21 @@ impl State<'_> {
         }
         self.context.cells = self.cells.as_ptr();
         self.is_ready = true;
+    }
+
+    /// Looks at the elements of a list that were left out.
+    fn fill(&mut self, given: &Given<'_>, list: u32) {
+        let items: Box<[u32]> = given.held(list).into();
+        for at in &items {
+            let own = &mut self.cells[*at as usize];
+            // One whose bytes are given beside is told so already.
+            if own.kind == 0 {
+                *own = given.get(*at).map_or(Cell::default(), cell);
+            }
+        }
+        let list = &mut self.cells[list as usize];
+        (list.kind, list.word) = (kind::LIST, items.as_ptr() as u64);
+        self.late.push(items);
     }
 
     /// The record of a structure that the reference comes to, which knows it
@@ -1056,6 +1100,15 @@ unsafe extern "C" fn more(context: *mut Context) -> i64 {
     state.noted.reserve(count.max(NOTES));
     state.context.noted = state.noted.as_mut_ptr();
     state.context.most = (host.nodes() + state.noted.capacity()) as u64;
+    0
+}
+
+unsafe extern "C" fn fill(context: *mut Context, list: i64) -> i64 {
+    // SAFETY: above. The host is not asked for what runs code.
+    let (state, host) = unsafe { of(context) };
+    // SAFETY: as above. The cells are not moved.
+    let state = unsafe { &mut *state };
+    state.fill(host.given(), list as u32);
     0
 }
 

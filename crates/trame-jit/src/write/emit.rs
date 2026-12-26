@@ -42,7 +42,7 @@ pub(crate) const NO_DIGITS: i64 = i64::MIN;
 /// The version of the code this module generates, and of all that it reads
 /// and writes besides its arguments. Raise it with any change there: code
 /// kept on disk under the version before is then left aside.
-pub(crate) const CODE: u32 = 1;
+pub(crate) const CODE: u32 = 2;
 
 /// A value of those that are given, by its place among them.
 #[repr(C)]
@@ -69,6 +69,8 @@ pub(crate) mod kind {
     pub const FLOAT: u32 = 64;
     /// It is given, and only the host looks at it.
     pub const OTHER: u32 = 128;
+    /// With `LIST`: the cells of its elements are not filled yet.
+    pub const LATE: u32 = 256;
 }
 
 /// A field that was written.
@@ -188,6 +190,8 @@ functions! {
     more();
     /// Says where a field that was handed over ends.
     ends(node, end);
+    /// Fills the cells of the elements of a list that has none yet.
+    fill(list);
 }
 
 /// What the code reads and writes besides its arguments.
@@ -523,6 +527,7 @@ impl Emit<'_, '_> {
 
     /// The elements of a list.
     fn elements(&mut self, whole: Site, array: usize, list: Value, item: &Item) {
+        self.filled(whole.value, list);
         let count = self.half(list, offset_of!(Cell, long) as i32);
         let items = self.word(list, offset_of!(Cell, word));
         let field = self.field_of(array);
@@ -1090,8 +1095,9 @@ impl Emit<'_, '_> {
         index: Option<Value>,
         fail: Block,
     ) -> Value {
-        let list = self.half(of, entry(place));
-        let list = self.of_kind(list, kind::LIST, fail);
+        let value = self.half(of, entry(place));
+        let list = self.of_kind(value, kind::LIST, fail);
+        self.filled(value, list);
         let at = self.num(at, index, fail);
         let count = self.half(list, offset_of!(Cell, long) as i32);
         let is_there = self.b.ins().icmp(IntCC::UnsignedLessThan, at, count);
@@ -1100,6 +1106,20 @@ impl Emit<'_, '_> {
         let past = self.b.ins().ishl_imm_u(at, 2);
         let item = self.b.ins().iadd(items, past);
         self.half(item, 0)
+    }
+
+    /// Sees to it that the elements of a list have their cells: a column goes
+    /// without.
+    fn filled(&mut self, value: Value, list: Value) {
+        let is = self.half(list, offset_of!(Cell, kind) as i32);
+        let is_late = self.b.ins().band_imm_s(is, i64::from(kind::LATE));
+        let (late, on) = (self.b.create_block(), self.b.create_block());
+        self.b.set_cold_block(late);
+        self.b.ins().brif(is_late, late, &[], on, &[]);
+        self.b.switch_to_block(late);
+        self.ask(Asks::fill, &[value]);
+        self.b.ins().jump(on, &[]);
+        self.b.switch_to_block(on);
     }
 
     /// Whether the bytes of a cell are these: 1 or 0.

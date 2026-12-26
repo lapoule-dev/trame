@@ -237,13 +237,43 @@ fn what_the_window_has_is_not_written_over() {
     }
 }
 
+/// Code writes a long list of numbers with no look at each of them, but for
+/// one that is named, or when each is written in its turn.
+#[test]
+fn the_elements_of_a_long_list_are_there_when_they_are_asked_for() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be}, seq: [{id: a, type: u2, repeat: expr, repeat-expr: 300}, \
+         {id: b, size: 'a[_index]', repeat: expr, repeat-expr: 300}, \
+         {id: c, type: u1, if: 'a[299] == 2 and a[7] == 1'}, \
+         {id: d, type: u1, enum: d, repeat: eos}], enums: {d: {1: one}}}",
+    );
+    let sizes = |last: i128| (0..300).map(move |at| if at == 299 { last } else { at % 3 });
+    let file = |last: i128, c: &[(&str, Put)]| {
+        let of = |size: i128| Put::Bytes(vec![7; size as usize]);
+        let named = [Put::Word("one".into()), Put::Int(9)];
+        let d = named.iter().cycle().take(299).cloned();
+        let all = [
+            ("a", list(sizes(last))),
+            ("b", Put::List(sizes(last).map(of).collect())),
+        ];
+        map(&[&all[..], c, &[("d", Put::List(d.collect()))]].concat())
+    };
+    let c = [("c", Put::Int(5))];
+    let made = bytes(&both, &file(2, &c)).unwrap();
+    assert_eq!((made.len(), &made[900..903]), (1200, &[5, 1, 9][..]));
+    assert_eq!(both.asked(), []);
+    assert_eq!(bytes(&both, &file(1, &c)), None);
+    assert_eq!(bytes(&both, &file(2, &[])), None);
+}
+
 /// Other bytes are read as each of these values: they are given beside.
 #[test]
 fn a_value_is_spelled_as_it_was() {
     let both = Both::new(
         "{meta: {id: t, endian: be, encoding: UTF-8}, seq: [{id: d, type: f8}, {id: f, type: f4}, \
          {id: l, type: f4, repeat: expr, repeat-expr: 2}, {id: s, type: str, size: 2}, \
-         {id: z, type: strz, size: 3}, {id: n, type: u1}]}",
+         {id: z, type: strz, size: 3}, {id: n, type: u1}, \
+         {id: m, type: {switch-on: n, cases: {9: f4}}, repeat: expr, repeat-expr: 200}]}",
     );
     let nan = [0x7f, 0xc0, 0, 1];
     let input = [
@@ -254,6 +284,10 @@ fn a_value_is_spelled_as_it_was() {
         b"\xffa",
         b"b\0c",
         &[9],
+        // One of many, for which code looks at them all only when it needs to.
+        &[0; 4 * 150],
+        &nan,
+        &[0; 4 * 49],
     ];
     let input = input.concat();
     let parsed = plan::run(&both.lowered.plan, &input).unwrap().unwrap();
