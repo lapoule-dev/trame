@@ -7,7 +7,7 @@ use super::given::Given;
 use super::make::join;
 use super::{Put, leaf};
 use crate::computed::{At, FIRST};
-use crate::contents::{Item, Kind};
+use crate::contents::{Item, Kind, key};
 
 /// A value that was given, and that the file is not worth.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,13 +85,15 @@ impl Same<'_, '_> {
 const TOLD: usize = 40;
 
 /// What is told of a value.
-fn short(value: &Put) -> String {
+pub(super) fn short(value: &Put) -> String {
     let mut text = match value {
         Put::Int(number) => number.to_string(),
         Put::Float(number) => format!("{number:?}"),
         Put::Bool(truth) => truth.to_string(),
-        Put::Str(text) | Put::Said(text) if text.is_empty() => "an empty text".into(),
-        Put::Str(text) | Put::Said(text) => text.clone(),
+        Put::Str(text) | Put::Said(text) | Put::Word(text) => match &text[..] {
+            "" => "an empty text".into(),
+            text => text.into(),
+        },
         Put::Bytes(bytes) if bytes.is_empty() => "no bytes".into(),
         Put::Bytes(bytes) => bytes
             .iter()
@@ -135,7 +137,7 @@ impl From<Item<'_>> for Put {
             Kind::List(list) => Put::List(list.map(Put::from).collect()),
             Kind::Map(items) => Put::Map(
                 items
-                    .map(|(name, item)| (name.as_str().unwrap_or_default().into(), item.into()))
+                    .map(|(name, item)| (key(name.kind()).into_owned(), item.into()))
                     .collect(),
             ),
             Kind::Named { name, value } => map(vec![
@@ -160,16 +162,13 @@ fn is(value: &Put, read: Kind<'_>) -> bool {
         Kind::Named {
             name,
             value: number,
-        } => match value {
-            Put::Str(given) | Put::Said(given) if given == name => true,
-            value => leaf::as_int(value) == Some(number),
-        },
+        } => value.as_text() == Some(name) || leaf::as_int(value) == Some(number),
         Kind::Float(number) => leaf::as_float(value)
             .is_some_and(|value| value == number || value.is_nan() && number.is_nan()),
         Kind::Single(number) => leaf::as_float(value)
             .map(|value| value as f32)
             .is_some_and(|value| value == number || value.is_nan() && number.is_nan()),
-        Kind::Str(text) => matches!(value, Put::Str(given) | Put::Said(given) if given == text),
+        Kind::Str(text) => value.as_text() == Some(text),
         Kind::Bytes(bytes) => leaf::as_bytes(value).is_some_and(|value| value == bytes),
         Kind::Undecoded { encoding, bytes } => {
             let name = leaf::part(value, "encoding");

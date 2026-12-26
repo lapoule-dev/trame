@@ -44,6 +44,7 @@ pub use event::Event;
 pub(crate) use leaf::{bits, kept};
 pub use pass::{Pass, Stopped};
 pub use print::Json;
+pub(crate) use print::{name as key, name_of};
 pub use shown::Shown;
 pub(crate) use walk::within;
 pub use walk::{Filled, Malformed, NoValue, Unwritten, contents, with_computed};

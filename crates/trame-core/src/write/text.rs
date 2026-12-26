@@ -1,0 +1,1131 @@
+//! A text made from what it is worth: its description, followed backwards.
+//!
+//! What reads a text goes along its bytes and finds values. Here the values
+//! are there, and each piece of the description takes what it can of them
+//! and gives bytes: a piece that means a list takes a list, one that means a
+//! text takes its characters, a class of bytes takes as many as it has. What
+//! means nothing is written as short as it may be: no space where none is
+//! asked for.
+//!
+//! A choice takes the first alternative that writes what is left. For a value
+//! that holds no other, it is the one that writes it in the fewest bytes, so
+//! that a text of YAML has quotes only where it needs some.
+//!
+//! What was written has to be read as it was meant. A reader takes the first
+//! alternative that reads and the longest run, and looks ahead: each time
+//! something is written that rests on what follows, that waits until there is
+//! enough of it to tell ([`Wait`]). When it turns out wrong, the choice that
+//! led there takes another alternative, and what came after it is written
+//! again.
+//!
+//! Nothing here is about one syntax: JSON, YAML and lines are descriptions
+//! among others ([`crate::model::known`]).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::given::DEEPEST;
+use super::make::join;
+use super::{Put, Refused};
+use crate::expr::{EvalError, Expr, Value, eval};
+use crate::model::tree::Tree;
+use crate::model::{Attr, Constant, Library, Meaning, Param, Repeat, Text, Type, What};
+use crate::plan::ByteSet;
+
+mod ahead;
+mod worth;
+
+use ahead::Ahead;
+use worth::Is;
+
+/// How many types may be written one inside the other: a value takes a few of
+/// them.
+const TYPES: usize = 8 * DEEPEST;
+
+/// The room for that, on a stack of its own.
+const STACK: usize = 128 << 20;
+
+/// How many pieces are looked at for a value or a byte of the values, and for
+/// a text that has none.
+const WORK: (u64, u64) = (2_000, 200_000);
+
+/// Whether a type is text and nothing else, so that it can be written here.
+pub(super) fn is_text(library: &Library) -> bool {
+    let tree = Tree::new(library);
+    let mut seen = vec![false; tree.nodes().len()];
+    let mut left: Vec<usize> = tree.roots().first().copied().into_iter().collect();
+    let mut is_text = false;
+    while let Some(ty) = left.pop() {
+        if std::mem::replace(&mut seen[ty], true) {
+            continue;
+        }
+        let of = tree.nodes()[ty].ty;
+        if !of.instances.is_empty() {
+            return false;
+        }
+        let mut attrs: Vec<&Attr> = of.seq.iter().collect();
+        while let Some(attr) = attrs.pop() {
+            if attr.extent.is_some() || attr.process.is_some() || !attr.layers.is_empty() {
+                return false;
+            }
+            let mut what = &attr.what;
+            while let What::Text(Text::Ahead(inside) | Text::Not(inside)) = what {
+                (what, is_text) = (inside, true);
+            }
+            match what {
+                What::Magic(_) => {}
+                What::Text(Text::Choice(all)) => attrs.extend(all),
+                What::Text(_) => is_text = true,
+                What::User { path, .. } => match tree.find_type(ty, path) {
+                    Some(ty) => left.push(ty),
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+    }
+    is_text
+}
+
+/// The text that is worth this.
+pub(super) fn write(library: &Library, data: &Put) -> Result<Vec<u8>, Refused> {
+    let write = || Printer::new(library, data).whole(data);
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(STACK);
+        match thread.spawn_scoped(scope, write) {
+            Ok(thread) => thread
+                .join()
+                .unwrap_or_else(|why| std::panic::resume_unwind(why)),
+            Err(_) => refused("", "there is no room to write it"),
+        }
+    })
+}
+
+pub(super) use worth::{other, printed};
+
+fn refused<T>(path: &str, why: &str) -> Result<T, Refused> {
+    let (path, why) = (path.into(), why.into());
+    Err(Refused::Given { path, why })
+}
+
+/// What is left to write of a value.
+#[derive(Clone)]
+struct Level<'v> {
+    holds: Holds<'v>,
+    /// How many of them are written: values, bytes, or of a structure all
+    /// that its names have.
+    done: usize,
+    /// For a structure, how many of those of each name.
+    each: Rc<[usize]>,
+}
+
+#[derive(Clone)]
+enum Holds<'v> {
+    /// No value says what is written: spaces, punctuation, quotes.
+    Nothing,
+    /// One value.
+    One(Is<'v>),
+    /// The elements of a list.
+    List(Rc<[Is<'v>]>),
+    /// The names and the values of a map, in turn.
+    Map(Rc<[Is<'v>]>),
+    /// The bytes of a text.
+    Bytes(Rc<[u8]>),
+    /// The fields of a structure, by their names.
+    Names(Rc<[(&'v str, Vec<Is<'v>>)]>),
+}
+
+impl<'v> Level<'v> {
+    fn new(holds: Holds<'v>) -> Level<'v> {
+        let names = match &holds {
+            Holds::Names(all) => all.len(),
+            _ => 0,
+        };
+        Level {
+            holds,
+            done: 0,
+            each: vec![0; names].into(),
+        }
+    }
+
+    fn all(&self) -> usize {
+        match &self.holds {
+            Holds::Nothing => 0,
+            Holds::One(_) => 1,
+            Holds::List(all) | Holds::Map(all) => all.len(),
+            Holds::Bytes(all) => all.len(),
+            Holds::Names(all) => all.iter().map(|(_, all)| all.len()).sum(),
+        }
+    }
+
+    fn is_whole(&self) -> bool {
+        self.done == self.all()
+    }
+
+    /// The value to write next.
+    fn next(&self) -> Option<&Is<'v>> {
+        match &self.holds {
+            Holds::One(one) if self.done == 0 => Some(one),
+            Holds::List(all) | Holds::Map(all) => all.get(self.done),
+            _ => None,
+        }
+    }
+}
+
+/// What the expressions of a type may ask for.
+#[derive(Clone)]
+struct Frame {
+    ty: usize,
+    params: Vec<(String, i128)>,
+    found: Vec<(String, Found)>,
+}
+
+/// What was found of a field that has a name, as far as it can be asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Found {
+    /// A run of so many bytes.
+    Run(usize),
+    Fields(Vec<(String, Found)>),
+    Other,
+}
+
+/// What expressions are worked out in.
+struct Names<'f> {
+    frame: &'f Frame,
+    handed: RefCell<Vec<&'f Found>>,
+}
+
+impl<'f> Names<'f> {
+    fn value(&self, found: &'f Found) -> Value {
+        match found {
+            Found::Run(long) => Value::Bytes(vec![0; *long]),
+            found => {
+                let mut handed = self.handed.borrow_mut();
+                handed.push(found);
+                Value::Obj(handed.len() as u64 - 1)
+            }
+        }
+    }
+}
+
+impl crate::expr::Env for Names<'_> {
+    fn name(&self, name: &str) -> Result<Value, EvalError> {
+        let param = self.frame.params.iter().find(|(one, _)| one == name);
+        let found = self.frame.found.iter().rev().find(|(one, _)| one == name);
+        match (param, found) {
+            (_, Some((_, found))) => Ok(self.value(found)),
+            (Some((_, value)), None) => Ok(Value::Int(*value)),
+            (None, None) => Err(EvalError::UnknownName(name.into())),
+        }
+    }
+
+    fn member(&self, obj: u64, name: &str) -> Result<Value, EvalError> {
+        let held = self.handed.borrow()[obj as usize];
+        let found = match held {
+            Found::Fields(all) => all.iter().find(|(one, _)| one == name),
+            _ => None,
+        };
+        let unknown = || EvalError::UnknownMember {
+            on: "field",
+            name: name.into(),
+        };
+        found
+            .map(|(_, found)| self.value(found))
+            .ok_or_else(unknown)
+    }
+}
+
+impl Frame {
+    fn eval(&self, expr: &Expr) -> Option<Value> {
+        let names = Names {
+            frame: self,
+            handed: RefCell::new(Vec::new()),
+        };
+        eval(expr, &names).ok()
+    }
+
+    fn number(&self, expr: &Expr) -> Option<i128> {
+        match self.eval(expr)? {
+            Value::Int(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// Whether what a field asks for holds.
+    fn holds(&self, attr: &Attr) -> Option<bool> {
+        match &attr.cond {
+            None => Some(true),
+            Some(cond) => match self.eval(cond)? {
+                Value::Bool(holds) => Some(holds),
+                _ => None,
+            },
+        }
+    }
+
+    /// The frame of a type that is given these.
+    fn inside(&self, ty: usize, params: &[Param], args: &[Expr]) -> Option<Frame> {
+        let mut given = Vec::with_capacity(params.len());
+        for (param, arg) in params.iter().zip(args) {
+            given.push((param.id.clone(), self.number(arg)?));
+        }
+        (given.len() == params.len()).then_some(Frame {
+            ty,
+            params: given,
+            found: Vec::new(),
+        })
+    }
+}
+
+/// An alternative that a choice took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Taken {
+    /// The number of the choice, among all those that were made.
+    choice: u64,
+    at: Place,
+    alternative: usize,
+}
+
+/// Where a choice was made: how many bytes were written, which one of the
+/// description it is, and how many types are around it.
+type Place = (usize, *const Attr, usize);
+
+/// Something that rests on what follows a place.
+#[derive(Clone)]
+struct Wait<'a> {
+    at: usize,
+    has: Has<'a>,
+    frame: Rc<Frame>,
+    /// The innermost choice that it was written in.
+    by: Option<Taken>,
+    /// Whether it says that what was written may be read as something else.
+    /// Without that, a value is better written in another way.
+    doubt: bool,
+    /// How many choices had been made.
+    made: u64,
+    /// How many bytes there were when it was last looked at.
+    seen: usize,
+}
+
+/// What has to be so of the bytes at a place.
+#[derive(Clone)]
+enum Has<'a> {
+    /// The next one is none of these.
+    NoneOf(ByteSet),
+    Read(&'a What),
+    /// The same, and this is found there.
+    Found(&'a What, Found),
+    NotRead(&'a What),
+    /// The same for a field, with what it asks for.
+    NoField(&'a Attr),
+    /// The same for one that is repeated: it is not read once more.
+    NoMore(&'a Attr),
+}
+
+/// Why something was not written.
+enum Fail {
+    /// It cannot be, where it stands.
+    No,
+    /// What is written here does not go with what was before it, which a
+    /// choice led to: another way here is looked for first, and then another
+    /// one there.
+    Against(Taken),
+    /// A choice that was made before has to be another: the number of that
+    /// choice.
+    Again(u64),
+    /// Nothing can be written.
+    Never(&'static str),
+}
+
+type Done = Result<(), Fail>;
+
+/// The alternative that was the best until now: how good it is, what it
+/// wrote, and what was left then.
+type Best<'a, 'v> = (Rank, Vec<u8>, (Level<'v>, Vec<Wait<'a>>, usize));
+
+/// Whether nothing was taken, whether it could be read as something else, how
+/// many numbers have a base, and how many bytes there are: the least is best.
+type Rank = (bool, bool, usize, usize);
+
+/// Where to go back to.
+#[derive(Clone)]
+struct Save<'a, 'v> {
+    /// The number of the last choice.
+    made: u64,
+    out: usize,
+    levels: usize,
+    top: Level<'v>,
+    waits: Vec<Wait<'a>>,
+    based: usize,
+}
+
+struct Printer<'a, 'v> {
+    tree: Rc<Tree<'a>>,
+    out: Vec<u8>,
+    /// Whether nothing follows what is written.
+    ended: bool,
+    levels: Vec<Level<'v>>,
+    waits: Vec<Wait<'a>>,
+    /// The alternatives that turned out wrong.
+    banned: Vec<(Place, usize)>,
+    /// The choices that are being made, one inside the other.
+    taken: Vec<Taken>,
+    /// How many were made.
+    made: u64,
+    /// How many types are being written, one inside the other.
+    types: usize,
+    /// How many numbers were written in a base other than ten.
+    based: usize,
+    work: u64,
+    /// The furthest that writing went before it could not go on: where, and
+    /// the path of the value.
+    stuck: Option<(usize, String)>,
+}
+
+impl<'a, 'v> Printer<'a, 'v> {
+    fn new(library: &'a Library, data: &Put) -> Printer<'a, 'v> {
+        Printer {
+            tree: Rc::new(Tree::new(library)),
+            out: Vec::new(),
+            ended: false,
+            levels: Vec::new(),
+            waits: Vec::new(),
+            banned: Vec::new(),
+            taken: Vec::new(),
+            made: 0,
+            types: 0,
+            based: 0,
+            work: WORK
+                .1
+                .saturating_add(WORK.0.saturating_mul(worth::count(data))),
+            stuck: None,
+        }
+    }
+
+    fn whole(mut self, data: &'v Put) -> Result<Vec<u8>, Refused> {
+        let root = self.tree.roots()[0];
+        let level = match self.sort(root) {
+            Sort::Value => Holds::One(Is::Value(data)),
+            Sort::Names => match worth::names(data) {
+                Some(names) => Holds::Names(names),
+                None => return refused("", "its fields are given by their names"),
+            },
+            Sort::Bytes => match worth::text(&Is::Value(data)) {
+                Some(bytes) => Holds::Bytes(bytes.into()),
+                None => return refused("", "a text is asked for"),
+            },
+        };
+        self.levels.push(Level::new(level));
+        let frame = Frame {
+            ty: root,
+            params: Vec::new(),
+            found: Vec::new(),
+        };
+        let start = self.save();
+        loop {
+            let written = self.fields(frame.clone()).and_then(|()| {
+                self.is_whole()?;
+                self.ended = true;
+                self.look()
+            });
+            let why = match written {
+                Ok(()) => return Ok(self.out),
+                Err(Fail::Again(_)) => {
+                    self.ended = false;
+                    self.back_to(&start);
+                    continue;
+                }
+                Err(Fail::No | Fail::Against(_)) => "the description has no way to write it",
+                Err(Fail::Never(why)) => why,
+            };
+            let path = self.stuck.map_or(String::new(), |(_, path)| path);
+            return refused(&path, why);
+        }
+    }
+
+    fn save(&self) -> Save<'a, 'v> {
+        Save {
+            made: self.made,
+            out: self.out.len(),
+            levels: self.levels.len(),
+            top: self.top().clone(),
+            waits: self.waits.clone(),
+            based: self.based,
+        }
+    }
+
+    /// Goes back, but for the alternatives that turned out wrong.
+    fn back_to(&mut self, save: &Save<'a, 'v>) {
+        self.out.truncate(save.out);
+        self.levels.truncate(save.levels);
+        *self.top_mut() = save.top.clone();
+        self.waits.clone_from(&save.waits);
+        self.based = save.based;
+    }
+
+    fn top(&self) -> &Level<'v> {
+        self.levels.last().expect("the values of the file")
+    }
+
+    fn top_mut(&mut self) -> &mut Level<'v> {
+        self.levels.last_mut().expect("the values of the file")
+    }
+
+    /// It cannot be written: the first time that it is not at so many bytes
+    /// is what is told.
+    fn no<T>(&mut self) -> Result<T, Fail> {
+        let is_further = |(at, _): &(usize, String)| self.out.len() > *at;
+        if self.stuck.as_ref().is_none_or(is_further) {
+            self.stuck = Some((self.out.len(), self.path()));
+        }
+        Err(Fail::No)
+    }
+
+    /// The names that lead to the value that is being written.
+    fn path(&self) -> String {
+        let mut path = String::new();
+        for level in &self.levels {
+            let last = level.done.saturating_sub(1);
+            path = match &level.holds {
+                Holds::List(all) if !all.is_empty() => join(&path, &format!("[{last}]")),
+                Holds::Map(all) => match all.get(last & !1) {
+                    Some(Is::Name(name)) => join(&path, name),
+                    _ => path,
+                },
+                _ => path,
+            };
+        }
+        path
+    }
+
+    fn is_whole(&mut self) -> Done {
+        match self.top().is_whole() {
+            true => Ok(()),
+            false => self.no(),
+        }
+    }
+
+    /// Writes with other values on top, all of which have to be written.
+    fn with(&mut self, holds: Holds<'v>, write: impl FnOnce(&mut Self) -> Done) -> Done {
+        self.levels.push(Level::new(holds));
+        write(self)?;
+        self.is_whole()?;
+        self.levels.pop();
+        Ok(())
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> Done {
+        self.out.extend(bytes);
+        self.look()
+    }
+
+    fn wait(&mut self, has: Has<'a>, frame: &Rc<Frame>, at: usize, doubt: bool) -> Done {
+        self.waits.push(Wait {
+            at,
+            has,
+            frame: Rc::clone(frame),
+            by: self.taken.last().copied(),
+            doubt,
+            made: self.made,
+            seen: usize::MAX,
+        });
+        self.look()
+    }
+
+    /// Looks again at what waits for more bytes. What turns out wrong is so
+    /// because of a choice, which will not be made again.
+    fn look(&mut self) -> Done {
+        let (now, ended) = (self.out.len(), self.ended);
+        if self.waits.iter().all(|wait| wait.seen == now) && !ended {
+            return Ok(());
+        }
+        let ahead = Ahead::new(&self.tree, &self.out, ended);
+        let last = self.taken.last().copied();
+        let mut wrong = None;
+        self.waits.retain_mut(|wait| {
+            if wrong.is_some() || wait.seen == now && !ended {
+                return true;
+            }
+            wait.seen = now;
+            match ahead.is_so(wait) {
+                Some(true) => false,
+                Some(false) => {
+                    wrong = Some((wait.by, wait.doubt || wait.by == last));
+                    false
+                }
+                None => true,
+            }
+        });
+        self.work = self.work.saturating_sub(ahead.steps());
+        match wrong {
+            None => Ok(()),
+            Some((None, _)) => self.no(),
+            Some((Some(taken), true)) => Err(self.other_than(taken)),
+            Some((Some(taken), false)) => Err(Fail::Against(taken)),
+        }
+    }
+
+    /// The same, where what was written since so many choices can be written
+    /// again: what does not go with it is there, or before.
+    fn settled(&mut self, written: Done, since: u64) -> Done {
+        match written {
+            Err(Fail::Against(taken)) if taken.choice > since => Err(self.other_than(taken)),
+            written => written,
+        }
+    }
+
+    /// Has a choice that was made take another alternative.
+    fn other_than(&mut self, taken: Taken) -> Fail {
+        self.banned.push((taken.at, taken.alternative));
+        Fail::Again(taken.choice)
+    }
+
+    /// The fields of a type, in their order.
+    fn fields(&mut self, frame: Frame) -> Done {
+        if self.types == TYPES {
+            return Err(Fail::Never("its types nest too deep to be written"));
+        }
+        self.types += 1;
+        let written = self.sequence(frame);
+        self.types -= 1;
+        written
+    }
+
+    fn sequence(&mut self, frame: Frame) -> Done {
+        let of: &'a Type = self.tree.nodes()[frame.ty].ty;
+        let seq: &'a [Attr] = &of.seq;
+        let mut frame = Rc::new(frame);
+        let is_guess = |place: usize| {
+            let what = &seq[place].what;
+            seq[place].id.is_some() && matches!(what, What::Text(Text::Ahead(_)))
+        };
+        // Before each field, and which guess it is at when it is one.
+        let mut starts: Vec<(Save<'a, 'v>, Rc<Frame>, usize)> = Vec::with_capacity(seq.len());
+        let (mut place, mut guess) = (0, 0);
+        while let Some(attr) = seq.get(place) {
+            starts.truncate(place);
+            starts.push((self.save(), Rc::clone(&frame), guess));
+            let written = match &attr.what {
+                What::Text(Text::Ahead(what)) if attr.id.is_some() => {
+                    self.guess(attr, what, &mut frame, guess)
+                }
+                _ => self.attr(attr, &mut frame),
+            };
+            guess = 0;
+            let from = match self.settled(written, starts[0].0.made) {
+                Ok(()) => {
+                    place += 1;
+                    continue;
+                }
+                Err(Fail::Again(choice)) if choice > starts[0].0.made => {
+                    let from = starts.iter().rposition(|(save, ..)| save.made < choice);
+                    let from = from.expect("the first, at least");
+                    // It may be what was guessed that is wrong.
+                    if is_guess(from) && starts[from].0.made + 1 == choice {
+                        guess = starts[from].2 + 1;
+                    }
+                    from
+                }
+                // What was guessed last may have been something else.
+                Err(Fail::No) => match (0..place).rev().find(|place| is_guess(*place)) {
+                    Some(last) => {
+                        guess = starts[last].2 + 1;
+                        last
+                    }
+                    None => return Err(Fail::No),
+                },
+                Err(why) => return Err(why),
+            };
+            place = from;
+            let (save, was, at) = starts[from].clone();
+            // The same guess as before, unless that is what was wrong.
+            guess = guess.max(at);
+            self.back_to(&save);
+            frame = was;
+        }
+        Ok(())
+    }
+
+    /// What is read ahead and asked for later: how long a run is that is not
+    /// written yet. Each length is tried in turn, the even ones first, so
+    /// that what is indented is by two.
+    fn guess(
+        &mut self,
+        attr: &'a Attr,
+        what: &'a What,
+        frame: &mut Rc<Frame>,
+        guess: usize,
+    ) -> Done {
+        let most = frame.params.iter().map(|(_, value)| *value).max();
+        let most = usize::try_from(most.unwrap_or(0)).unwrap_or(0) + 2;
+        let even = most / 2 + 1;
+        let long = match guess < even {
+            true => 2 * guess,
+            false => 2 * (guess - even) + 1,
+        };
+        if long > most {
+            return self.no();
+        }
+        let found = match self.found(what, long, frame, 0) {
+            Some(found) => found,
+            None => return Err(Fail::Never("what it reads ahead cannot be guessed")),
+        };
+        // It is a choice, of which each length is an alternative.
+        self.made += 1;
+        self.taken.push(Taken {
+            choice: self.made,
+            at: (self.out.len(), attr, self.types),
+            alternative: guess,
+        });
+        let has = Has::Found(what, found.clone());
+        let waits = self.wait(has, frame, self.out.len(), true);
+        self.taken.pop();
+        self.name(attr, frame, found);
+        waits
+    }
+
+    /// What is found where every run that has a name is so long.
+    fn found(&self, what: &What, long: usize, frame: &Frame, deep: usize) -> Option<Found> {
+        match what {
+            What::Text(Text::Run { .. }) => Some(Found::Run(long)),
+            What::User { path, .. } if deep < 8 => {
+                let ty = self.tree.find_type(frame.ty, path)?;
+                let named = self.tree.nodes()[ty].ty.seq.iter();
+                let named = named.filter_map(|attr| Some((attr.id.clone()?, &attr.what)));
+                let frame = Frame {
+                    ty,
+                    ..frame.clone()
+                };
+                let found = |(name, what)| Some((name, self.found(what, long, &frame, deep + 1)?));
+                Some(Found::Fields(named.map(found).collect::<Option<_>>()?))
+            }
+            _ => None,
+        }
+    }
+
+    /// Keeps what was found of a field, for the expressions that name it.
+    fn name(&self, attr: &Attr, frame: &mut Rc<Frame>, found: Found) {
+        if let Some(id) = &attr.id {
+            Rc::make_mut(frame).found.push((id.clone(), found));
+        }
+    }
+
+    /// Writes a field of a sequence, or an alternative.
+    fn attr(&mut self, attr: &'a Attr, frame: &mut Rc<Frame>) -> Done {
+        self.work = match self.work.checked_sub(1) {
+            Some(work) => work,
+            None => return Err(Fail::Never("there are too many ways to write it")),
+        };
+        match frame.holds(attr) {
+            Some(true) => {}
+            Some(false) => return Ok(()),
+            None => return Err(Fail::Never("a condition of its text is not known")),
+        }
+        if let (Holds::Names(all), Some(id)) = (&self.top().holds, &attr.id) {
+            let all = Rc::clone(all);
+            return self.named(attr, &all, id, frame);
+        }
+        match &attr.means {
+            Some(means) => self.means(attr, means, frame),
+            None => self.often(attr, frame),
+        }
+    }
+
+    /// Writes a field that has a name in a structure: all that is left of it
+    /// when it is repeated.
+    fn named(
+        &mut self,
+        attr: &'a Attr,
+        all: &Rc<[(&'v str, Vec<Is<'v>>)]>,
+        id: &str,
+        frame: &mut Rc<Frame>,
+    ) -> Done {
+        let place = all.iter().position(|(name, _)| *name == id);
+        let left = |printer: &Self| {
+            let place = place?;
+            let is = all[place].1.get(printer.top().each[place])?;
+            Some((place, is.clone()))
+        };
+        let Some(repeat) = &attr.repeat else {
+            let Some((place, is)) = left(self) else {
+                return self.no();
+            };
+            return self.of_name(attr, place, is, frame);
+        };
+        let times = match repeat {
+            Repeat::Many { min } => Some(*min as usize),
+            Repeat::ToEnd => Some(0),
+            _ => None,
+        };
+        let Some(min) = times else {
+            return Err(Fail::Never("its number of elements is not written yet"));
+        };
+        let mut count = 0;
+        while let Some((place, is)) = left(self) {
+            self.of_name(attr, place, is, frame)?;
+            count += 1;
+        }
+        if count < min {
+            return self.no();
+        }
+        self.wait(Has::NoMore(attr), &Rc::clone(frame), self.out.len(), false)
+    }
+
+    /// Writes one value of a field that has a name.
+    fn of_name(&mut self, attr: &'a Attr, place: usize, is: Is<'v>, frame: &mut Rc<Frame>) -> Done {
+        let sort = match (&attr.means, &attr.what) {
+            (Some(_), _) => Sort::Value,
+            (None, What::User { path, .. }) => match self.tree.find_type(frame.ty, path) {
+                Some(ty) => self.sort(ty),
+                None => return Err(Fail::Never("a type of its text is not known")),
+            },
+            (None, _) => Sort::Bytes,
+        };
+        let holds = match sort {
+            Sort::Value => Some(Holds::One(is)),
+            Sort::Names => match is {
+                Is::Value(value) => worth::names(value).map(Holds::Names),
+                _ => None,
+            },
+            Sort::Bytes => worth::text(&is).map(|bytes| Holds::Bytes(bytes.into())),
+        };
+        let Some(holds) = holds else {
+            return self.no();
+        };
+        let top = self.top_mut();
+        top.done += 1;
+        Rc::make_mut(&mut top.each)[place] += 1;
+        let once = |printer: &mut Self| match &attr.means {
+            Some(means) => printer.meant(attr, means, frame, Self::once),
+            None => printer.once(attr, frame),
+        };
+        self.with(holds, once)
+    }
+
+    /// Writes a piece that is worth something: the next value.
+    fn means(&mut self, attr: &'a Attr, means: &'a Meaning, frame: &mut Rc<Frame>) -> Done {
+        self.meant(attr, means, frame, Self::often)
+    }
+
+    fn meant(
+        &mut self,
+        attr: &'a Attr,
+        means: &'a Meaning,
+        frame: &mut Rc<Frame>,
+        write: fn(&mut Self, &'a Attr, &mut Rc<Frame>) -> Done,
+    ) -> Done {
+        // Inside a text, a piece stands for some of its characters.
+        if let Holds::Bytes(all) = &self.top().holds {
+            let left = &all[self.top().done..];
+            let (long, holds) = match means {
+                Meaning::Is(Constant::Str(text)) if !text.is_empty() => {
+                    match left.starts_with(text.as_bytes()) {
+                        true => (text.len(), Holds::Nothing),
+                        false => return self.no(),
+                    }
+                }
+                Meaning::Char => match worth::first(left) {
+                    Some(first) => (first.len_utf8(), Holds::One(Is::Number(first.into()))),
+                    None => return self.no(),
+                },
+                _ => return self.no(),
+            };
+            self.top_mut().done += long;
+            return self.with(holds, |printer| write(printer, attr, frame));
+        }
+        let Some(is) = self.top().next().cloned() else {
+            return self.no();
+        };
+        self.top_mut().done += 1;
+        let holds = match means {
+            Meaning::Is(constant) => worth::is(&is, constant).then_some(Holds::Nothing),
+            Meaning::Text => worth::text(&is).map(|bytes| Holds::Bytes(bytes.into())),
+            Meaning::Char => worth::text(&is).and_then(|bytes| {
+                let first = worth::first(&bytes)?;
+                let is_all = first.len_utf8() == bytes.len();
+                is_all.then_some(Holds::One(Is::Number(first.into())))
+            }),
+            Meaning::List => worth::items(&is).map(Holds::List),
+            Meaning::Map => worth::pairs(&is).map(Holds::Map),
+            Meaning::Number { base } => {
+                let is_value = !matches!(is, Is::Number(_));
+                self.based += usize::from(*base != 10 && is_value);
+                let start = self.save();
+                for digits in worth::digits(&is, *base) {
+                    let holds = Holds::Bytes(digits.into());
+                    match self.with(holds, |printer| write(printer, attr, frame)) {
+                        Err(Fail::No) => self.back_to(&start),
+                        written => return written,
+                    }
+                }
+                None
+            }
+        };
+        match holds {
+            Some(holds) => self.with(holds, |printer| write(printer, attr, frame)),
+            None => self.no(),
+        }
+    }
+
+    /// Writes a field as many times as it is repeated.
+    fn often(&mut self, attr: &'a Attr, frame: &mut Rc<Frame>) -> Done {
+        let min = match &attr.repeat {
+            None => return self.once(attr, frame),
+            Some(Repeat::Times(times)) => {
+                let Some(times) = frame.number(times) else {
+                    return Err(Fail::Never("its number of elements is not known"));
+                };
+                for _ in 0..times {
+                    self.once(attr, frame)?;
+                }
+                return Ok(());
+            }
+            Some(Repeat::Many { min }) => *min,
+            Some(Repeat::ToEnd) => 0,
+            Some(Repeat::Until(_)) => {
+                return Err(Fail::Never("what ends its repetition is not written yet"));
+            }
+        };
+        let mut starts: Vec<Save<'a, 'v>> = Vec::new();
+        let mut count = 0;
+        loop {
+            let is_enough = count as u64 >= min;
+            // What means nothing is written no more than it has to be.
+            if is_enough && self.top().is_whole() {
+                break;
+            }
+            starts.truncate(count);
+            starts.push(self.save());
+            let done = self.top().done;
+            let written = self.once(attr, frame);
+            match self.settled(written, starts[0].made) {
+                Ok(()) if !is_enough || self.top().done > done => count += 1,
+                Ok(()) | Err(Fail::No) if is_enough => {
+                    self.back_to(&starts[count]);
+                    break;
+                }
+                Err(Fail::Again(choice)) if choice > starts[0].made => {
+                    let from = starts.iter().rposition(|save| save.made < choice);
+                    count = from.expect("the first, at least");
+                    self.back_to(&starts[count].clone());
+                }
+                written => return written,
+            }
+        }
+        self.wait(Has::NoMore(attr), &Rc::clone(frame), self.out.len(), false)
+    }
+
+    /// Writes a field once.
+    fn once(&mut self, attr: &'a Attr, frame: &mut Rc<Frame>) -> Done {
+        match &attr.what {
+            What::Magic(bytes) => {
+                if let Holds::Bytes(all) = &self.top().holds {
+                    if !all[self.top().done..].starts_with(bytes) {
+                        return self.no();
+                    }
+                    self.top_mut().done += bytes.len();
+                }
+                self.put(bytes)
+            }
+            What::Text(Text::Run { set, min, max }) => {
+                let long = self.run(*set, *min, *max, frame)?;
+                self.name(attr, frame, Found::Run(long));
+                Ok(())
+            }
+            What::Text(Text::Choice(all)) => self.choice(all, frame),
+            What::Text(Text::Ahead(what)) => {
+                self.wait(Has::Read(what), &Rc::clone(frame), self.out.len(), true)
+            }
+            What::Text(Text::Not(what)) => {
+                self.wait(Has::NotRead(what), &Rc::clone(frame), self.out.len(), true)
+            }
+            What::User { path, args } => {
+                let ty = self.tree.find_type(frame.ty, path);
+                let tree = Rc::clone(&self.tree);
+                let inside = ty.and_then(|ty| frame.inside(ty, &tree.nodes()[ty].ty.params, args));
+                match inside {
+                    Some(inside) => self.fields(inside),
+                    None => Err(Fail::Never("a type of its text is not known")),
+                }
+            }
+            _ => Err(Fail::Never("something that is no text is in it")),
+        }
+    }
+
+    /// Writes bytes of a class: those of the text that is written, or as few
+    /// as may be.
+    fn run(
+        &mut self,
+        set: ByteSet,
+        min: u64,
+        max: Option<u64>,
+        frame: &Rc<Frame>,
+    ) -> Result<usize, Fail> {
+        let most = max.map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
+        let min = usize::try_from(min).unwrap_or(usize::MAX);
+        let bytes: Vec<u8> = match &self.top().holds {
+            Holds::Bytes(all) => {
+                let left = all[self.top().done..].iter();
+                left.take(most)
+                    .take_while(|byte| set.has(**byte))
+                    .copied()
+                    .collect()
+            }
+            _ if min > 4096 => return Err(Fail::Never("a run of its text is too long")),
+            _ => match filler(set) {
+                Some(byte) => vec![byte; min],
+                None if min == 0 => Vec::new(),
+                None => return self.no(),
+            },
+        };
+        if bytes.len() < min {
+            return self.no();
+        }
+        if matches!(self.top().holds, Holds::Bytes(_)) {
+            self.top_mut().done += bytes.len();
+        }
+        self.put(&bytes)?;
+        if bytes.len() < most {
+            self.wait(Has::NoneOf(set), frame, self.out.len(), false)?;
+        }
+        Ok(bytes.len())
+    }
+
+    /// Writes one of several.
+    fn choice(&mut self, all: &'a [Attr], frame: &mut Rc<Frame>) -> Done {
+        self.made += 1;
+        let choice = self.made;
+        let (start, bans) = (self.save(), self.banned.len());
+        let place = (start.out, all.as_ptr(), self.types);
+        let is_whole = self.top().is_whole();
+        // What holds others would be written once more at each level.
+        let is_alone = match &self.top().holds {
+            Holds::Bytes(_) => false,
+            _ => self.top().next().is_none_or(|next| !next.holds_others()),
+        };
+        let mut best: Option<Best<'a, 'v>> = None;
+        let mut against: Option<Taken> = None;
+        for (alternative, attr) in all.iter().enumerate() {
+            if self.banned[..bans].contains(&(place, alternative)) {
+                continue;
+            }
+            let at = Taken {
+                choice,
+                at: place,
+                alternative,
+            };
+            self.taken.push(at);
+            // No expression names what an alternative holds.
+            let written = self.alternative(all, attr, alternative, &mut Rc::clone(frame));
+            self.taken.pop();
+            match written {
+                Ok(()) => {
+                    let doubts = |wait: &Wait| wait.doubt && wait.made >= choice;
+                    let is_idle = !is_whole && self.top().done == start.top.done;
+                    let is_doubtful = self.waits.iter().any(doubts);
+                    let based = self.based - start.based;
+                    let long = self.out.len() - start.out;
+                    let rank = match is_alone || is_idle {
+                        true => (is_idle, is_doubtful, based, long),
+                        false => (is_idle, is_doubtful, 0, 0),
+                    };
+                    if !is_alone && !is_idle && !is_doubtful {
+                        return Ok(());
+                    }
+                    if best.as_ref().is_none_or(|(least, ..)| rank < *least) {
+                        let bytes = self.out[start.out..].to_vec();
+                        let taken = (self.top().clone(), self.waits.clone(), self.based);
+                        best = Some((rank, bytes, taken));
+                    }
+                }
+                Err(Fail::Again(before)) if before < choice => return Err(Fail::Again(before)),
+                Err(Fail::Never(why)) => return Err(Fail::Never(why)),
+                Err(Fail::Against(before)) => {
+                    let last = against.filter(|one| one.choice > before.choice);
+                    against = last.or(Some(before));
+                }
+                Err(Fail::No | Fail::Again(_)) => {}
+            }
+            self.back_to(&start);
+            self.banned.truncate(bans);
+        }
+        let Some((_, bytes, (top, waits, based))) = best else {
+            return match against.filter(|one| one.choice < choice) {
+                Some(before) => Err(Fail::Against(before)),
+                None => self.no(),
+            };
+        };
+        self.out.extend(bytes);
+        *self.top_mut() = top;
+        (self.waits, self.based) = (waits, based);
+        Ok(())
+    }
+
+    /// Writes an alternative, which has to be the first that is read there.
+    fn alternative(
+        &mut self,
+        all: &'a [Attr],
+        attr: &'a Attr,
+        alternative: usize,
+        frame: &mut Rc<Frame>,
+    ) -> Done {
+        if frame.holds(attr) != Some(true) {
+            return self.no();
+        }
+        let at = self.out.len();
+        self.attr(attr, frame)?;
+        let is_empty = self.out.len() == at;
+        for before in &all[..alternative] {
+            self.wait(Has::NoField(before), &Rc::clone(frame), at, !is_empty)?;
+        }
+        Ok(())
+    }
+
+    /// What a type gives to who reads it.
+    fn sort(&self, ty: usize) -> Sort {
+        let mut seen = vec![false; self.tree.nodes().len()];
+        let mut left = vec![ty];
+        let mut sort = Sort::Bytes;
+        while let Some(ty) = left.pop() {
+            if std::mem::replace(&mut seen[ty], true) {
+                continue;
+            }
+            let mut attrs: Vec<&Attr> = self.tree.nodes()[ty].ty.seq.iter().collect();
+            while let Some(attr) = attrs.pop() {
+                if matches!(&attr.what, What::Text(Text::Ahead(_) | Text::Not(_))) {
+                    continue;
+                }
+                match (&attr.id, &attr.means) {
+                    (Some(_), _) => return Sort::Names,
+                    (None, Some(_)) => {
+                        sort = Sort::Value;
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+                match &attr.what {
+                    What::Text(Text::Choice(all)) => attrs.extend(all),
+                    What::User { path, .. } => left.extend(self.tree.find_type(ty, path)),
+                    _ => {}
+                }
+            }
+        }
+        sort
+    }
+}
+
+/// What a type of a text is for who reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sort {
+    /// A structure, which has names.
+    Names,
+    /// One value, or several one after the other.
+    Value,
+    /// The bytes that it reads.
+    Bytes,
+}
+
+/// A byte of a class, to stand where any would do.
+fn filler(set: ByteSet) -> Option<u8> {
+    let mut all = b" ".iter().copied().chain(b'!'..=b'~').chain(0..=255);
+    all.find(|byte| set.has(*byte))
+}

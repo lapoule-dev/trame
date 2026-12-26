@@ -1,0 +1,160 @@
+//! Texts made from what they are worth: JSON, the block style of YAML, and
+//! lines. What was written is read again and is worth the same, or it is
+//! refused.
+
+use trame_cli::{Engine, Making, Parser, given};
+use trame_core::model::{Library, known};
+use trame_testing::drawn::drawn;
+use trame_testing::tables::table;
+use trame_testing::texts;
+
+/// The text that values make, between quotes, or why there is none.
+fn made(parser: &Parser, values: &str) -> String {
+    let given = match given::values(values) {
+        Ok(given) => given,
+        Err(why) => return why,
+    };
+    let how = Making {
+        rest: given.rest.as_ref(),
+        adjust: false,
+    };
+    match parser.make_with(&given.values, &how) {
+        Ok(made) => {
+            let bytes = made.bytes.escape_ascii().to_string();
+            format!("`{}`", bytes.replace("\\\"", "\""))
+        }
+        Err(why) => why.to_string(),
+    }
+}
+
+#[track_caller]
+fn makes(library: &Library, lines: &str) {
+    let parser = Parser::new(library, Engine::Reference).unwrap();
+    table(lines, |cells| {
+        let [values] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        made(&parser, values)
+    });
+}
+
+#[test]
+fn json_is_written() {
+    makes(
+        &known::json(),
+        r#"
+        1 => `1`
+        -12 => `-12`
+        "1" => `"1"`
+        a b => `"a b"`
+        "true" => `"true"`
+        true => `true`
+        null => `null`
+        "" => `""`
+        1.50 => `1.5`
+        5.0 => `5`
+        -0 => `-0`
+        6.02e+23 => `602000000000000000000000`
+        1234567890123456789012345678901234567890123 => `1234567890123456700000000000000000000000000`
+        1.5e-9 => `0.0000000015`
+        .5 => `0.5`
+        1e400 => number, at byte 0: a number too large for a float
+        01 => `1`
+        0x1f => `31`
+        [] => `[]`
+        {} => `{}`
+        [1, two, "3", [], {}, [[4]]] => `[1,"two","3",[],{},[[4]]]`
+        {a: 1, "b c": [x, {d: null}], "": e} => `{"a":1,"b c":["x",{"d":null}],"":"e"}`
+        {a: 1, a: 2} => `{"a":1,"a":2}`
+        {1: 2, null: 3} => `{"1":2,"null":3}`
+        "a\"b\\c/d\n\t\x01\x7f" => `"a\\"b\\\\c/d\\n\\t\\u0001\x7f"`
+        "é € 😀" => `"\xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80"`
+        "\ud800" => while parsing a quoted scalar, found invalid Unicode character escape code at line 1
+        "#,
+    );
+}
+
+#[test]
+fn yaml_is_written() {
+    makes(
+        &known::yaml(),
+        r#"
+        {a: 1} => `a: 1\n`
+        {a: 1, b: two, c: "3", d: null, e: ""} => `a: 1\nb: two\nc: \'3\'\nd:\ne: \'\'\n`
+        {a: {b: {c: 1}}, d: 2} => `a:\n  b:\n    c: 1\nd: 2\n`
+        {a: [1, 2], b: [x]} => `a:\n- 1\n- 2\nb:\n- x\n`
+        [1, two] => `- 1\n- two\n`
+        [{a: 1, b: 2}, {c: 3}] => `- a: 1\n  b: 2\n- c: 3\n`
+        [[1, 2], [3]] => `- - 1\n  - 2\n- - 3\n`
+        {a: [{b: [{c: 1}]}]} => `a:\n- b:\n  - c: 1\n`
+        {a: [], b: {}} => a: the description has no way to write it
+        [] => the description has no way to write it
+        {} => the description has no way to write it
+        1 => the description has no way to write it
+        x => the description has no way to write it
+        {a: "x: y", b: "x #y", c: "- x", d: " x", e: "x ", f: "'x", g: "it's", h: "\"x\""} => `a: \'x: y\'\nb: \'x #y\'\nc: \'- x\'\nd: \' x\'\ne: \'x \'\n\'f\': "\'x"\ng: it\'s\nh: \'"x"\'\n`
+        {a: "true", b: "null", c: "1.5", d: "0x1", e: "~"} => `a: \'true\'\nb: \'null\'\nc: \'1.5\'\nd: \'0x1\'\ne: \'~\'\n`
+        {a: "x\ny", b: "x\n", c: "\n", d: "x\n\ny\n", e: "a\tb"} => `a: "x\\ny"\nb: "x\\n"\nc: "\\n"\nd: "x\\n\\ny\\n"\ne: a\tb\n`
+        {"a b": 1, "a:b": 2, "a: b": 3, "": 4, "1": 5} => `a b: 1\na:b: 2\n\'a: b\': 3\n\'\': 4\n\'1\': 5\n`
+        {a: é} => `a: \xc3\xa9\n`
+        "#,
+    );
+}
+
+#[test]
+fn lines_are_written() {
+    makes(
+        &known::lines(),
+        r#"
+        {lines: []} => ``
+        {lines: [{line: a}]} => `a\n`
+        {lines: [{line: a}, {line: ""}, {line: "b c"}]} => `a\n\nb c\n`
+        {lines: [{line: "a\nb"}]} => the description has no way to write it
+        {lines: [{line: é}]} => the description has no way to write it
+        {lines: [{line: 1}]} => the description has no way to write it
+        {lines: [{line: a, other: b}]} => the description has no way to write it
+        {lines: [{}]} => the description has no way to write it
+        {lines: a} => the description has no way to write it
+        {} => lines: nothing is given, and 0 elements follows from the rest
+        [a] => its fields are given by their names
+        "#,
+    );
+}
+
+/// A text is the same to the last byte with what its values do not say, and
+/// another that is worth the same without.
+#[test]
+fn a_text_that_is_read_is_written_again() {
+    let of = [
+        (&texts::JSON, known::json()),
+        (&texts::YAML, known::yaml()),
+        (&texts::LINES, known::lines()),
+    ];
+    for (syntax, library) in of {
+        let parser = Parser::new(&library, Engine::Tiered).unwrap();
+        drawn(60, 60, |choices| {
+            let text = syntax.text(choices);
+            let shown = text.escape_ascii();
+            let Some(fields) = parser.fields(&text).unwrap() else {
+                return;
+            };
+            let Ok(Some(data)) = parser.data(&text) else {
+                return;
+            };
+            let values = given::values(&data.json).unwrap().values;
+            let rest = parser.rest(&text, &fields);
+            let rest = rest.unwrap_or_else(|why| panic!("{why}: `{shown}`"));
+            let how = Making {
+                rest: Some(&rest),
+                adjust: false,
+            };
+            let made = parser.make_with(&values, &how);
+            let made = made.unwrap_or_else(|why| panic!("{why}: `{shown}`"));
+            assert_eq!(made.bytes, text, "`{shown}`");
+            let made = parser.make(&values);
+            let made = made.unwrap_or_else(|why| panic!("{why}: `{shown}`"));
+            let again = parser.data(&made.bytes).unwrap().unwrap();
+            assert_eq!(again.json, data.json, "`{shown}`");
+        });
+    }
+}

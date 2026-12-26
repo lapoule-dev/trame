@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use trame_core::hash::Hash;
-use trame_core::write::{DEEPEST, Put, Rest};
+use trame_core::write::{DEEPEST, Piece, Put, Rest};
 use trame_ksy::yaml::{self, Yaml};
 
 /// The name under which what no value says of a file stands beside its
@@ -49,6 +49,7 @@ fn value(held: &Yaml) -> Result<Put, String> {
         }
         Yaml::Scalar(one) => match one.plain && matches!(&one.text[..], "" | "null" | "~") {
             true => Put::Null,
+            false if one.plain => Put::Word(one.text.clone()),
             false => Put::Said(one.text.clone()),
         },
     })
@@ -67,10 +68,15 @@ pub fn rest(rest: &Rest) -> String {
     let encoded: Vec<String> = encoded
         .map(|(of, bytes)| format!(r#"{{"of":"{of}","bytes":"{}"}}"#, hex(bytes)))
         .collect();
-    let bytes = rest.bytes.iter();
-    let bytes: Vec<String> = bytes
-        .map(|(at, bytes)| format!(r#"{{"at":{at},"bytes":"{}"}}"#, hex(bytes)))
-        .collect();
+    let bytes = rest.bytes.iter().map(|Piece { at, over, bytes }| {
+        // As many as they are, unless it is said.
+        let over = match *over == bytes.len() {
+            true => String::new(),
+            false => format!(r#""over":{over},"#),
+        };
+        format!(r#"{{"at":{at},{over}"bytes":"{}"}}"#, hex(bytes))
+    });
+    let bytes: Vec<String> = bytes.collect();
     format!(
         r#"{{"of":"{}","size":{},"encoded":[{}],"bytes":[{}]}}"#,
         rest.of,
@@ -90,7 +96,7 @@ fn said(value: &Put) -> Option<Rest> {
         _ => None,
     };
     let text = |value: &Put, name| match part(value, name)? {
-        Put::Said(text) => Some(text),
+        Put::Said(text) | Put::Word(text) => Some(text),
         _ => None,
     };
     let bytes = |value: &Put, name| {
@@ -116,9 +122,15 @@ fn said(value: &Put) -> Option<Rest> {
         .iter()
         .map(|one| Some((hash(one)?, bytes(one, "bytes")?)));
     let changed = list("bytes")?;
-    let changed = changed
-        .iter()
-        .map(|one| Some((number(one, "at")?, bytes(one, "bytes")?)));
+    let changed = changed.iter().map(|one| {
+        let bytes = bytes(one, "bytes")?;
+        let over = match part(one, "over") {
+            Some(_) => number(one, "over")?,
+            None => bytes.len(),
+        };
+        let at = number(one, "at")?;
+        Some(Piece { at, over, bytes })
+    });
     Some(Rest {
         of: hash(value)?,
         long: number(value, "size")?,
