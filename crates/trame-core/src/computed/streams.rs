@@ -47,9 +47,9 @@
 //!   several valid values, by an instance read at a position that a
 //!   sequence asks for, or by a structure beside.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
+use super::about::MayAsk;
 use super::names::{asked_by, each_name, name_of};
 use super::spans::Spans;
 use super::still::not_yet;
@@ -491,7 +491,7 @@ impl<'a, S: Source> Values<'a, S> {
         }
         let ty = self.ty(self.structure(at).ty);
         let naming = self.naming(&ty.instances[index].id);
-        let through = |name: &&str| self.known.asked(name) == Some(true);
+        let through = |name: &String| self.known.asked(name) == Some(true);
         let look = Look {
             item: Item::Value(at, index),
             // What an instance that was read asked for does not show.
@@ -543,7 +543,7 @@ impl<'a, S: Source> Values<'a, S> {
             Ok((start, self.past(spans, found, held)?))
         };
         let by = by.ok_or_else(|| asked_when("pos"))?;
-        let all: Result<Vec<_>, _> = by.into_iter().map(one).collect();
+        let all: Result<Vec<_>, _> = by.iter().copied().map(one).collect();
         Ok(all?
             .into_iter()
             .filter(|(start, end)| *start != end.at)
@@ -849,7 +849,7 @@ struct Look<'l> {
     /// Whether it may be asked for without being seen.
     hidden: bool,
     /// The names that may ask for it ([`Values::naming`]).
-    naming: &'l HashMap<&'l str, bool>,
+    naming: &'l MayAsk,
     /// Whether something that is read in a structure inside may ask for it.
     inside: bool,
     /// How many structures the one that is walked along is inside of.

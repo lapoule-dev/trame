@@ -486,6 +486,8 @@ pub struct Parser {
     stored: Option<&'static [u8]>,
     /// The description, read from there when something first needs it.
     described: OnceLock<Option<Library>>,
+    /// What is known of it, for all the files that are written.
+    writes: OnceLock<Arc<Known>>,
     /// What each parameter of its first type was given, and by what name.
     given: Vec<trame_core::expr::Value>,
     params: Vec<(String, Value)>,
@@ -675,6 +677,7 @@ impl Parser {
             library,
             stored: None,
             described: OnceLock::new(),
+            writes: OnceLock::new(),
             given,
             params: Vec::new(),
             warnings: Vec::new(),

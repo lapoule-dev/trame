@@ -16,7 +16,7 @@
 //! (`streams`).
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::names::{asked_by, asked_by_instance, each_name};
 use super::{At, EvalError, Holding, Place, Source, Values, When, unsupported};
@@ -24,7 +24,7 @@ use crate::expr::Expr;
 use crate::model::{Attr, Instance, InstanceBody, What};
 
 /// The names of what may be asked for while an array is read.
-pub(super) type Asked<'a> = Rc<HashSet<&'a str>>;
+pub(super) type Asked = Arc<HashSet<String>>;
 
 impl<'a, S: Source> Values<'a, S> {
     /// How many elements of an array were read when an expression that
@@ -63,7 +63,7 @@ impl<'a, S: Source> Values<'a, S> {
                 let ty = self.ty(self.structure(at).ty);
                 if let Some(instance) = place.checked_sub(ty.seq.len()) {
                     let asked = self.asked_with(held);
-                    match asked.contains(&*ty.instances[instance].id) {
+                    match asked.contains(&ty.instances[instance].id) {
                         true => unsure = true,
                         false => return count(),
                     }
@@ -85,12 +85,20 @@ impl<'a, S: Source> Values<'a, S> {
     /// What may be asked for while an array is read: what its keys name and
     /// the sequences of the types that are read in it, what the instances of
     /// those names do, and so on.
-    fn asked_with(&self, held: Holding<'a>) -> Asked<'a> {
-        let from = self.structure(held.by).ty;
-        let array = (from, held.place);
+    fn asked_with(&self, held: Holding<'a>) -> Asked {
+        let array = (self.structure(held.by).ty, held.place);
         if let Some(known) = self.asked_with.borrow().get(&array) {
-            return Rc::clone(known);
+            return Arc::clone(known);
         }
+        let of = || self.asked_while(array.0, held.attr);
+        let names = self.known.about().asked_with(array, of);
+        let mut known = self.asked_with.borrow_mut();
+        known.insert(array, Arc::clone(&names));
+        names
+    }
+
+    /// The same for a field of this type.
+    fn asked_while(&self, from: usize, attr: &'a Attr) -> HashSet<String> {
         let mut instances: HashMap<&str, Vec<(usize, &'a Instance)>> = HashMap::new();
         for (ty, node) in self.tree.nodes().iter().enumerate() {
             for one in &node.ty.instances {
@@ -100,7 +108,7 @@ impl<'a, S: Source> Values<'a, S> {
         let mut names = HashSet::new();
         let mut types = HashSet::new();
         let mut exprs: Vec<&'a Expr> = Vec::new();
-        let mut attrs: Vec<(usize, &'a Attr)> = vec![(from, held.attr)];
+        let mut attrs: Vec<(usize, &'a Attr)> = vec![(from, attr)];
         loop {
             if let Some((from, attr)) = attrs.pop() {
                 exprs.extend(asked_by(attr).all());
@@ -130,9 +138,6 @@ impl<'a, S: Source> Values<'a, S> {
                 break;
             }
         }
-        let names = Rc::new(names);
-        let mut known = self.asked_with.borrow_mut();
-        known.insert(array, Rc::clone(&names));
-        names
+        names.into_iter().map(str::to_string).collect()
     }
 }

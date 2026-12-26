@@ -658,14 +658,20 @@ impl<'a> Writer<'a> {
     /// `given` is what the parameters of the first type are given
     /// ([`Given::values`](crate::lower::Given::values)).
     pub fn new(library: &'a Library, lowered: &'a Lowered, given: Vec<Value>) -> Writer<'a> {
-        let known = Known::of(library, lowered).unwrap_or_else(|| Known::alone(library));
-        // What a plan recorded is what the file was.
-        let known = Arc::new(known.given(given).by_name_only());
+        let known = Known::whole(library, lowered).given(given);
+        Writer::knowing(library, lowered, Arc::new(known.by_name_only()))
+    }
+
+    /// The same, for who writes many files: `known` is what is known of the
+    /// library, for these values of its parameters, with every value worked
+    /// out by name ([`Known::by_name_only`]). What a plan recorded is what the
+    /// file was.
+    pub fn knowing(library: &'a Library, lowered: &'a Lowered, known: Arc<Known>) -> Writer<'a> {
         Writer {
             library,
             lowered,
+            is_text: known.is_text(|| text::is_text(library)),
             known,
-            is_text: text::is_text(library),
             functions: Functions::new(),
             code: None,
         }

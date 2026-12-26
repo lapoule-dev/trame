@@ -19,10 +19,10 @@
 //! then starts on a byte. A field under a condition has such a size when it
 //! takes no byte where it is there: it takes none either way.
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use crate::expr::{self, Env, EvalError, Expr, Value};
+use crate::model::check::expressions;
 use crate::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, What};
 use crate::plan::Num;
 use crate::plan::build::num;
@@ -70,13 +70,10 @@ pub(crate) fn bytes_for(bits: u64) -> u64 {
     bits.div_ceil(8)
 }
 
-/// What is known of the types of a library before anything is read, for
-/// whoever works a value out without a plan: their sizes, in bits, and
-/// whether their streams are moved.
+/// The sizes of the types of a library, in bits, that are known before
+/// anything is read, for whoever works a value out without a plan.
 pub(crate) struct Sizes<'a> {
     lowerer: Lowerer<'a>,
-    moved: OnceCell<Moved>,
-    bits: OnceCell<bool>,
 }
 
 impl<'a> Sizes<'a> {
@@ -84,8 +81,6 @@ impl<'a> Sizes<'a> {
         let again = None;
         Sizes {
             lowerer: Lowerer::new(Source { library, again }),
-            moved: OnceCell::new(),
-            bits: OnceCell::new(),
         }
     }
 
@@ -100,32 +95,112 @@ impl<'a> Sizes<'a> {
         self.lowerer.bits_of(from, it, named)
     }
 
+    /// That of what `sizeof<name>` names.
+    pub(crate) fn of_name(&self, from: usize, name: &str) -> Option<u64> {
+        self.lowerer.bits_of_name(from, name)
+    }
+}
+
+/// What is known of the types of a library before anything is read, kept for
+/// all its files: the sizes that its expressions ask for, and how each type
+/// goes along its stream.
+#[derive(Debug)]
+pub(crate) struct OfTypes {
+    /// Whether each type starts by reading whole bytes, whatever happens:
+    /// nothing where no type reads bits.
+    whole: Option<Vec<bool>>,
+    moved: Moved,
+    /// The instances with no position that move the stream of a type, where
+    /// nothing else that is read there does.
+    moved_by: HashMap<usize, Vec<usize>>,
+    /// The size of each type that asks for its own, and in each type those of
+    /// what `sizeof<>` names and of what an expression does.
+    types: HashMap<usize, Option<u64>>,
+    names: HashMap<usize, HashMap<String, Option<u64>>>,
+    named: HashMap<usize, HashMap<String, Option<u64>>>,
+}
+
+impl OfTypes {
+    pub(crate) fn of(library: &Library) -> OfTypes {
+        let sizes = Sizes::new(library);
+        let lowerer = &sizes.lowerer;
+        let all = 0..lowerer.nodes.len();
+        let moved = lowerer.moved();
+        let is_moved = |ty: &usize| moved.has(*ty) && !moved.below(*ty);
+        let moved_by = all.clone().filter(is_moved);
+        let moved_by = moved_by.map(|ty| (ty, lowerer.that_take(ty))).collect();
+        let whole = || all.clone().map(|ty| lowerer.starts_whole(ty)).collect();
+        let mut found = OfTypes {
+            whole: lowerer.has_bits().then(whole),
+            moved,
+            moved_by,
+            types: HashMap::new(),
+            names: HashMap::new(),
+            named: HashMap::new(),
+        };
+        for ty in all {
+            let mut left = expressions(lowerer.nodes[ty].ty).unwrap_or_default();
+            while let Some(expr) = left.pop() {
+                match expr {
+                    Expr::Name(name) if name == "_sizeof" => {
+                        found.types.insert(ty, sizes.of_type(ty));
+                    }
+                    Expr::Member(named, name) if name == "_sizeof" => {
+                        let size = sizes.of(ty, None, named);
+                        let all = found.named.entry(ty).or_default();
+                        all.insert(named.to_string(), size);
+                    }
+                    Expr::SizeOf { ty: name, .. } => {
+                        let all = found.names.entry(ty).or_default();
+                        all.insert(name.clone(), sizes.of_name(ty, name));
+                    }
+                    _ => {}
+                }
+                left.extend(expr.parts());
+            }
+        }
+        found
+    }
+
+    /// As [`Sizes::of_type`], for a type that asks for its own: nothing for
+    /// another.
+    pub(crate) fn of_type(&self, ty: usize) -> Option<Option<u64>> {
+        self.types.get(&ty).copied()
+    }
+
+    /// As [`Sizes::of`], for an expression that this type writes, which is in
+    /// no element.
+    pub(crate) fn of_named(&self, from: usize, named: &Expr) -> Option<Option<u64>> {
+        self.named.get(&from)?.get(&named.to_string()).copied()
+    }
+
+    /// As [`Sizes::of_name`], for a name that this type writes.
+    pub(crate) fn of_name(&self, from: usize, name: &str) -> Option<Option<u64>> {
+        self.names.get(&from)?.get(name).copied()
+    }
+
     /// Whether an instance with no position may leave the stream that a type
     /// is read in somewhere else than where the sequence ended.
     pub(crate) fn is_moved(&self, ty: usize) -> bool {
-        self.moved.get_or_init(|| self.lowerer.moved()).has(ty)
+        self.moved.has(ty)
     }
 
-    /// The instances with no position of a type that move its stream, when
-    /// nothing else that is read there does.
-    pub(crate) fn moved_by(&self, ty: usize) -> Option<Vec<usize>> {
-        let moved = self.moved.get_or_init(|| self.lowerer.moved());
-        (!moved.below(ty)).then(|| self.lowerer.that_take(ty))
+    /// The instances with no position of a type whose stream is moved that
+    /// do it, when nothing else that is read there does.
+    pub(crate) fn moved_by(&self, ty: usize) -> Option<&[usize]> {
+        self.moved_by.get(&ty).map(Vec::as_slice)
     }
 
     /// Whether a type of the library reads bit fields.
     pub(crate) fn has_bits(&self) -> bool {
-        *self.bits.get_or_init(|| self.lowerer.has_bits())
+        self.whole.is_some()
     }
 
-    /// Whether a type starts by reading whole bytes, whatever happens.
+    /// Whether a type starts by reading whole bytes, whatever happens, where
+    /// one of the library reads bits.
     pub(crate) fn starts_whole(&self, ty: usize) -> bool {
-        self.lowerer.starts_whole(ty)
-    }
-
-    /// That of what `sizeof<name>` names.
-    pub(crate) fn of_name(&self, from: usize, name: &str) -> Option<u64> {
-        self.lowerer.bits_of_name(from, name)
+        let whole = self.whole.as_ref().and_then(|whole| whole.get(ty));
+        whole.is_some_and(|whole| *whole)
     }
 }
 
