@@ -2,8 +2,7 @@
 
 use std::cell::Cell;
 
-use super::{Found, Frame, Has, Wait};
-use crate::model::tree::Tree;
+use super::{Found, Frame, Has, Types, Wait};
 use crate::model::{Attr, Repeat, Text, What};
 
 /// How many pieces are looked at for one thing that waits, and how deep.
@@ -22,7 +21,7 @@ pub(super) enum Match {
 }
 
 pub(super) struct Ahead<'p, 'a> {
-    tree: &'p Tree<'a>,
+    types: &'p Types<'a>,
     out: &'p [u8],
     /// Whether that is the whole text.
     ended: bool,
@@ -32,9 +31,9 @@ pub(super) struct Ahead<'p, 'a> {
 }
 
 impl<'p, 'a> Ahead<'p, 'a> {
-    pub fn new(tree: &'p Tree<'a>, out: &'p [u8], ended: bool) -> Ahead<'p, 'a> {
+    pub fn new(types: &'p Types<'a>, out: &'p [u8], ended: bool) -> Ahead<'p, 'a> {
         Ahead {
-            tree,
+            types,
             out,
             ended,
             steps: Cell::new(0),
@@ -48,7 +47,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
     }
 
     /// Whether what waits is as it has to be, when that is known.
-    pub fn is_so(&self, wait: &Wait<'_>) -> Option<bool> {
+    pub fn is_so(&self, wait: &Wait<'a>) -> Option<bool> {
         self.before.set(self.steps.get());
         let reads = |found: Match| match found {
             Match::No => Some(false),
@@ -77,7 +76,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
     }
 
     /// An alternative, which fails when its condition does.
-    fn one_of(&self, attr: &Attr, frame: &Frame, at: usize, deep: usize) -> Match {
+    fn one_of(&self, attr: &'a Attr, frame: &Frame<'a>, at: usize, deep: usize) -> Match {
         match frame.holds(attr) {
             Some(true) => self.often(attr, frame, at, deep),
             Some(false) => Match::No,
@@ -86,7 +85,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
     }
 
     /// A field as many times as it is repeated.
-    fn often(&self, attr: &Attr, frame: &Frame, at: usize, deep: usize) -> Match {
+    fn often(&self, attr: &'a Attr, frame: &Frame<'a>, at: usize, deep: usize) -> Match {
         let once = |at| self.what(&attr.what, frame, at, deep);
         let min = match &attr.repeat {
             None => return once(at),
@@ -117,7 +116,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
         }
     }
 
-    fn what(&self, what: &What, frame: &Frame, at: usize, deep: usize) -> Match {
+    fn what(&self, what: &'a What, frame: &Frame<'a>, at: usize, deep: usize) -> Match {
         self.steps.set(self.steps.get() + 1);
         if deep > DEEP || self.steps.get() - self.before.get() > STEPS {
             return Match::Maybe;
@@ -162,13 +161,9 @@ impl<'p, 'a> Ahead<'p, 'a> {
                 Match::No => Match::Yes(at, Found::Other),
                 Match::Maybe => Match::Maybe,
             },
-            What::User { path, args } => {
-                let Some(ty) = self.tree.find_type(frame.ty, path) else {
-                    return Match::Maybe;
-                };
-                let of = self.tree.nodes()[ty].ty;
-                match frame.inside(ty, &of.params, args) {
-                    Some(inside) => self.fields(&of.seq, inside, at, deep + 1),
+            What::User { .. } | What::Composite { .. } | What::TypeParam(_) => {
+                match self.types.inside(frame, what) {
+                    Some(inside) => self.fields(inside, at, deep + 1),
                     None => Match::Maybe,
                 }
             }
@@ -176,9 +171,9 @@ impl<'p, 'a> Ahead<'p, 'a> {
         }
     }
 
-    fn fields(&self, seq: &[Attr], mut frame: Frame, at: usize, deep: usize) -> Match {
+    fn fields(&self, mut frame: Frame<'a>, at: usize, deep: usize) -> Match {
         let mut next = at;
-        for attr in seq {
+        for attr in &self.types.ty(frame.ty).seq {
             match frame.holds(attr) {
                 Some(true) => {}
                 Some(false) => continue,

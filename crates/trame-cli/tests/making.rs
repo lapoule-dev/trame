@@ -1,9 +1,11 @@
 //! A file made from its values: what is worked out, what is refused, and
 //! why.
 
-use trame_cli::{Making, Parser, Put, Unsaid, given};
+use trame_cli::{Engine, Making, Parser, Put, Unsaid, given};
 use trame_testing::engines::parsers;
 use trame_testing::tables::{bytes, table};
+
+mod holding;
 
 /// The file that values make: its bytes, then how many of them no value
 /// says and the values that are not what was given, or why it is not made.
@@ -52,17 +54,96 @@ fn makes(lines: &str) {
             panic!("so many cells: {cells:?}");
         };
         let source = format!("{{meta: {{id: t, endian: be, encoding: ASCII}}, {part}}}");
-        let [first, others @ ..] = parsers(&source).map(|parser| {
-            let strict = made(&parser, values, false);
-            match made(&parser, values, true) {
-                same if same == strict => strict,
-                adjusted => format!("{strict} / {adjusted}"),
-            }
+        made_by_each(&parsers(&source), values)
+    });
+}
+
+fn made_by_each(parsers: &[Parser; 3], values: &str) -> String {
+    let [first, others @ ..] = parsers.each_ref().map(|parser| {
+        let strict = made(parser, values, false);
+        match made(parser, values, true) {
+            same if same == strict => strict,
+            adjusted => format!("{strict} / {adjusted}"),
+        }
+    });
+    let is_same = others.iter().all(|other| *other == first);
+    assert!(is_same, "{first}, and {others:?}");
+    first
+}
+
+#[test]
+fn composites_and_the_texts_in_a_file_are_written_from_their_values() {
+    let lines = r#"
+        names => {first: {text: ab}, second: {text: cde}} => 020061620500636465
+        => {first: {text: ab}, second: {length: 5, text: cde}} => 020061620500636465
+        => {first: {text: ab}, second: {length: 3, text: cde}} => second.length: 3 is given, and 5 follows from the rest / 020061620500636465 second.length: 5, not 3
+        => {first: {text: ab}, second: {txt: cde}} => second.txt: the description has no such field
+        lists => {numbers: {items: [1, 2]}, strings: {items: [{text: abc}, {text: ''}]}} => 02000000000100000002020003006162630000
+        => {numbers: {items: []}, strings: {count: 2, items: [{text: abc}]}} => strings.count: 2 is given, and 1 follows from the rest / 000001000300616263 strings.count: 1, not 2
+        => {numbers: {items: [1, -2]}, strings: {items: []}} => numbers.items[1]: -2 does not fit in u4be
+        records => {point: {tag: 1, value: {x: 1, y: 2}}, bytes: {tag: 2, value: {items: [7, 8, 9]}}} => 01080001000000020000000205000300070809
+        => {point: {tag: 1, value: {x: 1}}, bytes: {tag: 2, value: {items: []}}} => point.value.y: it is not given
+        pairs => {small: {first: 1, second: 2}, great: {first: {is: {long: 3}}, second: {long: 4}}} => 0100020000000300000004
+        => {small: {first: 256, second: 2}, great: {first: {is: {long: 3}}, second: {long: 4}}} => small.first: 256 does not fit in u1
+        => {small: {first: 1, second: 2}, great: {first: {is: {long: a}}, second: {long: 4}}} => great.first.is.long: a whole number is asked for
+        json => {body: {a: [1, true, null, 1.5, "x\n"], b: {}}, count: "73", after: 7} => 00247b2261223a5b312c747275652c6e756c6c2c312e352c22785c6e225d2c2262223a7b7d7d37333b07
+        => {long: 4, body: [], count: "73", after: 7} => with these values the file would not be what the description says: at byte 4, in body, after body/list: found what must not be there
+        => {long: 1, body: [], count: "73", after: 7} => long: 1 is given, and 2 follows from the rest / 00025b5d37333b07 long: 2, not 1
+        => {body: 5, count: 73, after: 7} => count: the description has no way to write it
+        => {body: 5, count: "7x", after: 7} => count: the description has no way to write it
+        => {body: 5, count: "", after: 7} => count: the description has no way to write it
+        => {body: {a: [.nan]}, count: "1", after: 7} => body.a[0]: the description has no way to write it
+        => {count: "1", after: 7} => body: it is not given
+        json of composites => {body: {a: [1, {b: c}], d: []}, count: "0", after: 0} => 001a7b2261223a5b312c7b2262223a2263227d5d2c2264223a5b5d7d303b00
+        yaml => {body: {a: [1, {b: c}], d: e}, count: "0", after: 0} => 0013613a0a2d20310a2d20623a20630a643a20650a303b00
+        lines => {body: {lines: [{line: ab}, {line: ""}], line: c}, count: "0", after: 0} => 000561620a0a63303b00
+        => {body: {lines: [{line: "a\nb"}], line: c}, count: "0", after: 0} => body: the description has no way to write it
+        "#;
+    table(lines, |cells| {
+        let [name, values] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let library = holding::library(name);
+        let parsers = Engine::ALL.map(|engine| Parser::new(&library, engine).unwrap());
+        made_by_each(&parsers, values)
+    });
+}
+
+/// The values of a file and what they do not say of it make it again, however
+/// its texts are spelled.
+#[test]
+fn a_text_in_a_file_is_spelled_as_it_was() {
+    let lines = r#"
+        json => 000a '{"a": [1]}' '7;' 07 => {"long":10,"body":{"a":[1]},"count":"7","_unnamed3":"3b","after":7,"_rest":{"size":15,"written":{"body":["7b2261223a205b315d7d","7b2261223a5b315d7d"]}}}
+        => 0005 '[1,2]' '7;' 07 => {"long":5,"body":[1,2],"count":"7","_unnamed3":"3b","after":7,"_rest":{"size":10}}
+        => 000c '[ "'5c'u0061" ]' '7;' 07 => {"long":12,"body":["a"],"count":"7","_unnamed3":"3b","after":7,"_rest":{"size":17,"written":{"body":["5b20225c753030363122205d","5b2261225d"]}}}
+        json of composites => 000e '{"a" :{"b":1}}' '7;' 07 => {"long":14,"body":{"a":{"b":1}},"count":"7","_unnamed3":"3b","after":7,"_rest":{"size":19,"written":{"body":["7b226122203a7b2262223a317d7d","7b2261223a7b2262223a317d7d"]}}}
+        lines => 0003 'a' 0a 'b' '7;' 07 => {"long":3,"body":{"lines":[{"line":"a"}],"line":"b"},"count":"7","_unnamed3":"3b","after":7,"_rest":{"size":8}}
+        yaml => 0007 'a:  1 ' 0a '7;' 07 => {"long":7,"body":{"a":1},"count":"7","_unnamed3":"3b","after":7,"_rest":{"size":12,"written":{"body":["613a202031200a","613a20310a"]}}}
+        "#;
+    table(lines, |cells| {
+        let [name, input] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let (library, input) = (holding::library(name), bytes(input));
+        let [first, others @ ..] = Engine::ALL.map(|engine| {
+            let parser = Parser::new(&library, engine).unwrap();
+            let Some(fields) = parser.fields(&input).unwrap() else {
+                return "it is not read".to_string();
+            };
+            let values = parser.data(&input).unwrap().unwrap().json;
+            let rest = parser.rest(&input, &fields).unwrap();
+            let text = given::whole(&values, &rest).unwrap();
+            let given = given::values(&text).unwrap();
+            let how = Making {
+                rest: given.rest.as_ref(),
+                adjust: false,
+            };
+            let made = parser.make_with(&given.values, &how).unwrap();
+            assert_eq!(made.bytes, input, "{text}");
+            text
         });
-        assert!(
-            others.iter().all(|other| *other == first),
-            "{part}: {others:?}"
-        );
+        assert!(others.iter().all(|other| *other == first), "{others:?}");
         first
     });
 }

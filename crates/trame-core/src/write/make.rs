@@ -11,12 +11,14 @@
 //! it is, and a number that is not given is zero until what it says of the
 //! file, a size, a number of elements or a position, says otherwise.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::beside::{Original, gaps, gathered};
 use super::given::{DEEPEST, Given};
+use super::text::{self, Frame, Of, Types};
 use super::{Dropped, Gap, Left, Put, Refused, Rest, Run, Undo, Unsaid, Writer, leaf};
 use crate::computed::{At, FIRST, Known, Slot, Values, most_work};
 use crate::expr::Value;
@@ -40,7 +42,8 @@ const ROOM: usize = 1 << 28;
 const SIZED: usize = 8;
 
 /// The fields of a plan that a field of the description may be, by its type
-/// and its place there.
+/// and its place there. A type of a composite that is given others is one for
+/// each list of them, after those of the description ([`uses`]).
 pub(super) type Fields = HashMap<(usize, usize), Vec<u32>>;
 
 /// A file as it is made.
@@ -172,6 +175,13 @@ struct Maker<'m, 'a> {
     run: Option<Rc<dyn code::Run + 'm>>,
     values: Values<'a, Given<'m>>,
     fields: Fields,
+    /// The types of the composites that are given others, by the name that
+    /// the plan has for each, and those that structures are of.
+    uses: HashMap<String, usize>,
+    used: RefCell<HashMap<At, usize>>,
+    /// The types, when something in them is text, and which are nothing else.
+    texts: Option<Types<'a>>,
+    are_text: HashMap<usize, bool>,
     windows: Vec<Window>,
     nodes: Vec<Node>,
     /// Those of the first structure.
@@ -203,9 +213,22 @@ struct Maker<'m, 'a> {
 pub(super) fn fields_of(library: &Library, lowered: &Lowered) -> Fields {
     let tree = Tree::with_opaque(library);
     let holders = Known::holders(&tree, lowered);
+    let uses = uses(library, lowered);
+    let paths: HashMap<String, usize> = match uses.is_empty() {
+        true => HashMap::new(),
+        false => (tree.roots().iter())
+            .filter(|root| !tree.nodes()[**root].ty.type_params.is_empty())
+            .flat_map(|root| of_root(&tree, *root))
+            .collect(),
+    };
+    let names = &lowered.plan.fields;
     let mut all = Fields::new();
     for (id, (field, ty)) in lowered.fields.iter().zip(holders).enumerate() {
-        let Some(ty) = ty else {
+        let used = || {
+            let path = names[id].rsplit_once('/')?.0;
+            Some((*uses.get(path)?, *paths.get(&ungiven(path)?)?))
+        };
+        let Some((key, ty)) = ty.map(|ty| (ty, ty)).or_else(used) else {
             continue;
         };
         let of = tree.nodes()[ty].ty;
@@ -216,8 +239,40 @@ pub(super) fn fields_of(library: &Library, lowered: &Lowered) -> Fields {
             }
         };
         if let Some(place) = place {
-            all.entry((ty, place)).or_default().push(id as u32);
+            all.entry((key, place)).or_default().push(id as u32);
         }
+    }
+    all
+}
+
+/// The types of the composites that are given others, by the name that the
+/// plan has for each: numbers after those of the types of the library.
+fn uses(library: &Library, lowered: &Lowered) -> HashMap<String, usize> {
+    let mut all = HashMap::new();
+    let first = Tree::with_opaque(library).nodes().len();
+    for name in &lowered.plan.fields {
+        if let Some((path, _)) = name.rsplit_once('/')
+            && path.contains('<')
+        {
+            let next = first + all.len();
+            all.entry(path.to_string()).or_insert(next);
+        }
+    }
+    all
+}
+
+/// The path of a type without what its composite is given.
+fn ungiven(path: &str) -> Option<String> {
+    let (start, end) = (path.find('<')?, path.rfind('>')?);
+    Some(format!("{}{}", &path[..start], path.get(end + 1..)?))
+}
+
+/// The types of a description, by their paths.
+fn of_root(tree: &Tree<'_>, root: usize) -> Vec<(String, usize)> {
+    let (mut all, mut left) = (Vec::new(), vec![root]);
+    while let Some(ty) = left.pop() {
+        all.push((tree.path(ty), ty));
+        left.extend(&tree.nodes()[ty].children);
     }
     all
 }
@@ -401,6 +456,10 @@ fn once_here(
         values,
         run: code.map(|code| code.start()),
         fields: fields_of(writer.library, writer.lowered),
+        uses: uses(writer.library, writer.lowered),
+        used: RefCell::default(),
+        texts: text::has_text(writer.library).then(|| Types::new(writer.library)),
+        are_text: HashMap::new(),
         windows: Vec::new(),
         nodes: Vec::new(),
         first: Vec::new(),
@@ -735,14 +794,15 @@ impl<'a> Maker<'_, 'a> {
         });
     }
 
-    /// The bytes of a value that holds no others, as it is spelled beside it.
-    fn spelled(&mut self, value: Option<At>, bytes: Vec<u8>) -> Vec<u8> {
+    /// The bytes of a value that is read as one piece, as it is spelled beside
+    /// it. Only a text may be spelled in more bytes, or in fewer.
+    fn spelled(&mut self, value: Option<At>, bytes: Vec<u8>, is_text: bool) -> Vec<u8> {
         let Some(of) = value else {
             return bytes;
         };
         if let Some(original) = &self.original {
             let is = original.bytes(of);
-            let is = is.filter(|is| is.len() == bytes.len() && **is != bytes[..]);
+            let is = is.filter(|is| (is_text || is.len() == bytes.len()) && **is != bytes[..]);
             let Some(is) = is.map(<[u8]>::to_vec) else {
                 return bytes;
             };
@@ -779,12 +839,25 @@ impl<'a> Maker<'_, 'a> {
 
     /// The field of the plan that this is, when `is` says so of one.
     fn field(&self, slot: Slot<'a>, is: impl Fn(&Reading) -> bool) -> Option<u32> {
-        let ty = self.values.type_at(slot.by()).0;
-        let all = self.fields.get(&(ty, slot.place()))?;
+        let all = self.fields.get(&(self.key(slot.by()), slot.place()))?;
         let fields = &self.writer.lowered.fields;
         all.iter()
             .copied()
             .find(|id| is(&fields[*id as usize].reading))
+    }
+
+    /// The type of a structure among [`Maker::fields`].
+    fn key(&self, at: At) -> usize {
+        let ty = self.values.type_at(at).0;
+        if self.uses.is_empty() {
+            return ty;
+        }
+        let find = || {
+            let path = self.values.path_at(at)?;
+            self.uses.get(&path).copied()
+        };
+        let mut used = self.used.borrow_mut();
+        *used.entry(at).or_insert_with(|| find().unwrap_or(ty))
     }
 
     fn structure(
@@ -1103,7 +1176,7 @@ impl<'a> Maker<'_, 'a> {
                 Ok(bytes) => bytes,
                 Err(why) => return self.at(node, &format!("[{index}]"), why),
             };
-            let bytes = self.spelled(Some(*at), bytes);
+            let bytes = self.spelled(Some(*at), bytes, false);
             self.put(cursor.window, cursor.at, &bytes, None, node)?;
             cursor.at += bytes.len();
         }
@@ -1151,16 +1224,18 @@ impl<'a> Maker<'_, 'a> {
                 return self.no(holder, slot, format!("its type is not known: {why}"));
             }
         };
+        let Some((by, what)) = self.values.said_by(slot.by(), what) else {
+            return self.no(holder, slot, "nothing says which type it is given");
+        };
         match what {
-            What::User { .. } => self.held(slot, at, value, holder, cursor, deep),
+            What::User { .. } | What::Composite { .. } | What::Text(_) => {
+                self.held(slot, (at, value), what, holder, cursor, deep)
+            }
             What::Bits { width, order } => {
                 let order = order.or(self.bit_order(slot)).unwrap_or(Order::Big);
                 self.bits(slot, value, (*width, order), holder, cursor)
             }
-            What::Composite { .. } | What::TypeParam(_) | What::Text(_) => {
-                self.no(holder, slot, "it is not written from its values yet")
-            }
-            what => self.leaf(slot, value, what, holder, cursor),
+            what => self.leaf(slot, value, (by, what), holder, cursor),
         }
     }
 
@@ -1212,30 +1287,134 @@ impl<'a> Maker<'_, 'a> {
         }))
     }
 
-    /// Writes a field that is a structure.
+    /// The text that a field is worth: nothing when it is no text.
+    fn text(
+        &mut self,
+        slot: Slot<'a>,
+        (at, value): (At, Option<At>),
+        what: &'a What,
+        holder: usize,
+    ) -> Result<Option<Vec<u8>>, Refused> {
+        let Some(types) = &self.texts else {
+            return Ok(None);
+        };
+        let is_field = matches!(what, What::Text(_));
+        let frame = self.frame(types, if is_field { slot.by() } else { at });
+        let of = match (is_field, frame) {
+            (true, Some(frame)) => Of::Field(frame, slot.attr()),
+            (false, Some(frame)) => {
+                let ty = frame.ty;
+                let is_text = || types.is_text(frame.clone());
+                let is_text = match frame.given.is_empty() {
+                    true => *self.are_text.entry(ty).or_insert_with(is_text),
+                    false => is_text(),
+                };
+                if !is_text {
+                    return Ok(None);
+                }
+                Of::Type(frame)
+            }
+            (true, None) => return self.no(holder, slot, "what its text is given is not known"),
+            (false, None) => return Ok(None),
+        };
+        let data = value.and_then(|at| self.values.source().get(at));
+        if data.is_none() && slot.attr().id.is_some() {
+            return self.no(holder, slot, "it is not given");
+        }
+        match text::text(types, of, data) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(Refused::Given { path, why }) => {
+                let at = self.no::<()>(holder, slot, why);
+                Err(match at {
+                    Err(Refused::Given { path: field, why }) => Refused::Given {
+                        path: join(&field, &path),
+                        why,
+                    },
+                    _ => unreachable!("it is refused"),
+                })
+            }
+            Err(why) => Err(why),
+        }
+    }
+
+    /// The type of a structure for a text, with what it is handed as far as
+    /// that is numbers, and what its composite is given.
+    fn frame(&self, types: &Types<'a>, at: At) -> Option<Frame<'a>> {
+        let ty = self.values.type_at(at).0;
+        let given = match types.is_given(ty) {
+            false => Vec::new(),
+            true => {
+                let (by, given) = self.values.given_to(at)?;
+                let by = self.frame(types, by)?;
+                let given = given.iter().map(|what| text::Given {
+                    what,
+                    by: by.clone(),
+                });
+                given.collect()
+            }
+        };
+        let mut frame = Frame::new(ty);
+        (frame.params, frame.given) = (self.values.numbers_handed(at), given.into());
+        Some(frame)
+    }
+
+    /// Writes what a field holds, in a window or where the next one stands.
+    fn body(
+        &mut self,
+        at: At,
+        text: Option<&[u8]>,
+        node: usize,
+        cursor: &mut Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        let Some(text) = text else {
+            return self.structure(at, node, cursor, deep);
+        };
+        self.put(cursor.window, cursor.at, text, None, node)?;
+        cursor.at += text.len();
+        Ok(())
+    }
+
+    /// Writes a field that is a structure, or a text.
     fn held(
         &mut self,
         slot: Slot<'a>,
-        at: At,
-        value: Option<At>,
+        (at, value): (At, Option<At>),
+        what: &'a What,
         holder: usize,
         cursor: &mut Cursor,
         deep: usize,
     ) -> Result<(), Refused> {
-        if let Some(given) = value.and_then(|at| self.values.source().get(at))
+        let is_opened = match what {
+            What::Text(_) => Ok(()),
+            _ => self.values.opened(at, slot),
+        };
+        if let Err(why) = is_opened {
+            return self.no(holder, slot, format!("its type is not known: {why}"));
+        }
+        let text = self.text(slot, (at, value), what, holder)?;
+        let text = text.map(|text| self.spelled(value, text, true));
+        if let (None, Some(given)) = (&text, value.and_then(|at| self.values.source().get(at)))
             && !matches!(given, Put::Map(_))
         {
             return self.no(holder, slot, "it holds others: they are asked for");
         }
-        if let Err(why) = self.values.opened(at, slot) {
-            return self.no(holder, slot, format!("its type is not known: {why}"));
-        }
-        if self.is_elsewhere(at) {
+        if text.is_none() && self.is_elsewhere(at) {
             return Ok(());
         }
-        let Some(field) = self.field(slot, |of| *of == Reading::Structure) else {
-            return self.no(holder, slot, "it is not written from its values yet");
+        let is_text = text.is_some();
+        let is = |of: &Reading| match of {
+            Reading::Structure => true,
+            Reading::Array | Reading::Column { .. } => false,
+            _ => is_text,
         };
+        let Some(field) = self.field(slot, is) else {
+            let why = "it is not written from its values yet";
+            return self.no(holder, slot, why);
+        };
+        if is_text {
+            cursor.align();
+        }
         let attr = slot.attr();
         let mut node = Node {
             window: cursor.window,
@@ -1248,7 +1427,7 @@ impl<'a> Maker<'_, 'a> {
         };
         if attr.extent.is_none() && attr.process.is_none() {
             let node = self.add(holder, node);
-            self.structure(at, node, cursor, deep)?;
+            self.body(at, text.as_deref(), node, cursor, deep)?;
             self.nodes[node].end = cursor.end();
             return Ok(());
         }
@@ -1269,7 +1448,7 @@ impl<'a> Maker<'_, 'a> {
         let mut inner = Cursor::start(window, 0);
         (node.window, node.start) = (window, 0);
         let node = self.add(holder, node);
-        self.structure(at, node, &mut inner, deep)?;
+        self.body(at, text.as_deref(), node, &mut inner, deep)?;
         self.windows[window].end = inner.end();
         self.reach(window, inner.end(), node)?;
         if let Some(long) = long {
@@ -1507,12 +1686,12 @@ impl<'a> Maker<'_, 'a> {
         &mut self,
         slot: Slot<'a>,
         value: Option<At>,
-        what: &What,
+        (by, what): (At, &'a What),
         holder: usize,
         cursor: &mut Cursor,
     ) -> Result<(), Refused> {
         cursor.align();
-        let order = self.values.order_at(slot.by());
+        let order = self.values.order_at(by);
         let is = |of: &Reading| match (what, of) {
             (What::Magic(_) | What::Bytes | What::Opaque, Reading::Bytes(_)) => true,
             (What::Str { encoding, .. }, Reading::Text { encoding: is, .. }) => {
@@ -1552,7 +1731,7 @@ impl<'a> Maker<'_, 'a> {
             Err(why) => return self.no(holder, slot, why),
         };
         self.named(value, of, &to);
-        let bytes = self.spelled(value, bytes);
+        let bytes = self.spelled(value, bytes, false);
         let mut node = Node {
             window: cursor.window,
             start: cursor.at,

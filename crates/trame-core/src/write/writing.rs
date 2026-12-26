@@ -355,7 +355,7 @@ impl Writing {
             lowered,
             sizes: Sizes::new(library),
             ragged: vec![false; count],
-            is_text: super::text::is_text(library),
+            left: super::text::not_by_structure(library, &tree),
         };
         // One that ends so makes those that end with it do too.
         loop {
@@ -428,8 +428,9 @@ struct Making<'t, 'a> {
     sizes: Sizes<'a>,
     /// Whether the structures of each type may end in the middle of a byte.
     ragged: Vec<bool>,
-    /// Whether its files are texts, which are printed.
-    is_text: bool,
+    /// The types that are left to `make`: texts, which are printed, and those
+    /// of composites that are given others.
+    left: Vec<bool>,
 }
 
 /// A rule that is being made.
@@ -582,7 +583,7 @@ impl<'a> Making<'_, 'a> {
             leaves: Vec::new(),
             windows: Vec::new(),
         };
-        let is_code = is_clear && !self.is_text && self.tree.opaque(ty).is_none();
+        let is_code = is_clear && !self.left[ty] && self.tree.opaque(ty).is_none();
         let steps = match is_code {
             true => draft.steps(&of.seq),
             false => Vec::new(),

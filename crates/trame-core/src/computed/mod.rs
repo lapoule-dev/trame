@@ -60,6 +60,7 @@ use std::sync::Arc;
 use crate::expr::{self, EvalError, Expr, MAX_DEPTH, Value};
 use crate::found::Found;
 use crate::lower::{Sizes, reads_float};
+use crate::model::hash::Hashes;
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Endian, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What,
@@ -77,6 +78,7 @@ mod streams;
 mod told;
 mod truths;
 mod turned;
+mod uses;
 mod written;
 
 pub use names::Known;
@@ -381,6 +383,8 @@ pub struct Values<'a, S> {
     enums: RefCell<names::Enums<'a>>,
     /// The types that each field may read, by its type and its place there.
     choices: RefCell<Places<(usize, usize), Rc<Choices<'a>>>>,
+    /// The first type of each description, by its hash.
+    hashes: OnceCell<Hashes>,
     /// The keys of the choices whose keys name nothing, by the address of
     /// each choice.
     keys: RefCell<Places<usize, Rc<Vec<Option<Value>>>>>,
@@ -450,6 +454,7 @@ impl<'a, S: Source> Values<'a, S> {
             loose_at: RefCell::default(),
             enums: RefCell::default(),
             choices: RefCell::default(),
+            hashes: OnceCell::new(),
             keys: RefCell::default(),
             measures: RefCell::default(),
             library,
@@ -895,7 +900,7 @@ impl<'a, S: Source> Values<'a, S> {
             return Ok(Value::Obj(NOTHING));
         };
         // A structure of another description knows nothing of this one.
-        if self.foreign(one.ty, held.by) {
+        if self.foreign(one.ty, held.by) && !self.is_given(at, held) {
             return Ok(Value::Obj(NOTHING));
         }
         match &held.attr.parent {
@@ -969,10 +974,14 @@ impl<'a, S: Source> Values<'a, S> {
             }
             Some(Held::Opaque) => return self.opaque(at, held),
             Some(Held::Value) => &held.attr.what,
-            None => match self.case(at, held)? {
-                Some(what @ What::User { path, .. }) => {
-                    let Some(ty) = self.tree.find_type(from, path) else {
-                        return unsupported(format!("type that is not found: {}", path.join("::")));
+            None => match self.case(at, held)?.map(|what| self.said_by(held.by, what)) {
+                Some(Some((by, what @ (What::User { .. } | What::Composite { .. })))) => {
+                    let Some(ty) = self.reads(self.structure(by).ty, what) else {
+                        let name = match what {
+                            What::User { path, .. } => path.join("::"),
+                            _ => "a composite".into(),
+                        };
+                        return unsupported(format!("type that is not found: {name}"));
                     };
                     if self.tree.opaque(ty).is_some() {
                         return self.opaque(at, held);
@@ -981,7 +990,8 @@ impl<'a, S: Source> Values<'a, S> {
                     self.open(at, held, Some(ty))?;
                     return Ok(handle(STRUCTURE, at));
                 }
-                Some(what) => what,
+                Some(Some((_, what))) => what,
+                Some(None) => return unsupported("type that nothing gives"),
                 // Without a case, what is kept is the bytes.
                 None => &What::Bytes,
             },
@@ -1013,7 +1023,7 @@ impl<'a, S: Source> Values<'a, S> {
         match what {
             What::User { path, .. } => self.tree.find_type(from, path),
             What::Composite { hash, .. } => {
-                let hashes = crate::model::hash::Hashes::of(&self.tree);
+                let hashes = self.hashes.get_or_init(|| Hashes::of(&self.tree));
                 hashes.root(&self.tree, *hash)
             }
             _ => None,
@@ -1026,7 +1036,13 @@ impl<'a, S: Source> Values<'a, S> {
         if let Some(known) = self.choices.borrow().get(&(from, held.place)) {
             return Rc::clone(known);
         }
-        let typed = |what: &'a What| Some((self.reads(from, what)?, what));
+        // What a type parameter is goes by the structure, and is not kept.
+        let is_given = Cell::new(false);
+        let typed = |what: &'a What| {
+            is_given.set(is_given.get() || matches!(what, What::TypeParam(_)));
+            let (by, what) = self.said_by(held.by, what)?;
+            Some((self.reads(self.structure(by).ty, what)?, what))
+        };
         let found: Rc<Choices> = Rc::new(match &held.attr.what {
             What::Switch(choice) => {
                 let cases = choice.cases.iter();
@@ -1034,8 +1050,10 @@ impl<'a, S: Source> Values<'a, S> {
             }
             what => typed(what).into_iter().collect(),
         });
-        let kept = Rc::clone(&found);
-        self.choices.borrow_mut().insert((from, held.place), kept);
+        if !is_given.get() {
+            let kept = Rc::clone(&found);
+            self.choices.borrow_mut().insert((from, held.place), kept);
+        }
         found
     }
 
@@ -1063,19 +1081,24 @@ impl<'a, S: Source> Values<'a, S> {
             let (first, rest) = choices.split_first()?;
             rest.iter().all(|one| one.0 == first.0).then_some(first.0)
         };
-        let from = self.structure(held.by).ty;
         let ty = match told.or_else(alone) {
             Some(ty) => ty,
             None => {
-                let what = self.case(at, held)?;
-                match what.and_then(|what| self.reads(from, what)) {
+                self.case(at, held)?;
+                let said = self.said_at(at, held);
+                match said.and_then(|(by, what)| self.reads(self.structure(by).ty, what)) {
                     Some(ty) => ty,
                     None => return unsupported("structure whose type is not known"),
                 }
             }
         };
-        let root = match (self.foreign(ty, held.by), self.tree.nodes()[ty].parent) {
-            (false, _) => self.structure(held.by).root,
+        // One that a composite is given has the root of who gives it.
+        let by = match self.foreign(ty, held.by) {
+            true => (self.said_at(at, held)).map_or(held.by, |(by, _)| by),
+            false => held.by,
+        };
+        let root = match (self.foreign(ty, by), self.tree.nodes()[ty].parent) {
+            (false, _) => self.structure(by).root,
             (true, None) => u64::from(at),
             (true, Some(_)) => NOTHING,
         };
@@ -1094,7 +1117,10 @@ impl<'a, S: Source> Values<'a, S> {
         let mut read = choices.iter().filter(|(read, _)| *read == ty);
         let what = match (read.next(), read.next()) {
             (Some((_, what)), None) => Some(*what),
-            _ => self.case(at, held)?,
+            _ => {
+                self.case(at, held)?;
+                self.said_at(at, held).map(|(_, what)| what)
+            }
         };
         Ok(match what {
             Some(What::User { args, .. } | What::Composite { args, .. }) => args,

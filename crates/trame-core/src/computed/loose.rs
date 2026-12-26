@@ -196,9 +196,10 @@ impl<'a, S: Source> Values<'a, S> {
             return Ok(false);
         }
         let held = self.holdings.borrow()[&one.field];
-        let from = self.structure(held.by).ty;
-        let read = self.case(one.field, held)?;
-        Ok(read.and_then(|what| self.reads(from, what)) == Some(ty))
+        self.case(one.field, held)?;
+        let read = self.said_at(one.field, held);
+        let read = read.and_then(|(by, what)| self.reads(self.structure(by).ty, what));
+        Ok(read == Some(ty))
     }
 
     /// What a part is called in a message.
