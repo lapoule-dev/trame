@@ -203,6 +203,11 @@ fn take(store: &Path, entries: &[&Entry]) -> Result<Vec<Result<(), Error>>, Erro
     Ok(entries.iter().zip(ranges).map(put).collect())
 }
 
+/// The largest file that is read for the parts that lines take of it. A whole
+/// file is held to the size that its line says; the file of a part has no
+/// line of its own, so this bounds it.
+const MOST_READ: u64 = 1 << 28;
+
 /// Where an entry is in its file, which has this size in the source: the
 /// whole of a file of the size the manifest says, or a part that does not
 /// go past the end.
@@ -217,6 +222,13 @@ fn range(entry: &Entry, size: u64) -> Result<Range<u64>, Error> {
             ))),
         };
     };
+    // The file is read whole for its parts, and nothing in the manifest says
+    // how large it is.
+    if size > MOST_READ {
+        return Err(Error::Source(format!(
+            "{file} has {size} bytes in the source: a part is taken of a file of {MOST_READ} bytes at most"
+        )));
+    }
     match part.offset.checked_add(part.count) {
         Some(end) if end <= size => Ok(part.offset..end),
         _ => Err(Error::Source(format!(
@@ -288,7 +300,38 @@ fn git(clone: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::cut;
+    use super::{Entry, Error, MOST_READ, cut, range};
+    use trame_core::hash::Hash;
+
+    #[test]
+    fn a_part_is_taken_of_a_file_of_a_bounded_size() {
+        let bytes = b"abcd";
+        let entry = Entry {
+            kind: "some/type".into(),
+            source: "https://example.org/some.git".into(),
+            commit: "0".repeat(40),
+            path: "captures/one#2+4".into(),
+            licence: "MIT".into(),
+            size: 4,
+            hash: Hash::of(bytes),
+        };
+        assert_eq!(range(&entry, MOST_READ).ok(), Some(2..6));
+        let Err(Error::Source(why)) = range(&entry, MOST_READ + 1) else {
+            panic!("a file past the bound is read for a part");
+        };
+        assert_eq!(
+            why,
+            "captures/one has 268435457 bytes in the source: a part is taken of a file of \
+             268435456 bytes at most"
+        );
+        // A whole file is held to its line, whatever the bound.
+        let whole = Entry {
+            path: "captures/one".into(),
+            size: MOST_READ + 1,
+            ..entry
+        };
+        assert_eq!(range(&whole, MOST_READ + 1).ok(), Some(0..MOST_READ + 1));
+    }
 
     #[test]
     fn bytes_that_a_content_has_not_are_not_cut() {
