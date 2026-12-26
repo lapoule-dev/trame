@@ -23,8 +23,8 @@
 //! more types than that is still of any type there, and refused as one.
 //!
 //! A cast to a type that has copies (`body.as<piece>`) is to the one that is
-//! read there. Where that is not known before a file is read, it is refused
-//! by name.
+//! read there. Where only the file says which, each copy is asked
+//! ([`which_copy`](super::which_copy)), or the cast is refused by name.
 //!
 //! An argument may be of a sort that only the file says, as a choice between
 //! a number and a structure is. It is then handed whole, as a structure is:
@@ -54,6 +54,7 @@ use super::given::{each, name_of};
 use super::handed_arrays::KindOfList;
 use super::simpler::to_copy;
 use super::text::read;
+use super::which_copy::Casts;
 use super::{Lowerer, Rewritten, Source};
 
 /// How many copies a library may have of its types that are handed values of
@@ -70,7 +71,7 @@ const LIST: &str = "<list ";
 /// Where a type is: its description, then the place of each type among those
 /// nested in the one around it. A type that is added comes after the others,
 /// so this is the same afterwards.
-type At = (usize, Vec<usize>);
+pub(super) type At = (usize, Vec<usize>);
 
 /// What a type is written once for each list of.
 #[derive(Clone, Copy, PartialEq)]
@@ -99,7 +100,7 @@ enum Handed {
 }
 
 /// A type that is handed values of any type, or arrays.
-struct Taker {
+pub(super) struct Taker {
     /// As it is while nothing is known of what it is handed.
     open: Type,
     /// The lists of what it is handed, each with the name of the type that
@@ -202,19 +203,21 @@ fn written_by(by: By, source: Source, work: &mut usize) -> Option<Rewritten> {
     if takers.values().any(copied) {
         let before = written.clone();
         let known = Known::of(before.source(), last);
+        let mut casts = Casts::new(&known, &takers);
         written.each_type(&mut |place, ty| {
-            each(ty, &mut |expr| {
-                known.casts(&takers, place.unwrap_or(0), expr)
-            });
+            each(ty, &mut |expr| casts.casts(place.unwrap_or(0), expr));
+        });
+        written.each_type(&mut |place, ty| {
+            ty.instances.extend(casts.added(place.unwrap_or(0)));
         });
     }
     Some(written)
 }
 
 /// What is known of a library before a file is read.
-struct Known<'a> {
+pub(super) struct Known<'a> {
     source: Source<'a>,
-    typing: Typing<'a>,
+    pub(super) typing: Typing<'a>,
     /// Where each type is, in the order of the tree.
     places: Vec<At>,
     /// Which numbers a value may be is asked of the lowering.
@@ -290,42 +293,24 @@ impl<'a> Known<'a> {
         }
     }
 
-    /// Names the copy that is read where a cast names the type that it is a
-    /// copy of, at any place of an expression.
-    fn casts(&self, takers: &BTreeMap<At, Taker>, from: usize, expr: &mut Expr) {
-        let mut left = vec![expr];
-        while let Some(expr) = left.pop() {
-            if let Expr::Cast(base, written) = expr {
-                let (one, array) = match written.strip_suffix("[]") {
-                    Some(one) => (one, "[]"),
-                    None => (&written[..], ""),
-                };
-                let mut path: Vec<String> = one.split("::").map(str::to_string).collect();
-                let ty = self.typing.tree().find_type(from, &path);
-                let at = ty.map(|ty| &self.places[ty]);
-                if let Some(at) = at
-                    && let Some(taker) = takers.get(at)
-                    && taker.lists.len() > 1
-                {
-                    // `simpler` took out a cast of an array to what it is.
-                    let named = match self.typing.kind(&Scope::of(from), base) {
-                        Ok(Kind::Struct(read)) => self.is_one_of(at, taker, read),
-                        _ => None,
-                    };
-                    // Which is read is not known: nothing has this name, and
-                    // `not_cast` refuses it.
-                    let name = named.unwrap_or_else(|| format!("{}<>", taker.open.id));
-                    *path.last_mut().expect("a name") = name;
-                    *written = path.join("::") + array;
-                }
-            }
-            left.extend(expr.parts_mut());
-        }
+    /// The type that a cast of an expression of a type names, when it is
+    /// written several times.
+    pub(super) fn cast_to<'t>(
+        &self,
+        takers: &'t BTreeMap<At, Taker>,
+        from: usize,
+        written: &str,
+    ) -> Option<(&'t At, &'t Taker)> {
+        let one = written.strip_suffix("[]").unwrap_or(written);
+        let path: Vec<String> = one.split("::").map(str::to_string).collect();
+        let ty = self.typing.tree().find_type(from, &path)?;
+        let (at, taker) = takers.get_key_value(&self.places[ty])?;
+        (taker.lists.len() > 1).then_some((at, taker))
     }
 
     /// The name of a type when it is the one that is handed values of any
     /// type, or one of its copies.
-    fn is_one_of(&self, at: &At, taker: &Taker, ty: usize) -> Option<String> {
+    pub(super) fn is_one_of(&self, at: &At, taker: &Taker, ty: usize) -> Option<String> {
         let (file, inside) = &self.places[ty];
         let beside = match (inside.split_last(), at.1.split_last()) {
             (Some((_, around)), Some((_, other))) => *file == at.0 && around == other,

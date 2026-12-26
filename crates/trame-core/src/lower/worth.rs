@@ -43,6 +43,7 @@ use super::fields::nothing;
 use super::paths::there;
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
+use super::which_copy;
 use super::{Aside, Chosen, Instances, Lowered, Lowerer, MAX_TRY, Source, Worth, settled};
 
 impl<'a> Computes<'a> for Lowerer<'a> {
@@ -183,7 +184,10 @@ impl<'a> Lowerer<'a> {
         }
         let mut found = computes(self, ty);
         let instances = &self.nodes[ty].ty.instances;
-        found.retain(|(index, _)| !is_added(&instances[*index].id));
+        found.retain(|(index, _)| {
+            let id = &instances[*index].id;
+            !is_added(id) && !which_copy::is_added(id)
+        });
         let found = Rc::new(found);
         self.worths.computed.insert(ty, Rc::clone(&found));
         found
