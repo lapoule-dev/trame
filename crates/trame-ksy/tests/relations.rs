@@ -67,6 +67,8 @@ fn a_relation_is_read_from_the_key_of_a_field() {
         {checksum: sha1, first: _io, last: _root._io, self: skipped} => [sha1(_io to _root._io, without itself)] _[0]
         {checksum: crc32, field: a, decoded: deflate} => [crc32(a to a, Deflate)] _[0]
         {checksum: crc32, field: a, decoded: base64url} => [crc32(a to a, Base64(Url))] _[0]
+        {checksum: crc32, field: a, decoded: snappy} => [crc32(a to a, Snappy)] _[0]
+        {checksum: crc32, field: a, decoded: lz4-block} => [crc32(a to a, Lz4Block)] _[0]
         ## What is made of it, and where.
         {len: a, value: '_[0] + 4'} => [len(a to a)] (_[0] + 4)
         {len: a, value: 3} => [len(a to a)] 3

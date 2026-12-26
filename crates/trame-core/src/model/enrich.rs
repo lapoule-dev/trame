@@ -71,12 +71,21 @@ impl Type {
     /// Whether one of its own fields, or of its instances that are read, has
     /// a relation.
     pub fn has_relation(&self) -> bool {
+        self.read().any(|attr| attr.relation.is_some())
+    }
+
+    /// Whether one of its fields has a layer.
+    pub fn has_layer(&self) -> bool {
+        self.read().any(Attr::is_layered)
+    }
+
+    /// Its fields and what its instances read.
+    fn read(&self) -> impl Iterator<Item = &Attr> {
         let read = self.instances.iter().filter_map(|one| match &one.body {
             InstanceBody::Read { attr, .. } => Some(&**attr),
             InstanceBody::Value { .. } => None,
         });
-        let mut all = self.seq.iter().chain(read);
-        all.any(|attr| attr.relation.is_some())
+        self.seq.iter().chain(read)
     }
 }
 
@@ -310,9 +319,33 @@ pub enum Codec {
     Deflate,
     /// The frame format of LZ4.
     Lz4,
+    /// A block of LZ4, with no frame around it.
+    Lz4Block,
     Zstd,
+    /// A block of Snappy, with no frame around it.
+    Snappy,
     Json,
     Yaml,
+}
+
+impl Codec {
+    /// The codec of bytes that it is. Nothing for a syntax, which gives a
+    /// tree.
+    pub fn of_bytes(self) -> Option<trame_codec::Codec> {
+        Some(match self {
+            Codec::Base64(Alphabet::Standard) => trame_codec::Codec::Base64,
+            Codec::Base64(Alphabet::Url) => trame_codec::Codec::Base64Url,
+            Codec::Hex => trame_codec::Codec::Hex,
+            Codec::Zlib => trame_codec::Codec::Zlib,
+            Codec::Gzip => trame_codec::Codec::Gzip,
+            Codec::Deflate => trame_codec::Codec::Deflate,
+            Codec::Lz4 => trame_codec::Codec::Lz4,
+            Codec::Lz4Block => trame_codec::Codec::Lz4Block,
+            Codec::Zstd => trame_codec::Codec::Zstd,
+            Codec::Snappy => trame_codec::Codec::Snappy,
+            Codec::Json | Codec::Yaml => return None,
+        })
+    }
 }
 
 /// The two characters of base64 that differ (RFC 4648).

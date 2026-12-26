@@ -57,12 +57,14 @@ pub mod table;
 pub(crate) const KEY: &str = "-relation";
 
 /// What the codecs of a region are named.
-const CODECS: [(&str, Codec); 8] = [
+const CODECS: [(&str, Codec); 10] = [
     ("deflate", Codec::Deflate),
     ("zlib", Codec::Zlib),
     ("gzip", Codec::Gzip),
     ("lz4", Codec::Lz4),
+    ("lz4-block", Codec::Lz4Block),
     ("zstd", Codec::Zstd),
+    ("snappy", Codec::Snappy),
     ("base64", Codec::Base64(Alphabet::Standard)),
     ("base64url", Codec::Base64(Alphabet::Url)),
     ("hex", Codec::Hex),
