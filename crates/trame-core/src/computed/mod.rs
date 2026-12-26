@@ -92,7 +92,9 @@ pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
 pub(crate) use truths::{Of, Truth};
 pub use turned::Among;
-pub(crate) use turned::{ALL, Becomes, HeldBits, Leaf, Numbers, Read, Short, Turned, Unturned};
+pub(crate) use turned::{
+    ALL, Becomes, HeldBits, Leaf, Numbers, Read, Reads, Short, Turned, Unturned,
+};
 pub(crate) use written::{Slot, is_name};
 
 use places::Places;

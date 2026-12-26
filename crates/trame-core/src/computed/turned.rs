@@ -39,6 +39,22 @@ impl<'a> Read<'a> {
     }
 }
 
+/// A field of a run that something may be said of.
+#[derive(Clone, Copy)]
+pub(crate) struct Met<'a> {
+    /// Its place among those of the run.
+    pub index: usize,
+    pub read: Read<'a>,
+    /// Which element of a list the structure is that holds it.
+    pub(super) holder: Option<usize>,
+    /// Whether it is a structure, some of whose fields may not be there.
+    pub(super) lacks: bool,
+}
+
+/// The fields of a run that something may be said of, in their order. What is
+/// not said of the first structure is asked of it too, which is no field.
+pub(crate) type Reads<'a> = Vec<Met<'a>>;
+
 /// A field that holds a number, by its place among those of the run, and
 /// which of its numbers for an array of numbers that is one field.
 pub(crate) type Leaf = (usize, Option<usize>);
@@ -172,6 +188,24 @@ struct Digits {
 }
 
 impl<'a> Values<'a, Spans<'a>> {
+    /// All the fields of the run that a type of the description holds.
+    pub(crate) fn all_met(&self) -> Reads<'a> {
+        let reads = self.all_read();
+        let structures = self.structures.borrow();
+        let met = |(index, read): (usize, &Option<Read<'a>>)| {
+            let read = (*read)?;
+            let by = (read.held.by as usize).checked_sub(1);
+            let by = by.and_then(|by| reads.get(by)?.as_ref());
+            Some(Met {
+                index,
+                read,
+                holder: by.and_then(|by| by.held.index),
+                lacks: structures.contains_key(&(index as At + 1)),
+            })
+        };
+        reads.iter().enumerate().filter_map(met).collect()
+    }
+
     /// How each field of the run was read, in their order: nothing for what
     /// no type of the description holds, as the pieces of a text.
     pub(crate) fn all_read(&self) -> Vec<Option<Read<'a>>> {

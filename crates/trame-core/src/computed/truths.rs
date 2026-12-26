@@ -157,15 +157,12 @@ impl<'a> Values<'a, Spans<'a>> {
 
     /// The conditions of a run, and what ends its lists: those that can be
     /// worked out where they stand.
-    pub(crate) fn truths(&self, reads: &[Option<Read<'a>>]) -> Vec<Truth<'a>> {
+    pub(crate) fn truths(&self, reads: &Reads<'a>) -> Vec<Truth<'a>> {
         let mut all = Vec::new();
         self.absent(FIRST, &mut all);
-        for (index, read) in reads.iter().enumerate() {
-            let Some(read) = read else {
-                continue;
-            };
+        for one in reads {
+            let (index, read) = (one.index, &one.read);
             let held = read.held();
-            let at = index as At + 1;
             if let (Some(expr), None) = (&held.attr.cond, held.index) {
                 let is_field = held.place < self.ty(self.structure(held.by).ty).seq.len();
                 let stands = self.beside_field(index, read);
@@ -183,8 +180,8 @@ impl<'a> Values<'a, Spans<'a>> {
             if let (true, Some(Repeat::Until(expr))) = (read.array, &held.attr.repeat) {
                 self.last_of(index, held, expr, &mut all);
             }
-            if self.structures.borrow().contains_key(&at) {
-                self.absent(at, &mut all);
+            if one.lacks {
+                self.absent(index as At + 1, &mut all);
             }
         }
         all
