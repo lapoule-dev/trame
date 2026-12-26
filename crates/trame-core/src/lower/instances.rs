@@ -462,6 +462,17 @@ impl Lowerer<'_> {
         attr: &Attr,
         turn: Option<Away>,
     ) -> Option<Away> {
+        // The bytes that are joined are the stream of the instance: it has
+        // a position among them, and no other stream to be read in.
+        let nowhere = match (attr.joined.is_some(), pos, io) {
+            (true, None, _) => Some("enrich/join by what has no position"),
+            (true, _, Some(_)) => Some("enrich/join by what names a stream"),
+            _ => None,
+        };
+        if let Some(why) = nowhere {
+            self.refuse(scope, why);
+            return None;
+        }
         let plain = io.and_then(|io| self.uncast(scope.ty, io));
         let io = self.other_stream(scope.ty, (pos, plain.as_ref().or(io)));
         let Some(pos) = pos else {

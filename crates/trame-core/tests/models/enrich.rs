@@ -500,6 +500,20 @@ fn the_lowering_refuses_by_name_what_a_plan_cannot_join() {
         refused(&library),
         ["t/_unnamed1: enrich/join in what is no instance"]
     );
+    // Nor has an instance with no position, or one that names a stream:
+    // the bytes that are joined are its stream.
+    let mut nowhere = joining("list", "_", None);
+    let InstanceBody::Read { pos, .. } = &mut nowhere.roots[0].instances[0].body else {
+        unreachable!("it is read");
+    };
+    *pos = None;
+    is(nowhere, "by what has no position");
+    let mut elsewhere = joining("list", "_", None);
+    let InstanceBody::Read { io, .. } = &mut elsewhere.roots[0].instances[0].body else {
+        unreachable!("it is read");
+    };
+    *io = Some(expr("_root._io"));
+    is(elsewhere, "by what names a stream");
 }
 
 fn composite(hash: Hash, args: &[&str]) -> Attr {
