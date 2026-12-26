@@ -1,10 +1,14 @@
 //! The store: a directory outside git that holds the files of the corpus,
 //! each at `<store>/<type>/<hash>`, and in `<store>/.clones` what has been
-//! fetched of their sources.
+//! fetched of their sources. A part of a file that a line of the manifest
+//! names is held as a file is: the store has its bytes, not those of the
+//! file it was taken from.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -72,43 +76,160 @@ impl From<io::Error> for Error {
     }
 }
 
-/// Puts one file in the store. Says whether it had to be fetched: a file
-/// already there and right is left as it is.
-pub fn fetch(store: &Path, entry: &Entry) -> Result<bool, Error> {
-    if state(store, entry)? == State::Right {
-        return Ok(false);
+impl Error {
+    /// The same error again, for another entry that the same step failed.
+    fn again(&self) -> Error {
+        match self {
+            Error::Io(error) => Error::Io(io::Error::new(error.kind(), error.to_string())),
+            Error::Git(said) => Error::Git(said.clone()),
+            Error::Source(why) => Error::Source(why.clone()),
+        }
     }
+}
+
+/// Puts in the store what it does not hold of these entries, as the results
+/// are asked for: one for each entry, in their order, that says whether the
+/// entry had to be fetched. One that is already there and right is left as
+/// it is.
+///
+/// A file is read from its source once, when the turn of the first entry in
+/// it comes, for all the entries in it: the parts that many lines take of
+/// one capture cost one reading, and one file is held in memory at a time.
+pub fn fetch<'e>(
+    store: &'e Path,
+    entries: &'e [Entry],
+) -> impl Iterator<Item = Result<bool, Error>> + 'e {
+    // For the first entry in a file, all the entries in it, itself first.
+    let mut together: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+    let mut firsts: HashMap<(&str, &str, &str), usize> = HashMap::new();
+    // What is known of an entry before its turn.
+    let mut known: Vec<Option<Result<bool, Error>>> = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        known.push(match entry.within() {
+            Ok((file, _)) => {
+                let file = (&*entry.source, &*entry.commit, file);
+                together[*firsts.entry(file).or_insert(at)].push(at);
+                None
+            }
+            Err(why) => Some(Err(Error::Source(why))),
+        });
+    }
+    (0..entries.len()).map(move |at| {
+        let together = std::mem::take(&mut together[at]);
+        let in_it: Vec<&Entry> = together.iter().map(|&at| &entries[at]).collect();
+        for (&at, fetched) in together.iter().zip(file(store, &in_it)) {
+            known[at] = Some(fetched);
+        }
+        let never = || Err(Error::Source("in no file that was read".into()));
+        known[at].take().unwrap_or_else(never)
+    })
+}
+
+/// Puts in the store what it does not hold of the entries in one file, and
+/// says of each whether it had to be fetched. Nothing is asked of the source
+/// when the store holds them all.
+fn file(store: &Path, entries: &[&Entry]) -> Vec<Result<bool, Error>> {
+    let absent = |entry: &&Entry| Ok(state(store, entry)? != State::Right);
+    let mut fetched: Vec<Result<bool, Error>> = entries.iter().map(absent).collect();
+    let wanted = |at: &usize| matches!(fetched[*at], Ok(true));
+    let wanted: Vec<usize> = (0..entries.len()).filter(wanted).collect();
+    if wanted.is_empty() {
+        return fetched;
+    }
+    let absent: Vec<&Entry> = wanted.iter().map(|&at| entries[at]).collect();
+    match take(store, &absent) {
+        Ok(taken) => {
+            for (&at, taken) in wanted.iter().zip(taken) {
+                fetched[at] = taken.map(|()| true);
+            }
+        }
+        Err(error) => {
+            for &at in &wanted {
+                fetched[at] = Err(error.again());
+            }
+        }
+    }
+    fetched
+}
+
+/// Reads one file from its source, once, and puts in the store these
+/// entries, which are all in it. An entry that the file does not hold as
+/// the manifest says has an error of its own; a file that cannot be read is
+/// one error for all.
+fn take(store: &Path, entries: &[&Entry]) -> Result<Vec<Result<(), Error>>, Error> {
+    let Some(first) = entries.first() else {
+        return Ok(Vec::new());
+    };
+    let (file, _) = first.within().map_err(Error::Source)?;
     let clone = store
         .join(".clones")
-        .join(Hash::of(entry.source.as_bytes()).to_string());
-    ensure_commit(&clone, entry)?;
+        .join(Hash::of(first.source.as_bytes()).to_string());
+    ensure_commit(&clone, first)?;
 
-    let blob = format!("{}:{}", entry.commit, entry.path);
-    let size = git(&clone, &["cat-file", "-s", &blob])?;
-    let size = String::from_utf8_lossy(&size);
-    // Before the content is read: it is not larger than the manifest says.
-    if size.trim().parse() != Ok(entry.size) {
-        return Err(Error::Source(format!(
-            "the source holds {} bytes, the manifest says {}",
-            size.trim(),
-            entry.size
-        )));
+    let blob = format!("{}:{file}", first.commit);
+    let said = git(&clone, &["cat-file", "-s", &blob])?;
+    let said = String::from_utf8_lossy(&said);
+    let not_a_size = |_| Error::Git(format!("not a size: {:?}", said.trim()));
+    let size: u64 = said.trim().parse().map_err(not_a_size)?;
+    // Before the content is read: a whole file is not larger than the
+    // manifest says, and a part is in its file.
+    let ranges: Vec<_> = entries.iter().map(|entry| range(entry, size)).collect();
+    if ranges.iter().all(Result::is_err) {
+        return Ok(ranges.into_iter().map(|range| range.map(drop)).collect());
     }
     let content = git(&clone, &["cat-file", "blob", &blob])?;
-    let hash = Hash::of(&content);
-    if hash != entry.hash {
-        return Err(Error::Source(format!(
-            "the source holds the content {hash}, the manifest says {}",
-            entry.hash
-        )));
-    }
+    let put = |(entry, range): (&&Entry, Result<Range<u64>, Error>)| {
+        let range = range?;
+        let bytes = cut(&content, &range).ok_or_else(|| {
+            let (given, end) = (content.len(), range.end);
+            Error::Source(format!(
+                "the source gave {given} bytes of {file}, of which {end} are needed"
+            ))
+        })?;
+        let hash = Hash::of(bytes);
+        if hash != entry.hash {
+            return Err(Error::Source(format!(
+                "the source holds the content {hash}, the manifest says {}",
+                entry.hash
+            )));
+        }
+        let place = place(store, entry);
+        let part = place.with_extension("part");
+        fs::create_dir_all(store.join(&entry.kind))?;
+        fs::write(&part, bytes)?;
+        fs::rename(&part, &place)?;
+        Ok(())
+    };
+    Ok(entries.iter().zip(ranges).map(put).collect())
+}
 
-    let place = place(store, entry);
-    let part = place.with_extension("part");
-    fs::create_dir_all(store.join(&entry.kind))?;
-    fs::write(&part, content)?;
-    fs::rename(&part, &place)?;
-    Ok(true)
+/// Where an entry is in its file, which has this size in the source: the
+/// whole of a file of the size the manifest says, or a part that does not
+/// go past the end.
+fn range(entry: &Entry, size: u64) -> Result<Range<u64>, Error> {
+    let (file, part) = entry.within().map_err(Error::Source)?;
+    let Some(part) = part else {
+        return match size == entry.size {
+            true => Ok(0..size),
+            false => Err(Error::Source(format!(
+                "the source holds {size} bytes, the manifest says {}",
+                entry.size
+            ))),
+        };
+    };
+    match part.offset.checked_add(part.count) {
+        Some(end) if end <= size => Ok(part.offset..end),
+        _ => Err(Error::Source(format!(
+            "the part {}+{} goes past the end of {file}, of which the source holds {size} bytes",
+            part.offset, part.count
+        ))),
+    }
+}
+
+/// These bytes of a content, when it has them all.
+fn cut<'c>(content: &'c [u8], range: &Range<u64>) -> Option<&'c [u8]> {
+    let (start, end) = (range.start.try_into().ok()?, range.end.try_into().ok()?);
+    content.get::<Range<usize>>(start..end)
 }
 
 /// Makes the clone of a source hold the commit of an entry.
@@ -163,4 +284,21 @@ fn git(clone: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
         }));
     }
     Ok(ran.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cut;
+
+    #[test]
+    fn bytes_that_a_content_has_not_are_not_cut() {
+        let content = b"abcdef";
+        assert_eq!(cut(content, &(2..4)), Some(&b"cd"[..]));
+        assert_eq!(cut(content, &(0..6)), Some(&content[..]));
+        assert_eq!(cut(content, &(6..6)), Some(&b""[..]));
+        // Past what the source gave, and past what a machine holds.
+        assert_eq!(cut(content, &(4..7)), None);
+        assert_eq!(cut(content, &(7..7)), None);
+        assert_eq!(cut(content, &(u64::MAX - 1..u64::MAX)), None);
+    }
 }
