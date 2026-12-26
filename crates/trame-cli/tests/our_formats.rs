@@ -1,7 +1,6 @@
 //! The relations that the descriptions of `formats/` state, over files that
 //! other programs made: GNU tar 1.35, and py7zr 1.1.5.
 
-use std::ops::Range;
 use std::path::Path;
 
 use trame_cli::{Engine, Parser};
@@ -29,39 +28,40 @@ fn tar(name: &str, checksum: &str) -> Vec<u8> {
     entry
 }
 
-/// A checksum holds in a file of the format, and follows a change.
-fn follows(format: &str, file: &[u8], (path, to): (&str, &str), at: Range<usize>) -> Vec<u8> {
+/// The relations of a file of the format hold, and a value that changes gives
+/// the file that the other program makes with it.
+fn follows(format: &str, file: &[u8], (path, to): (&str, &str), after: &[u8]) {
     let formats = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../formats");
     let description = formats.join(format!("{format}.ksy"));
     let parser = Parser::load(&description, &formats, Engine::Compiled).unwrap();
-    let relations = |file: &[u8]| {
+    for file in [file, after] {
         let found = parser.fields(file).unwrap().unwrap();
         let relations = parser.relations(file, &found).unwrap();
-        (relations.held, relations.unheld)
-    };
-    assert_eq!(relations(file), (1, Vec::new()));
-    let written = parser.write(file, &[(path, to)]).unwrap();
-    assert_eq!(relations(&written.bytes), (1, Vec::new()));
-    let followed = written.followed.iter();
-    let followed: Vec<String> = followed
-        .map(|one| parser.path_of(&written.fields, *one))
-        .collect();
-    assert_eq!(followed.len(), 1, "{followed:?}");
-    written.bytes[at].to_vec()
+        assert!(
+            relations.held > 0 && relations.unheld.is_empty(),
+            "{format}: {relations:?}"
+        );
+    }
+    assert_eq!(parser.write(file, &[(path, to)]).unwrap().bytes, after);
 }
 
 #[test]
 fn the_checksum_of_a_tar_header_follows_a_change() {
-    let file = tar("a", "006103\0 ");
-    let found = follows("tar_ustar", &file, ("entries[0].name", "b"), 0..1024);
-    // What tar gives for a file of that name.
-    assert_eq!(found, tar("b", "006104\0 "));
+    let [before, after] = [tar("a", "006103\0 "), tar("b", "006104\0 ")];
+    follows("tar_ustar", &before, ("entries[0].name", "b"), &after);
 }
 
 #[test]
-fn the_checksum_of_a_7z_header_follows_a_change() {
-    let file = bytes("377abcaf271c00040720cd67f2010000000000001600000000000000dc7031b4");
-    let found = follows("seven_zip", &file, ("next_header_size", "23"), 8..12);
-    // By zlib.
-    assert_eq!(found, 0xfc68_6c68_u32.to_le_bytes());
+fn the_checksums_of_a_7z_header_follow_a_change() {
+    let file = |start: &str, header: &str, name: &str| {
+        bytes(&format!(
+            "377abcaf271c0004{start}01000000000000004c00000000000000{header}000104060001090100070b0100\
+             0221210118040303010301000c000000080a010000000000000501110d00{name}0000140a0100000005\
+             6936c0d501150601002080a4810000"
+        ))
+    };
+    let empty = file("e2b3c41a", "ab29317d", "65006d00700074007900");
+    let other = file("1e75d523", "ab95cf31", "6f007400680065007200");
+    let name = "header.files.properties[0].body.names[0].name";
+    follows("seven_zip", &empty, (name, "other"), &other);
 }
