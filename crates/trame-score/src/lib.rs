@@ -30,6 +30,13 @@
 //!   - a value that the description fixes (`contents`, a `valid` that is an
 //!     equality with a constant) costs nothing: the run would have refused
 //!     another;
+//!   - so does a value that the description gives: a `valid` that is an
+//!     equality with an expression of what the decoder knows when it gets
+//!     there. That is literals, the fields read before it in the same
+//!     sequence, `_io.size` and `_io.pos`, and arithmetic on them. The
+//!     decoder works the value out as the run does, and takes nothing from
+//!     the message. An expression that names anything else is not looked
+//!     into: its field is paid as any other;
 //!   - a number costs what [`code::Whole`] says of the bits it reads: an
 //!     integer of any width, bits, a float as its bit pattern, each number
 //!     of an array found as one field;
@@ -59,6 +66,15 @@
 //!   is not found so, and is paid as bytes;
 //! - a `valid` that is a range or a list is not used: the value is paid as
 //!   any other;
+//! - a field is known to be given from the names of its expression alone:
+//!   a field of a type above (`_parent`, `_root`), an instance, a
+//!   parameter and the value of a field read before in another sequence
+//!   are known to the decoder too, and are not looked for. Nothing checks
+//!   that the field named is a value: one that is read many times, or is
+//!   a structure, makes the run refuse the file, and the description is
+//!   then not possible;
+//! - `_io.pos` is where the run is when it checks the value: after the
+//!   field, which the decoder knows as it knows the size of the field;
 //! - text that ends at a terminator is paid as its bytes are, by the coder
 //!   of its field when its span holds the terminator.
 //!
@@ -725,7 +741,7 @@ fn kinds(lowered: &Lowered, library: &Library) -> Kinds {
         .map(|one| kind(&one.reading))
         .collect();
     let fixed = |(index, at): (usize, &String)| {
-        attr_at(library, at).is_some_and(|attr| is_fixed(attr, kinds[index]))
+        attr_at(library, at).is_some_and(|(attr, before)| is_fixed(attr, before, kinds[index]))
     };
     Kinds {
         fixed: lowered.plan.fields.iter().enumerate().map(fixed).collect(),
@@ -734,9 +750,10 @@ fn kinds(lowered: &Lowered, library: &Library) -> Kinds {
 }
 
 /// The attribute that a field of a plan is read for, by the path of the
-/// field: `first::nested/name`. An attribute without a name is
+/// field: `first::nested/name`, and the attributes that are read before it
+/// in its sequence: none for an instance. An attribute without a name is
 /// `_unnamed` and its place.
-fn attr_at<'a>(library: &'a Library, at: &str) -> Option<&'a Attr> {
+fn attr_at<'a>(library: &'a Library, at: &str) -> Option<(&'a Attr, &'a [Attr])> {
     let (types, name) = at.rsplit_once('/')?;
     let mut types = types.split("::");
     let first = types.next()?;
@@ -744,31 +761,45 @@ fn attr_at<'a>(library: &'a Library, at: &str) -> Option<&'a Attr> {
     for id in types {
         ty = ty.types.iter().find(|one| one.id == id)?;
     }
-    let named = ty.seq.iter().find(|attr| attr.id.as_deref() == Some(name));
+    let in_seq = |place: usize| Some((ty.seq.get(place)?, ty.seq.get(..place)?));
+    let named = ty
+        .seq
+        .iter()
+        .position(|attr| attr.id.as_deref() == Some(name));
     let placed = || {
         let place: usize = name.strip_prefix("_unnamed")?.parse().ok()?;
-        ty.seq.get(place).filter(|attr| attr.id.is_none())
+        ty.seq.get(place).filter(|attr| attr.id.is_none())?;
+        Some(place)
     };
     let instance = || {
         let one = ty.instances.iter().find(|one| one.id == name)?;
         match &one.body {
-            InstanceBody::Read { attr, .. } => Some(&**attr),
+            InstanceBody::Read { attr, .. } => Some((&**attr, &ty.seq[..0])),
             InstanceBody::Value { .. } => None,
         }
     };
-    named.or_else(placed).or_else(instance)
+    named.or_else(placed).and_then(in_seq).or_else(instance)
 }
 
 /// Whether an attribute fixes the value of the field that is read for it
-/// this way: the run refuses any other.
-fn is_fixed(attr: &Attr, kind: Kind) -> bool {
-    fn constant(expr: &Expr) -> bool {
+/// this way, or gives it: the run refuses any other. `before` are the
+/// attributes that are read before it in its sequence.
+fn is_fixed(attr: &Attr, before: &[Attr], kind: Kind) -> bool {
+    /// Whether the decoder knows what an expression is worth when it gets
+    /// to the field: it is made of literals, of the fields read before in
+    /// the same sequence, of the size of the stream and of the place in
+    /// it, and of arithmetic on them.
+    fn known(expr: &Expr, before: &[Attr]) -> bool {
         match expr {
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::EnumLit { .. } => {
                 true
             }
+            Expr::Name(name) => before.iter().any(|attr| attr.id.as_ref() == Some(name)),
+            Expr::Member(of, name) => {
+                matches!(&**of, Expr::Name(io) if io == "_io") && (name == "size" || name == "pos")
+            }
             Expr::Array(_) | Expr::Unary(..) | Expr::Binary(..) => {
-                expr.parts().into_iter().all(constant)
+                expr.parts().into_iter().all(|part| known(part, before))
             }
             _ => false,
         }
@@ -778,7 +809,8 @@ fn is_fixed(attr: &Attr, kind: Kind) -> bool {
         Kind::Nothing | Kind::Structure | Kind::Array | Kind::Column { .. }
     );
     let equal = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref());
-    is_leaf && (matches!(attr.what, What::Magic(_)) || equal.is_some_and(constant))
+    let given = equal.is_some_and(|equal| known(equal, before));
+    is_leaf && (matches!(attr.what, What::Magic(_)) || given)
 }
 
 /// The bits of a field of bits among those of its bytes, as a number: the
