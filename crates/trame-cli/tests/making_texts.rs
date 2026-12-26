@@ -3,8 +3,10 @@
 //! refused.
 
 use trame_cli::{Engine, Making, Parser, given};
-use trame_core::model::{Library, known};
+use trame_core::model::{Attr, Library, Text, What, known};
+use trame_core::plan::ByteSet;
 use trame_testing::drawn::drawn;
+use trame_testing::model::{literal, named, ty, user};
 use trame_testing::tables::table;
 use trame_testing::texts;
 
@@ -137,6 +139,36 @@ fn lines_are_written() {
 
 /// A text is the same to the last byte with what its values do not say, and
 /// another that is worth the same without.
+/// A word with no `;` after it is written as it is. What did not do in one
+/// alternative, where a `;` comes, may do in the next one.
+#[test]
+fn what_was_wrong_in_an_alternative_is_tried_again_in_another() {
+    let choice = |all: [What; 2]| Attr::new(What::Text(Text::Choice(all.map(Attr::new).into())));
+    let letters = What::Text(Text::Run {
+        set: ByteSet::span(b'a', b'z'),
+        min: 1,
+        max: None,
+    });
+    let no_more = What::Text(Text::Not(Box::new(What::Magic(b";".to_vec()))));
+    let mut whole = ty("t", vec![choice([user("closed"), user("ended")])]);
+    whole.types = vec![
+        ty("closed", vec![named("w", user("word")), literal(";")]),
+        ty("ended", vec![named("w", user("word")), literal(".")]),
+        ty(
+            "word",
+            vec![choice([user("bare"), What::Magic(b"#".to_vec())])],
+        ),
+        ty("bare", vec![Attr::new(letters), Attr::new(no_more)]),
+    ];
+    makes(
+        &Library::alone(whole),
+        "
+        {w: ab} => `ab.`
+        {w: \"#\"} => `#;`
+        ",
+    );
+}
+
 #[test]
 fn a_text_that_is_read_is_written_again() {
     let of = [
