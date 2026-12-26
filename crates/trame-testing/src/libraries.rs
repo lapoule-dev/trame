@@ -406,7 +406,7 @@ impl Draw<'_> {
     }
 
     fn layer(&mut self) -> Layer {
-        const CODECS: [Codec; 10] = [
+        const CODECS: [Codec; 12] = [
             Codec::Zlib,
             Codec::Hex,
             Codec::Base64(Alphabet::Standard),
@@ -414,7 +414,9 @@ impl Draw<'_> {
             Codec::Gzip,
             Codec::Deflate,
             Codec::Lz4,
+            Codec::Lz4Block,
             Codec::Zstd,
+            Codec::Snappy,
             Codec::Json,
             Codec::Yaml,
         ];

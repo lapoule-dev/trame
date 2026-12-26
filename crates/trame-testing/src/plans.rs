@@ -10,8 +10,8 @@ use trame_core::found::Found;
 use trame_core::hash::Hash;
 use trame_core::plan::build::*;
 use trame_core::plan::{
-    Arg, ByteSet, Case, Change, Codec, Decoder, Each, Functions, Given, Held, MAX_SLOTS, NAN, Num,
-    NumOp, Op, Piece, Plan, Rule,
+    Arg, ByteSet, Case, Change, Codec, Decoder, Each, Functions, Given, Held, MAX_SLOTS, NAN,
+    NO_LAYER, Num, NumOp, Op, Piece, Plan, Rule,
 };
 use trame_core::prim::Prim;
 
@@ -496,7 +496,7 @@ impl Draw<'_> {
     /// Most often a key that leaves letters letters, and a decoder that
     /// takes any bytes.
     fn decoder(&mut self) -> Decoder {
-        match self.c.below(10) {
+        match self.c.below(11) {
             0 | 1 => Decoder::Xor(num(self.c.below(2) as i64)),
             2 => Decoder::Rotate(num(8 * self.c.below(2) as i64)),
             3 => Decoder::XorBytes(vec![0, 1]),
@@ -514,6 +514,7 @@ impl Draw<'_> {
             },
             7 => Decoder::Xor(self.num(1)),
             8 => Decoder::Rotate(self.num(1)),
+            9 => Decoder::Layer(num(self.c.below(Codec::ALL.len() + 2) as i64 + NO_LAYER)),
             _ => Decoder::Codec(self.c.pick(&Codec::ALL)),
         }
     }
