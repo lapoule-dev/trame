@@ -24,6 +24,7 @@ use trame_core::hash::Hash;
 use trame_core::lower::{Lowered, lower, stored};
 use trame_core::model::{Library, known, store};
 use trame_core::plan::Functions;
+use trame_core::write::writing::Writing;
 use trame_jit::pack::Packing;
 use trame_ksy::check::check_from;
 use trame_ksy::relations::table;
@@ -218,6 +219,8 @@ fn start(library: &Library, packing: &Packing) -> Result<Vec<u8>, String> {
     for plan in plans(&lowered) {
         packing.add(&plan).map_err(|error| error.to_string())?;
     }
+    let writes = packing.add_writing(&Writing::of(library, &lowered));
+    writes.map_err(|error| error.to_string())?;
     Ok(written(library, lowered))
 }
 

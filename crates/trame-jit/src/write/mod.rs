@@ -15,6 +15,7 @@ mod emit;
 mod host;
 #[cfg(test)]
 mod tests;
+pub mod tier;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;

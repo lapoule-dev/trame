@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A directory that is removed at the end of the test, passed or not.
-pub(super) struct Dir(PathBuf);
+pub(crate) struct Dir(PathBuf);
 
 impl Dir {
-    pub(super) fn new() -> Dir {
+    pub(crate) fn new() -> Dir {
         static NUMBER: AtomicUsize = AtomicUsize::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let name = format!("trame-jit-test-{}-{number}", std::process::id());
@@ -26,16 +26,16 @@ impl Dir {
         dir
     }
 
-    pub(super) fn units(&self) -> Units {
+    pub(crate) fn units(&self) -> Units {
         Units::with_store(&self.0).unwrap()
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 
     /// The names of the files there are.
-    pub(super) fn files(&self) -> Vec<String> {
+    pub(crate) fn files(&self) -> Vec<String> {
         let files = std::fs::read_dir(&self.0).unwrap();
         files
             .map(|file| file.unwrap().file_name().into_string().unwrap())
@@ -49,7 +49,7 @@ impl Drop for Dir {
     }
 }
 
-pub(super) fn counts(compiled: u64, taken: u64, damaged: u64, unsaved: u64) -> Counts {
+pub(crate) fn counts(compiled: u64, taken: u64, damaged: u64, unsaved: u64) -> Counts {
     Counts {
         compiled,
         taken,
