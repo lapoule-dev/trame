@@ -58,8 +58,8 @@ types:
                 b"\x02\x03.\x01\x07\0\x09",
                 r#"{"n":2,"x":{"a":3,"v":9},"y":"2e","l":[{"a":1,"v":1},{"a":7,"v":14},{"a":0,"v":0}],"z":9}"#,
             ),
-            // Nothing is read, and what is not read is 0.
-            (b"\x03\0", r#"{"n":3,"y":"","l":[{"a":0,"v":0}]}"#),
+            // Where it reads nothing, nothing can be asked of it.
+            (b"\x03\0", "no match"),
         ],
     );
 }

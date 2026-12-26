@@ -389,7 +389,7 @@ types:
         "
         type: tag}, {id: other, type: tag => t/tag: expr/field that is not read yet
         type: tag, repeat: expr, repeat-expr: 2 => t/tag: expr/array: len
-        type: {switch-on: 1, cases: {1: tag, 2: body}} => t/tag: expr/field of a choice of types
+        type: {switch-on: 1, cases: {1: tag, _: body}} => t/tag: expr/field of a choice of types
         ",
     );
     reads(

@@ -28,12 +28,18 @@
 //! Nothing is written where the condition is known to hold: `size: len`
 //! under `if: has_len`, where `len` has the same one. Bytes and strings are
 //! equal to nothing already where they are not there, and what is asked of
-//! a member or of an element is no match (see `under_if`).
+//! a computed instance is no match (see `under_if`).
 //!
 //! An instance that is read and whose choice takes no case is nothing too.
 //!
 //! A field of the sequence is another matter: Kaitai's languages do not
-//! agree on what one that was not read is, and it is 0 here.
+//! agree on what one that was not read is, and it is 0 here. They agree
+//! that nothing can be asked of a structure that was not read, in the
+//! sequence or elsewhere: `f.q` is made of `f`, and there is no match where
+//! that is not there. In a plan all that such a structure gives back is 0,
+//! so a type of which one may be missing is given an instance that is never
+//! 0 ([`READ`]), and `f` is asked for that one. So are its stream and
+//! its lists, `f._io` and `f.l`, which are nothing where `f` is not there.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -78,9 +84,13 @@ pub(super) fn about(id: &str) -> Option<&str> {
     id.strip_prefix("whether there is ")
 }
 
+/// The name of what a structure says when it is there. No description can
+/// write it.
+pub(super) const READ: &str = "whether this was read";
+
 /// Whether an instance or a parameter is one of those that are added here.
 pub(super) fn is_added(id: &str) -> bool {
-    about(id).is_some()
+    about(id).is_some() || id == READ
 }
 
 /// Whether a parameter of a type may be handed nothing.
@@ -90,6 +100,26 @@ pub(super) fn may_be_nothing(ty: &Type, param: &str) -> bool {
 
 /// A name of a type, or of any that has it.
 type Named = (Option<usize>, String);
+
+/// The same as an expression has it.
+type Asked<'e> = (Option<usize>, &'e str);
+
+/// Instances, parameters and fields, each of its type.
+#[derive(Default)]
+struct Names {
+    all: HashSet<(usize, String)>,
+    /// How they are called, whatever has them.
+    called: HashSet<String>,
+}
+
+impl Names {
+    fn has(&self, (ty, name): Asked) -> bool {
+        match ty {
+            Some(ty) => self.all.contains(&(ty, name.to_string())),
+            None => self.called.contains(name),
+        }
+    }
+}
 
 /// Where an expression stands, and what holds there: conditions as they are
 /// written here.
@@ -109,9 +139,19 @@ type Made<'a> = (Option<usize>, (usize, &'a str));
 struct Absent<'a> {
     typing: Typing<'a>,
     /// The instances and the parameters that may be nothing.
-    may: HashSet<(usize, String)>,
-    /// Their names.
-    names: HashSet<String>,
+    may: Names,
+    /// Those of them that a condition may say are nothing, and the streams
+    /// and lists that cannot be made where a structure was not read.
+    said_no: Names,
+    lost: Names,
+    /// What may stand for a structure that was not read: a field, an
+    /// instance or a parameter.
+    unread: Names,
+    /// The types that a choice may take.
+    chosen: BTreeSet<usize>,
+    /// Those of which something asks whether a structure was read, by their
+    /// types: nothing for one of a choice.
+    counted_on: RefCell<BTreeSet<Option<usize>>>,
     /// The instances that may be nothing now and something later.
     anew: HashSet<String>,
     /// Where each type is read: by which type, and with what.
@@ -129,7 +169,8 @@ struct Absent<'a> {
 /// The library with what is made of such instances written so. Nothing when
 /// there is none.
 pub(super) fn written_out(source: Source) -> Option<Rewritten> {
-    let conditional = |ty: &Type| ty.instances.iter().any(may_say_no);
+    let conditional =
+        |ty: &Type| ty.instances.iter().any(may_say_no) || attrs(ty).any(may_be_unread);
     if !to_copy(source)?.iter().any(|(ty, _)| conditional(ty)) {
         return None;
     }
@@ -161,6 +202,16 @@ pub(super) fn written_out(source: Source) -> Option<Rewritten> {
             done.insert((ty, name));
         }
     }
+    for ty in absent.counted_on.take() {
+        let one = ty.into_iter();
+        let any = absent.chosen.iter().copied().filter(|_| ty.is_none());
+        for ty in one.chain(any) {
+            added
+                .entry(ty)
+                .or_default()
+                .insert(READ.into(), Expr::Bool(true));
+        }
+    }
     written.each_type(&mut |place, ty| {
         let here = added.get(&place.unwrap_or(root));
         for (id, value) in here.into_iter().flatten() {
@@ -182,6 +233,33 @@ pub(super) fn written_out(source: Source) -> Option<Rewritten> {
 /// take no case.
 fn may_say_no(instance: &Instance) -> bool {
     cond_of(instance).is_some() || choice_of(instance).is_some()
+}
+
+/// Whether a field that is a structure may not be there.
+fn may_be_unread(attr: &Attr) -> bool {
+    let of_types = match &attr.what {
+        What::User { .. } => true,
+        What::Switch(choice) => {
+            let mut cases = choice.cases.iter();
+            cases.any(|(_, what)| matches!(what, What::User { .. }))
+        }
+        _ => false,
+    };
+    of_types && attr.repeat.is_none() && (is_conditional(attr) || !takes_any(&attr.what))
+}
+
+fn is_conditional(attr: &Attr) -> bool {
+    attr.cond
+        .as_ref()
+        .is_some_and(|cond| *cond != Expr::Bool(true))
+}
+
+/// Whether a field reads something whatever its choice is made on.
+fn takes_any(what: &What) -> bool {
+    match what {
+        What::Switch(choice) => choice.cases.iter().any(|(key, _)| key.is_none()),
+        _ => true,
+    }
 }
 
 /// The choice of an instance that is read, when it may take no case: what has
@@ -222,6 +300,11 @@ fn two(op: BinOp, one: Expr, other: Expr) -> Expr {
 
 fn not(expr: Expr) -> Expr {
     Expr::Unary(UnOp::Not, expr.into())
+}
+
+/// Whether an expression says that a structure was read.
+fn is_of_read(expr: &Expr) -> bool {
+    matches!(expr, Expr::Member(_, name) if name == READ)
 }
 
 /// A value where all of these hold, and no match elsewhere.
@@ -320,6 +403,51 @@ fn stands_for(expr: &Expr) -> Vec<&Expr> {
     found
 }
 
+/// The same with the names that each of them is found through, and those of
+/// the elements of a list.
+fn led_by(expr: &Expr) -> Vec<&Expr> {
+    let (mut found, mut left) = (Vec::new(), vec![expr]);
+    while let Some(part) = left.pop() {
+        match part {
+            Expr::Array(items) => left.extend(items),
+            Expr::Index(list, _) if item_of(part).is_none() => left.push(list),
+            _ => {
+                for one in stands_for(part) {
+                    if let Expr::Member(base, _) = one {
+                        left.push(base);
+                    }
+                    found.push(one);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The list that an expression is an element of.
+fn list_of(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Index(list, _) => Some(list),
+        Expr::Member(list, name) if matches!(&**name, "first" | "last") => Some(list),
+        _ => None,
+    }
+}
+
+/// These names, and all those that stand for one of them.
+fn all_of<'a>(mut found: Vec<(usize, &'a str)>, made: &HashMap<&str, Vec<Made<'a>>>) -> Names {
+    let mut names = Names::default();
+    while let Some((ty, name)) = found.pop() {
+        if !names.all.insert((ty, name.to_string())) {
+            continue;
+        }
+        names.called.insert(name.to_string());
+        let by = made.get(name).into_iter().flatten();
+        let by = by.filter(|(of, _)| of.is_none_or(|of| of == ty));
+        found.extend(by.map(|(_, by)| *by));
+    }
+    names
+}
+
 /// The element that an expression is, of a list that is written out and at
 /// a place that is too: that list may be such an element.
 fn item_of(expr: &Expr) -> Option<&Expr> {
@@ -344,8 +472,12 @@ impl<'a> Absent<'a> {
         let mut absent = Absent {
             anew: asked_anew(typing.tree().nodes().iter().map(|node| node.ty)),
             typing,
-            may: HashSet::new(),
-            names: HashSet::new(),
+            may: Names::default(),
+            said_no: Names::default(),
+            lost: Names::default(),
+            unread: Names::default(),
+            chosen: BTreeSet::new(),
+            counted_on: RefCell::default(),
             uses: HashMap::new(),
             asked: RefCell::default(),
             whether: RefCell::default(),
@@ -355,7 +487,12 @@ impl<'a> Absent<'a> {
         // What stands for each name: a computed instance, or a parameter
         // that is handed it.
         let mut made: HashMap<&str, Vec<Made>> = HashMap::new();
+        // The same for what it is found through, and for a stream or a list
+        // what has it.
+        let mut through: HashMap<&str, Vec<Made>> = HashMap::new();
+        let mut inside: HashMap<&str, Vec<Made>> = HashMap::new();
         let mut found: Vec<(usize, &str)> = Vec::new();
+        let mut unread: Vec<(usize, &'a str)> = Vec::new();
         let mut handed: HashMap<usize, Vec<(usize, Vec<Expr>)>> = HashMap::new();
         for (ty, node) in absent.typing.tree().nodes().iter().enumerate() {
             let at = Scope::of(ty);
@@ -368,14 +505,34 @@ impl<'a> Absent<'a> {
                     found.push((ty, &one.id));
                 }
                 if let InstanceBody::Value { value, .. } = &one.body {
-                    for name in stands_for(value) {
+                    for name in absent.values(&at, value) {
                         if let Some((of, name)) = absent.named(&at, name) {
                             made.entry(name).or_default().push((of, (ty, &one.id)));
                         }
                     }
+                    for name in led_by(value) {
+                        if let Some((of, name)) = absent.named(&at, name) {
+                            through.entry(name).or_default().push((of, (ty, &one.id)));
+                        }
+                    }
+                    let under: Vec<Expr> = cond_of(one).into_iter().flat_map(each_of).collect();
+                    for name in absent.holders(&at, value) {
+                        if let Some((of, name)) = absent.named(&at, name)
+                            && !absent.is_read_under(ty, value, &under)
+                        {
+                            inside.entry(name).or_default().push((of, (ty, &one.id)));
+                        }
+                    }
                 }
             }
+            let may_be = |(id, attr): (&'a str, &Attr)| may_be_unread(attr).then_some((ty, id));
+            unread.extend(named_attrs(node.ty).filter_map(may_be));
             for attr in attrs(node.ty) {
+                if let What::Switch(_) = &attr.what {
+                    let types = uses(&attr.what, Vec::new()).into_iter();
+                    let types = types.filter_map(|one| absent.typing.tree().find_type(ty, one.0));
+                    absent.chosen.extend(types);
+                }
                 let under = attr.cond.iter().flat_map(each_of).collect();
                 for (path, args, under) in uses(&attr.what, under) {
                     let Some(callee) = absent.callee(ty, path, args) else {
@@ -384,7 +541,7 @@ impl<'a> Absent<'a> {
                     handed.entry(callee).or_default().push((ty, args.to_vec()));
                     let params = &absent.typing.tree().nodes()[callee].ty.params;
                     for (param, arg) in params.iter().zip(args) {
-                        for name in stands_for(arg) {
+                        for name in absent.values(&at, arg) {
                             if let Some((of, name)) = absent.named(&at, name)
                                 && !absent.is_there_under(ty, arg, &under)
                             {
@@ -393,20 +550,37 @@ impl<'a> Absent<'a> {
                                     .push((of, (callee, &param.id)));
                             }
                         }
+                        for name in led_by(arg) {
+                            if let Some((of, name)) = absent.named(&at, name)
+                                && !absent.is_read_under(ty, arg, &under)
+                            {
+                                let named = through.entry(name).or_default();
+                                named.push((of, (callee, &param.id)));
+                            }
+                        }
+                        for name in absent.holders(&at, arg) {
+                            if let Some((of, name)) = absent.named(&at, name)
+                                && !absent.is_read_under(ty, arg, &under)
+                            {
+                                let named = inside.entry(name).or_default();
+                                named.push((of, (callee, &param.id)));
+                            }
+                        }
                     }
                 }
             }
         }
         absent.uses = handed;
-        while let Some((ty, name)) = found.pop() {
-            if !absent.may.insert((ty, name.to_string())) {
-                continue;
-            }
-            absent.names.insert(name.to_string());
-            let by = made.get(name).into_iter().flatten();
-            let by = by.filter(|(of, _)| of.is_none_or(|of| of == ty));
-            found.extend(by.map(|(_, by)| *by));
+        absent.unread = all_of(unread, &through);
+        let mut lost: Vec<(usize, &str)> = Vec::new();
+        for (ty, name) in &absent.unread.all {
+            let by = inside.get(name.as_str()).into_iter().flatten();
+            let by = by.filter(|(of, _)| of.is_none_or(|of| of == *ty));
+            lost.extend(by.map(|(_, by)| *by));
         }
+        absent.said_no = all_of(found.clone(), &made);
+        absent.lost = all_of(lost.clone(), &made);
+        absent.may = all_of([found, lost].concat(), &made);
         absent
     }
 
@@ -441,6 +615,66 @@ impl<'a> Absent<'a> {
                 .is_some_and(|cond| !self.goes_on(cond) && each_of(cond).into_iter().all(says))
     }
 
+    /// Whether an expression is a structure that a field of the type reads
+    /// where these hold, as the description writes them.
+    fn is_read_under(&self, ty: usize, expr: &Expr, under: &[Expr]) -> bool {
+        // A stream or a list is where the structure that has it is.
+        let of = match expr {
+            Expr::Member(base, _) if self.is_held(&Scope::of(ty), expr) => base,
+            _ => expr,
+        };
+        let Expr::Name(id) = of else { return false };
+        let mut fields = named_attrs(self.typing.tree().nodes()[ty].ty);
+        let says = |cond: Expr| under.iter().any(|one| implies(one, &cond));
+        fields
+            .find(|(name, _)| name == id)
+            .is_some_and(|(_, attr)| {
+                let mut conds = attr.cond.iter().flat_map(each_of);
+                takes_any(&attr.what) && conds.all(|cond| !self.goes_on(&cond) && says(cond))
+            })
+    }
+
+    /// Whether an expression is a stream or a list: what a structure has and
+    /// no number says is not there.
+    fn is_held(&self, at: &Scope<'a>, expr: &Expr) -> bool {
+        matches!(
+            self.typing.kind(at, expr),
+            Ok(Kind::Stream | Kind::Numbers | Kind::List(_))
+        )
+    }
+
+    /// The names that an expression is the value of, and for a list or a
+    /// stream those of the lists that it has, or that have it: it is nothing
+    /// where one of them is.
+    fn values<'e>(&self, at: &Scope<'a>, expr: &'e Expr) -> Vec<&'e Expr> {
+        let (mut found, mut left) = (Vec::new(), vec![expr]);
+        while let Some(part) = left.pop() {
+            found.extend(stands_for(part));
+            if !self.is_held(at, part) {
+                continue;
+            }
+            match part {
+                Expr::Array(items) => left.extend(items.iter().filter(|one| self.is_held(at, one))),
+                _ => left.extend(list_of(part)),
+            }
+        }
+        found
+    }
+
+    /// What a stream or a list is found through, and what its elements are
+    /// made of: there is none where one of these was not read.
+    fn holders<'e>(&self, at: &Scope<'a>, expr: &'e Expr) -> Vec<&'e Expr> {
+        let (mut found, mut left) = (Vec::new(), Vec::new());
+        left.extend(self.is_held(at, expr).then_some(expr));
+        while let Some(part) = left.pop() {
+            if let Expr::Member(base, _) = part {
+                found.extend(led_by(base));
+            }
+            left.extend(part.parts());
+        }
+        found
+    }
+
     /// Whether a parameter or a field has the name of an instance.
     fn is_first(&self, ty: usize, name: &str) -> bool {
         let ty = self.typing.tree().nodes()[ty].ty;
@@ -458,7 +692,7 @@ impl<'a> Absent<'a> {
     }
 
     /// The type that has what a name names, when it is known, and the name.
-    fn named<'e>(&self, at: &Scope<'a>, expr: &'e Expr) -> Option<Named2<'e>> {
+    fn named<'e>(&self, at: &Scope<'a>, expr: &'e Expr) -> Option<Asked<'e>> {
         match expr {
             Expr::Name(name) if !name.starts_with('_') => Some((Some(at.ty), name)),
             Expr::Member(base, name) if !name.starts_with('_') => {
@@ -510,14 +744,6 @@ impl<'a> Absent<'a> {
         }
     }
 
-    /// Whether what a name names may be nothing.
-    fn may_be(&self, (ty, name): Named2) -> bool {
-        match ty {
-            Some(ty) => self.may.contains(&(ty, name.to_string())),
-            None => self.names.contains(name),
-        }
-    }
-
     /// What says that this instance of a type is something. Nothing for a
     /// parameter that may be nothing: another one says it.
     fn whether(&self, ty: usize, name: &str) -> Option<Rc<Expr>> {
@@ -533,7 +759,7 @@ impl<'a> Absent<'a> {
     }
 
     fn said_of(&self, ty: usize, name: &str) -> Option<Expr> {
-        if !self.may.contains(&(ty, name.to_string())) {
+        if !self.may.has((Some(ty), name)) {
             return Some(Expr::Bool(true));
         }
         let node = self.typing.tree().nodes()[ty].ty;
@@ -592,9 +818,14 @@ impl<'a> Absent<'a> {
     }
 
     fn there_or_not(&self, at: &At<'a>, expr: &Expr) -> Option<Expr> {
+        if !self.may_ask(expr) {
+            return None;
+        }
         let named = |of| self.named(&at.scope, of);
         let mut names = stands_for(expr).into_iter().filter_map(named);
-        if !self.may_ask(expr) || !names.any(|name| self.may_be(name)) {
+        let any = names.any(|name| self.may.has(name));
+        let held = self.is_held(&at.scope, expr);
+        if !any && !held {
             return None;
         }
         if self.left.get() == 0 {
@@ -605,7 +836,13 @@ impl<'a> Absent<'a> {
             return self.there(at, item);
         }
         match expr {
-            Expr::Name(id) | Expr::Member(_, id) => {
+            Expr::Array(items) if held => self.each_there(at, items),
+            Expr::Member(list, _) if held && self.is_held(&at.scope, list) => self.there(at, list),
+            Expr::Index(list, _) if held && !matches!(**list, Expr::Array(_)) => {
+                self.there(at, list)
+            }
+            Expr::Member(base, _) if !any => self.was_read(at, base),
+            Expr::Name(id) | Expr::Member(_, id) if any => {
                 let (ty, name) = self.named(&at.scope, expr)?;
                 self.asked.borrow_mut().insert((ty, name.to_string()));
                 Some(match expr {
@@ -650,6 +887,33 @@ impl<'a> Absent<'a> {
             }
             _ => None,
         }
+    }
+
+    /// What says that all the elements of a list that is written out can be
+    /// made: there is no list elsewhere. One that is nothing as a condition
+    /// says no can be, and where nothing tells the two, that is refused.
+    fn each_there(&self, at: &At<'a>, items: &[Expr]) -> Option<Expr> {
+        let mut all = Vec::new();
+        for item in items {
+            let mut asked = Vec::new();
+            self.made(at, item, &mut asked);
+            asked.retain(is_of_read);
+            let any = |names: Vec<&Expr>, of: &Names| {
+                let named = |one| self.named(&at.scope, one);
+                names.into_iter().filter_map(named).any(|name| of.has(name))
+            };
+            let values = || self.values(&at.scope, item);
+            let lost =
+                any(values(), &self.lost) || any(self.holders(&at.scope, item), &self.unread);
+            asked.extend(match any(values(), &self.said_no) {
+                _ if !lost => None,
+                false => self.there(at, item),
+                true => Some(Expr::Name(UNSAID.into())),
+            });
+            let new = asked.into_iter().filter(|one| !all.contains(one));
+            all.extend(new.collect::<Vec<_>>());
+        }
+        all.into_iter().reduce(and)
     }
 
     /// Whether what holds where an expression stands says that this does.
@@ -763,6 +1027,11 @@ impl<'a> Absent<'a> {
     fn plain(&self, at: &At<'a>, expr: &Expr) -> Expr {
         let mut asked = Vec::new();
         let value = self.made(at, expr, &mut asked);
+        // One that is found through what was not read is not there either,
+        // and says so where something is asked of it.
+        if self.structure(at, expr).is_some() || self.is_held(&at.scope, expr) {
+            asked.retain(|one| !is_of_read(one));
+        }
         where_all(value, asked)
     }
 
@@ -803,12 +1072,20 @@ impl<'a> Absent<'a> {
             }
             Expr::Index(list, index) => {
                 let index = part(index);
-                Expr::Index(self.items(at, list, asked).into(), index)
+                let says_so = self.structure(at, expr).is_some() || self.is_held(&at.scope, expr);
+                let list = match &**list {
+                    Expr::Array(items) => self.items(at, items, asked),
+                    list if says_so => self.made(at, list, asked),
+                    list => self.part(at, list, asked),
+                };
+                Expr::Index(list.into(), index)
             }
-            Expr::Member(list, name)
-                if matches!(**list, Expr::Array(_)) && matches!(&**name, "size" | "length") =>
-            {
-                Expr::Member(self.items(at, list, asked).into(), name.clone())
+            Expr::Member(list, name) if matches!(&**name, "size" | "length") => {
+                let list = match &**list {
+                    Expr::Array(items) => self.items(at, items, asked),
+                    list => *part(list),
+                };
+                Expr::Member(list.into(), name.clone())
             }
             // The size of a type asks nothing of what is read.
             Expr::Member(_, name) if name == "_sizeof" => expr.clone(),
@@ -824,6 +1101,7 @@ impl<'a> Absent<'a> {
                 items
                     .iter()
                     .map(|item| match self.says_so(at, item) {
+                        _ if self.is_text(at, item) => self.plain(at, item),
                         true => self.made(at, item, asked),
                         false => self.known_value(at, item),
                     })
@@ -834,30 +1112,131 @@ impl<'a> Absent<'a> {
         self.counted(made)
     }
 
-    /// What something is made of: it must be there. A structure, a list and
-    /// a stream are asked for something, which says so.
+    /// What something is made of: it must be there. A structure is asked for
+    /// something, which says so.
     fn part(&self, at: &At<'a>, expr: &Expr, asked: &mut Vec<Expr>) -> Expr {
         let value = self.made(at, expr, asked);
         let there = self.there(at, expr).filter(|there| !asked.contains(there));
         asked.extend(there.filter(|_| {
             !matches!(
                 self.typing.kind(&at.scope, expr),
-                Ok(Kind::Struct(_) | Kind::AnyStruct | Kind::Stream | Kind::List(_))
+                Ok(Kind::Struct(_) | Kind::AnyStruct)
             )
         }));
+        let read = self.was_read(at, expr);
+        asked.extend(read.filter(|read| !asked.contains(read)));
         value
     }
 
-    /// A list that is asked for one of its elements, or for how many there
-    /// are: one that is written out may have some that are nothing.
-    fn items(&self, at: &At<'a>, list: &Expr, asked: &mut Vec<Expr>) -> Expr {
-        match list {
-            Expr::Array(items) => {
-                let items = items.iter().map(|item| self.made(at, item, asked));
-                Expr::Array(items.collect())
-            }
-            _ => self.made(at, list, asked),
+    /// The type of an expression that is a structure, and nothing in it for
+    /// one of any type.
+    fn structure(&self, at: &At<'a>, expr: &Expr) -> Option<Option<usize>> {
+        match self.typing.kind(&at.scope, expr) {
+            Ok(Kind::Struct(ty)) => Some(Some(ty)),
+            Ok(Kind::AnyStruct) => Some(None),
+            _ => None,
         }
+    }
+
+    /// Whether an expression is a structure that may not have been read, as
+    /// far as its names say.
+    fn may_be_missing(&self, at: &At<'a>, expr: &Expr) -> bool {
+        let named = |of| self.named(&at.scope, of);
+        let list = list_of(expr).filter(|_| item_of(expr).is_none());
+        let names = stands_for(expr).into_iter();
+        let mut names = names
+            .chain(list.into_iter().flat_map(stands_for))
+            .filter_map(named);
+        self.structure(at, expr).is_some() && names.any(|name| self.unread.has(name))
+    }
+
+    /// What says that a structure was read, for one that may not have been.
+    fn was_read(&self, at: &At<'a>, expr: &Expr) -> Option<Expr> {
+        let ty = self.structure(at, expr)?;
+        if !self.may_be_missing(at, expr) || self.known_to_be_read(at, expr) {
+            return None;
+        }
+        self.counted_on.borrow_mut().insert(ty);
+        // What it is found through is asked for beside it.
+        let of = self.made(at, expr, &mut Vec::new());
+        Some(self.counted(Expr::Member(of.into(), READ.into())))
+    }
+
+    /// Whether what holds where an expression stands says that the field
+    /// which it names was read, as the type that it is cast to.
+    fn known_to_be_read(&self, at: &At<'a>, expr: &Expr) -> bool {
+        let (expr, cast) = match expr {
+            Expr::Cast(base, _) => (&**base, self.structure(at, expr).flatten()),
+            _ => (expr, None),
+        };
+        let Some((Some(ty), name)) = self.named(&at.scope, expr) else {
+            return false;
+        };
+        let mut fields = named_attrs(self.typing.tree().nodes()[ty].ty);
+        let Some((_, attr)) = fields.find(|(id, _)| *id == name) else {
+            return false;
+        };
+        // What it is read under may ask it of another, or of itself.
+        let this = (ty, name.to_string());
+        let writing = self.writing.borrow();
+        if writing.len() >= THROUGH || writing.contains(&this) {
+            return false;
+        }
+        drop(writing);
+        self.writing.borrow_mut().push(this);
+        let known = self.is_under(at, expr, (ty, attr), cast);
+        self.writing.borrow_mut().pop();
+        known
+    }
+
+    /// The same for this field, of this type.
+    fn is_under(
+        &self,
+        at: &At<'a>,
+        expr: &Expr,
+        (ty, attr): (usize, &Attr),
+        cast: Option<usize>,
+    ) -> bool {
+        let holds = |cond: Expr| {
+            let here = match expr {
+                Expr::Member(base, _) => self.seen_outside(base, (ty, &cond), at.scope.ty),
+                _ => Some(cond),
+            };
+            here.is_some_and(|cond| !self.goes_on(&cond) && self.known_to_hold(at, &cond, THROUGH))
+        };
+        let there = At {
+            scope: Scope::of(ty),
+            holds: Vec::new(),
+        };
+        if !attr.cond.iter().all(|cond| holds(self.truth(&there, cond))) {
+            return false;
+        }
+        let What::Switch(choice) = &attr.what else {
+            return true;
+        };
+        let of_the_cast = |what: &What| match (what, cast) {
+            (What::User { path, .. }, Some(cast)) => {
+                self.typing.tree().find_type(ty, path) == Some(cast)
+            }
+            (_, cast) => cast.is_none(),
+        };
+        let cases = choice.cases.iter().filter(|(_, what)| of_the_cast(what));
+        let is = |key: &Expr| two(BinOp::Eq, choice.on.clone(), key.clone());
+        let mut keys = cases.filter_map(|(key, _)| key.as_ref()).map(is);
+        cast.is_none() && takes_any(&attr.what) || keys.any(holds)
+    }
+
+    /// Whether an expression is a string or bytes.
+    fn is_text(&self, at: &At<'a>, expr: &Expr) -> bool {
+        let is = self.typing.kind(&at.scope, expr);
+        matches!(is, Ok(Kind::Str | Kind::Bytes))
+    }
+
+    /// The elements of a list that is written out, which is asked for one
+    /// of them or for how many there are: some may be nothing.
+    fn items(&self, at: &At<'a>, items: &[Expr], asked: &mut Vec<Expr>) -> Expr {
+        let items = items.iter().map(|item| self.made(at, item, asked));
+        Expr::Array(items.collect())
     }
 
     /// Whether an expression names something that may be nothing, as far as
@@ -870,7 +1249,7 @@ impl<'a> Absent<'a> {
                 return false;
             }
             any |= matches!(part, Expr::Name(name) | Expr::Member(_, name)
-                if self.names.contains(name));
+                if self.may.called.contains(name) || self.unread.called.contains(name));
             left.extend(part.parts().into_iter().map(|part| (part, depth + 1)));
         }
         any
@@ -979,8 +1358,6 @@ impl<'a> Absent<'a> {
     }
 }
 
-type Named2<'e> = (Option<usize>, &'e str);
-
 /// The fields of a type, those of its sequence and those read elsewhere.
 fn attrs(ty: &Type) -> impl Iterator<Item = &Attr> {
     let instances = ty.instances.iter().filter_map(|one| match &one.body {
@@ -988,6 +1365,17 @@ fn attrs(ty: &Type) -> impl Iterator<Item = &Attr> {
         InstanceBody::Value { .. } => None,
     });
     ty.seq.iter().chain(instances)
+}
+
+/// The same with their names, for those that have one.
+fn named_attrs(ty: &Type) -> impl Iterator<Item = (&str, &Attr)> {
+    let instances = ty.instances.iter().filter_map(|one| match &one.body {
+        InstanceBody::Read { attr, .. } => Some((one.id.as_str(), &**attr)),
+        InstanceBody::Value { .. } => None,
+    });
+    let seq = ty.seq.iter();
+    seq.filter_map(|attr| Some((attr.id.as_deref()?, attr)))
+        .chain(instances)
 }
 
 /// The types that a field may read, each with what it is handed, and what
@@ -1060,15 +1448,24 @@ impl<'a> Absent<'a> {
                     if let Some(pos) = pos {
                         *pos = self.whole(&inside, pos);
                     }
-                    if let Some(io) = io {
-                        *io = self.plain(&inside, io);
-                    }
                     self.attr(&at, attr, elements.next());
+                    // What its stream is found through is asked for beside.
+                    let mut asked = Vec::new();
+                    if let Some(io) = io {
+                        *io = self.part(&inside, io, &mut asked);
+                    }
+                    if let Some(pos) = pos {
+                        *pos = where_all(pos.clone(), asked);
+                    } else if !asked.is_empty() {
+                        let there = where_all(Expr::Bool(true), asked);
+                        let cond = attr.cond.take().unwrap_or(Expr::Bool(true));
+                        attr.cond = Some(and(cond, there));
+                    }
                 }
             }
         }
         // After the others: each keeps its place.
-        let may = |one: &&Param| self.may.contains(&(place, one.id.clone()));
+        let may = |one: &&Param| self.may.has((Some(place), &one.id));
         let more = ty.params.iter().filter(may).map(|one| Param {
             id: known(&one.id),
             ty: Some(ValueType::Bool),
@@ -1103,7 +1500,9 @@ impl<'a> Absent<'a> {
         }
         match &mut attr.process {
             Some(Process::Xor(by) | Process::Rol(by) | Process::Ror(by)) => whole(by),
-            Some(Process::Custom { args, .. }) => args.iter_mut().for_each(whole),
+            Some(Process::Custom { args, .. }) => {
+                args.iter_mut().for_each(|arg| *arg = self.handed(&at, arg));
+            }
             Some(Process::Zlib) | None => {}
         }
         match &mut attr.repeat {
@@ -1182,22 +1581,25 @@ impl<'a> Absent<'a> {
         }
     }
 
+    /// What a function is handed.
+    fn handed(&self, at: &At<'a>, arg: &Expr) -> Expr {
+        match self.says_so(at, arg) {
+            true => self.plain(at, arg),
+            false => self.whole(at, arg),
+        }
+    }
+
     /// What a type is handed, and whether each that may be nothing is
     /// something.
     fn args(&self, at: &At<'a>, path: &[String], args: &mut Vec<Expr>) {
         let Some(callee) = self.callee(at.scope.ty, path, args) else {
-            for arg in args {
-                *arg = match self.says_so(at, arg) {
-                    true => self.plain(at, arg),
-                    false => self.whole(at, arg),
-                };
-            }
+            args.iter_mut().for_each(|arg| *arg = self.handed(at, arg));
             return;
         };
         let params = &self.typing.tree().nodes()[callee].ty.params;
         let mut whether = Vec::new();
         for (param, arg) in params.iter().zip(&mut *args) {
-            if self.may.contains(&(callee, param.id.clone())) {
+            if self.may.has((Some(callee), &param.id)) {
                 whether.push(self.there(at, arg).unwrap_or(Expr::Bool(true)));
             }
             *arg = self.plain(at, arg);

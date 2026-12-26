@@ -276,9 +276,10 @@
 //!   `absent`). It is asked for again the next time, as Kaitai keeps nothing
 //!   of it.
 //! - A field that was not read, under a condition that did not hold, is 0
-//!   where it is named, and so is anything of a structure that was not read.
-//!   Bytes or a string that were not read are equal to no constant. An
-//!   array that was not read has no elements.
+//!   where it is named. Bytes or a string that were not read are equal to no
+//!   constant. An array that was not read has no elements. What is made of a
+//!   member of a structure that was not read is no match (see `absent`); the
+//!   structure can be handed to another one all the same.
 //! - Kaitai reads an instance when it is asked for, and a plan tries them
 //!   all: a file is read no further for it, and what cannot be read is
 //!   left out. One under an `if` that does not hold is not read.

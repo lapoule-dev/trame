@@ -63,6 +63,25 @@ fn what_a_list_or_a_choice_says_of_one_is_refused() {
     );
 }
 
+/// A list in a list that is nothing as its `if` says is an element of that
+/// one, and there is no list where one cannot be made: a number says one of
+/// the two.
+#[test]
+fn a_list_that_is_nothing_in_two_ways_is_refused_in_another() {
+    let both = "t/z: expr/instance that may be nothing, where a plan needs a value";
+    refuses(
+        "{meta: {id: t}, seq: [{id: a, type: u1}, {id: f, type: s, if: a > 2}, {id: m, type: u1, repeat: expr, repeat-expr: 2}, {id: z, size: 'all[1].size'}],
+          instances: {l: {value: f.l, if: $}, all: {value: '[l, m]'}}, types: {s: {seq: [{id: l, type: u1, repeat: expr, repeat-expr: 2}]}}}",
+        &format!("a == 9 => {both}\na > 2 => lowered"),
+    );
+    // By the name of another instance too.
+    refuses(
+        "{meta: {id: t}, seq: [{id: a, type: u1}, {id: f, type: s, if: a > 2}, {id: m, type: u1, repeat: expr, repeat-expr: 2}, {id: z, size: 'all[1].size'}],
+          instances: {l: {value: f.l, if: $}, k: {value: l}, all: {value: '[k, m]'}}, types: {s: {seq: [{id: l, type: u1, repeat: expr, repeat-expr: 2}]}}}",
+        &format!("a == 9 => {both}\na > 2 => lowered"),
+    );
+}
+
 /// What is written of a comparison names both sides more than once: one in
 /// another in another grows, up to a limit.
 #[test]

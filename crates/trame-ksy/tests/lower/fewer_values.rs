@@ -148,14 +148,15 @@ fn a_table_is_read_once_for_good_and_again_for_who_asks() {
         };
         (of(60) - of(20)) / 40
     };
-    // Once more for each of the two numbers that say where its stream is.
+    // Once more for each of the two numbers that say where its stream is, and
+    // to know that it is a table of names.
     assert_eq!(
         [
             words(&[]),
             words(&[(2, 0, &[0])]),
             words(&[(2, 0, &[0, 2]), (2, 0, &[0])])
         ],
-        [1, 3, 5]
+        [1, 4, 7]
     );
 }
 
@@ -461,7 +462,7 @@ fn whether_a_number_is_there_is_said_by_all_that_it_needs() {
     // that is handed what they make together, and one more.
     let of = |count: usize| {
         let field =
-            "{id: k#, type: u1}, {id: c#, type: {switch-on: k#, cases: {1: one, 2: other}}}, ";
+            "{id: k#, type: u1}, {id: c#, type: {switch-on: k#, cases: {1: one, _: other}}}, ";
         let fields = numbered(0..count, "", field);
         let sum = numbered(0..count, " + ", "c#.as<one>.v");
         lowered(&format!(

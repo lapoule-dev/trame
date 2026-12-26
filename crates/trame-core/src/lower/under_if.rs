@@ -6,8 +6,8 @@
 //! Kaitai has nothing, and anything asked of nothing is an error. So the
 //! `if` of each instance that an expression is found through is demanded
 //! where the expression is worked out: where one says no, there is no
-//! match. This is stricter than a field that was not read, of which
-//! anything is 0.
+//! match. So is there for a member of a structure that was not read, which
+//! is written before anything is lowered (see `absent`).
 //!
 //! Bytes and strings are compared all the same: those whose `if` says no are
 //! equal to nothing, as those that were not read. The languages of Kaitai do

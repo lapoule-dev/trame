@@ -468,11 +468,11 @@ fn a_structure_that_was_not_read_gives_nothing_and_one_read_again_gives_anew() {
     reads(
         "{meta: {id: t}, $}",
         r#"
-        # Under a condition that does not hold, what the structure would give is 0.
+        # Under a condition that does not hold, nothing can be asked of it.
         seq: [{id: has, type: u1}, {id: opt, type: head, if: has == 1}, {id: x, size: opt.len + 1}],
             types: {head: {seq: [{id: len, type: u1}]}}
             => 01 02 'abc' => {"has":1,"opt":{"len":2},"x":"616263"}
-        => 00 02 'abc' => {"has":0,"x":"02"}
+        => 00 02 'abc' => no match
         # `_` is the structure that a repetition just read.
         seq: [{id: a, type: item, repeat: until, repeat-until: _.last == 1 or _index == 3},
             {id: rest, size: 1}], types: {item: {seq: [{id: last, type: u1}, {id: v, type: u1}]}}

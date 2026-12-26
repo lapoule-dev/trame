@@ -101,9 +101,9 @@ fn a_structure_that_may_be_another_when_it_is_asked_again_is_refused() {
 #[test]
 fn what_is_written_for_the_casts_of_a_library_is_bounded() {
     let of = |deep: usize| {
-        let asked = (0..deep).fold("0".to_string(), |at, _| format!("x.as<taker>.arr[{at}]"));
+        let asked = (0..deep).fold("0".to_string(), |at, _| format!("w.as<taker>.arr[{at}]"));
         refused(&described(&format!(
-            "seq: [{{id: n, type: u1}}, {{id: x, type: {{switch-on: n, cases: {{1: taker(5), 2: taker(true)}}}}}}, {{id: z, size: '{asked}'}}]"
+            "seq: [{{id: n, type: u1}}, {{id: w, type: {{switch-on: n, cases: {{1: taker(5), _: taker(true)}}}}}}, {{id: z, size: '{asked}'}}]"
         )))
     };
     assert_eq!(of(4), ["lowered"]);
