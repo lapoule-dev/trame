@@ -116,17 +116,18 @@ there. Nothing is sent before.
 
 ## 11.5 What was asked and is not there yet
 
-Looked up in the code on 2026-12-26. Phase 1 is not over: the gate of its
-step 4, a PNG read with its compressed data, does not hold.
+Looked up in the code on 2026-12-26, and again after the layers were read
+(point 127). The gate of step 4, a PNG read with its compressed data, holds
+for reading. Phase 1 is not over: nothing under a layer is written.
 
 | What | Where it stands | Asked in |
 |---|---|---|
-| Layers over any node (base64, hex, gzip, zlib, deflate, LZ4, Zstandard, Snappy) | In the model; the lowering refuses them (`enrich/layer`), so neither engine reads or writes them. Only Kaitai's `process` is decoded | 5.6 |
-| A stream made of several fields end to end, as the data of a PNG | Not in the model | 11.1, step 4; point 40 |
-| Layers, text and composites written in a description | Only `-relation` can be; the rest is made in Rust | 5.2 |
-| Opaque regions | In the model; the lowering refuses them (`enrich/opaque`) | 5.2, 6.1 |
-| JSON and YAML as layers | In the model, never run | 5.6 |
-| The three levels at which a layer comes back | In the model, nothing in the engines | 5.6 |
+| Layers over any node (base64, hex, gzip, zlib, deflate, LZ4, Zstandard, Snappy) | Read by both engines, to any depth, the codec chosen by a value too (point 127). A value under a layer is not written | 5.6 |
+| A stream made of several fields end to end, as the data of a PNG | Read by both engines (`-join`, point 127); not written | 11.1, step 4; point 40 |
+| Layers, text and composites written in a description | `-relation`, `-layers`, `-opaque` and `-join` can be; text and composites are made in Rust | 5.2 |
+| Opaque regions | Read as bytes and told (point 127) | 5.2, 6.1 |
+| JSON and YAML as layers | In the model, refused by name by the lowering | 5.6 |
+| The three levels at which a layer comes back | In the model, nothing in the engines; what the reading keeps for it is in point 127 | 5.6 |
 | C source and CSV | No description, and nine files in the corpus | 1, 5.5 |
 | Parquet and Thrift described | The structures of Thrift are; the rest is written by hand | point 125 |
 | The cache of compiled code, shared over a network; CLIF exchanged | Between the processes of one disk | 5.8, points 9, 13 and 14 |
