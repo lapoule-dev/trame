@@ -1,6 +1,9 @@
 //! What a function given in Rust decodes, written with other values: by the
 //! way back that the function says.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use trame_cli::{Arg, BothWays, Engine, Function, Functions, Making, Parser, given};
 use trame_core::model::Library;
 use trame_ksy::import::import;
@@ -80,6 +83,9 @@ fn writes(lines: &str) {
                 let made = parser.make_with(&given::values(&data).unwrap().values, &how);
                 assert_eq!(made.unwrap().bytes, written, "{data}");
             }
+            // Code makes all that the reference makes.
+            let gave_up = parser.wrote().gave_up;
+            assert!(gave_up.is_empty(), "{gave_up:?} for {data}");
             let hex = written.iter().map(|byte| format!("{byte:02x}"));
             hex.collect::<Vec<_>>().join(" ")
         });
@@ -133,5 +139,33 @@ fn what_does_not_change_keeps_its_bytes() {
         let parser = Parser::new_with(&library, &[], Engine::Tiered, &functions()).unwrap();
         let written = parser.write(&[1, 5, 6], &[("k", "2")]);
         assert_eq!(written.unwrap().bytes, [2, 5, 6], "{name}");
+    }
+}
+
+/// A function that fails the first time it encodes. Nothing that a description
+/// says has the two writers differ: this does.
+#[test]
+fn what_code_gives_up_on_is_made_by_the_reference_and_counted() {
+    let source = "{meta: {id: t}, seq: [{id: n, type: u1}, {id: a, size: n, process: late}]}";
+    let library = Library::alone(import(source).unwrap());
+    let calls = Arc::new(AtomicU64::new(0));
+    let late = {
+        let calls = Arc::clone(&calls);
+        move |bytes: &[u8]| match calls.fetch_add(1, Ordering::Relaxed) {
+            0 => Err("not now".into()),
+            _ => Ok(bytes.to_vec()),
+        }
+    };
+    let same = |bytes: &[u8]| Ok(bytes.to_vec());
+    let functions =
+        Functions::new().with("late", move |_| Ok(Box::new(BothWays(same, late.clone()))));
+    let parser = Parser::new_with(&library, &[], Engine::Compiled, &functions).unwrap();
+    let values = given::values("{n: 2, a: '0102'}").unwrap().values;
+    for (by_code, gave_up) in [(0, 1), (1, 1)] {
+        assert_eq!(parser.make(&values).unwrap().bytes, [2, 1, 2]);
+        let wrote = parser.wrote();
+        assert_eq!((wrote.by_code, wrote.by_reference), (by_code, 0));
+        let why = wrote.gave_up.into_iter().collect::<Vec<_>>();
+        assert_eq!(why, [("a: not now".to_string(), gave_up)]);
     }
 }

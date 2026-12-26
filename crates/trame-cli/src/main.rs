@@ -93,7 +93,9 @@
 //! same. One that is there and is not so is an error, which says both values:
 //! nothing is printed. With `--adjust` it is worked out again, and standard
 //! error names it. What no value says is zero, and standard error says how
-//! many bytes that is.
+//! many bytes that is. The file is made by the engine that `--engine` names,
+//! and is the same whichever it is: one that compiled code gives up on is
+//! made by the reference engine, and standard error says why.
 //!
 //! `parse --whole` adds what the values of a file do not say, to each
 //! structure under the name `_rest`: the bytes that are in no field, and
@@ -925,6 +927,13 @@ fn made(from: &Path, adjust: bool, parser: &Parser) -> ExitCode {
         };
         eprintln!(
             "trame: {}: {are} said by no value, and zero: from byte {at}{of} on",
+            from.display()
+        );
+    }
+    // The file is right, and compiled code is not: that is worth telling.
+    for why in parser.wrote().gave_up.keys() {
+        eprintln!(
+            "trame: {}: made by the reference engine, as compiled code gave up: {why}",
             from.display()
         );
     }
