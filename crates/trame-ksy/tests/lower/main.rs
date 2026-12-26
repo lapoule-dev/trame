@@ -5,6 +5,7 @@ mod absent;
 mod again;
 mod array_values;
 mod arrays;
+mod asked_by_then;
 mod asked_next;
 mod at_last;
 mod bits;
