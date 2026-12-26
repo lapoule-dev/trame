@@ -128,3 +128,31 @@ fn a_crc_is_what_its_definition_says_of_any_bytes() {
         }
     });
 }
+
+/// Longer than what is added at once, with a last word that is not whole.
+#[tag(drawn)]
+#[test]
+fn a_sum_is_that_of_each_word_of_any_bytes() {
+    let all = [
+        (Algorithm::Sum, 1, false),
+        (Algorithm::SumU2Le, 2, false),
+        (Algorithm::SumU2Be, 2, true),
+        (Algorithm::SumU4Le, 4, false),
+        (Algorithm::SumU4Be, 4, true),
+    ];
+    drawn(60, 80, |c| {
+        let long = c.below(3) * (1 << 16) + c.below(9);
+        let (start, step) = (c.below(256), c.below(256));
+        let bytes: Vec<u8> = (0..long).map(|at| (start + at * step) as u8).collect();
+        for (algorithm, wide, is_high_first) in all {
+            let place = |at: usize| match is_high_first {
+                true => wide - 1 - at % wide,
+                false => at % wide,
+            };
+            let each = bytes.iter().enumerate();
+            let each = each.map(|(at, byte)| u128::from(*byte) << (8 * place(at)));
+            let expected = Sum::Number(each.sum());
+            assert_eq!(sum(algorithm, &bytes), expected, "{algorithm:?} {long}");
+        }
+    });
+}
