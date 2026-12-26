@@ -57,6 +57,12 @@ pub enum Piece {
     /// A number in decimal: its digits, with no zero before them, after a
     /// `-` when it is below zero. It is read with a sign or without one.
     Decimal { value: Num, signed: bool },
+    /// The bytes that each element of a list is, end to end, the first one
+    /// first. The list is a chain of records, as a function is handed one of
+    /// bytes ([`Held`](super::Held)): `last` is the address of its last
+    /// record, which is not looked at when `count`, how many there are, is 0.
+    /// It fails where a record or the bytes of one do not stand there.
+    Each { last: Num, count: Num },
 }
 
 /// What is made of all the bytes that were joined, or of what the change
@@ -83,6 +89,7 @@ impl Make {
                 [Some(value), None]
             }
             Piece::At { pos, len } => [Some(pos), Some(len)],
+            Piece::Each { last, count } => [Some(last), Some(count)],
         });
         let changes = self.changes.iter().map(|change| match change {
             Change::Encoding { .. } | Change::Reversed => [None, None],
@@ -107,6 +114,10 @@ impl Make {
             Piece::Decimal { value, signed } => Part::Decimal {
                 value: num(value),
                 signed: *signed,
+            },
+            Piece::Each { last, count } => Part::Each {
+                last: num(last),
+                count: num(count),
             },
         };
         let turn = |change: &Change| match change {
@@ -133,6 +144,7 @@ pub enum Part<'a> {
     Byte(i64),
     Word(i64),
     Decimal { value: i64, signed: bool },
+    Each { last: i64, count: i64 },
 }
 
 /// A [`Change`] with its numbers worked out.

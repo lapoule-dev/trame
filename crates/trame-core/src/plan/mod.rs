@@ -40,14 +40,15 @@
 //! - **Bytes and strings are values as two numbers**: an address and a
 //!   length, whether they were read, decoded or made. [`Op::Make`] makes
 //!   bytes while the run goes on: it joins pieces, which are constant bytes,
-//!   bytes of the run wherever they stand, one byte that is a number and
-//!   numbers written in decimal ([`Piece`]); then it changes the whole, as
-//!   often as it says: from an encoding to another, its characters in the
-//!   other order, some of its characters ([`Change`]). The result is a new
-//!   stream, and two slots take its address and its length. It reads
-//!   nothing of its view and does not move. When there is nothing to do,
-//!   as for one piece that is bytes of the run, the stream is made all the
-//!   same. A made stream was decoded from no bytes: [`Stream::is_made`].
+//!   bytes of the run wherever they stand, those of each element of a list,
+//!   one byte that is a number and numbers written in decimal ([`Piece`]);
+//!   then it changes the whole, as often as it says: from an encoding to
+//!   another, its characters in the other order, some of its characters
+//!   ([`Change`]). The result is a new stream, and two slots take its
+//!   address and its length. It reads nothing of its view and does not
+//!   move. When there is nothing to do, as for one piece that is bytes of
+//!   the run, the stream is made all the same. A made stream was decoded
+//!   from no bytes: [`Stream::is_made`].
 //! - Numbers are signed, 64 bits wide, and wrap. A length that is negative
 //!   or larger than what is left of the view fails.
 //! - A float is such a number: the 64 bits of a float of eight bytes. The
@@ -125,7 +126,9 @@
 //!   together, and one for each [`RUN_STEP`] whole bytes that each change
 //!   gives. Bytes are paid for as those of a decoder that says how much it
 //!   gives: before a piece is copied, and once a change gave them, which
-//!   are a few times what it was given at most. What does not fit ends the
+//!   are a few times what it was given at most. A piece that is each
+//!   element of a list ([`Piece::Each`]) costs a step for each of them
+//!   more, taken before the first is copied. What does not fit ends the
 //!   run, for either bound, though only the result is held once the
 //!   operation is over. It fails, with a reason ([`Unmade`]), where a piece
 //!   is not bytes of the run or not a byte, where bytes are not text in
