@@ -15,6 +15,13 @@ score. The judge is **frozen before any search work starts** (end of M2) and
 changes afterwards only through a recorded decision and a re-run of the oracle
 test.
 
+Decision of the maintainer (2026-12-26): a stage of research comes before
+this design. Theorems that exist are read again for our case and checked by
+experiment, then hypotheses are validated or refuted, each time with formats
+that exist and the language of descriptions as it is; metrics from statistics
+and machine learning start there. Its programme is in
+[`research/README.md`](../research/README.md).
+
 Decision of the maintainer (2026-12-26): the judge gives four answers, kept
 apart and never made one number: the gates (yes or no), the cost (an order
 between the structures that pass), the acceptance (whether what comes first is
