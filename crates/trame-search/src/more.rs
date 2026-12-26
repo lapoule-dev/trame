@@ -19,17 +19,28 @@
 //!   from the start of `N` to the leaf, or less the bytes from the start of
 //!   the sequence to the leaf, when the views all have as many. It is a
 //!   claim: a file where the leaf is shorter than that is refused.
+//! - **switch**: a leaf of plain bytes is read by the value of a field `T`
+//!   read before it in its sequence: the bytes of one value are a type of
+//!   their own, those of the others stay plain bytes, and [`case`] adds
+//!   other values one at a time. A variant leaves the first bytes of the
+//!   leaf out, as a leaf of their own. It claims nothing, but when `T` is
+//!   there only when there is room for it: the leaf cannot be read by a
+//!   field that is absent, so it claims that `T` is there.
 //!
 //! Each holds in every view seen, and a relation needs something that
-//! varies: a number that takes one value is the size of nothing. Nothing
-//! here knows a format: a move looks at the fields that the moves before
-//! it made, whatever they are.
+//! varies: a number that takes one value is the size of nothing, and tells
+//! no bytes apart. Nothing here knows a format: a move looks at the fields
+//! that the moves before it made, whatever they are.
+//!
+//! [`case`]: crate::moves::case
+
+use std::collections::BTreeMap;
 
 use trame_core::expr::{BinOp, Expr};
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{Change, Draft, Kind, Reached, Seen};
+use crate::moves::{CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Reached, Seen};
 use crate::shape::{self, Reach};
 use crate::views::{Before, Counts, Is, View};
 
@@ -43,6 +54,10 @@ pub const TIMES: [u64; 4] = [1, 2, 4, 8];
 /// How many sizes of a part of one leaf are proposed at one time: those
 /// that cost least ([`Reached::sized`]).
 pub const SIZED_AT_ONCE: usize = 4;
+
+/// How many fields a leaf is proposed to be read by at one time: those
+/// that gain most ([`Reached::switched`]).
+pub const SWITCHES_AT_ONCE: usize = 3;
 
 /// What numbers cost the coder of numbers of the scorer, one after the
 /// other, when each is read from so many bits.
@@ -229,7 +244,7 @@ fn numbers(before: &Before, orders: bool) -> Vec<Number<'_>> {
         (Is::Bytes, 2) => vec![made("u2be", values)],
         (Is::Bytes, _) => Vec::new(),
         // One bit is true or false, and no number: nothing is so many
-        // times it.
+        // times it, and no case is one of its values.
         (Is::Bits { width: 1, .. }, _) => Vec::new(),
         _ => vec![Number {
             before,
@@ -353,6 +368,112 @@ pub(crate) fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         drafts.truncate(SIZED_AT_ONCE);
     }
     drafts
+}
+
+/// The leaf read by the value of a field before it: the bytes of the value
+/// that gains most are a type of their own. The fields that gain most,
+/// [`SWITCHES_AT_ONCE`] at most, each with the first bytes of the leaf left
+/// out when that costs less.
+pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
+    let leaf = seen.leaf;
+    let plain = leaf.context.is == Is::Bytes && leaf.cases == 0 && !leaf.room;
+    if !plain {
+        return Vec::new();
+    }
+    // The first bytes that may be left out: none of a leaf whose size is
+    // worked out, and fewer than the shortest view has.
+    let shortest = leaf
+        .views
+        .iter()
+        .map(|view| view.bytes.len())
+        .min()
+        .unwrap_or(0);
+    let most = match leaf.reach {
+        Reach::Worked(_) => 0,
+        Reach::Fixed(_) | Reach::ToEnd => MAX_CUT.min(shortest.saturating_sub(1)),
+    };
+    // What the leaf costs when the bytes of one value are told apart, the
+    // first `skip` bytes of each view being left out: the value that costs
+    // least, among those that hold the most bytes.
+    let cost = |number: &Number, skip: usize| {
+        let mut held = BTreeMap::<u64, usize>::new();
+        for (value, view) in number.values.iter().zip(&leaf.views) {
+            *held.entry(*value).or_default() += view.bytes.len() - skip;
+        }
+        let mut most: Vec<(u64, usize)> = held.into_iter().collect();
+        most.sort_by_key(|(value, bytes)| (std::cmp::Reverse(*bytes), *value));
+        most.truncate(CASES_AT_ONCE);
+        let head = firsts(seen, &vec![skip; leaf.views.len()]);
+        let mut rest = seen.all.clone();
+        rest.less(&head);
+        let of = |value: u64| {
+            let mut counts = Counts::default();
+            for (_, view) in number
+                .values
+                .iter()
+                .zip(&leaf.views)
+                .filter(|(one, _)| **one == value)
+            {
+                counts.add(&seen.sums.counts(view, skip, view.bytes.len()));
+            }
+            let mut others = rest.clone();
+            others.less(&counts);
+            let all = head.bits() + counts.bits() + others.bits();
+            (all + number.more, value)
+        };
+        let costs = most.iter().map(|(value, _)| of(*value));
+        costs.min_by(|one, other| one.0.total_cmp(&other.0))
+    };
+    let mut fields = Vec::new();
+    for before in &leaf.context.before {
+        for number in numbers(before, false) {
+            if let Some((after, value)) = cost(&number, 0) {
+                fields.push((after, value, number));
+            }
+        }
+    }
+    fields.sort_by(|one, other| {
+        one.0
+            .total_cmp(&other.0)
+            .then_with(|| one.2.before.attr.cmp(&other.2.before.attr))
+    });
+    if fields.len() > SWITCHES_AT_ONCE {
+        reached.switched += 1;
+        fields.truncate(SWITCHES_AT_ONCE);
+    }
+    let draft = |(after, value, number): (f64, u64, Number)| {
+        let skipped = (1..=most).filter_map(|skip| Some((cost(&number, skip)?, skip)));
+        let best = skipped.min_by(|one, other| one.0.0.total_cmp(&other.0.0));
+        let (after, value, skip) = match best {
+            Some(((less, value), skip)) if less < after => (less, value, skip),
+            _ => (after, value, 0),
+        };
+        let name = &number.before.name;
+        let but = match skip {
+            0 => String::new(),
+            skip => format!(", but its first {skip} bytes"),
+        };
+        Draft {
+            kind: Kind::Switch,
+            words: format!(
+                "read by {name}, the bytes of {value:#x} apart{but}{}",
+                number.told()
+            ),
+            change: Change::Switch {
+                on: name.clone(),
+                value,
+                skip,
+                number: number.change(),
+            },
+            after,
+            // A field that is there when there is room has to be there
+            // for the leaf to be read by it: a file where it is absent is
+            // refused.
+            claims: number.before.room.then_some(Kind::Switch),
+            shown: None,
+        }
+    };
+    fields.into_iter().map(draft).collect()
 }
 
 #[cfg(test)]

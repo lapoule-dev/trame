@@ -1,7 +1,7 @@
 //! What is around a leaf, and the moves that depend on it: the size of its
-//! stream as a number, two fields of bits, and a part sized by a field
-//! before it. For each, files where the thing is there, and files where it
-//! is not.
+//! stream as a number, two fields of bits, a part sized by a field before
+//! it, and bytes read by the value of a field before them. For each, files
+//! where the thing is there, and files where it is not.
 
 mod common;
 
@@ -426,6 +426,23 @@ fn the_stream_of_a_number_is_the_structure_that_holds_it() {
         "",
     ];
     assert_eq!(outline(&whole.library), lines.join("\n"));
+    // The body of a record is read by its tag, or by its length: once it
+    // is read by its length, its cases are values of the length.
+    let chain = the_moves(&seen, &words[..1]);
+    let by = of_kind(&chain.library, &seen, Kind::Switch);
+    let by_length = by.iter().find(|words| words.contains("read by length"));
+    let by_length = the_move_on(&chain.library, &seen, by_length.expect("by length"));
+    let by_length = by_length.expect("the move");
+    holds(&chain.library, &by_length, &seen);
+    assert!(outline(&by_length.library).contains("  f2: by length [length - 2]\n"));
+    let cases = of_kind(&by_length.library, &seen, Kind::Case);
+    let of_length = |words: &String| words.starts_with("null::t0/f2: the bytes of length 0x");
+    assert!(
+        !cases.is_empty() && cases.iter().all(of_length),
+        "{cases:?}"
+    );
+    let case = the_move_on(&by_length.library, &seen, &cases[0]).expect("a case");
+    holds(&by_length.library, &case, &seen);
 }
 
 /// A description of one byte, then bytes to the end: the byte is there
@@ -821,6 +838,32 @@ fn a_size_follows_the_field_that_it_names_and_the_field_keeps_its_place() {
         "",
     ];
     assert_eq!(outline(&cut.library), lines.join("\n"));
+    // The same for the field that bytes are read by.
+    let words = [
+        "null/f0: its first 2 bytes apart",
+        "null/f1: its first 1 bytes apart",
+    ];
+    let before = the_moves(&seen, &words);
+    let by = of_kind(&before.library, &seen, Kind::Switch);
+    let by_number = by.iter().find(|words| words.contains("read by f1"));
+    let switch = the_move_on(&before.library, &seen, by_number.expect("by the number"));
+    let switch = switch.expect("the move");
+    holds(&before.library, &switch, &seen);
+    // Seven bytes are left out of the cases here: the leaf is the fourth
+    // field.
+    let said = outline(&switch.library);
+    assert!(said.contains("f3: by f1 [to the end]\n"), "{said}");
+    let cut = the_move_on(&switch.library, &seen, FIRST_ONE).expect("a cut");
+    holds(&switch.library, &cut, &seen);
+    let said = outline(&cut.library);
+    assert!(said.contains("f4: by f2 [to the end]\n"), "{said}");
+    // Its cases are still values of the number.
+    let cases = of_kind(&cut.library, &seen, Kind::Case);
+    let of_number = |words: &String| words.starts_with("null/f4: the bytes of f2 0x");
+    assert!(
+        !cases.is_empty() && cases.iter().all(of_number),
+        "{cases:?}"
+    );
 }
 
 #[test]
@@ -951,6 +994,282 @@ fn a_part_is_sized_by_a_field_of_bits() {
         "",
     ];
     assert_eq!(outline(&sized.library), lines.join("\n"));
+}
+
+/// Files of a byte that is one of `kinds`, of `between` bytes of any
+/// value, of `skipped` bytes of any value, and of thirty bytes that the
+/// first byte says: of two values when it is 1, of three others when it is
+/// 2, of any value otherwise.
+fn by_kind(files: usize, kinds: &[u8], between: usize, skipped: usize) -> Vec<Vec<u8>> {
+    let mut random = Random::new(36);
+    let file = |random: &mut Random| {
+        let kind = kinds[random.below(kinds.len())];
+        let body = match kind {
+            1 => random.among(&[0, 1], 30),
+            2 => random.among(&[7, 8, 9], 30),
+            _ => random.bytes(30),
+        };
+        [
+            &[kind][..],
+            &random.bytes(between),
+            &random.bytes(skipped),
+            &body,
+        ]
+        .concat()
+    };
+    (0..files).map(|_| file(&mut random)).collect()
+}
+
+#[test]
+fn a_leaf_is_read_by_a_field_that_is_not_next_to_it() {
+    let seen = by_kind(90, &[1, 2, 3], 2, 0);
+    let words = [
+        FIRST_ONE,
+        "null/f1: its first 2 bytes apart",
+        "null/f2: read by f0, the bytes of 0x2 apart, f0 being a number, u1",
+    ];
+    let switch = the_moves(&seen, &words);
+    // The field was there when there was room for it, and the leaf cannot
+    // be read by a field that is absent: it claims that the field is
+    // there.
+    assert_eq!(
+        (switch.kind, switch.claims, switch.files),
+        (Kind::Switch, Some(Kind::Switch), 90)
+    );
+    let lines = [
+        "f0: u1, when there is room",
+        "f1: bytes [2], when there is room",
+        "f2: by f0 [to the end]",
+        "  2:",
+        "    f0: bytes [to the end]",
+        "  else: bytes",
+        "",
+    ];
+    assert_eq!(outline(&switch.library), lines.join("\n"));
+    let held = [&b"\x01ab"[..], b"\x09abcdef", b"\x02", b""].map(<[u8]>::to_vec);
+    assert_eq!(read(&switch.library, &seen, &held), 3);
+    assert_eq!(read(&switch.library, &seen, &held[..3]), 3);
+    // A case is added for another value of the field.
+    let case = "null/f2: the bytes of f0 0x1 apart";
+    let case = the_move_on(&switch.library, &seen, case).expect("a case");
+    holds(&switch.library, &case, &seen);
+    assert_eq!((case.kind, case.claims), (Kind::Case, None));
+    let lines = [
+        "f0: u1, when there is room",
+        "f1: bytes [2], when there is room",
+        "f2: by f0 [to the end]",
+        "  1:",
+        "    f0: bytes [to the end]",
+        "  2:",
+        "    f0: bytes [to the end]",
+        "  else: bytes",
+        "",
+    ];
+    assert_eq!(outline(&case.library), lines.join("\n"));
+    // The bytes of a case are a leaf: moves change it.
+    let moves = proposed(&case.library, &seen).moves;
+    assert!(
+        moves
+            .iter()
+            .any(|one| one.words.starts_with("null::t2_1/f0: "))
+    );
+}
+
+#[test]
+fn the_first_bytes_of_a_leaf_are_left_out_of_its_cases_when_that_costs_less() {
+    // Two bytes of any value before the bytes that the first byte says.
+    let seen = by_kind(90, &[1, 2, 3], 0, 2);
+    let words = "null/f1: read by f0, the bytes of 0x2 apart, but its first 2 bytes, \
+                 f0 being a number, u1";
+    let switch = the_moves(&seen, &[FIRST_ONE, words]);
+    assert_eq!(switch.claims, Some(Kind::Switch));
+    let lines = [
+        "f0: u1, when there is room",
+        "f1: bytes [2], when there is room",
+        "f2: by f0 [to the end]",
+        "  2:",
+        "    f0: bytes [to the end]",
+        "  else: bytes",
+        "",
+    ];
+    assert_eq!(outline(&switch.library), lines.join("\n"));
+}
+
+#[test]
+fn a_leaf_read_by_a_field_that_is_there_whatever_the_file_claims_nothing() {
+    let seen = by_kind(90, &[1, 2, 3], 0, 0);
+    let words = "null/f1: read by f0, the bytes of 0x3 apart, f0 being a number, u1";
+    assert_eq!(of_kind(&one_byte(), &seen, Kind::Switch), [words]);
+    let switch = the_move_on(&one_byte(), &seen, words).expect("a switch");
+    holds(&one_byte(), &switch, &seen);
+    assert_eq!((switch.kind, switch.claims), (Kind::Switch, None));
+    // The files that were read are read, and no others.
+    let held = [&b"\x01ab"[..], b"\x09abcdef", b"\x02", b""].map(<[u8]>::to_vec);
+    assert_eq!(read(&one_byte(), &seen, &held), 3);
+    assert_eq!(read(&switch.library, &seen, &held), 3);
+}
+
+#[test]
+fn the_bytes_left_out_of_the_cases_are_as_many_as_a_cut_at_most() {
+    // Ten bytes of any value before the bytes that the first byte says:
+    // eight are left out, the most that a cut takes.
+    let seen = by_kind(90, &[1, 2, 3], 0, 10);
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    let by = of_kind(&cut.library, &seen, Kind::Switch);
+    let words = "null/f1: read by f0, the bytes of 0x2 apart, but its first 8 bytes, \
+                 f0 being a number, u1";
+    assert_eq!(by, [words]);
+}
+
+#[test]
+fn one_bit_sizes_nothing_and_tells_no_bytes_apart() {
+    // A byte of one bit and of seven bits of four values, then bytes of
+    // two values when the bit is set, of any value when it is not.
+    let mut random = Random::new(44);
+    let file = |random: &mut Random| {
+        let flag = random.below(2) as u8;
+        let low = [3u8, 20, 77, 101][random.below(4)];
+        let body = match flag {
+            1 => random.among(&[0, 1], 30),
+            _ => random.bytes(30),
+        };
+        [&[flag << 7 | low][..], &body].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..200).map(|_| file(&mut random)).collect();
+    let bits = the_moves(&seen, &[FIRST_ONE, "null/f0: 1 bits and 7 bits"]);
+    let moves = proposed(&bits.library, &seen).moves;
+    let by_field = |one: &&Proposal| matches!(one.kind, Kind::Switch | Kind::Sized);
+    let by: Vec<&str> = moves
+        .iter()
+        .filter(by_field)
+        .map(|one| one.words.as_str())
+        .collect();
+    // The seven bits are a number, and the bit is none.
+    assert!(
+        by.iter().any(|words| words.contains("read by f1")),
+        "{by:?}"
+    );
+    assert!(by.iter().all(|words| !words.contains("f0")), "{by:?}");
+}
+
+#[test]
+fn the_fields_before_a_leaf_are_looked_at_as_far_as_the_bound() {
+    // The byte that says what the last bytes are, then so many bytes of
+    // any value, each cut out as a field of its own.
+    let far = |between: usize| {
+        let seen = by_kind(90, &[1, 2, 3], between, 0);
+        let mut library = start();
+        for field in 0..=between {
+            let words = format!("null/f{field}: its first 1 bytes apart");
+            let cut = the_move_on(&library, &seen, &words).expect("a cut");
+            library = cut.library;
+        }
+        let all = proposed(&library, &seen);
+        let by_first = |one: &Proposal| one.words.contains(": read by f0, ");
+        (all.moves.iter().any(by_first), all.reached.before)
+    };
+    // Sixteen fields before the leaf: the first is one of them.
+    assert_eq!(far(15), (true, 0));
+    // Seventeen: the nearest sixteen are looked at, and it is told.
+    assert_eq!(far(16), (false, 1));
+}
+
+#[test]
+fn a_field_that_takes_one_value_tells_no_bytes_apart() {
+    let seen = by_kind(90, &[1], 0, 0);
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    assert_eq!(of_kind(&cut.library, &seen, Kind::Switch), [""; 0]);
+    // With two values it does, and one file shows nothing.
+    let seen = by_kind(90, &[1, 2], 0, 0);
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    assert_eq!(of_kind(&cut.library, &seen, Kind::Switch).len(), 1);
+    assert_eq!(of_kind(&cut.library, &seen[..1], Kind::Switch), [""; 0]);
+    // The fields that gain most are proposed, three at most, and it is
+    // told when there were more.
+    let seen = by_kind(90, &[1, 2, 3], 4, 0);
+    let words = [
+        FIRST_ONE,
+        "null/f1: its first 1 bytes apart",
+        "null/f2: its first 1 bytes apart",
+        "null/f3: its first 1 bytes apart",
+        "null/f4: its first 1 bytes apart",
+    ];
+    let cut = the_moves(&seen, &words);
+    let all = proposed(&cut.library, &seen);
+    let switches: Vec<&Proposal> = all
+        .moves
+        .iter()
+        .filter(|one| one.kind == Kind::Switch)
+        .collect();
+    assert_eq!(switches.len(), 3);
+    assert!(
+        switches[0]
+            .words
+            .starts_with("null/f5: read by f0, the bytes of 0x2 apart")
+    );
+    assert_eq!(all.reached.switched, 1);
+}
+
+#[test]
+fn a_search_finds_what_is_around_its_leaves() {
+    // Files of their size in two bytes, of a byte that says what follows,
+    // and of bytes that it says.
+    let mut random = Random::new(37);
+    let file = |random: &mut Random| {
+        let kind = 0xc1 + random.below(2) as u8;
+        let len = 20 + random.below(500);
+        let body = match kind {
+            0xc1 => random.among(&[0, 1], len),
+            _ => random.among(&[7, 8, 9], len),
+        };
+        [&(len as u16 + 3).to_be_bytes()[..], &[kind], &body].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
+    let held: Vec<Vec<u8>> = (0..5).map(|_| file(&mut random)).collect();
+    let limits = Limits {
+        budget: 60,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &slices(&held), &limits).unwrap();
+    let best = &found.kept[0];
+    let said = &best.outline;
+    assert!(said.contains(", the size of its stream\n"), "{said}");
+    assert!(said.contains(": by f"), "{said}");
+    assert_eq!(best.score.held.possible, 5);
+    // The size is a claim that is counted, with its files, and so is the
+    // field that the bytes are read by, which has to be there.
+    let kinds: Vec<(Kind, usize)> = best
+        .claims
+        .iter()
+        .map(|claim| (claim.kind, claim.files))
+        .collect();
+    assert!(kinds.contains(&(Kind::Whole, 48)), "{kinds:?}");
+    assert!(kinds.contains(&(Kind::Switch, 48)), "{kinds:?}");
+    assert!(kinds.iter().all(|(kind, _)| *kind != Kind::Case));
+    // The bounds of the moves are told with the others.
+    let bounds = serde_json::json!(found.bounds);
+    let told = [
+        "max_bits_row",
+        "sized_at_once",
+        "switches_at_once",
+        "max_before",
+    ];
+    assert_eq!(
+        told.map(|name| bounds[name].as_u64()),
+        [8, 4, 3, 16].map(Some)
+    );
+    let reached = ["bits", "sized", "switched", "before"];
+    assert!(reached.iter().all(|name| bounds["reached"][name].is_u64()));
+    for kind in ["whole", "switch"] {
+        let by_move = &found.ledger.by_move[kind];
+        assert!(by_move.proposed > 0 && by_move.possible > 0, "{kind}");
+        assert_eq!(
+            by_move.verified, by_move.possible,
+            "{kind} {:?}",
+            found.ledger.why_impossible
+        );
+    }
 }
 
 #[test]

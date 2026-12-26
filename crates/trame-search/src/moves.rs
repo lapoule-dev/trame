@@ -22,8 +22,9 @@
 //! | whole | the number that is the size of its stream, less a constant |
 //! | bits | two fields of bits, on one byte or two, a number or bits |
 //! | sized | its first bytes, as many as a field before it says, and the rest |
+//! | switch | bytes read by the value of a field before it: one value apart |
 //!
-//! The last three depend on what is around the leaf, the stream that holds
+//! The last four depend on what is around the leaf, the stream that holds
 //! it and the fields read before it in its sequence: [`crate::more`] says
 //! them, and what each claims. A number or bits that a move made is a leaf
 //! still, for the moves that take one: `whole` and `bits`.
@@ -83,7 +84,7 @@ use trame_score::code::Whole;
 use trame_score::description_bits;
 
 use crate::chain::chains;
-use crate::more::{bits, sized, whole, whole_bits};
+use crate::more::{bits, sized, switch, whole, whole_bits};
 use crate::shape::{self, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
 
@@ -131,8 +132,12 @@ pub struct Reached {
     /// Leaves that more sizes of a first part held for than the
     /// [`crate::more::SIZED_AT_ONCE`] that were proposed.
     pub sized: u64,
+    /// Leaves that more fields could be read by than the
+    /// [`crate::more::SWITCHES_AT_ONCE`] that were proposed.
+    pub switched: u64,
     /// Leaves with more fields before them than the
-    /// [`crate::views::MAX_BEFORE`] that a size was looked for in.
+    /// [`crate::views::MAX_BEFORE`] that a size or a case was looked for
+    /// in.
     pub before: u64,
 }
 
@@ -144,6 +149,7 @@ impl Reached {
         self.depth += other.depth;
         self.bits += other.bits;
         self.sized += other.sized;
+        self.switched += other.switched;
         self.before += other.before;
     }
 }
@@ -164,6 +170,8 @@ pub enum Kind {
     Bits,
     /// The first bytes apart, as many as a field before says.
     Sized,
+    /// Read by the value of a field before.
+    Switch,
     /// No move of its own: the kind of the claim of a prefix or of a suffix
     /// that is at an end of the file in every file seen. It is taken as a
     /// rule of the format, and not as a habit of the files seen.
@@ -172,7 +180,7 @@ pub enum Kind {
 
 impl Kind {
     /// The moves.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Prefix,
         Kind::Suffix,
         Kind::Chain,
@@ -182,6 +190,7 @@ impl Kind {
         Kind::Whole,
         Kind::Bits,
         Kind::Sized,
+        Kind::Switch,
     ];
 
     pub fn name(self) -> &'static str {
@@ -195,6 +204,7 @@ impl Kind {
             Kind::Whole => "whole",
             Kind::Bits => "bits",
             Kind::Sized => "sized",
+            Kind::Switch => "switch",
             Kind::Signature => "signature",
         }
     }
@@ -213,6 +223,14 @@ pub(crate) enum Change {
     /// in the sequence, and the number.
     Sized {
         size: Expr,
+        number: Option<(usize, Prim)>,
+    },
+    /// Read by the value of a field of this name: the bytes of one value
+    /// apart, the first `skip` bytes of the leaf being left out.
+    Switch {
+        on: String,
+        value: u64,
+        skip: usize,
         number: Option<(usize, Prim)>,
     },
 }
@@ -565,12 +583,21 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
     least.map(draft).into_iter().collect()
 }
 
-/// The bodies of one tag value, as a type of their own: on the body of a
-/// record that has a tag. One draft for each value, those that hold the
-/// most bytes first, [`CASES_AT_ONCE`] at most.
+/// The bytes of one value more, as a type of their own: the bodies of one
+/// tag value, on the body of a record that has a tag, and the bytes of one
+/// value of the field that the leaf is read by, on a leaf that a move made
+/// so ([`crate::more`]). One draft for each value, those that hold the most
+/// bytes first, [`CASES_AT_ONCE`] at most.
 pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
-    if leaf.tag.is_none() || !matches!(leaf.reach, Reach::Worked(_)) {
+    let body = leaf.tag.is_some() && matches!(leaf.reach, Reach::Worked(_));
+    // The field that the leaf is read by already. The body of a record is
+    // read by its tag: so is its first case, and the others when it is.
+    let read_by = leaf.context.on.and_then(|on| leaf.context.before.get(on));
+    let read_by = read_by.filter(|_| leaf.cases > 0);
+    let on = read_by.filter(|on| !body || on.name != shape::TAG);
+    let by_tag = body && on.is_none() && (leaf.cases == 0 || read_by.is_some());
+    if !by_tag && on.is_none() {
         return Vec::new();
     }
     if leaf.cases >= MAX_CASES {
@@ -578,18 +605,26 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         return Vec::new();
     }
     let mut held = BTreeMap::<u64, (usize, Counts)>::new();
-    for view in &leaf.views {
-        if let Some(tag) = view.tag {
-            let (bytes, counts) = held.entry(tag).or_default();
+    for (at, view) in leaf.views.iter().enumerate() {
+        let value = match on {
+            Some(on) => on.at.get(at).copied().flatten().map(|at| at.0),
+            None => view.tag,
+        };
+        if let Some(value) = value {
+            let (bytes, counts) = held.entry(value).or_default();
             *bytes += view.bytes.len();
             counts.add(&seen.sums.all(view));
         }
     }
     let mut values: Vec<(u64, (usize, Counts))> = held.into_iter().collect();
     values.sort_by_key(|(value, (bytes, _))| (std::cmp::Reverse(*bytes), *value));
+    let words = |value: u64| match on {
+        Some(on) => format!("the bytes of {} {value:#x} apart", on.name),
+        None => format!("the bodies of the tag {value:#x} apart"),
+    };
     let draft = |(value, (_, counts)): &(u64, (usize, Counts))| Draft {
         kind: Kind::Case,
-        words: format!("the bodies of the tag {value:#x} apart"),
+        words: words(*value),
         change: Change::Case(*value),
         after: counts.bits() + seen.bits_without(counts),
         claims: None,
@@ -640,6 +675,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 drafts.extend(cut(&seen));
                 drafts.extend(number(&seen));
                 drafts.extend(sized(&seen, reached));
+                drafts.extend(switch(&seen, reached));
                 reached.before += u64::from(leaf.context.more_before);
             }
             drafts.extend(whole(&seen));
@@ -656,6 +692,12 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
             Change::Case(value) => shape::with_case(library, place, value),
             Change::Fields(fields) => shape::replace(library, place, fields),
             Change::Sized { size, number } => shape::with_sized(library, place, &size, number),
+            Change::Switch {
+                on,
+                value,
+                skip,
+                number,
+            } => shape::with_switch(library, place, &on, value, skip, number),
         };
         let grown = library
             .as_ref()
@@ -725,9 +767,22 @@ mod tests {
 
     use super::*;
     use crate::shape::Place;
-    use crate::views::{Context, Tag};
+    use crate::views::{Before, Context, Tag};
 
-    /// The body of a record, found once.
+    /// A number of one byte read before a leaf, and what it is worth in
+    /// each view of the leaf.
+    fn before(attr: usize, name: &str, values: &[u64]) -> Before {
+        Before {
+            attr,
+            name: name.into(),
+            is: Is::Number(Prim::from_name("u1").unwrap()),
+            room: false,
+            bytes: 1,
+            at: values.iter().map(|value| Some((*value, 0))).collect(),
+        }
+    }
+
+    /// The body of a record, found once: its tag is 7, and its length 9.
     fn body(bytes: &[u8]) -> Leaf<'_> {
         let view = View {
             file: 0,
@@ -746,7 +801,10 @@ mod tests {
             room: false,
             tag,
             cases: 0,
-            context: Context::default(),
+            context: Context {
+                before: vec![before(0, shape::TAG, &[7]), before(1, shape::LENGTH, &[9])],
+                ..Context::default()
+            },
             views: vec![view],
         }
     }
@@ -845,10 +903,59 @@ mod tests {
         let mut reached = Reached::default();
         let cases =
             |leaf: &Leaf, reached: &mut Reached| case(&Seen::new(leaf, &sums), reached).len();
+        // It is read by its tag.
+        leaf.context.on = Some(0);
         leaf.cases = MAX_CASES - 1;
         assert_eq!((cases(&leaf, &mut reached), reached.cases), (1, 0));
         leaf.cases = MAX_CASES;
         assert_eq!((cases(&leaf, &mut reached), reached.cases), (0, 1));
+        // The same for a leaf that is read by another field.
+        leaf.context.on = Some(1);
+        assert_eq!((cases(&leaf, &mut reached), reached.cases), (0, 2));
+    }
+
+    #[test]
+    fn a_case_is_a_value_of_the_field_that_the_leaf_is_read_by() {
+        let bytes = *b"abcabc";
+        let sums = Sums::of(&[&bytes[..]]);
+        let mut leaf = body(&bytes);
+        let words = |leaf: &Leaf| {
+            let drafts = case(&Seen::new(leaf, &sums), &mut Reached::default());
+            let value = |draft: Draft| match draft.change {
+                Change::Case(value) => (draft.words, value),
+                _ => panic!("no case"),
+            };
+            drafts
+                .into_iter()
+                .map(value)
+                .collect::<Vec<(String, u64)>>()
+        };
+        // The body of a record that is read by nothing yet, then by its
+        // tag: a value of the tag.
+        let by_tag = [("the bodies of the tag 0x7 apart".to_string(), 7)];
+        assert_eq!(words(&leaf), by_tag);
+        (leaf.cases, leaf.context.on) = (1, Some(0));
+        assert_eq!(words(&leaf), by_tag);
+        // Read by another field: a value of that field, and not of the
+        // tag.
+        leaf.context.on = Some(1);
+        let by_field = [("the bytes of length 0x9 apart".to_string(), 9)];
+        assert_eq!(words(&leaf), by_field);
+        // Read by something that is no field before it: no case.
+        leaf.context.on = None;
+        assert_eq!(words(&leaf), []);
+        leaf.context.on = Some(2);
+        assert_eq!(words(&leaf), []);
+        // A leaf that is no body of a record: by the field that it is read
+        // by, and nothing before it is.
+        (leaf.tag, leaf.context.on) = (None, Some(0));
+        let by_field = [("the bytes of tag 0x7 apart".to_string(), 7)];
+        assert_eq!(words(&leaf), by_field);
+        leaf.cases = 0;
+        assert_eq!(words(&leaf), []);
+        // A view where the field was not read holds no case.
+        (leaf.cases, leaf.context.before[0].at) = (1, vec![None]);
+        assert_eq!(words(&leaf), []);
     }
 
     #[test]

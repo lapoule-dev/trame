@@ -367,6 +367,54 @@ pub(crate) fn with_sized(
     Some(library)
 }
 
+/// The description with a leaf of plain bytes read by the value of a field
+/// of its sequence: the bytes that are read there when the field is worth
+/// `value` are a type of their own, which is bytes to the end, and the
+/// others stay plain bytes. The first `skip` bytes of the leaf are left
+/// out, as a leaf of their own before it: there when there is room for
+/// them, in a leaf that goes to the end of its stream. A field of plain
+/// bytes that the leaf is read by becomes the number that it is read as.
+pub(crate) fn with_switch(
+    library: &Library,
+    place: &Place,
+    on: &str,
+    value: u64,
+    skip: usize,
+    number: Option<(usize, Prim)>,
+) -> Option<Library> {
+    let mut library = library.clone();
+    let ty = type_at_mut(&mut library, &place.types)?;
+    let new = format!("new{}", ty.types.len());
+    let attr = ty.seq.get_mut(place.attr)?;
+    let reach = reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())?;
+    let case = (Some(Expr::Int(i128::from(value))), user(&new));
+    attr.what = What::Switch(Switch {
+        on: Expr::Name(on.into()),
+        cases: vec![case, (None, What::Bytes)],
+    });
+    let skipped = match (reach, skip as u64) {
+        (_, 0) => None,
+        (Reach::ToEnd, skip) => Some(when_room(bytes(skip), skip)),
+        (Reach::Fixed(count), skip) => {
+            let size = Expr::Int(i128::from(count.checked_sub(skip)?));
+            attr.extent = worked(size).extent;
+            Some(bytes(skip))
+        }
+        (Reach::Worked(_), _) => return None,
+    };
+    let parts = Parts {
+        seq: vec![to_end()],
+        types: Vec::new(),
+    };
+    ty.types.push(self::ty(&new, parts));
+    if let Some(skipped) = skipped {
+        ty.seq.insert(place.attr, skipped);
+    }
+    number_at(ty, number)?;
+    name(&mut library);
+    Some(library)
+}
+
 /// The description with one case more where a leaf is: the bytes that are
 /// read there when the tag of the record is worth `value` are a type of
 /// their own, which is bytes to the end.
@@ -748,6 +796,66 @@ mod tests {
         assert_eq!(with_sized(&library, &at(3), &size, Some((0, two))), None);
         assert!(with_sized(&library, &at(3), &size, Some((0, one))).is_some());
         assert_eq!(with_sized(&library, &at(9), &size, None), None);
+    }
+
+    #[test]
+    fn bytes_read_by_a_field_are_a_type_for_one_value_and_plain_for_the_others() {
+        let one = Prim::from_name("u1").unwrap();
+        // The leaf read by the first field: the bytes of the value 7 are
+        // a type that is named after the place of the leaf.
+        let switched = |leaf: Attr| {
+            let cases = vec![(Some(Expr::Int(7)), user("case")), (None, What::Bytes)];
+            let on = Expr::Name("f0".into());
+            Attr {
+                what: What::Switch(Switch { on, cases }),
+                ..leaf
+            }
+        };
+        let expected = |seq: Vec<Attr>, case_at: usize| {
+            let mut library = of(seq);
+            let id = format!("t{case_at}_7");
+            let What::Switch(switch) = &mut library.roots[0].seq[case_at].what else {
+                panic!("no switch");
+            };
+            switch.cases[0].1 = user(&id);
+            let case = Parts {
+                seq: vec![named("f0", to_end())],
+                types: Vec::new(),
+            };
+            library.roots[0].types.push(ty(&id, case));
+            library
+        };
+        // Bytes to the end.
+        let library = of(vec![bytes(1), to_end()]);
+        let made = with_switch(&library, &at(1), "f0", 7, 0, Some((0, one))).unwrap();
+        assert_eq!(made, expected(vec![number(one), switched(to_end())], 1));
+        // Their first three bytes left out: there when there is room.
+        let made = with_switch(&library, &at(1), "f0", 7, 3, Some((0, one))).unwrap();
+        let seq = vec![number(one), when_room(bytes(3), 3), switched(to_end())];
+        assert_eq!(made, expected(seq, 2));
+        // Bytes of a fixed size, and their first three left out: what is
+        // left is read by the field.
+        let library = of(vec![number(one), bytes(10)]);
+        let made = with_switch(&library, &at(1), "f0", 7, 0, None).unwrap();
+        assert_eq!(made, expected(vec![number(one), switched(bytes(10))], 1));
+        let made = with_switch(&library, &at(1), "f0", 7, 3, None).unwrap();
+        let seq = vec![number(one), bytes(3), switched(bytes(7))];
+        assert_eq!(made, expected(seq, 2));
+        assert_eq!(with_switch(&library, &at(1), "f0", 7, 11, None), None);
+        // Bytes of a size that is worked out: whole, or not at all.
+        let size = worked(parse("f0 + 2").unwrap());
+        let library = of(vec![number(one), size.clone()]);
+        let made = with_switch(&library, &at(1), "f0", 7, 0, None).unwrap();
+        assert_eq!(made, expected(vec![number(one), switched(size)], 1));
+        assert_eq!(with_switch(&library, &at(1), "f0", 7, 1, None), None);
+        // Not of a leaf that has a condition, nor of a number.
+        let library = of(vec![number(one), when_room(bytes(8), 8), to_end()]);
+        assert_eq!(with_switch(&library, &at(1), "f0", 7, 0, None), None);
+        assert_eq!(with_switch(&library, &at(0), "f0", 7, 0, None), None);
+        assert_eq!(
+            with_switch(&library, &at(2), "f0", 7, 0, Some((1, one))),
+            None
+        );
     }
 
     #[test]
