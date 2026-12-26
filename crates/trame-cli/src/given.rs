@@ -8,6 +8,8 @@ use trame_core::hash::Hash;
 use trame_core::write::{Comes, DEEPEST, Gap, Left, Piece, Put, Rest, Run};
 use trame_ksy::yaml::{self, Yaml};
 
+mod json;
+
 /// The name under which what no value says of a structure stands beside its
 /// values. No field has it: none starts with an underscore, but for those
 /// that have no name.
@@ -23,8 +25,10 @@ pub struct Given {
 /// The values that a text holds. What a number, a name or bytes are written
 /// as is left as it is: the field that takes it says what it reads.
 pub fn values(text: &str) -> Result<Given, String> {
-    let held = yaml::load_to(text, DEEPEST).map_err(|error| error.to_string())?;
-    let mut values = value(&held)?;
+    let mut values = match json::values(text) {
+        Some(values) => values,
+        None => by_yaml(text)?,
+    };
     let mut rest = Rest {
         long: 0,
         encoded: Vec::new(),
@@ -104,6 +108,11 @@ fn beside(value: &mut Put, left: &mut Left) {
 
 /// It nests no deeper than what reads the text lets it
 /// ([`DEEPEST`]).
+/// The values of a text that may be YAML, or why it has none.
+fn by_yaml(text: &str) -> Result<Put, String> {
+    value(&yaml::load_to(text, DEEPEST).map_err(|error| error.to_string())?)
+}
+
 fn value(held: &Yaml) -> Result<Put, String> {
     Ok(match held {
         Yaml::Seq(items) => Put::List(items.iter().map(value).collect::<Result<_, _>>()?),
