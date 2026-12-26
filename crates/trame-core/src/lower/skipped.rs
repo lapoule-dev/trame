@@ -36,7 +36,7 @@ fn added_as(place: usize) -> String {
 }
 
 /// Whether a round of a repeated attribute may add nothing to its array.
-fn may_skip(attr: &Attr) -> bool {
+pub(super) fn may_skip(attr: &Attr) -> bool {
     match &attr.what {
         What::Switch(choice) => {
             let default = choice.cases.iter().any(|(key, _)| key.is_none());
