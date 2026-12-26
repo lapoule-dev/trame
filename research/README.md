@@ -69,6 +69,12 @@ cd research/notebooks
 The binaries are looked for in `target/release`, or where `TRAME` and
 `TRAME_LAB` say. A notebook writes nothing but itself.
 
+`lab.py` has its tests, on records written by hand:
+
+```sh
+.venv/bin/python -m unittest discover -s research
+```
+
 ## What the literature says
 
 `literature.md`: the review made on 2026-12-26 over five fields, with the
