@@ -195,7 +195,7 @@ impl Writer<'_> {
         }
         let all = values.related(reads);
         let by_hand = |one: &Related<'_>, edits: &BTreeMap<Leaf, Edit>| {
-            edits.get(&one.leaf).is_some_and(|edit| edit.by == By::Hand)
+            edits.get(&one.leaf).is_some_and(Edit::is_by_hand)
         };
         for sums in [false, true] {
             let mut moved = None;
@@ -243,8 +243,9 @@ fn follow<'v>(
     edits: &mut BTreeMap<Leaf, Edit>,
 ) -> Result<bool, Refused> {
     let worked = values.wanted(one);
+    let by = By::Relation;
     let edited = edits.get(&one.leaf);
-    let is_ours = edited.is_some_and(|edit| edit.by == By::Relation);
+    let is_ours = edited.is_some_and(|edit| edit.is_by(by));
     // Where it is not stated, and where it is as wrong as it was, the field
     // is what it was.
     if worked.wanted == Ok(None) || stays.stays(values, one, &worked) {
@@ -264,7 +265,13 @@ fn follow<'v>(
     if values.is_worth(one).as_ref() == Ok(&wanted) {
         return Ok(false);
     }
+    let number = match wanted {
+        Worth::Number(number) | Worth::Digits(number) => Some(number),
+        Worth::Bytes(_) => None,
+    };
     let to = put(wanted, one, values.text_said(one).as_deref());
+    // A size may take several, of which this one.
+    let is_taken = |edit: &Edit| number.is_some_and(|to| edit.against(by, to).is_none());
     match edited {
         // It was given that, and is not worth it once it is laid out.
         Some(edit) if is_ours && edit.to == to => {
@@ -273,7 +280,7 @@ fn follow<'v>(
                 why: "it cannot say what its relation asks for".into(),
             });
         }
-        Some(edit) if !is_ours => {
+        Some(edit) if !is_ours && !is_taken(edit) => {
             // What said that is not laid out yet, or says something else in
             // its turn.
             if !settled {
@@ -290,8 +297,8 @@ fn follow<'v>(
         }
         _ => {}
     }
-    let by = By::Relation;
-    edits.insert(one.leaf, Edit { to, by });
+    let edit = edits.entry(one.leaf).or_default();
+    edit.takes(by, to, number.unwrap_or_default(), None);
     Ok(true)
 }
 

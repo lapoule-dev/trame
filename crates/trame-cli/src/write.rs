@@ -11,7 +11,7 @@ use trame_core::write::{
 
 use crate::formats::Damaged;
 use crate::given::REST;
-use crate::relations::{NotSo, Unheld, shown};
+use crate::relations::{Chosen, NotSo, Unheld, shown};
 use crate::{Failed, Parser, Wrote, why};
 
 /// Why a file is not written.
@@ -100,6 +100,8 @@ pub struct Rewritten {
     /// The fields that changed because of those that were asked for: a
     /// size, a count, a position or a checksum ([`Parser::path_of`]).
     pub followed: Vec<usize>,
+    /// Those of them that could have been other numbers as well.
+    pub chosen: Vec<Chosen>,
     /// The relations that did not hold in the file before, and that are left
     /// as they were: nothing that they measure changed.
     pub unheld: Vec<Unheld>,
@@ -119,6 +121,9 @@ pub struct Made {
     /// sizes, numbers of elements, positions, and what the description
     /// computes. None unless this was asked for ([`Making::adjust`]).
     pub others: Vec<Other>,
+    /// The numbers that were not given, and of which the rest says only that
+    /// they are one of several.
+    pub chosen: Vec<Chosen>,
     /// The bytes that no value says and that were not given: they are zeros.
     pub unsaid: Option<Unsaid>,
     /// The relations that do not hold: what is known of them is given beside
@@ -314,6 +319,7 @@ impl Parser {
             return Err(NotWritten::Unheld(new.clone()));
         }
         let not_so = self.sizes_not_so(&made.written.fields, &made.written.not_so);
+        let chosen = self.chosen(&made.written.fields, &made.written.chosen);
         let others = made.same(data, values.contents.root());
         drop(values);
         let others = others.map_err(|other| NotWritten::NotWorth(vec![*other]))?;
@@ -322,6 +328,7 @@ impl Parser {
         }
         Ok(Made {
             unsaid: made.unsaid,
+            chosen,
             unheld,
             not_so,
             bytes: made.written.bytes,
@@ -347,6 +354,18 @@ impl Parser {
             of: one.of,
             said: one.said,
             is: one.is,
+        });
+        named.collect()
+    }
+
+    fn chosen(&self, parsed: &Parsed, all: &[write::Chosen]) -> Vec<Chosen> {
+        let named = all.iter().map(|one| {
+            let number = one.number.map(|number| format!("[{number}]"));
+            Chosen {
+                path: self.path_of(parsed, one.field) + &number.unwrap_or_default(),
+                is: one.is,
+                among: one.among,
+            }
         });
         named.collect()
     }
@@ -402,6 +421,7 @@ impl Parser {
             bytes: written.bytes,
             fields: again,
             followed: written.followed,
+            chosen: self.chosen(parsed, &written.chosen),
             unheld: named(unheld),
             repaired: named(repaired),
             not_so: self.sizes_not_so(parsed, &written.not_so),
