@@ -774,7 +774,7 @@ fn the_structures_of_text_are_plans() {
 #[test]
 fn text_from_the_model_reads_what_the_plan_by_hand_reads() {
     assert_eq!(json().agree_on(&texts::JSON), (18, 32));
-    assert_eq!(yaml().agree_on(&texts::YAML), (28, 15));
+    assert_eq!(yaml().agree_on(&texts::YAML), (35, 18));
     assert_eq!(lines().agree_on(&texts::LINES), (10, 5));
 }
 

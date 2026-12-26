@@ -289,8 +289,9 @@ pub fn json() -> Plan {
 
 /// A subset of YAML, the block style that emitters write: mappings and
 /// sequences nested by indentation, plain and quoted scalars on one line,
-/// comments, an optional `---`. Flow collections, block scalars, anchors
-/// and tags are outside it.
+/// comments, an optional `---`. A document may be one value alone. Of the
+/// flow collections, only those that hold nothing are in it, `[]` and `{}`.
+/// Block scalars, anchors and tags are outside it.
 pub fn yaml() -> Plan {
     const MAP: u32 = 0;
     const SEQ: u32 = 1;
@@ -341,6 +342,14 @@ pub fn yaml() -> Plan {
         ])
     };
     let scalar = || choice([quoted(), plain()]);
+    // A list or a mapping that holds nothing, or a scalar.
+    let value = |id: u32| {
+        choice([
+            field(SEQ, seq([lit(b"["), bytes(SPACE), lit(b"]")])),
+            field(MAP, seq([lit(b"{"), bytes(SPACE), lit(b"}")])),
+            field(id, scalar()),
+        ])
+    };
     let key = || {
         choice([
             quoted(),
@@ -363,10 +372,20 @@ pub fn yaml() -> Plan {
         (one(), many(choice([blank(), one()])))
     };
 
+    // A document that is one value: no entry of a mapping or of a list, and no
+    // line between two documents.
+    let entry = || choice([lit(b"-"), lit(b"---"), lit(b"..."), seq([key(), lit(b":")])]);
+    let alone = seq([
+        many(blank()),
+        not(seq([entry(), after()])),
+        value(VALUE),
+        trailing(),
+        eol(),
+    ]);
     let file = seq([
         many(blank()),
         opt(seq([lit(b"---"), bytes(SPACE), newline()])),
-        call(BLOCK, [num(0)]),
+        choice([call(BLOCK, [num(0)]), alone]),
         many(blank()),
         trailing(),
         end(),
@@ -380,7 +399,7 @@ pub fn yaml() -> Plan {
         field(KEY, key()),
         lit(b":"),
         choice([
-            seq([bytes1(SPACE), field(VALUE, scalar()), trailing(), eol()]),
+            seq([bytes1(SPACE), value(VALUE), trailing(), eol()]),
             seq([
                 trailing(),
                 eol(),
@@ -414,7 +433,7 @@ pub fn yaml() -> Plan {
                         ahead(seq([key(), lit(b":"), after()])),
                         field(MAP, seq([call(MAP_ENTRY, [slot(2)]), more_entries])),
                     ]),
-                    seq([field(ITEM, scalar()), trailing(), eol()]),
+                    seq([value(ITEM), trailing(), eol()]),
                 ]),
             ]),
             seq([
@@ -1059,6 +1078,11 @@ mod tests {
             "a: 'it''s'\n",
             "a: \"say \\\"hi\\\"\"\n",
             "-\n- a\n",
+            "key value\n",
+            "a:1\n",
+            "# only\n[ ]\n",
+            "a: []\nb: {} # c\n",
+            "- {}\n- - []\n",
         ] {
             assert!(matches(&plan, good.as_bytes()), "{good:?}");
         }
@@ -1066,12 +1090,13 @@ mod tests {
             "",
             "a:\n\tb: 1\n",
             "a: 1\n  b: 2\n",
-            "key value\n",
+            "key value\nb\n",
             "- a\nb: 1\n",
             "a: 1\n b: 2\n",
             "  a: 1\nb: 2\n",
             "a: 'open\n",
-            "a:1\n",
+            "a: []b\n",
+            "[]\n{}\n",
             "a: 1\n- b\n",
             "a:\n  b: 1\n c: 2\n",
             "-\na: 1\n",
@@ -1092,6 +1117,9 @@ mod tests {
         assert_eq!(count(b"a:\n  b: 1\n", "map"), 2);
         assert_eq!(count(b"-\n- a\n", "seq"), 1);
         assert_eq!(count(b"-\n  - a\n", "seq"), 2);
+        assert_eq!(count(b"a: []\nb: [ ]\n", "seq"), 2);
+        assert_eq!(texts(&plan, b"- { }\n", "map"), ["{ }"]);
+        assert_eq!(texts(&plan, b"a b # c\n", "value"), ["a b"]);
         assert_eq!(texts(&plan, b"a: 1 # why\n", "value"), ["1"]);
         assert_eq!(texts(&plan, b"a: b # c\n", "comment"), ["# c"]);
         assert_eq!(texts(&plan, b"a: b#c  \n", "value"), ["b#c"]);
