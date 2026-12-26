@@ -12,9 +12,11 @@
 //! file, a size, a number of elements or a position, says otherwise.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 
+use super::beside::{Original, gaps, gathered};
 use super::given::{DEEPEST, Given};
-use super::{Put, Refused, Rest, Undo, Writer, leaf};
+use super::{Dropped, Gap, Left, Put, Refused, Rest, Run, Undo, Unsaid, Writer, leaf};
 use crate::computed::{At, FIRST, Known, Slot, Values, most_work};
 use crate::expr::Value;
 use crate::hash::Hash;
@@ -46,13 +48,15 @@ pub(super) struct Made {
     pub given: Vec<Option<At>>,
     /// The values that were given and that the description works out.
     pub computed: HashSet<At>,
-    /// How many bytes of the file no value says, and where the first is.
-    pub unsaid: Option<(usize, usize)>,
+    pub unsaid: Option<Unsaid>,
+    pub dropped: Vec<Dropped>,
+    /// What no value says, when it is looked for in another file.
+    pub found: Left,
 }
 
 /// Where instances are, from their start to their end, by what holds each and
 /// its place there.
-type Placed = HashMap<(At, usize), std::ops::Range<usize>>;
+type Placed = HashMap<(At, usize), Range<usize>>;
 
 /// What a file is made with, but for its values.
 #[derive(Default)]
@@ -64,6 +68,10 @@ struct With<'r> {
     placed: Placed,
     /// The bytes that decode to others, by the hash of these.
     encoded: HashMap<Hash, &'r [u8]>,
+    /// What no value says, beside each.
+    left: Option<&'r Left>,
+    /// The file that this is looked for in.
+    from: Option<(&'r [u8], &'r Parsed)>,
     /// How long some windows are at least, by their places: something is put
     /// in them once what follows them is written.
     rooms: Rooms,
@@ -85,6 +93,12 @@ struct Window {
     /// What they are decoded with, for a stream of its own.
     undo: Option<Undo>,
     closed: bool,
+    /// Where others stand in it.
+    held: Vec<Range<usize>>,
+    /// Whose bytes it has: what is said of them is said of this value.
+    of: Option<At>,
+    /// Whether what no value says of it is given.
+    is_filled: bool,
     /// The instances that stand in it, which come after all the rest.
     later: VecDeque<Later>,
 }
@@ -166,6 +180,11 @@ struct Maker<'m, 'a> {
     short: usize,
     /// The windows that had to be longer, as [`With::rooms`].
     more: &'m mut Rooms,
+    /// What is given beside each value, but for what was used.
+    beside: HashMap<At, &'m Left>,
+    dropped: Vec<Dropped>,
+    original: Option<Original<'m>>,
+    found: Vec<(At, Left)>,
 }
 
 /// The fields of a plan, by the fields of the description.
@@ -196,9 +215,63 @@ pub(super) fn fields(writer: &Writer<'_>) -> Fields {
 /// It is made again when it is found, once it is there, that it had to be
 /// longer, or that something in it had to be.
 pub(super) fn make(writer: &Writer<'_>, data: &Put, rest: Option<&Rest>) -> Result<Made, Refused> {
-    let encoded = rest.into_iter().flat_map(|rest| &rest.encoded);
-    let encoded: HashMap<Hash, &[u8]> = encoded.map(|(of, bytes)| (*of, &bytes[..])).collect();
-    let (mut long, mut placed) = (rest.map(|rest| rest.long), HashMap::new());
+    if let Some(rest) = rest {
+        // As long as the file was, when it still is.
+        let made = make_from(writer, data, Some(rest), Some(rest.long));
+        if let Ok(made) = made
+            && made.bytes.len() == rest.long
+            && made.dropped.is_empty()
+            // Or it is shorter now, and what follows is of no value.
+            && (rest.other.is_some() || made.unsaid.is_none())
+        {
+            return Ok(made);
+        }
+    }
+    make_from(writer, data, rest, None)
+}
+
+/// What the values of a file do not say of it, but for how it is compressed:
+/// `encoded` has that.
+pub(super) fn left(
+    writer: &Writer<'_>,
+    data: &Put,
+    encoded: &[(Hash, Vec<u8>)],
+    (input, parsed): (&[u8], &Parsed),
+) -> Result<Left, Refused> {
+    let mut rooms = Rooms::new();
+    for _ in 0..=DEEPEST {
+        let with = With {
+            long: Some(input.len()),
+            encoded: by_hash(encoded),
+            from: Some((input, parsed)),
+            rooms: rooms.clone(),
+            ..With::default()
+        };
+        let mut more = Rooms::new();
+        let made = once(writer, data, with, &mut more);
+        if more.is_empty() {
+            return Ok(made?.0.found);
+        }
+        rooms.extend(more);
+    }
+    Err(Refused::Endless)
+}
+
+fn by_hash(encoded: &[(Hash, Vec<u8>)]) -> HashMap<Hash, &[u8]> {
+    let all = encoded.iter().map(|(of, bytes)| (*of, &bytes[..]));
+    all.collect()
+}
+
+/// The same as [`make`], of a file that is this long when that is known.
+fn make_from(
+    writer: &Writer<'_>,
+    data: &Put,
+    rest: Option<&Rest>,
+    mut long: Option<usize>,
+) -> Result<Made, Refused> {
+    let encoded = rest.map_or(HashMap::new(), |rest| by_hash(&rest.encoded));
+    let is_said = long.is_some();
+    let mut placed = HashMap::new();
     let (mut rooms, mut deep) = (Rooms::new(), 0);
     let mut again = SIZED;
     while again > 0 {
@@ -207,6 +280,8 @@ pub(super) fn make(writer: &Writer<'_>, data: &Put, rest: Option<&Rest>) -> Resu
             long,
             placed: placed.clone(),
             encoded,
+            left: rest.map(|rest| &rest.left),
+            from: None,
             rooms: rooms.clone(),
         };
         let held = with
@@ -225,7 +300,7 @@ pub(super) fn make(writer: &Writer<'_>, data: &Put, rest: Option<&Rest>) -> Resu
         again -= 1;
         let (made, last, short) = match made {
             // They stand on others, which are at the end too.
-            Err(_) if rest.is_none() && held > 0 && again > 0 => {
+            Err(_) if held > 0 && again > 0 => {
                 long = long.map(|long| long + held);
                 continue;
             }
@@ -234,7 +309,7 @@ pub(super) fn make(writer: &Writer<'_>, data: &Put, rest: Option<&Rest>) -> Resu
         let now = made.bytes.len() + short;
         // Nothing asks how long it is, or it is what was said.
         let is_settled = long.map_or(last.is_empty(), |long| now == long);
-        if is_settled || rest.is_some() {
+        if is_settled || is_said {
             return Ok(made);
         }
         (long, placed) = (Some(now), last);
@@ -258,6 +333,9 @@ fn once(
     let count = given.len();
     let known = std::sync::Arc::clone(&writer.known);
     let steps = most_work(count * 8, count);
+    let beside = with.left.map_or(HashMap::new(), |left| given.beside(left));
+    let from = with.from;
+    let original = from.map(|(input, parsed)| Original::new(writer.lowered, input, parsed, &given));
     let values = Values::new(writer.library, known, given, &writer.lowered.unread, steps);
     let mut maker = Maker {
         writer,
@@ -274,9 +352,13 @@ fn once(
         with,
         short: 0,
         more,
+        beside,
+        dropped: Vec::new(),
+        original,
+        found: Vec::new(),
     };
     let long = maker.with.long;
-    let file = maker.open(None, None, long);
+    let file = maker.open(None, None, long, Some(FIRST));
     if !matches!(data, Put::Map(_)) {
         let why = "the values of a file are given by the names of its fields".into();
         let path = String::new();
@@ -348,6 +430,7 @@ impl<'a> Maker<'_, 'a> {
         stands: Option<(usize, usize)>,
         undo: Option<Undo>,
         long: Option<usize>,
+        of: Option<At>,
     ) -> usize {
         self.values.source().add_stream(long);
         self.windows.push(Window {
@@ -358,6 +441,9 @@ impl<'a> Maker<'_, 'a> {
             end: 0,
             undo,
             closed: false,
+            held: Vec::new(),
+            of,
+            is_filled: false,
             later: VecDeque::new(),
         });
         self.windows.len() - 1
@@ -429,6 +515,7 @@ impl<'a> Maker<'_, 'a> {
         while let Some(later) = self.windows[window].later.pop_front() {
             self.instance(later, window, deep)?;
         }
+        self.fill_gaps(window, node)?;
         let one = &mut self.windows[window];
         one.closed = true;
         let Some((into, at)) = one.stands else {
@@ -457,7 +544,149 @@ impl<'a> Maker<'_, 'a> {
             }
         };
         one.long = bytes.len();
-        self.put(into, at, &bytes, Some(&mask), node)
+        self.windows[into].held.push(at..at + bytes.len());
+        self.put(into, at, &bytes, Some(&mask), node)?;
+        self.put_beside(into, at, &bytes);
+        Ok(())
+    }
+
+    /// Puts in a window what no value says of it, when that is given.
+    fn fill_gaps(&mut self, window: usize, node: usize) -> Result<(), Refused> {
+        let Some(of) = self.windows[window].of else {
+            return Ok(());
+        };
+        // It is as long as what is in it, when nothing says how long it is.
+        let is_open = self.values.source().left(window, 0).is_none();
+        if let Some(original) = &self.original {
+            let Some(bytes) = original.bytes(of) else {
+                return Ok(());
+            };
+            if is_open {
+                self.reach(window, bytes.len(), node)?;
+            }
+            let one = &self.windows[window];
+            let (places, end) = gaps(&one.said, &one.held);
+            let long = one.bytes.len();
+            if long != bytes.len() {
+                return Ok(());
+            }
+            let of_none = |place: Range<usize>| {
+                let (bytes, said) = (&bytes[place.clone()], &one.said[place]);
+                let bytes = bytes.iter().zip(said).map(|(byte, said)| byte & !said);
+                Gap::of(&bytes.collect::<Vec<u8>>())
+            };
+            let left = Left {
+                gaps: places.iter().cloned().map(of_none).collect(),
+                after: Some(of_none(end..long)).filter(|after| after.long() > 0),
+                ..Left::default()
+            };
+            if left.has_bytes() {
+                self.put_beside(window, 0, bytes);
+                self.found.push((of, left));
+            }
+            return Ok(());
+        }
+        let Some(given) = self
+            .beside
+            .get(&of)
+            .copied()
+            .filter(|left| left.has_bytes())
+        else {
+            return Ok(());
+        };
+        self.beside.remove(&of);
+        let one = &self.windows[window];
+        let (places, end) = gaps(&one.said, &one.held);
+        let long = one.bytes.len();
+        let after = given.after.as_ref().map_or(0, Gap::long);
+        let is_same = given
+            .gaps
+            .iter()
+            .map(Gap::long)
+            .eq(places.iter().map(Range::len))
+            && (after == long - end || is_open && end == long);
+        if !is_same {
+            let there = places.iter().map(Range::len);
+            let there = there.chain(Some(long - end).filter(|long| *long > 0));
+            let is = given.gaps.iter().chain(&given.after).map(Gap::long);
+            let why = format!(
+                "{} that no value says are given, and there is room for {}",
+                sizes(is),
+                sizes(there)
+            );
+            self.drop_beside(of, false, why);
+            return Ok(());
+        }
+        self.reach(window, end + after, node)?;
+        self.windows[window].is_filled = true;
+        let places = places.into_iter().map(|place| place.start).chain([end]);
+        for (at, gap) in places.zip(given.gaps.iter().chain(&given.after)) {
+            let mut at = at;
+            for run in &gap.0 {
+                if let Run::Bytes(bytes) = run {
+                    self.put_beside(window, at, bytes);
+                }
+                at += run.long();
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts bytes in a window, which is long enough, and in those that have it
+    /// in them already, where no value says them.
+    fn put_beside(&mut self, window: usize, at: usize, bytes: &[u8]) {
+        let one = &mut self.windows[window];
+        let there = one.bytes[at..].iter_mut().zip(&one.said[at..]);
+        for ((old, said), new) in there.zip(bytes) {
+            *old = *old & said | new & !said;
+        }
+        // One that had to be longer has no room yet where it stands.
+        if let (true, Some((into, from)), None) = (one.closed, one.stands, &one.undo)
+            && !self.more.contains_key(&window)
+        {
+            self.put_beside(into, from + at, bytes);
+        }
+    }
+
+    /// Leaves out what is given beside a value.
+    fn drop_beside(&mut self, of: At, is_spelled: bool, why: String) {
+        let path = self.values.source().path(of);
+        self.dropped.push(Dropped {
+            path,
+            is_spelled,
+            why,
+        });
+    }
+
+    /// The bytes of a value that holds no others, as it is spelled beside it.
+    fn spelled(&mut self, value: Option<At>, bytes: Vec<u8>) -> Vec<u8> {
+        let Some(of) = value else {
+            return bytes;
+        };
+        if let Some(original) = &self.original {
+            let is = original.bytes(of);
+            let is = is.filter(|is| is.len() == bytes.len() && **is != bytes[..]);
+            let Some(is) = is.map(<[u8]>::to_vec) else {
+                return bytes;
+            };
+            let spelled = Some((is.clone(), bytes));
+            let left = Left {
+                spelled,
+                ..Left::default()
+            };
+            self.found.push((of, left));
+            return is;
+        }
+        let given = self.beside.get(&of).and_then(|left| left.spelled.as_ref());
+        match given {
+            Some((is, instead)) if *instead == bytes => is.clone(),
+            Some(_) => {
+                let why = "the bytes given for it are of another value";
+                self.drop_beside(of, true, why.into());
+                bytes
+            }
+            None => bytes,
+        }
     }
 
     /// Adds a field to what holds it.
@@ -718,6 +947,7 @@ impl<'a> Maker<'_, 'a> {
                     Ok(bytes) => bytes,
                     Err(why) => return self.at(node, &format!("[{index}]"), why),
                 };
+                let bytes = self.spelled(Some(*at), bytes);
                 self.put(cursor.window, cursor.at, &bytes, None, node)?;
                 cursor.at += bytes.len();
             }
@@ -877,7 +1107,7 @@ impl<'a> Maker<'_, 'a> {
         };
         let room = self.with.rooms.get(&self.windows.len()).copied();
         let long = long.max(room);
-        let window = self.open(Some((cursor.window, cursor.at)), undo, long);
+        let window = self.open(Some((cursor.window, cursor.at)), undo, long, value);
         let mut inner = Cursor::start(window, 0);
         (node.window, node.start) = (window, 0);
         let node = self.add(holder, node);
@@ -1174,6 +1404,7 @@ impl<'a> Maker<'_, 'a> {
             Err(why) => return self.no(holder, slot, why),
         };
         self.named(value, of, &to);
+        let bytes = self.spelled(value, bytes);
         let mut node = Node {
             window: cursor.window,
             start: cursor.at,
@@ -1184,7 +1415,7 @@ impl<'a> Maker<'_, 'a> {
             at: value,
         };
         if undo.is_some() {
-            let window = self.open(Some((cursor.window, cursor.at)), undo, None);
+            let window = self.open(Some((cursor.window, cursor.at)), undo, None, None);
             (node.window, node.start, node.end) = (window, 0, bytes.len());
             let node = self.add(holder, node);
             self.put(window, 0, &bytes, None, node)?;
@@ -1210,15 +1441,37 @@ impl<'a> Maker<'_, 'a> {
     /// The bytes and the fields, in the order of a walk from the root. A
     /// window that is decoded is a stream, after those that hold it.
     fn laid_out(mut self, end: usize) -> Made {
-        let unsaid = |mask: &u8| *mask != 0xff;
-        let said = &self.windows[0].said;
-        let first = said.iter().position(unsaid);
-        let unsaid = first.map(|first| {
-            (
-                said.iter().copied().filter(|mask| unsaid(mask)).count(),
-                first,
-            )
-        });
+        let mut unsaid: Option<Unsaid> = None;
+        for one in self.windows.iter().filter(|one| !one.is_filled) {
+            let (gaps, end) = gaps(&one.said, &one.held);
+            let mut gaps = gaps
+                .into_iter()
+                .chain(Some(end..one.said.len()).filter(|after| !after.is_empty()))
+                .peekable();
+            let Some(first) = gaps.peek().map(|first| first.start) else {
+                continue;
+            };
+            let path = one.of.map(|of| self.values.source().path(of));
+            let all = unsaid.get_or_insert(Unsaid {
+                count: 0,
+                path: path.unwrap_or_default(),
+                at: first,
+            });
+            all.count += gaps.map(|gap| gap.len()).sum::<usize>();
+        }
+        // What was given beside a value that has no room for it.
+        let mut left: Vec<At> = (self.beside.iter())
+            .filter(|(_, left)| left.has_bytes())
+            .map(|(of, _)| *of)
+            .collect();
+        left.sort_unstable();
+        for of in left {
+            let is = self.beside[&of];
+            let is = sizes(is.gaps.iter().chain(&is.after).map(Gap::long));
+            let why = format!("{is} that no value says are given, and there is no room for them");
+            self.drop_beside(of, false, why);
+        }
+        let found = gathered(self.values.source(), std::mem::take(&mut self.found));
         let mut bases = Vec::with_capacity(self.windows.len());
         let mut streams: Vec<Stream> = Vec::new();
         let mut next = self.windows[0].bytes.len() as u64 + 1;
@@ -1285,6 +1538,21 @@ impl<'a> Maker<'_, 'a> {
             given,
             computed: self.computed,
             unsaid,
+            dropped: self.dropped,
+            found,
+        }
+    }
+}
+
+/// How many bytes there are in each place.
+fn sizes(all: impl Iterator<Item = usize>) -> String {
+    let all: Vec<usize> = all.collect();
+    match all[..] {
+        [] => "none".into(),
+        [1] => "1 byte".into(),
+        _ => {
+            let all: Vec<String> = all.iter().map(usize::to_string).collect();
+            format!("{} bytes", all.join(" + "))
         }
     }
 }

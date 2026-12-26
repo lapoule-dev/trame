@@ -42,6 +42,7 @@ use crate::model::{Extent, Library, Process, Repeat, Size};
 use crate::plan::{Parsed, Span};
 use trame_codec::{Codec, Settings};
 
+mod beside;
 mod given;
 mod layout;
 mod leaf;
@@ -52,7 +53,7 @@ mod text;
 
 pub use given::DEEPEST;
 use layout::{Patch, Source};
-pub use rest::{Piece, Rest};
+pub use rest::{Gap, Left, Piece, Rest, Run};
 
 /// How many times what follows from a change is worked out at most: each
 /// time, something that the time before moved asks for another number.
@@ -189,13 +190,50 @@ pub enum Refused {
 #[derive(Clone, Debug)]
 pub struct Made {
     pub written: Written,
-    /// How many of its bytes no value says, and where the first is: they
+    /// The bytes that no value says and that are not given beside them: they
     /// are zeros.
-    pub unsaid: Option<(usize, usize)>,
+    pub unsaid: Option<Unsaid>,
+    /// What was given beside a value ([`Rest::left`]) and does not go with it
+    /// any more: it is not in the file.
+    pub dropped: Vec<Dropped>,
     /// The values that were given and that follow from others.
     follow: HashSet<At>,
     /// Whether it is a text: no field is said of it.
     is_text: bool,
+}
+
+/// Bytes that no value says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsaid {
+    pub count: usize,
+    /// The structure that the first is in, by the names that lead to it, and
+    /// where it is there: in the file for its first structure.
+    pub path: String,
+    pub at: usize,
+}
+
+/// What no value says of a structure or of a value, and that has no place in
+/// what is made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    /// The names that lead to it.
+    pub path: String,
+    /// Whether it is how a value that holds no others is written
+    /// ([`Left::spelled`]), and not bytes of a structure.
+    pub is_spelled: bool,
+    pub why: String,
+}
+
+impl Dropped {
+    /// Says it, by the name that what no value says is given under.
+    pub fn told(&self, name: &str) -> String {
+        let Dropped { path, why, .. } = self;
+        let and = if path.is_empty() { "" } else { "." };
+        match self.is_spelled {
+            true => format!("{path}: {why} ({name}.written)"),
+            false => format!("{path}{and}{name}: {why}"),
+        }
+    }
 }
 
 pub use same::Other;
@@ -347,7 +385,9 @@ impl<'a> Writer<'a> {
         };
         let file = rest.put_in(&made.written.bytes);
         made.written.bytes = file.ok_or_else(|| Unmade::early(Refused::OtherRest))?;
-        made.unsaid = None;
+        if rest.other.is_some() {
+            made.unsaid = None;
+        }
         Ok(made)
     }
 
@@ -374,18 +414,24 @@ impl<'a> Writer<'a> {
                 encoded.push((of, read.to_vec()));
             }
         }
+        let left = match self.is_text {
+            true => Left::default(),
+            false => make::left(self, data, &encoded, (input, parsed)).map_err(Unmade::early)?,
+        };
         let mut rest = Rest {
-            of: Hash::of(&[]),
             long: input.len(),
             encoded,
-            bytes: Vec::new(),
+            left,
+            other: None,
         };
         let made = self.made(data, Some(&rest))?.written.bytes;
-        rest.of = Hash::of(&made);
-        rest.bytes = match self.is_text {
-            true => rest::of_text(self.lowered, &made, input, parsed),
-            false => rest::others(&made, input),
-        };
+        if made != input {
+            let pieces = match self.is_text {
+                true => rest::of_text(self.lowered, &made, input, parsed),
+                false => rest::others(&made, input),
+            };
+            rest.other = Some((Hash::of(&made), pieces));
+        }
         Ok(rest)
     }
 
@@ -402,6 +448,7 @@ impl<'a> Writer<'a> {
                     followed: Vec::new(),
                 },
                 unsaid: None,
+                dropped: Vec::new(),
                 follow: HashSet::new(),
                 is_text: true,
             });
@@ -430,10 +477,10 @@ impl<'a> Writer<'a> {
                 .iter()
                 .filter_map(|field| made.given[*field]),
         );
-        let unsaid = made.unsaid;
         Ok(Made {
             written,
-            unsaid,
+            unsaid: made.unsaid,
+            dropped: made.dropped,
             follow,
             is_text: false,
         })

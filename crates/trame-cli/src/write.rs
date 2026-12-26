@@ -6,7 +6,7 @@ use std::fmt;
 use trame_core::lower::Lowered;
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
-use trame_core::write::{Change, Other, Put, Refused, Rest, Said, Unmade, Writer};
+use trame_core::write::{Change, Dropped, Other, Put, Refused, Rest, Said, Unmade, Unsaid, Writer};
 
 use crate::given::REST;
 use crate::{Failed, Parser, why};
@@ -29,6 +29,9 @@ pub enum NotWritten {
     NotSo(String),
     /// The file that was made is not worth these values, which were given.
     NotWorth(Vec<Other>),
+    /// What was given beside a value, that no value says, does not go with it
+    /// any more.
+    NotBeside(Vec<Dropped>),
     /// The description that the program carries cannot be read.
     Damaged,
 }
@@ -54,6 +57,10 @@ impl fmt::Display for NotWritten {
                     )?;
                 }
                 Ok(())
+            }
+            NotWritten::NotBeside(all) => {
+                let all = all.iter().map(|one| one.told(REST));
+                f.write_str(&all.collect::<Vec<_>>().join("; "))
             }
             NotWritten::ReadsAnother(None) => {
                 f.write_str("with these values the file would not be what the description says")
@@ -91,10 +98,15 @@ pub struct Made {
     /// sizes, numbers of elements, positions, and what the description
     /// computes. None unless this was asked for ([`Making::adjust`]).
     pub others: Vec<Other>,
-    /// How many of its bytes no value says, and where the first is: they
-    /// are zeros.
-    pub unsaid: Option<(usize, usize)>,
+    /// The bytes that no value says and that were not given: they are zeros.
+    pub unsaid: Option<Unsaid>,
+    /// What was given beside a value and does not go with it any more. None
+    /// unless this was asked for ([`Making::adjust`]).
+    pub dropped: Vec<Dropped>,
 }
+
+/// Why the bytes that stand at a place of the file are not put there.
+const OTHER: &str = "its bytes go with other values, by where they are in the file";
 
 /// How a file is made from its values.
 #[derive(Clone, Copy, Debug, Default)]
@@ -102,7 +114,8 @@ pub struct Making<'r> {
     /// What the values do not say of the file ([`Parser::rest`]).
     pub rest: Option<&'r Rest>,
     /// Whether what is given and is not what follows from the rest is worked
-    /// out again, and told ([`Made::others`]). It is refused if not.
+    /// out again, and told ([`Made::others`]), and what does not go with the
+    /// values any more is left out ([`Made::dropped`]). It is refused if not.
     pub adjust: bool,
 }
 
@@ -199,8 +212,29 @@ impl Parser {
     /// The same, as it is said to be made.
     pub fn make_with(&self, data: &Put, how: &Making<'_>) -> Result<Made, NotWritten> {
         let library = self.described()?;
-        let made = self.writer(&library).make(data, how.rest);
-        let made = made.map_err(|why| self.unmade(&why))?;
+        let writer = self.writer(&library);
+        let mut made = writer.make(data, how.rest);
+        let mut dropped = Vec::new();
+        if let (Err(why), Some(rest), true) = (&made, how.rest, how.adjust)
+            && why.refused == Refused::OtherRest
+        {
+            let rest = Rest {
+                other: None,
+                ..rest.clone()
+            };
+            made = writer.make(data, Some(&rest));
+            let (path, why) = (String::new(), OTHER.into());
+            dropped.push(Dropped {
+                path,
+                is_spelled: false,
+                why,
+            });
+        }
+        let mut made = made.map_err(|why| self.unmade(&why))?;
+        dropped.append(&mut made.dropped);
+        if !dropped.is_empty() && !how.adjust {
+            return Err(NotWritten::NotBeside(dropped));
+        }
         let bytes = &made.written.bytes;
         let parsed = self.fields(bytes).map_err(failed)?;
         let parsed = parsed.ok_or_else(|| self.not_so(bytes))?;
@@ -216,6 +250,7 @@ impl Parser {
             bytes: made.written.bytes,
             fields: parsed,
             others,
+            dropped,
         })
     }
 
@@ -348,10 +383,7 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
                 path(field)
             )
         }
-        Refused::OtherRest => format!(
-            "what no value says of the file ({REST}) goes with other values: change one in the \
-             file itself, or leave {REST} out"
-        ),
+        Refused::OtherRest => format!("{REST}: {OTHER}"),
         Refused::Endless => "sizes and positions that never settle".into(),
     }
 }

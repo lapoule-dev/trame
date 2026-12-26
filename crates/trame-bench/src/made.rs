@@ -31,8 +31,11 @@ pub struct Tally {
     pub same: usize,
     /// How many bytes the files have.
     pub bytes: u64,
-    /// How many of them were given beside the values.
+    /// How many of them were given beside the values, zeros left out.
     pub beside: u64,
+    /// How many of these stand at a place of the file, and not with a
+    /// structure: they go with no other values.
+    pub placed: u64,
     /// Why files were not made whole, each with the files.
     pub not_whole: Reasons,
     /// The same from the values alone.
@@ -85,17 +88,24 @@ pub fn file(parser: &Parser, name: &str, input: &[u8], to: &mut Tally) {
         Err(why) => return not(why),
     };
     // As text, and back: what is made is made of what the text says.
-    let rest = parser.rest(input, &parsed).map(|rest| {
-        let text = format!("{{\"{}\": {}}}", given::REST, given::rest(&rest));
-        given::values(&text).ok().and_then(|given| given.rest)
-    });
-    let whole = rest.and_then(|rest| {
-        let rest = rest.expect("what no value says, as it was written");
-        let beside = rest.bytes.iter().map(|one| one.bytes.len());
-        let beside = beside.chain(rest.encoded.iter().map(|(_, bytes)| bytes.len()));
-        to.beside += beside.sum::<usize>() as u64;
+    let whole = parser.rest(input, &parsed).and_then(|rest| {
+        // The values of a text may be a list, which has no name to give it.
+        let given = match given::whole(&data.json, &rest) {
+            Some(text) => {
+                let given = given::values(&text).expect("what no value says, as it was written");
+                assert_eq!(given.values, values, "{name}");
+                given.rest.expect("what no value says")
+            }
+            None => rest.clone(),
+        };
+        assert_eq!(given, rest, "{name}");
+        let other = rest.other.iter().flat_map(|(_, all)| all);
+        let other: usize = other.map(|one| one.bytes.len()).sum();
+        let encoded = rest.encoded.iter().map(|(_, bytes)| bytes.len());
+        to.beside += (rest.left.count() + other + encoded.sum::<usize>()) as u64;
+        to.placed += other as u64;
         let how = Making {
-            rest: Some(&rest),
+            rest: Some(&given),
             adjust: false,
         };
         parser.make_with(&values, &how)
@@ -122,17 +132,26 @@ pub fn corpus(entries: &[Entry], store: &Path, descriptions: &Path) -> BTreeMap<
 pub fn render(all: &BTreeMap<String, Tally>) -> String {
     let mut text = String::from(
         "| Type | Files | The same to the last byte | Bytes | Of them given beside the values \
-         | Made from the values alone | Of them the same |\n|---|---:|---:|---:|---:|---:|---:|\n",
+         | Of these by their place in the file | Made from the values alone | Of them the same \
+         |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
     );
-    let mut sum = [0; 6];
-    let mut line = |kind: &str, counts: [u64; 6]| {
+    let mut sum = [0; 7];
+    let mut line = |kind: &str, counts: [u64; 7]| {
         let counts: Vec<String> = counts.iter().map(u64::to_string).collect();
         let _ = writeln!(text, "| {kind} | {} |", counts.join(" | "));
     };
     for (kind, tally) in all {
         let [files, whole, alone, same] =
             [tally.files, tally.whole, tally.alone, tally.same].map(|count| count as u64);
-        let counts = [files, whole, tally.bytes, tally.beside, alone, same];
+        let counts = [
+            files,
+            whole,
+            tally.bytes,
+            tally.beside,
+            tally.placed,
+            alone,
+            same,
+        ];
         line(kind, counts);
         sum.iter_mut()
             .zip(counts)

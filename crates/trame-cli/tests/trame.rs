@@ -808,7 +808,17 @@ fn write_makes_a_file_from_what_parse_prints() {
     let why = format!("trame: VALUES: size: 3 is given, and {size} follows from the rest\n");
     assert_eq!(write(&wrong, &[]), (Some(1), Vec::new(), why));
     let why = format!("trame: VALUES: worked out again: size: 3 is given, and it is {size}\n");
-    assert_eq!(write(&wrong, &["--adjust"]), (Some(0), old, why));
+    assert_eq!(write(&wrong, &["--adjust"]), (Some(0), old.clone(), why));
+
+    // What no value says has its place, or there is no file.
+    let after = r#""_rest":{"size":SIZE}"#.replace("SIZE", &old.len().to_string());
+    assert_eq!(whole.matches(&after).count(), 1, "{whole}");
+    let more = whole.replace(&after, r#""_rest":{"size":0,"gaps":["ab"],"after":2}"#);
+    let why = "_rest: 1 + 2 bytes that no value says are given, and there is room for none";
+    let told = format!("trame: VALUES: {why}\n");
+    assert_eq!(write(&more, &[]), (Some(1), Vec::new(), told));
+    let told = format!("trame: VALUES: left out: {why}\n");
+    assert_eq!(write(&more, &["--adjust"]), (Some(0), old, told));
 
     let (code, out, told) = write("[", &[]);
     assert_eq!((code, &out[..]), (Some(1), &b""[..]), "{told}");

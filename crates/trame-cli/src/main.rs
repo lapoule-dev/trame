@@ -77,9 +77,13 @@
 //! error names it. What no value says is zero, and standard error says how
 //! many bytes that is.
 //!
-//! `parse --whole` adds what the values of a file do not say, under the name
-//! `_rest`: the bytes that are in no field, and those that were compressed,
-//! as they were. `write --from` then gives the same file, to the last byte.
+//! `parse --whole` adds what the values of a file do not say, to each
+//! structure under the name `_rest`: the bytes that are in no field, and
+//! those that were compressed, as they were. `write --from` then gives the
+//! same file, to the last byte. When values are changed, moved or taken out,
+//! the rest of each structure goes with it. What has no room any more, or is
+//! of a value that is another, is an error, or left out with `--adjust` and
+//! named.
 //!
 //! An instance read at a position that cannot be read in a file, and
 //! that nothing the file needs asks for, is left out of its data: the
@@ -148,7 +152,7 @@ use std::process::ExitCode;
 
 use trame_cli::formats::{Format, Formats};
 use trame_cli::parquet::{self, Selection};
-use trame_cli::{Engine, Error, LeftOut, Making, Other, Parser, Value, batch, given};
+use trame_cli::{Engine, Error, LeftOut, Making, Other, Parser, Rest, Unsaid, Value, batch, given};
 
 const USAGE: &str = "\
 usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
@@ -493,13 +497,13 @@ fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
         if args.whole {
             let rest = whole(parser, &input)
                 .map_err(|why| one(format!("what no value says is not told: {why}")))?;
-            if json.pop() != Some('}') {
-                return Err(one(
-                    "--whole: its values have no name to be told beside".into()
-                ));
-            }
-            let and = if json.ends_with('{') { "" } else { "," };
-            json += &format!("{and}\"{}\":{rest}}}", given::REST);
+            json = given::whole(&json, &rest).ok_or_else(|| {
+                let why = format!(
+                    "--whole: its values have no name to be told beside, or have {}",
+                    given::REST
+                );
+                one(why)
+            })?;
         }
         return Ok((json, told));
     }
@@ -593,14 +597,13 @@ fn elements(field: &str, parser: &Parser, file: &Path) -> ExitCode {
     }
 }
 
-/// What no value says of a file, as JSON.
-fn whole(parser: &Parser, input: &[u8]) -> Result<String, String> {
+/// What no value says of a file.
+fn whole(parser: &Parser, input: &[u8]) -> Result<Rest, String> {
     let parsed = parser.fields(input).map_err(|error| error.to_string())?;
     let parsed = parsed.ok_or(NOT)?;
-    let rest = parser
+    parser
         .rest(input, &parsed)
-        .map_err(|error| error.to_string())?;
-    Ok(given::rest(&rest))
+        .map_err(|error| error.to_string())
 }
 
 /// That a file is not what the description says, then where and why.
@@ -789,13 +792,24 @@ fn made(from: &Path, adjust: bool, parser: &Parser) -> ExitCode {
             from.display()
         );
     }
-    if let Some((count, first)) = made.unsaid {
+    for one in &made.dropped {
+        eprintln!(
+            "trame: {}: left out: {}",
+            from.display(),
+            one.told(given::REST)
+        );
+    }
+    if let Some(Unsaid { count, path, at }) = made.unsaid {
         let are = match count {
             1 => "1 byte is",
             count => &format!("{count} bytes are"),
         };
+        let of = match path.is_empty() {
+            true => String::new(),
+            false => format!(" of {path}"),
+        };
         eprintln!(
-            "trame: {}: {are} said by no value, and zero: from {first} on",
+            "trame: {}: {are} said by no value, and zero: from byte {at}{of} on",
             from.display()
         );
     }

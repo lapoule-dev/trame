@@ -89,8 +89,8 @@ file:
   twice, a list where one value is asked for, a number that does not fit, a
   name that its enum does not have, a value where the condition does not
   hold: each is refused, with the path. So is a field that nothing says.
-- The bytes that no value says are zero, and are told: how many, and where
-  the first is.
+- The bytes that no value says are zero, and are told: how many, in which
+  structure the first is, and where. Those of what is decoded count too.
 - Decimal text gives the float next to it, as everywhere. One that would be
   infinite, or that would be zero and is not, is refused.
 
@@ -114,10 +114,27 @@ description followed the other way round. As built, to confirm:
 
 **What the values do not say.** A file may have bytes in no field, and what is
 compressed may be compressed in other ways. `Writer::rest` gives both
-(`Rest`): the bytes that are missing, and the compressed ones, by the hash of
-what they decode to. With them the file is the same to the last byte. They go
-with the values they came with, which a hash holds them to: with others they
-are refused.
+(`Rest`), and with them the file is the same to the last byte. As built, to
+confirm:
+
+- **What no value says of a structure stands with it** (`Left`), and goes
+  where it goes: a packet that is moved, copied or taken out has its bytes
+  with it, and one whose time to live is changed keeps the others. A
+  structure has such bytes when it has a length of its own, is decoded, or is
+  the file: those between what its values say, and those after the last.
+- There has to be room for them: as many gaps, each as long. When there is
+  not, they are refused, with both sizes, or left out and told with
+  `--adjust`. A structure whose length is not given is made as long as they
+  ask.
+- A value written in another way than others of its worth, as a string with
+  something after its end or a NaN with bits of its own, has its bytes beside
+  it, with those that it would have. They are for that value, and refused
+  with another one.
+- Compressed bytes are found by the hash of what they decode to: they are
+  used where a value was not changed, and what was changed is compressed anew.
+- What remains goes by its place in the file, which a hash holds to the very
+  values it came with: today the blanks of a text, and nothing else in the
+  corpus.
 
 **The command.**
 
@@ -126,8 +143,10 @@ are refused.
   writes to no file (5.9).
 - `trame write --from VALUES DESCRIPTION` prints the file that is made from
   values, in JSON or in YAML, as `trame parse` prints them.
-- `trame parse --whole` prints with the values what they do not say, under
-  the name `_rest`, and `write --from` takes it.
+- `trame parse --whole` prints with the values what they do not say, in each
+  structure under the name `_rest`, and `write --from` takes it: `gaps` and
+  `after` are bytes, how many zeros, or a list of both, and `written` has the values that are
+  written in another way, each with its bytes and those it would have.
 
 **How it is held to be right.**
 
@@ -142,6 +161,9 @@ are refused.
   same to the last byte, and without, where it has to give the same values.
 - Texts drawn at random in JSON, YAML and lines are written again: the same to
   the last byte with `_rest`, and worth the same without.
+- Boxes drawn at random, with bytes that nothing says in and after them, are
+  changed, moved, copied and taken out of what is printed: the file is the
+  one that the same changes make of the boxes.
 - The same files drawn at random are made again from their values without
   their sizes, counts and positions: they have to come out the same.
 
