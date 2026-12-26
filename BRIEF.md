@@ -61,11 +61,11 @@ for each subject. Read the pages that your task is about, and no others.
 - [formats.md](brief/formats.md): the known formats in one graph, from any file down to each, and why an arrow stands; what describing ours to the end showed (point 126).
 - [corpus.md](brief/corpus.md): the files of tests by type, their manifest, how they are read (section 9; points 33, 35, 63).
 - [research/README.md](research/README.md): the research that comes before the design of the judge: theorems to check again, hypotheses, metrics.
-- [judge.md](brief/judge.md): gates, cost in bits, relations, held-out records, null inputs; designed with the maintainer in [design/judge.md](design/judge.md) (section 6; points 11, 110).
-- [search.md](brief/search.md): base engines, only the possible is proposed, evolution, budgets, distribution of the search (sections 7, 8; point 10).
+- [judge.md](brief/judge.md): gates, cost in bits, relations, held-out records, null inputs; designed with the maintainer in [design/judge.md](design/judge.md) (section 6; points 11, 110); a first scorer (point 129).
+- [search.md](brief/search.md): base engines, only the possible is proposed, evolution, budgets, distribution of the search (sections 7, 8; point 10); a first search, tried on JPEG files (point 130).
 - [proposer.md](brief/proposer.md): after M10, search in the style of AlphaGo included (section 12).
 - [plan.md](brief/plan.md): what comes first, the two phases, what is given back to Kaitai (section 11; points 29, 82).
 - [repository.md](brief/repository.md): workspace, engineering rules, how it is made better to work in (sections 10, 13; point 113).
-- [open.md](brief/open.md): decisions that nobody else can take (points 1, 2, 3, 4).
+- [open.md](brief/open.md): decisions that nobody else can take (points 1, 2, 3, 4, 131).
 - [decisions.md](brief/decisions.md): one line for each decision of the maintainer, and the page that holds it.
 - [references.md](brief/references.md): papers and specifications (section 15).
