@@ -23,6 +23,10 @@
 //! - Several numbers may give the size that is wanted, once divided as in
 //!   `size: len / 2`. The one that is there stays when it does. Else the
 //!   least is taken, and it is told ([`Written::chosen`]).
+//! - A number may be said by the elements of a list together, some bits in
+//!   each, that goes on until one says that it ends. When it is too great for
+//!   them the list gets one more, like its last. It never gets one less: the
+//!   form that was there still says it.
 //! - Where an expression cannot be turned round, or could be in two ways,
 //!   the change is refused ([`Refused`]).
 //! - Bytes that are all the same and whose size cannot be turned round, or
@@ -46,8 +50,8 @@ use std::sync::Arc;
 
 pub use crate::computed::Among;
 use crate::computed::{
-    ALL, At, Becomes, HeldBits, Known, Leaf, Numbers, Of, Place, Read, Spans, Truth, Turned,
-    Unturned, Values, most_work,
+    ALL, At, Becomes, HeldBits, Known, Leaf, Numbers, Of, Place, Read, Short, Spans, Truth, Turned,
+    Unturned, Values, Worked, most_work,
 };
 use crate::contents::Item;
 use crate::expr::{Expr, Value};
@@ -64,6 +68,7 @@ mod leaf;
 mod make;
 mod rest;
 mod same;
+mod spliced;
 mod sums;
 mod text;
 pub mod writing;
@@ -73,6 +78,7 @@ use given::Given;
 use layout::{Patch, Source};
 pub use make::code;
 pub use rest::{Gap, Left, Piece, Rest, Run};
+use spliced::Moved;
 use sums::Stays;
 pub use sums::Unheld;
 
@@ -432,7 +438,7 @@ enum By {
     Relation,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Edit {
     to: Put,
     /// What asks for that: several do when each leaves a choice.
@@ -440,6 +446,7 @@ struct Edit {
 }
 
 /// What asks for a value, and which others it would take as well.
+#[derive(Clone)]
 struct Asked {
     by: By,
     to: i128,
@@ -487,6 +494,61 @@ impl Edit {
             Some(Among::To(_) | Among::Any) => 0,
         });
         held.fold(0, |all, one| all | one)
+    }
+}
+
+/// The bytes of a file, and the fields that a run finds in it.
+type File = (Vec<u8>, Parsed);
+
+/// How many elements a list whose elements say a number together gets at most
+/// ([`ROUNDS`] is for all the lists of a file): as many as a number of 128
+/// bits takes, at 7 bits each.
+const LONGER: usize = 18;
+
+/// Why what follows from a change is not there.
+enum Stop {
+    Refused(Refused),
+    /// The elements of a list say a number together, and one greater than
+    /// the greatest that they hold is asked for.
+    Short {
+        list: usize,
+        most: i128,
+        why: Box<Refused>,
+    },
+}
+
+impl From<Refused> for Stop {
+    fn from(refused: Refused) -> Stop {
+        Stop::Refused(refused)
+    }
+}
+
+/// What was not so in a file before it changed.
+#[derive(Clone)]
+struct Was {
+    wrong: HashSet<(Of, Said)>,
+    /// Which relations are left as they are.
+    stays: Stays,
+    /// Those that did not hold: nothing for a file that is made.
+    not_held: Option<Vec<(Unheld, Worked)>>,
+}
+
+impl Was {
+    fn moved(self, moved: &Moved) -> Was {
+        let wrong = self.wrong.into_iter();
+        let wrong = wrong.filter_map(|(of, said)| Some((moved.of(of)?, said)));
+        let not_held = self.not_held.map(|all| {
+            let all = all.into_iter().filter_map(|(one, worked)| {
+                let field = moved.to(one.field)?;
+                Some((Unheld { field, ..one }, worked))
+            });
+            all.collect()
+        });
+        Was {
+            wrong: wrong.collect(),
+            stays: self.stays.moved(moved),
+            not_held,
+        }
     }
 }
 
@@ -575,19 +637,26 @@ impl<'a> Writer<'a> {
         input: &[u8],
         parsed: &Parsed,
         changes: &[Change],
-    ) -> Result<Written, Refused> {
+    ) -> Result<Written, Box<Unmade>> {
         let mut edits = BTreeMap::new();
         for Change { field, number, to } in changes {
             edits.insert((*field, *number), Edit::new(to.clone(), By::Hand));
         }
         // What this says of the file as it is and is not so is no business
         // of a change.
-        let before: HashSet<(Of, Said)> = self.look(input, parsed, |values, reads| {
+        let wrong: HashSet<(Of, Said)> = self.look(input, parsed, |values, reads| {
             let rules = rules(values, reads);
             let wrong = rules.iter().filter(|rule| rule.is_wrong());
             wrong.map(|one| (one.of, one.said)).collect()
         });
-        self.settle(input, parsed, edits, (&before, true), &|_| false, None)
+        let not_held = self.not_held(input, parsed).1;
+        let was = Was {
+            wrong,
+            stays: Stays::before(&not_held),
+            not_held: Some(not_held),
+        };
+        let settled = self.settled((input, parsed), edits, true, was, &|_| false);
+        settled.map(|(written, _)| written)
     }
 
     /// A file made from its values, as those that a file gives: a structure
@@ -694,12 +763,6 @@ impl<'a> Writer<'a> {
         }
         let code = self.code.filter(|_| !as_is);
         let made = make::make(self, code, data, rest).map_err(Unmade::early)?;
-        let unmade = |refused| {
-            Box::new(Unmade {
-                refused,
-                fields: made.fields.clone(),
-            })
-        };
         let kept = |field: usize| made.given[field].is_some();
         let stays = match rest {
             _ if as_is => Stays::All,
@@ -709,28 +772,38 @@ impl<'a> Writer<'a> {
             }
             _ => Stays::Known(HashMap::new()),
         };
-        let settle = |must| {
-            let (edits, before) = (BTreeMap::new(), HashSet::new());
-            let how = (&before, must);
-            let written = self.settle(&made.bytes, &made.fields, edits, how, &kept, Some(&stays));
-            let mut written = written?;
-            self.said(&mut written, &made.free, must)?;
-            Ok(written)
+        let was = Was {
+            wrong: HashSet::new(),
+            stays,
+            not_held: None,
         };
-        let written = settle(true).or_else(|_| settle(false)).map_err(unmade)?;
+        let settle = |must| -> Result<_, Box<Unmade>> {
+            let file = (&made.bytes[..], &made.fields);
+            let (mut written, moves) =
+                self.settled(file, BTreeMap::new(), must, was.clone(), &kept)?;
+            let (mut given, mut free) = (made.given.clone(), made.free.clone());
+            let mut lists = made.lists.clone();
+            for moved in &moves {
+                moved.given(&mut given);
+                moved.fields(&mut free);
+                moved.fields(&mut lists);
+            }
+            let said = self.said(&mut written, (&free, &lists), must);
+            said.map_err(|refused| {
+                let fields = written.fields.clone();
+                Box::new(Unmade { refused, fields })
+            })?;
+            Ok((written, given))
+        };
+        let (written, given) = settle(true).or_else(|_| settle(false))?;
         let unheld = written.unheld.iter().filter_map(|one| {
             let told = |put: &Result<Put, String>| Some(sums::said(put.as_ref().ok()?));
             let both = (told(&one.is)?, told(&one.wanted)?);
-            Some((made.given[one.field]?, one.number, both))
+            Some((given[one.field]?, one.number, both))
         });
         let unheld: Vec<_> = unheld.collect();
         let mut follow = made.computed;
-        follow.extend(
-            written
-                .followed
-                .iter()
-                .filter_map(|field| made.given[*field]),
-        );
+        follow.extend(written.followed.iter().filter_map(|field| given[*field]));
         Ok(Made {
             written,
             unsaid: made.unsaid,
@@ -746,11 +819,28 @@ impl<'a> Writer<'a> {
 
     /// Refuses the first of these fields that nothing in the file says, or
     /// nothing that `must` be so. One that several numbers fit was chosen.
-    fn said(&self, written: &mut Written, free: &[usize], must: bool) -> Result<(), Refused> {
+    /// Of a list that was not given, its elements say a number together.
+    fn said(
+        &self,
+        written: &mut Written,
+        (free, lists): (&[usize], &[usize]),
+        must: bool,
+    ) -> Result<(), Refused> {
         if free.is_empty() {
             return Ok(());
         }
         let file = (&written.bytes[..], &written.fields);
+        if !lists.is_empty() {
+            let spans = &written.fields.spans;
+            let numbers = self.numbers(file, must);
+            let is_said = |list: &&usize| {
+                let inside = **list..=**list + spans[**list].inside as usize;
+                numbers.iter().any(|(field, _)| inside.contains(field))
+            };
+            if let Some(list) = lists.iter().find(|list| !is_said(list)) {
+                return Err(Refused::Missing { field: *list });
+            }
+        }
         let mut said = self.choices(file, must);
         let related = self.related((&written.bytes, &written.fields), free)?;
         said.extend(related.into_iter().map(|field| ((field, None), None)));
@@ -797,6 +887,17 @@ impl<'a> Writer<'a> {
         })
     }
 
+    /// The fields that the sizes, the counts and the positions of a file say.
+    fn numbers(&self, (bytes, fields): (&[u8], &Parsed), must: bool) -> HashSet<Leaf> {
+        self.look(bytes, fields, |values, reads| {
+            let rules = rules(values, reads).into_iter();
+            let rules = rules.filter(|rule| (rule.must || !must) && !rule.said.is_truth());
+            let ways = rules.filter_map(|rule| turn(values, &rule, &|_| 0, true).ways.ok());
+            let numbers = ways.flatten().flatten();
+            numbers.map(|one| one.leaf).collect()
+        })
+    }
+
     /// Those of some fields that could be other numbers.
     fn chosen(
         &self,
@@ -824,31 +925,89 @@ impl<'a> Writer<'a> {
         chosen.collect()
     }
 
+    /// The file with these edits and with what follows from them, and how the
+    /// places of its fields moved: a list whose elements say a number
+    /// together has as many as it takes.
+    fn settled(
+        &self,
+        (input, parsed): (&[u8], &Parsed),
+        mut edits: BTreeMap<Leaf, Edit>,
+        must: bool,
+        mut was: Was,
+        kept: &dyn Fn(usize) -> bool,
+    ) -> Result<(Written, Vec<Moved>), Box<Unmade>> {
+        let mut grown: Option<File> = None;
+        let mut moves: Vec<Moved> = Vec::new();
+        // The last list that grew, how many elements it got, and the greatest
+        // number that its elements held.
+        let mut last: Option<(usize, usize, i128)> = None;
+        loop {
+            let file = grown.as_ref();
+            let (input, parsed) = file.map_or((input, parsed), |(input, parsed)| (input, parsed));
+            let is_kept = |field: usize| {
+                let mut before = moves.iter().rev();
+                let was = before.try_fold(field, |field, moved| moved.from(field));
+                was.is_some_and(kept)
+            };
+            let unmade = |refused| {
+                let fields = parsed.clone();
+                Box::new(Unmade { refused, fields })
+            };
+            let (list, most, why) =
+                match self.settle(input, parsed, edits.clone(), must, &was, &is_kept) {
+                    Ok(mut written) => {
+                        let new = moves.iter().enumerate().map(|(nth, moved)| {
+                            let after = moves[nth + 1..].iter();
+                            after.fold(moved.at, |field, moved| moved.to(field).unwrap_or(field))
+                        });
+                        written.followed.extend(new);
+                        written.followed.sort_unstable();
+                        written.followed.dedup();
+                        return Ok((written, moves));
+                    }
+                    Err(Stop::Refused(why)) => return Err(unmade(why)),
+                    Err(Stop::Short { list, most, why }) => (list, most, *why),
+                };
+            let more = match last {
+                Some((of, more, held)) if of == list => {
+                    if more == LONGER || most <= held {
+                        return Err(unmade(why));
+                    }
+                    more + 1
+                }
+                _ => 1,
+            };
+            if moves.len() == ROUNDS {
+                return Err(unmade(why));
+            }
+            last = Some((list, more, most));
+            let Some(next) = self.longer(input, parsed, list).map_err(unmade)? else {
+                return Err(unmade(why));
+            };
+            let (file, moved) = next;
+            edits = moved.leaves(edits);
+            was = was.moved(&moved);
+            grown = Some(file);
+            moves.push(moved);
+        }
+    }
+
     /// Changes what says a size, a number of elements or a position that is
-    /// not so any more, until all is. `before` is what was not so already,
-    /// and stays, and `must` whether only what has to be so is looked at. A
-    /// field that is `kept` changes when nothing else can. `stays` is which
-    /// relations are left as they are in a file that is made: in one that
-    /// changes, those that did not hold.
+    /// not so any more, until all is. `must`: only what has to be so is
+    /// looked at. A field that is `kept` changes when nothing else can.
     fn settle(
         &self,
         input: &[u8],
         parsed: &Parsed,
         mut edits: BTreeMap<Leaf, Edit>,
-        (before, must): (&HashSet<(Of, Said)>, bool),
+        must: bool,
+        was: &Was,
         kept: &dyn Fn(usize) -> bool,
-        stays: Option<&Stays>,
-    ) -> Result<Written, Refused> {
+    ) -> Result<Written, Stop> {
         let mut keys = self.look(input, parsed, |values, reads| {
             self.keys(parsed, values, reads)
         });
-        let is_made = stays.is_some();
-        let not_held = match is_made {
-            true => Vec::new(),
-            false => self.not_held(input, parsed).1,
-        };
-        let was = Stays::before(&not_held);
-        let stays = stays.unwrap_or(&was);
+        let (before, stays) = (&was.wrong, &was.stays);
         // The last field that its relation changed.
         let mut related = None;
         let mut now = self.laid_out(input, parsed, &edits, &keys)?;
@@ -862,9 +1021,9 @@ impl<'a> Writer<'a> {
                 let new = self.keys(parsed, values, reads);
                 let same = !rules.iter().any(Rule::is_wrong) && new == keys;
                 keys = new;
-                self.follow(input, parsed, values, &rules, &mut edits, kept)?;
+                self.follow(input, parsed, (values, reads), &rules, &mut edits, kept)?;
                 related = self.relate((values, reads), stays, same, &mut edits)?;
-                Ok(same && related.is_none())
+                Ok::<bool, Stop>(same && related.is_none())
             })?;
             if settled {
                 let mut followed: Vec<usize> = edits
@@ -895,9 +1054,9 @@ impl<'a> Writer<'a> {
                     }
                     None => Vec::new(),
                 };
-                let not_held = match is_made {
-                    true => self.not_held(&now.0, &now.1).1,
-                    false => not_held,
+                let not_held = match &was.not_held {
+                    None => self.not_held(&now.0, &now.1).1,
+                    Some(not_held) => not_held.clone(),
                 };
                 let not_so = self.look(&now.0, &now.1, |values, reads| {
                     let rules = rules(values, reads).into_iter();
@@ -922,13 +1081,13 @@ impl<'a> Writer<'a> {
             }
             now = self.laid_out(input, parsed, &edits, &keys)?;
         }
-        Err(match related {
+        Err(Stop::Refused(match related {
             Some(field) => Refused::Value {
                 field,
                 why: "what it has to be never settles".into(),
             },
             None => Refused::Endless,
-        })
+        }))
     }
 
     /// Whether what an engine found in a file that was written is what it had
@@ -1081,11 +1240,11 @@ impl<'a> Writer<'a> {
         &self,
         input: &[u8],
         parsed: &Parsed,
-        values: &Values<'v, Spans<'v>>,
+        (values, reads): (&Values<'v, Spans<'v>>, &[Option<Read<'v>>]),
         rules: &[Rule<'v>],
         edits: &mut BTreeMap<Leaf, Edit>,
         kept: &dyn Fn(usize) -> bool,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), Stop> {
         // The fields that what is right as it is depends on, once a choice
         // asks for them.
         let held = OnceCell::new();
@@ -1103,7 +1262,17 @@ impl<'a> Writer<'a> {
             });
             held.contains(&field)
         };
+        // The list whose elements say too small a number together.
+        let list = |short: Short| {
+            let has = |at: &usize| *at + parsed.spans[*at].inside as usize >= short.field;
+            let is_list = |at: &usize| reads[*at].is_some_and(|read| read.array) && has(at);
+            let list = (0..short.field).rev().find(is_list)?;
+            let repeat = &reads[list]?.attr().repeat;
+            let is_open = matches!(repeat, Some(Repeat::Until(_))) && !kept(list);
+            is_open.then_some((list, short.most))
+        };
         let mut stuck = None;
+        let mut short = None;
         let mut moved = false;
         for one in rules.iter().filter(|rule| rule.is_wrong()) {
             let by = By::Rule(one.of, one.said);
@@ -1118,7 +1287,7 @@ impl<'a> Writer<'a> {
                 &|field| if kept(field.0) { ALL } else { held(field) },
                 false,
             );
-            let rounds = turned.rounds;
+            let (rounds, lacks) = (turned.rounds, turned.short);
             let turned = turned.ways.or_else(|why| match is_truth {
                 // One that is given is not what was meant to be so.
                 true => Err(why),
@@ -1198,14 +1367,14 @@ impl<'a> Writer<'a> {
                 match of {
                     // What asked first asks for something else now.
                     By::Rule(at, said) if wrong_too(at, said) => continue,
-                    _ if is_truth => return Err(untrue(values, one, among)),
+                    _ if is_truth => return Err(untrue(values, one, among).into()),
                     _ => {
-                        return Err(Refused::Twice {
+                        return Err(Stop::Refused(Refused::Twice {
                             field: field.0,
                             said: one.said,
                             by: one.field().unwrap_or_default(),
                             wanted,
-                        });
+                        }));
                     }
                 }
             }
@@ -1213,6 +1382,7 @@ impl<'a> Writer<'a> {
                 moved = true;
                 continue;
             }
+            short = short.or_else(|| list(lacks?));
             stuck.get_or_insert_with(|| match one.field() {
                 Some(field) if !is_truth => Refused::Stuck {
                     field,
@@ -1224,8 +1394,13 @@ impl<'a> Writer<'a> {
                 _ => untrue(values, one, among),
             });
         }
-        match stuck {
-            Some(stuck) if !moved => Err(stuck),
+        match (stuck, short) {
+            (Some(why), Some((list, most))) if !moved => Err(Stop::Short {
+                list,
+                most,
+                why: Box::new(why),
+            }),
+            (Some(why), None) if !moved => Err(Stop::Refused(why)),
             _ => Ok(()),
         }
     }
@@ -1301,20 +1476,20 @@ impl<'a> Writer<'a> {
             let old = parsed.bytes(input, &span).unwrap_or_default();
             let of = &self.lowered.fields[of as usize];
             let (bytes, mask) = leaf::bytes(self.lowered, of, old, &edit.to).map_err(refused)?;
-            let stream = layout::stream_of(parsed, span.start);
-            let start = (span.start - layout::start_of(parsed, stream)) as usize;
-            let patch = Patch {
-                at: start..start + old.len(),
-                bytes,
-                mask,
-                field: *field,
-            };
-            for (one, patches) in patches.iter_mut().enumerate() {
-                if one == stream || (one != 0 && layout::copies(parsed, one, stream)) {
-                    patches.push(patch.clone());
-                }
-            }
+            let at = span.start..span.start + old.len() as u64;
+            layout::put(parsed, &mut patches, at, (bytes, mask), *field);
         }
+        self.lay(input, parsed, patches, keys)
+    }
+
+    /// The file with these patches in each of its streams.
+    fn lay(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+        patches: Vec<Vec<Patch>>,
+        keys: &[Option<(usize, Undo)>],
+    ) -> Result<(Vec<u8>, Parsed), Refused> {
         let functions = &self.functions;
         let sources: Vec<Option<Source<'_>>> = keys
             .iter()

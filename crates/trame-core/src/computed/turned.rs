@@ -108,6 +108,17 @@ pub(crate) struct Turned {
     /// Whether it does with a field what leaves something out, as a division
     /// does: several numbers may give one.
     pub rounds: bool,
+    /// A field that would do if it held greater numbers.
+    pub short: Option<Short>,
+}
+
+/// Fields that hold too small a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Short {
+    /// One of them, by its place among those of the run.
+    pub field: usize,
+    /// The greatest that they hold together.
+    pub most: i128,
 }
 
 /// What an expression that only leads somewhere leads to.
@@ -124,6 +135,9 @@ pub(super) enum Leads<'a> {
     Computes,
 }
 
+/// The greatest number that a size, a count or a position is.
+const LARGEST: i128 = u64::MAX as i128;
+
 /// Which bits of the number of a field may not change.
 pub(crate) type HeldBits<'s> = dyn Fn(Leaf) -> i128 + 's;
 
@@ -139,6 +153,7 @@ pub(super) struct Aim<'s> {
     /// Why there is none, as far as was seen.
     pub why: Unturned,
     pub rounds: bool,
+    pub short: Option<Short>,
     /// Whether what is so already, of a truth, is turned round too.
     pub is_all: bool,
 }
@@ -415,6 +430,7 @@ impl<'a> Values<'a, Spans<'a>> {
                 among,
             }]
         };
+        aim.lacks(leaf.0, &fits, within);
         aim.found(fits.pick(within, self.number_at(at), held).map(one));
     }
 
@@ -458,6 +474,7 @@ impl<'a> Values<'a, Spans<'a>> {
         let held = digits.iter();
         let held = held.map(|one| ((aim.held)(one.leaf) & mask(one)) << one.shift);
         let picked = fits.pick((0, most), now.sum(), held.sum());
+        aim.lacks(digits[0].leaf.0, &fits, (0, most));
         aim.found(picked.and_then(|(number, among)| {
             let one = |one: &Digits| Becomes {
                 leaf: one.leaf,
@@ -710,6 +727,7 @@ impl<'s> Aim<'s> {
             ways: Vec::new(),
             why: Unturned::Fixed,
             rounds: false,
+            short: None,
             is_all: false,
         }
     }
@@ -721,6 +739,16 @@ impl<'s> Aim<'s> {
                 false => Ok(self.ways),
             },
             rounds: self.rounds,
+            short: self.short,
+        }
+    }
+
+    /// Says that a field would do if it held greater numbers than those
+    /// from one to another, when that is so.
+    fn lacks(&mut self, field: usize, fits: &Fits, (from, most): (i128, i128)) {
+        let greater = (most.saturating_add(1), LARGEST);
+        if fits.ends((from, most)).is_none() && fits.ends(greater).is_some() {
+            self.short.get_or_insert(Short { field, most });
         }
     }
 

@@ -235,6 +235,96 @@ fn a_condition_is_what_its_field_says() {
     );
 }
 
+/// A number in as many bytes as it takes, seven bits in each: the lowest
+/// first, or the highest.
+const LOW: &str = "low: {seq: [{id: g, type: g, repeat: until, repeat-until: not _.more}], \
+  instances: {v: {value: '(g[0].v + (g.size > 1 ? g[1].v << 7 : 0) + (g.size > 2 ? g[2].v << 14 : 0) + (g.size > 3 ? g[3].v << 21 : 0))'}}, \
+  types: {g: {seq: [{id: more, type: b1}, {id: v, type: b7}]}}}";
+const HIGH: &str = "high: {seq: [{id: g, type: 'g(_index, _index != 0 ? g[_index - 1].all : 0)', repeat: until, repeat-until: not _.more}], \
+  instances: {v: {value: g.last.all}}, \
+  types: {g: {params: [{id: nth, type: s4}, {id: before, type: u8}], seq: [{id: more, type: b1}, {id: v, type: b7}], \
+    instances: {all: {value: before * 128 + v}}}}}";
+
+#[test]
+fn a_number_takes_the_bytes_that_it_needs() {
+    let mut rows = "
+        seq: [{id: n, type: low}, {id: t, size: n.v}, {id: e, type: u1}], types: {LOW} => 01 aa ee => t: aabb => 02aabbee n.g[0].v
+        => 01 aa ee => t: X127 => 7fX127ee n.g[0].v
+        => 01 aa ee => t: X128 => 8001X128ee n.g[0].more n.g[0].v n.g[1]
+        => 01 aa ee => t: X300 => ac02X300ee n.g[0].more n.g[0].v n.g[1] n.g[1].v
+        => 01 aa ee => t: X20000 => a09c01X20000ee n.g[0].more n.g[0].v n.g[1] n.g[1].more n.g[1].v n.g[2]
+        ## The longer form is still one of them.
+        => 8200 aaaa ee => t: bb => 8100bbee n.g[0].v
+        => ff808000 00*127 ee => t: bb => 81808000bbee n.g[0].v
+        ## What is given is not what follows.
+        => 01 aa ee => t: X300; n.g[0].v: 0x2c => t would take 300 bytes, and its size is 44: no field of the file says it
+        => 01 aa ee => n.g[0].more: 1 => n.g[0] is the last, and what ends its list does not hold: (not _.more), where _.more is true
+        seq: [{id: n, type: high}, {id: t, size: n.v}, {id: e, type: u1}], types: {HIGH} => 01 aa ee => t: X300 => 822cX300ee n.g[0].more n.g[0].v n.g[1] n.g[1].v
+        => 8001 aa ee => t: aabb => 8002aabbee n.g[1].v
+        ## The size of what holds it, and a position after it.
+        seq: [{id: l, type: u1}, {id: b, size: l, type: b}, {id: at, type: u2}, {id: c, type: strz}], instances: {d: {pos: at, type: u1}}, types: {LOW, b: {seq: [{id: n, type: low}, {id: t, size: n.v}]}}
+          => 02 01aa 0006 00 07 => b.t: X128 => 828001X12800860007 l b.n.g[0].more b.n.g[0].v b.n.g[1] at
+        ## One of another list goes on as it was.
+        seq: [{id: n, type: low, repeat: expr, repeat-expr: 2}, {id: t, size: 'n[0].v'}, {id: r, size: 'n[1].v'}], types: {LOW} => 0102 aa bbcc => t: X128 => 800102X128bbcc n[0].g[0].more n[0].g[0].v n[0].g[1]
+        => 0102 aa bbcc => r: X128; t: X300 => ac028001X300X128 n[0].g[0].more n[0].g[0].v n[0].g[1] n[0].g[1].v n[1].g[0].more n[1].g[0].v n[1].g[1] n[1].g[1].v
+        ## What did not hold stays so, wherever it is once a list grew.
+        seq: [{id: n, type: low}, {id: t, size: n.v}, {id: a, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: a}}], types: {LOW} => 01 aa 05 09 => t: X128 => 8001X1280509 n.g[0].more n.g[0].v n.g[1]
+        "
+    .replace("LOW", LOW)
+    .replace("HIGH", HIGH);
+    for many in [20_000, 300, 128, 127] {
+        rows = rows.replace(&format!("X{many}"), &"bb".repeat(many));
+    }
+    writes(&rows);
+}
+
+/// A number takes 18 elements more, and all of them 64.
+#[test]
+fn how_much_the_numbers_of_a_file_grow_is_bounded() {
+    // Of numbers of one bit each.
+    let all = (0..20).map(|nth| format!("(g.size > {nth} ? g[{nth}].v.to_i << {nth} : 0)"));
+    let all = all.collect::<Vec<_>>().join(" + ");
+    let source = format!(
+        "{{meta: {{id: t}}, seq: [{{id: n, type: n}}, {{id: t, size: n.v}}], types: {{ \
+         n: {{seq: [{{id: g, type: g, repeat: until, repeat-until: not _.more}}], instances: {{v: {{value: '{all}'}}}}}}, \
+         g: {{seq: [{{id: more, type: b1}}, {{id: r, type: b6}}, {{id: v, type: b1}}]}}}}}}"
+    );
+    let of_all = |lists: usize| {
+        format!(
+            "{{meta: {{id: t}}, seq: [{{id: n, type: low, repeat: expr, repeat-expr: {lists}}}, \
+             {{id: t, size: 'n[_index].v', repeat: expr, repeat-expr: {lists}}}], types: {{{LOW}}}}}"
+        )
+    };
+    // What writes is the same with every engine.
+    let [parser, ..] = parsers(&source);
+    let long = |count: usize| {
+        let text = "00".repeat(count);
+        let written = parser.write(&[1, 0], &[("t", &text)]);
+        written.map(|written| written.bytes.len() - count)
+    };
+    assert_eq!(long((1 << 19) - 1).unwrap(), 19);
+    let why = long(1 << 19).unwrap_err().to_string();
+    assert_eq!(
+        why,
+        "t would take 524288 bytes, and its size is 524287: what says it cannot say that"
+    );
+    for (lists, is_written) in [(64, true), (65, false)] {
+        let [parser, ..] = parsers(&of_all(lists));
+        let input = [vec![1; lists], vec![0; lists]].concat();
+        let paths: Vec<String> = (0..lists).map(|nth| format!("t[{nth}]")).collect();
+        let long = "00".repeat(128);
+        let changes: Vec<_> = paths.iter().map(|path| (&path[..], &long[..])).collect();
+        let written = parser.write(&input, &changes);
+        match is_written {
+            true => assert_eq!(written.unwrap().bytes.len(), lists * 130),
+            false => assert_eq!(
+                written.unwrap_err().to_string(),
+                "t[64] would take 128 bytes, and its size is 1: what says it cannot say that"
+            ),
+        }
+    }
+}
+
 #[test]
 fn an_end_and_a_room_are_kept() {
     writes(
