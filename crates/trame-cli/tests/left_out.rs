@@ -104,6 +104,7 @@ fn the_library_gives_the_data_and_what_was_left_out_of_it() {
         let data = parser.data(&BOXES_FILE).unwrap().expect("no match");
         let expected = Data {
             end: 7,
+            furthest: 7,
             json: BOXES_DATA.into(),
             left_out: boxes_left_out(),
             uncomputed: Vec::new(),
@@ -137,13 +138,15 @@ fn parse_prints_the_data_and_says_what_was_left_out() {
         ("whole.bin", &[1, 0, 0, 5, 0, 6]),
     ];
     let dir = directory("parse", &files);
+    let told = BOXES_LINES.to_owned()
+        + "trame: file.bin: nothing is read past byte 7, of 8: --whole prints the rest\n";
     for engine in ["tiered", "compiled", "reference"] {
         let args = ["parse", "--engine", engine, "t.ksy", "file.bin"];
         let (code, out, err) = run_in(&dir, &args);
         // The file is what the description says: the code is that of one.
         assert_eq!(code, Some(0), "{engine}");
         assert_eq!(out, format!("{BOXES_DATA}\n"), "{engine}");
-        assert_eq!(err, BOXES_LINES, "{engine}");
+        assert_eq!(err, told, "{engine}");
         // Each file has its own lines, and one with nothing left out none.
         let args = [
             "parse",
@@ -161,7 +164,7 @@ fn parse_prints_the_data_and_says_what_was_left_out() {
         );
         assert_eq!(code, Some(0), "{engine}");
         assert_eq!(out, format!("{whole}\n{BOXES_DATA}\n"), "{engine}");
-        assert_eq!(err, BOXES_LINES, "{engine}");
+        assert_eq!(err, told, "{engine}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

@@ -436,6 +436,9 @@ impl Runner {
 pub struct Data {
     /// How many bytes of the file the description reads.
     pub end: usize,
+    /// Where the last byte that is read ends: past `end` when instances are
+    /// read at positions that are.
+    pub furthest: usize,
     /// The data, as JSON.
     pub json: String,
     /// The instances that are not in the data: they could not be read in
@@ -849,6 +852,16 @@ impl Parser {
         Some((path, parsed.end_of(last)))
     }
 
+    /// Where the last byte of the file that a field holds ends.
+    fn furthest(&self, input: &[u8], parsed: &Parsed) -> usize {
+        let spans = parsed.spans.iter().enumerate();
+        let read = spans.filter(|(_, span)| !self.is_unread(span));
+        let ends = read.filter_map(|(at, _)| usize::try_from(parsed.end_of(at)).ok());
+        // Those of bytes that were made are past the file.
+        let ends = ends.filter(|end| *end <= input.len());
+        ends.fold(parsed.end, usize::max)
+    }
+
     /// Whether a field found is of no bytes: the mark of an instance left
     /// out, or a number that was worked out.
     fn is_unread(&self, span: &Span) -> bool {
@@ -980,6 +993,7 @@ impl Parser {
         let uncomputed = told.each(|event| json.write(event))?.to_vec();
         Ok(Some(Data {
             end: parsed.end,
+            furthest: self.furthest(input, &parsed),
             json: json.finish(),
             left_out: self.left_out(&parsed),
             uncomputed,

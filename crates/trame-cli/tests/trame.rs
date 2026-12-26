@@ -870,6 +870,50 @@ fn a_dash_is_the_standard_input() {
     assert_eq!(not, (Some(1), Vec::new(), told.into()));
 }
 
+/// The description stops at the second byte. An instance is read further on
+/// when the first one says so.
+const STOPS: &str = "
+meta:
+  id: t
+seq:
+  - id: at
+    type: u1
+  - id: next
+    type: u1
+instances:
+  far:
+    pos: at
+    type: u1
+    if: at > 0
+";
+
+#[test]
+fn parse_says_where_reading_stops() {
+    let dir = command::directory(
+        "stops",
+        &[
+            ("t.ksy", STOPS.as_bytes()),
+            ("all.bin", &[4, 1, 0, 0, 7]),
+            ("some.bin", &[2, 1, 7, 0, 0]),
+            ("two.bin", &[0, 1, 0, 0, 0]),
+        ],
+    );
+    let stops = |file: &str, at: usize| {
+        format!("trame: {file}: nothing is read past byte {at}, of 5: --whole prints the rest\n")
+    };
+    for engine in ["reference", "compiled", "tiered"] {
+        let args = [
+            "--engine", engine, "t.ksy", "all.bin", "some.bin", "two.bin",
+        ];
+        let (code, _, told) = run_in(&dir, &[&["parse"], &args[..]].concat());
+        let expected = stops("some.bin", 3) + &stops("two.bin", 2);
+        assert_eq!((code, told), (Some(0), expected), "{engine}");
+        let whole = run_in(&dir, &[&["parse", "--whole"], &args[..]].concat());
+        assert_eq!((whole.0, &whole.2[..]), (Some(0), ""), "{engine}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn write_makes_a_file_from_what_parse_prints() {
     let dir = command::directory("made", &[("none", "")]);
