@@ -6,7 +6,7 @@
 //! Nothing else here is read or written yet: the lowering refuses each of
 //! the others by name.
 
-use super::{Attr, What};
+use super::{Attr, InstanceBody, Library, Type, What};
 use crate::expr::{BinOp, Expr};
 use crate::plan::ByteSet;
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,33 @@ impl Relation {
             Quantity::Checksum { algorithm, .. } => Some(*algorithm),
             _ => None,
         })
+    }
+}
+
+impl Type {
+    /// Whether one of its own fields, or of its instances that are read, has
+    /// a relation.
+    pub fn has_relation(&self) -> bool {
+        let read = self.instances.iter().filter_map(|one| match &one.body {
+            InstanceBody::Read { attr, .. } => Some(&**attr),
+            InstanceBody::Value { .. } => None,
+        });
+        let mut all = self.seq.iter().chain(read);
+        all.any(|attr| attr.relation.is_some())
+    }
+}
+
+impl Library {
+    /// Whether a field of one of its types has a relation.
+    pub fn has_relations(&self) -> bool {
+        let mut left: Vec<&Type> = self.roots.iter().collect();
+        while let Some(ty) = left.pop() {
+            if ty.has_relation() {
+                return true;
+            }
+            left.extend(&ty.types);
+        }
+        false
     }
 }
 

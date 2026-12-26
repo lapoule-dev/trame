@@ -537,17 +537,40 @@ pub(super) struct Scope<'v, 'a, S> {
     /// of the description: it says `null`, and names any description by
     /// its name.
     said: bool,
+    /// What `_[i]` is, in an expression of a relation: that is worked out
+    /// once the file is read, whichever field it is on.
+    measured: Option<&'v dyn Fn(i128) -> Evaluated>,
 }
+
+/// The handle of `_` in the value of a relation: what is measured.
+const MEASURED: u64 = 6 << 32;
 
 impl<'v, 'a, S: Source> Scope<'v, 'a, S> {
     pub(super) fn new(values: &'v Values<'a, S>, at: Place) -> Self {
-        let said = false;
-        Scope { values, at, said }
+        Scope {
+            values,
+            at,
+            said: false,
+            measured: None,
+        }
     }
 
     pub(super) fn said(values: &'v Values<'a, S>, at: Place) -> Self {
-        let said = true;
-        Scope { values, at, said }
+        Scope {
+            said: true,
+            ..Scope::new(values, at)
+        }
+    }
+
+    pub(super) fn of_relation(
+        values: &'v Values<'a, S>,
+        at: Place,
+        measured: &'v dyn Fn(i128) -> Evaluated,
+    ) -> Self {
+        Scope {
+            measured: Some(measured),
+            ..Scope::new(values, at)
+        }
     }
 
     /// The type an expression stands in.
@@ -664,6 +687,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
     fn name(&self, name: &str) -> Evaluated {
         match (name, self.at.index) {
             ("null", _) if self.said => Ok(Value::Obj(NOTHING)),
+            ("_", _) if self.measured.is_some() => Ok(Value::Obj(MEASURED)),
             ("_index", Some(index)) => Ok(Value::Int(index as i128)),
             ("_io", _) => self.values.stream(self.at.within),
             ("_sizeof", _) => match self.said {
@@ -686,7 +710,10 @@ impl<S: Source> Env for Scope<'_, '_, S> {
             },
             Handle::Stream(at) => values.of_stream(at, name, self.at),
             Handle::Array(at) => {
-                let count = values.count_for(at, self.at)?;
+                let count = match self.measured {
+                    Some(_) => values.source.count(at),
+                    None => values.count_for(at, self.at)?,
+                };
                 match name {
                     "size" | "length" => Ok(Value::Int(count as i128)),
                     "first" | "last" if count > 0 => {
@@ -817,6 +844,9 @@ impl<S: Source> Env for Scope<'_, '_, S> {
 
     fn element(&self, obj: u64, index: i128) -> Option<Evaluated> {
         let values = self.values;
+        if let (MEASURED, Some(measured)) = (obj, self.measured) {
+            return Some(measured(index));
+        }
         let out_of = |len| Err(EvalError::IndexOutOfRange { index, len });
         let at = usize::try_from(index);
         match Handle::of(obj) {

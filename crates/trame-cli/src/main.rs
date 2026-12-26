@@ -60,6 +60,16 @@
 //! standard error says where it stopped, in which field and why, one line
 //! for each thing that could not go on at that place.
 //!
+//! A description may say what a field has to be, a checksum among others
+//! (`-relation`). `check` works each out, and standard error says those that
+//! do not hold: where the field is, what it is and what it should be, or why
+//! that cannot be worked out. The file is what the description says all the
+//! same.
+//!
+//! ```text
+//! trame: FILE: does not hold: chunks[2].crc is 0x00000000, and should be 0x2144df1c
+//! ```
+//!
 //! `write` prints one file again, with other values: `--set` names a field by
 //! its path in the data (`chunks[2].body.width`, and `[-1]` for the last), and
 //! gives its value as `--param` does. The sizes, the numbers of elements and
@@ -173,7 +183,8 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
        trame formats [--licences]
 
 parse   prints what each file holds as JSON, one line for each file
-check   says whether each file is what the description says
+check   says whether each file is what the description says, and which of its
+        checksums and other relations do not hold
 write   prints a file again with other values, or a file made from its values,
         with the sizes, counts and positions that follow from them
         A FILE is the standard input when it is -
@@ -520,7 +531,30 @@ fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
     }
     // Checked by the plan that keeps no field, which goes deeper.
     let not_told = |error| one(format!("what was left out is not told: {error}"));
-    Ok((line, checked.left_out.map_or_else(not_told, left)))
+    let mut told = checked.left_out.map_or_else(not_told, left);
+    told.extend(unheld(parser, &input));
+    Ok((line, told))
+}
+
+/// What is said of the relations of the description that do not hold in a
+/// file, or why they are not looked at.
+fn unheld(parser: &Parser, input: &[u8]) -> Vec<String> {
+    let not = |why: String| vec![format!("the relations are not looked at: {why}")];
+    match parser.states_relations() {
+        Ok(true) => {}
+        Ok(false) => return Vec::new(),
+        Err(damaged) => return not(damaged.to_string()),
+    }
+    let parsed = match parser.fields(input) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return not(NOT.into()),
+        // Recording every field can be too much where checking is not.
+        Err(error) => return not(error.to_string()),
+    };
+    match parser.unheld(input, &parsed) {
+        Ok(all) => (all.iter().map(|one| format!("does not hold: {one}"))).collect(),
+        Err(damaged) => not(damaged.to_string()),
+    }
 }
 
 /// How many bytes are read at once, and how many are read ahead: what is

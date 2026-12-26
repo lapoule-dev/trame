@@ -61,7 +61,7 @@ use crate::model::{Attr, Enum, Library};
 
 pub use names::is_name;
 use names::{Slot, State, Use, Worked};
-pub use wrong::{Fault, Step, Wrong};
+pub use wrong::{Fault, Step, Wrong, path};
 
 /// How many levels of expressions are gone through at once: those of an
 /// expression, of the values it names, and so on. One takes four kilobytes

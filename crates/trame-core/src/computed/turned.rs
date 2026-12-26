@@ -26,6 +26,10 @@ impl<'a> Read<'a> {
     pub fn attr(&self) -> &'a Attr {
         self.held.attr
     }
+
+    pub(super) fn held(&self) -> Holding<'a> {
+        self.held
+    }
 }
 
 /// A field that holds a number, by its place among those of the run, and

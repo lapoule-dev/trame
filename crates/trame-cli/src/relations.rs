@@ -1,0 +1,95 @@
+//! What a description says that a field has to be, and is not in a file.
+
+use std::fmt;
+
+use trame_core::lower::{Lowered, Reading};
+use trame_core::plan::Parsed;
+use trame_core::write::{self, Put};
+
+use crate::formats::Damaged;
+use crate::{Parser, write::path};
+
+/// A relation that a description states of a field, a checksum among others,
+/// and that does not hold in a file, or is not known to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unheld {
+    /// The path of the field, as [`Parser::write`] takes it.
+    pub path: String,
+    /// What the field is, or why that is not known.
+    pub is: Result<String, String>,
+    /// What it should be, or why that cannot be worked out.
+    pub wanted: Result<String, String>,
+}
+
+impl fmt::Display for Unheld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = &self.path;
+        match (&self.is, &self.wanted) {
+            (Ok(is), Ok(wanted)) => write!(f, "{path} is {is}, and should be {wanted}"),
+            (Err(why), Ok(wanted)) => write!(f, "{path} should be {wanted}, and is not: {why}"),
+            (_, Err(why)) => {
+                write!(f, "{path}: what it should be cannot be worked out: {why}")
+            }
+        }
+    }
+}
+
+impl Parser {
+    /// The relations that the description states of its fields and that do
+    /// not hold in a file, from the fields that were found in it
+    /// ([`Parser::fields`]). The file is what the description says all the
+    /// same.
+    pub fn unheld(&self, input: &[u8], parsed: &Parsed) -> Result<Vec<Unheld>, Damaged> {
+        let library = self.described()?;
+        if !library.has_relations() {
+            return Ok(Vec::new());
+        }
+        let found = self.writer(library).unheld(input, parsed);
+        let named = found.into_iter().map(|one| self.named(parsed, one));
+        Ok(named.collect())
+    }
+
+    /// Whether the description states relations: a checksum of a field, a
+    /// length, a count.
+    pub fn states_relations(&self) -> Result<bool, Damaged> {
+        Ok(self.described()?.has_relations())
+    }
+
+    pub(crate) fn named(&self, parsed: &Parsed, one: write::Unheld) -> Unheld {
+        let shown = |put: Put| shown(&self.lowered, parsed, one.field, one.is_checksum, &put);
+        let number = one.number.map(|number| format!("[{number}]"));
+        Unheld {
+            path: path(&self.lowered, parsed, one.field) + &number.unwrap_or_default(),
+            is: one.is.map(shown),
+            wanted: one.wanted.map(shown),
+        }
+    }
+}
+
+/// A value as a change gives it: a checksum in hexadecimal, with every digit
+/// of its field, and any other number in digits. A text is between quotes.
+pub(crate) fn shown(
+    lowered: &Lowered,
+    parsed: &Parsed,
+    field: usize,
+    is_checksum: bool,
+    put: &Put,
+) -> String {
+    let size = match lowered.fields[parsed.spans[field].field as usize].reading {
+        Reading::Number(of) | Reading::Column { of, .. } => of.size(),
+        _ => 0,
+    };
+    match put {
+        Put::Int(number) if is_checksum && *number >= 0 => {
+            format!("0x{number:0digits$x}", digits = 2 * size)
+        }
+        Put::Int(number) => number.to_string(),
+        Put::Float(number) => format!("{number:?}"),
+        Put::Bool(bit) => bit.to_string(),
+        Put::Str(text) => format!("{text:?}"),
+        Put::Bytes(bytes) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+        // As it was given.
+        Put::Said(text) | Put::Word(text) => text.clone(),
+        Put::List(_) | Put::Map(_) | Put::Null => "no value of its own".into(),
+    }
+}

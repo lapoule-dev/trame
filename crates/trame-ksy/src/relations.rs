@@ -42,9 +42,7 @@ use trame_core::model::check::{self, Step, Wrong};
 use trame_core::model::deps::Place;
 use trame_core::model::enrich::measured;
 use trame_core::model::tree::Tree;
-use trame_core::model::{
-    Algorithm, Alphabet, Codec, InstanceBody, Own, Quantity, Region, Relation, Type,
-};
+use trame_core::model::{Algorithm, Alphabet, Codec, Own, Quantity, Region, Relation};
 use trame_core::typing;
 
 use crate::import::{Res, byte, expression, integer, key_text, mapping, refuse, text};
@@ -212,7 +210,7 @@ fn region<'y>(node: &Yaml, get: impl Fn(&str) -> Option<&'y Yaml>) -> Res<Region
 }
 
 /// Something in a relation that cannot mean anything.
-pub(crate) struct Fault {
+pub struct Fault {
     /// The description, by its index in the library.
     pub file: usize,
     /// The way of keys to it.
@@ -220,9 +218,16 @@ pub(crate) struct Fault {
     pub said: String,
 }
 
+impl Fault {
+    /// Where it is, as a path of keys: `/types/header/seq/0/-relation`.
+    pub fn path(&self) -> String {
+        typing::path(&self.at)
+    }
+}
+
 /// What cannot mean anything in the relations of a library.
-pub(crate) fn faults(tree: &Tree) -> impl Iterator<Item = Fault> {
-    let related = tree.nodes().iter().any(|node| has_relation(node.ty));
+pub fn faults(tree: &Tree) -> impl Iterator<Item = Fault> {
+    let related = tree.nodes().iter().any(|node| node.ty.has_relation());
     let mut found = match related {
         true => check::faults(tree),
         false => Vec::new(),
@@ -233,15 +238,6 @@ pub(crate) fn faults(tree: &Tree) -> impl Iterator<Item = Fault> {
         at: way(tree, &fault),
         said: said(&fault.wrong),
     })
-}
-
-fn has_relation(ty: &Type) -> bool {
-    let read = ty.instances.iter().filter_map(|one| match &one.body {
-        InstanceBody::Read { attr, .. } => Some(&**attr),
-        InstanceBody::Value { .. } => None,
-    });
-    let mut all = ty.seq.iter().chain(read);
-    all.any(|attr| attr.relation.is_some())
 }
 
 /// The way of keys to the relation that a fault is in.

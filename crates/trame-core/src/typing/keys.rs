@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::wrong::written;
+use super::wrong::path;
 use super::{Fault, Kind, Scope, Step, Typing, Wrong};
 use crate::encoding::Encoding;
 use crate::expr::Expr;
@@ -187,7 +187,7 @@ impl<'a> Check<'_, 'a> {
                 way.extend_from_slice(first);
                 self.tell(Wrong::NameTwice {
                     name: id.to_string(),
-                    first: written(&way),
+                    first: path(&way),
                 });
             }
             None => {
