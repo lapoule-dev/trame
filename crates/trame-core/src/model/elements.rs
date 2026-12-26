@@ -6,18 +6,23 @@
 //! for the end of the file, which may never come.
 //!
 //! That is so when the first type of a description ends with a field that is
-//! repeated to the end of the stream, and when what an element is depends on
-//! nothing but what is before the first of them and its own bytes. Anything
-//! that may depend on something else is refused, with where it is said:
+//! repeated to the end of the stream, or up to an element that a condition
+//! finds, as the chunks of an image; and when what an element is, and whether
+//! it is the last one, depend on nothing but what is before the first of them
+//! and its own bytes. Anything that may depend on something else is refused,
+//! with where it is said:
 //!
 //! - where the stream ends, or where the element stands in it (`_io`, and what
-//!   is read at a position);
+//!   is read at a position); but that the elements may end where the stream
+//!   does, `_io.eof`, is said by the stream itself once it ends;
 //! - the other elements, or how many there are (the name of the field,
 //!   `_index`);
 //! - what follows in the stream (a text, whose runs go as far as they can).
 //!
 //! What is read in a window, whose size is said, is held to less: the end of
-//! the window is not the end of the stream.
+//! the window is not the end of the stream. The first type of another
+//! description has its own stream there too, `_root._io` for the types of
+//! that description.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -27,7 +32,7 @@ use super::{
     Attr, Endian, Extent, InstanceBody, Level, Library, Process, Quantity, Repeat, Size, Switch,
     Text, Type, What,
 };
-use crate::expr::Expr;
+use crate::expr::{BinOp, Expr, UnOp};
 
 /// A library whose files are read element by element.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,8 +40,15 @@ pub struct Elements {
     /// The field that they are the elements of: the last of the first type.
     pub field: String,
     /// The same library, but for that field: it has as many elements as there
-    /// are whole ones, and what follows them is not read.
+    /// are whole ones, and what follows them is not read. Neither is the one
+    /// that a condition finds to be the last, nor one for which it cannot be
+    /// worked out.
     pub library: Library,
+    /// The same library again when a condition finds the last element: this
+    /// one reads a file whose elements are there up to that one.
+    pub last: Option<Library>,
+    /// Whether the elements may end where the stream does.
+    pub is_to_end: bool,
 }
 
 /// Why the files of a library cannot be read element by element.
@@ -58,7 +70,8 @@ impl fmt::Display for Whole {
 
 impl std::error::Error for Whole {}
 
-const NONE: &str = "its first type does not end with a field that is repeated to the end";
+const NONE: &str = "its first type does not end with a field that is repeated to the end or \
+                    until a condition holds";
 const END: &str = "it depends on where the stream ends";
 const PLACE: &str = "it depends on where it stands in the stream";
 const OTHERS: &str = "it depends on the other elements";
@@ -69,30 +82,103 @@ const UNKNOWN: &str = "what it reads is not said by a type of the description";
 /// How the files of this library are read element by element, or why they
 /// cannot be.
 pub fn elements(library: &Library) -> Result<Elements, Whole> {
+    let none = || Whole {
+        at: None,
+        why: NONE,
+    };
+    let mut library = library.clone();
+    let field = library
+        .roots
+        .first_mut()
+        .and_then(|root| root.seq.last_mut());
+    let field = field.ok_or_else(none)?;
+    let id = field.id.clone().ok_or_else(none)?;
+    let (until, is_to_end) = match field.repeat.replace(Repeat::ToEnd) {
+        Some(Repeat::ToEnd) => (None, true),
+        Some(Repeat::Until(cond)) => found(cond),
+        _ => return Err(none()),
+    };
+    let mut last = None;
+    if let Some(until) = until {
+        let valid = field.valid.clone();
+        let is_not = Expr::Unary(UnOp::Not, Box::new(until.clone()));
+        let of = field.valid.get_or_insert_default();
+        of.expr = Some(match of.expr.take() {
+            Some(expr) => Expr::Binary(BinOp::And, Box::new(expr), Box::new(is_not)),
+            None => is_not,
+        });
+        last = Some((Repeat::Until(until), valid));
+    }
+    stand_alone(&library, &id)?;
+    let last = last.map(|(repeat, valid)| {
+        let mut library = library.clone();
+        let field = library.roots[0].seq.last_mut().expect("its last field");
+        (field.repeat, field.valid) = (Some(repeat), valid);
+        library
+    });
+    let field = library.roots[0].seq.last_mut().expect("its last field");
+    field.repeat = Some(Repeat::Many { min: 0 });
+    Ok(Elements {
+        field: id,
+        library,
+        last,
+        is_to_end,
+    })
+}
+
+/// What finds the last element in the condition that a list ends by, and
+/// whether the list ends where the stream does too: `_io.eof`, by itself or
+/// beside something else.
+fn found(cond: Expr) -> (Option<Expr>, bool) {
+    let (mut until, mut is_to_end) = (None, false);
+    let mut left = vec![cond];
+    while let Some(cond) = left.pop() {
+        match cond {
+            Expr::Binary(BinOp::Or, one, other) => left.extend([*other, *one]),
+            Expr::Member(of, name) if name == "eof" && *of == Expr::Name("_io".into()) => {
+                is_to_end = true;
+            }
+            cond => {
+                until = Some(match until.take() {
+                    Some(until) => Expr::Binary(BinOp::Or, Box::new(until), Box::new(cond)),
+                    None => cond,
+                });
+            }
+        }
+    }
+    (until, is_to_end)
+}
+
+/// Whether the elements of the last field of a library, which goes to the
+/// end, stand alone.
+fn stand_alone(library: &Library, field: &str) -> Result<(), Whole> {
     let tree = Tree::new(library);
-    let root = *tree.roots().first().ok_or(Whole {
-        at: None,
-        why: NONE,
-    })?;
-    let last = tree.nodes()[root].ty.seq.last();
-    let field = last.filter(|last| last.repeat == Some(Repeat::ToEnd));
-    let field = field.and_then(|field| field.id.clone()).ok_or(Whole {
-        at: None,
-        why: NONE,
-    })?;
-    let others = others(tree.nodes()[root].ty, &field);
+    let root = tree.roots()[0];
+    let others = others(tree.nodes()[root].ty, field);
     let mut look = Look {
         tree: &tree,
         root,
         others,
-        // Those read in the stream itself, then those read in a window.
-        seen: [false, true].map(|_| vec![false; tree.nodes().len()]),
-        left: vec![(root, true)],
+        open: BTreeSet::from([root]),
+        seen: Default::default(),
+        left: Vec::new(),
     };
-    while let Some((ty, is_open)) = look.left.pop() {
-        if !std::mem::replace(&mut look.seen[usize::from(is_open)][ty], true) {
-            look.ty(ty, is_open)?;
+    // Again when one more is read in the stream than was known.
+    loop {
+        // Those read in a window, then those read in the stream itself.
+        look.seen = [false, true].map(|_| vec![false; tree.nodes().len()]);
+        look.left.push((root, true));
+        while let Some((ty, is_open)) = look.left.pop() {
+            if !std::mem::replace(&mut look.seen[usize::from(is_open)][ty], true) {
+                look.ty(ty, is_open)?;
+            }
         }
+        let open = tree.roots().iter().copied();
+        let open: BTreeSet<usize> = open.filter(|root| look.seen[1][*root]).collect();
+        if open == look.open {
+            break;
+        }
+        look.open = open;
     }
     // The elements start and end at a byte.
     let (last, before) = tree.nodes()[root]
@@ -109,10 +195,7 @@ pub fn elements(library: &Library) -> Result<Elements, Whole> {
             });
         }
     }
-    let mut library = library.clone();
-    let last = library.roots[0].seq.last_mut().expect("its last field");
-    last.repeat = Some(Repeat::Many { min: 0 });
-    Ok(Elements { field, library })
+    Ok(())
 }
 
 /// The names that stand for the elements, or for something that is worked out
@@ -146,14 +229,14 @@ fn names(expr: &Expr, of: &BTreeSet<String>) -> bool {
     named(expr, &mut |name, _| of.contains(name))
 }
 
-/// Whether a name of an expression, by itself or as a member of something, is
-/// one that is looked for.
-fn named(expr: &Expr, is: &mut dyn FnMut(&str, bool) -> bool) -> bool {
+/// Whether a name of an expression, by itself or as a member of something
+/// that is given too, is one that is looked for.
+fn named(expr: &Expr, is: &mut dyn FnMut(&str, Option<&Expr>) -> bool) -> bool {
     let mut left = vec![expr];
     while let Some(expr) = left.pop() {
         let found = match expr {
-            Expr::Name(name) => is(name, false),
-            Expr::Member(_, name) | Expr::Call(_, name, _) => is(name, true),
+            Expr::Name(name) => is(name, None),
+            Expr::Member(of, name) | Expr::Call(of, name, _) => is(name, Some(of)),
             _ => false,
         };
         if found {
@@ -215,6 +298,8 @@ struct Look<'t, 'a> {
     tree: &'t Tree<'a>,
     root: usize,
     others: BTreeSet<String>,
+    /// The first types of descriptions that are read in the stream itself.
+    open: BTreeSet<usize>,
     seen: [Vec<bool>; 2],
     /// The types that are left to look at, and whether they are read in the
     /// stream itself.
@@ -272,13 +357,18 @@ impl<'a> Look<'_, 'a> {
 
     fn expr(&self, expr: &Expr, ty: usize, is_open: bool) -> Result<(), &'static str> {
         let mut why = None;
-        named(expr, &mut |name, is_member| {
+        let nodes = self.tree.nodes();
+        let root = self.tree.roots()[nodes[ty].file];
+        named(expr, &mut |name, of| {
             why = match name {
+                "_io" if of == Some(&Expr::Name("_root".into())) && !self.open.contains(&root) => {
+                    None
+                }
                 // The stream of another structure may be the whole one.
-                "_io" if is_open || is_member => Some(PLACE),
+                "_io" if is_open || of.is_some() => Some(PLACE),
                 "_io" => None,
                 // A name alone is one of the type that it stands in.
-                name if (is_member || ty == self.root) && self.others.contains(name) => {
+                name if (of.is_some() || ty == self.root) && self.others.contains(name) => {
                     Some(OTHERS)
                 }
                 _ => None,
@@ -365,7 +455,7 @@ impl<'a> Look<'_, 'a> {
         }
         for expr in exprs {
             self.expr(expr, ty, is_open)?;
-            if is_field && named(expr, &mut |name, is_member| name == "_index" && !is_member) {
+            if is_field && named(expr, &mut |name, of| name == "_index" && of.is_none()) {
                 return Err(OTHERS);
             }
         }
