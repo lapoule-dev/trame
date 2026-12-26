@@ -273,6 +273,20 @@ fn a_structure_of_one_type_of_a_choice_is_handed_as_the_one_that_was_read() {
     );
 }
 
+/// A rule is told that it is read ahead only where one is.
+#[test]
+fn a_function_makes_no_rule_be_told_more_than_it_needs() {
+    let params = |far: &str| {
+        let lowered = lowered(&described(&format!(
+            "seq: [{{id: k, type: kid}}, {{id: z, type: hdr}}], types: {{hdr: {{seq: [{{id: a, type: u1}}, {{id: x, size: 1, process: 'said(_parent.k)'}}]}}, kid: {{seq: [{{id: b, type: u1}}], instances: {{far: {{pos: {far}, type: u1}}}}}}}}"
+        )));
+        let params = lowered.plan.rules.iter().map(|rule| rule.params);
+        params.collect::<Vec<_>>()
+    };
+    assert_eq!(params("2"), [0, 1, 1, 1]);
+    assert_eq!(params("_root.z.a"), [0, 2, 3, 2]);
+}
+
 /// What a rule recorded is dropped when it read ahead: where its structure
 /// was is then nowhere. What it hands to a function is not then what it is
 /// once all is read.
@@ -283,6 +297,15 @@ fn a_structure_that_is_read_later_is_left_out() {
         "
         0, size: 1, process: 'said(_root.z)' => t::kid/far <- t/k: expr/a structure that is read later or read again, handed
         '_root.z.x[0]', type: u1 => t::kid/far <- t/k: expr/a value of what hands a structure to a function, read ahead or again
+        # Placed by what the function does not make, it is read.
+        _root.z.a, type: u1 => all read
+        ",
+    );
+    // A type that is not defined says itself where it ends.
+    unreads(
+        &described("seq: [{id: k, type: kid}, {id: z, type: hdr}], types: {hdr: {seq: [{id: s, type: said(_parent.k)}, {id: a, type: u1}]}, kid: {seq: [{id: b, type: u1}], instances: {far: {pos: $}}}}"),
+        "
+        _root.z.a, type: u1 => t::kid/far <- t/k: expr/a value of what hands a structure to a function, read ahead or again
         ",
     );
 }

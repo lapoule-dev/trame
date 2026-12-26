@@ -302,6 +302,10 @@ impl<'a> Lowerer<'a> {
         known
     }
 
+    pub(super) fn follows_any(&self) -> bool {
+        !self.forgets.followed.is_empty()
+    }
+
     pub(super) fn follows(&self, one: One) -> bool {
         self.forgets.followed.contains(&one)
     }

@@ -411,7 +411,7 @@ pub(super) fn elsewhere(body: &InstanceBody) -> bool {
 }
 
 /// The expressions of a type, but for those of the types inside it.
-fn written(ty: &Type) -> Vec<&Expr> {
+pub(super) fn written(ty: &Type) -> Vec<&Expr> {
     let mut all = Vec::new();
     if let Some(Endian::Switch(choice)) = &ty.endian {
         all.push(&choice.on);
