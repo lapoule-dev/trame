@@ -1,7 +1,8 @@
 //! What a search proposes is worth saying, and what it claims is counted:
 //! a chain is proposed only when its walking shows more than the
-//! description grows by to say it, and a number put where no size is said
-//! claims the width.
+//! description grows by to say it, a number put where no size is said
+//! claims the width, and a claim that gains less than it risks is left
+//! behind.
 
 mod common;
 
@@ -204,4 +205,64 @@ fn a_search_counts_a_number_that_claims_the_width_with_its_files() {
     let parent = &found.nodes[number.parent.unwrap()];
     assert_eq!(parent.words, "null/f0: its first 2 bytes apart");
     assert_eq!((number.claims.len(), number.predicted_read), (0, 1.0));
+}
+
+#[test]
+fn a_claim_that_gains_less_than_it_risks_is_left_behind() {
+    // Files that start with five times eight bytes of two values, then a
+    // byte that is always the same, and go on with any bytes.
+    let mut random = Random::new(7);
+    let file = |random: &mut Random| {
+        let pairs: [&[u8]; 5] = [&[0, 1], &[2, 3], &[4, 5], &[6, 7], &[8, 9]];
+        let twos = pairs.map(|pair| random.among(pair, 8)).concat();
+        [&twos[..], &[0x55], &random.bytes(30)].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
+    let limits = Limits {
+        budget: 100,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &[], &limits).unwrap();
+    // The best candidate cuts the forty bytes and the one after them, and
+    // claims nothing: the byte that is always the same is a number.
+    let best = &found.nodes[found.kept[0].id];
+    let lines = [
+        "f0: bytes [8], when there is room",
+        "f1: bytes [8], when there is room",
+        "f2: bytes [8], when there is room",
+        "f3: bytes [8], when there is room",
+        "f4: bytes [8], when there is room",
+        "f5: u1, when there is room",
+        "f6: bytes [to the end]",
+        "",
+    ];
+    assert_eq!(found.kept[0].outline, lines.join("\n"));
+    assert_eq!((best.claims.len(), best.predicted_read), (0, 1.0));
+    // The candidate of the least sum says that byte as a constant. It
+    // saves more bits on the files seen, and fewer than it risks: a new
+    // file with another byte there is refused, and all that the cuts save
+    // is lost with it.
+    let least = found
+        .nodes
+        .iter()
+        .min_by(|one, other| one.sum.total_cmp(&other.sum));
+    let least = least.unwrap();
+    let constant = found.kept[0]
+        .outline
+        .replace("u1, when there is room", "constant 55");
+    assert_eq!(outline(&least.library), constant);
+    let claims: Vec<&str> = least
+        .claims
+        .iter()
+        .map(|claim| claim.words.as_str())
+        .collect();
+    assert_eq!(claims, ["null/f5: starts with the 1 bytes 55"]);
+    assert!(least.sum < best.sum);
+    assert!(least.expected_saving_bits < best.expected_saving_bits);
+    // 1 - 49 / (50 * 50) of what it saves.
+    let saved = found.nodes[0].sum - least.sum;
+    assert!((least.expected_saving_bits - saved * (1.0 - 49.0 / 2500.0)).abs() < 1e-6);
+    // It is kept all the same, after the best.
+    assert!(found.kept.iter().skip(1).any(|kept| kept.id == least.id));
 }

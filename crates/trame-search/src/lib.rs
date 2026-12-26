@@ -14,14 +14,23 @@
 //! scorer. Only a candidate that is possible enters the tree. One that is
 //! not is counted in the ledger and dropped: it is never shown.
 //!
+//! The search looks for the description that is expected to save the most
+//! on a file never seen. The **value** of a candidate is
+//! `predicted_read * (null - (data_bits + description_bits))`: the bits
+//! that it saves on the files seen, `null` being the same sum for the
+//! start, times the share of new files that it is expected to read
+//! ([`Node::expected_saving_bits`]). This value is the combination of this
+//! search, not of the scorer, which sums nothing and whose criteria are all
+//! given as they are.
+//!
 //! The search is **best-first**. It keeps every candidate verified so far,
-//! and expands next the one that was not expanded and whose
-//! `data_bits + description_bits` is the least. This sum is the combination
-//! of this search, not of the scorer, which sums nothing. Of the moves of a
-//! candidate, only those whose estimate gains bits are verified, the best
-//! [`Limits::each`] at most. A candidate that turns out to take more bits
-//! than the one it was made from stays in the tree, as it is possible, and
-//! is not expanded.
+//! and expands next the one that was not expanded and whose value is the
+//! greatest. A claim that gains less than it risks lowers the value: its
+//! candidate is left behind, while the moves that claim nothing go on. Of
+//! the moves of a candidate, only those whose estimate gains bits are
+//! verified, the best [`Limits::each`] at most, those that gain the most
+//! bits first. A candidate that turns out to take more bits than the one it
+//! was made from stays in the tree, as it is possible, and is not expanded.
 //!
 //! It **stops** when no candidate is left to expand, when it has verified
 //! as many candidates as its budget allows, or when its time is spent:
@@ -32,11 +41,12 @@
 //! cases are in the order of their values, so that it is written the same
 //! whatever the order of the moves.
 //!
-//! Some candidates are **kept**, [`KEPT_MOST`] at most: the [`KEPT_LEAST`]
-//! of the least sum, then candidates of the front, those that no other is
-//! at least as good as on both the bits of the data and those of the
-//! description. The files kept out are tried on these and on the null, and
-//! on nothing else: no move and no choice of the search sees them.
+//! Some candidates are **kept**, [`KEPT_MOST`] at most: the [`KEPT_BEST`]
+//! of the greatest value, the best candidate first, then candidates of the
+//! front, those that no other is at least as good as on both the bits of
+//! the data and those of the description. The files kept out are tried on
+//! these and on the null, and on nothing else: no move and no choice of the
+//! search sees them.
 //!
 //! Each candidate tells its **claims**: the constants, the chains and the
 //! numbers put on a leaf whose size the description does not fix, among
@@ -45,8 +55,7 @@
 //! where a constant is said, whose records do not walk, or that has fewer
 //! bytes than a number where no size was said, is refused. The
 //! share of new files that a candidate is expected to read follows from
-//! its claims ([`predicted_read`]). It is given with the result and
-//! nothing more: the order of the search and what is kept do not use it.
+//! its claims ([`predicted_read`]), and its value from that share.
 //!
 //! Nothing is random: the same files give the same tree, on any number of
 //! threads, unless time stops the search.
@@ -106,9 +115,9 @@ impl Default for Limits {
     }
 }
 
-/// How many candidates of the front and how many of the least sum are
-/// kept, and how many are kept at most.
-pub const KEPT_LEAST: usize = 8;
+/// How many candidates of the greatest value are kept, and how many are
+/// kept at most, with those of the front.
+pub const KEPT_BEST: usize = 8;
 pub const KEPT_MOST: usize = 16;
 
 /// What stopped a search.
@@ -195,6 +204,15 @@ pub fn predicted_read(claims: &[Claim], seen: usize) -> f64 {
     claims.iter().map(holds).product()
 }
 
+/// What a candidate is expected to save on a file never seen, in the bits
+/// of the files seen: `predicted_read * (null - sum)`, the bits that it
+/// saves on the files seen, times the share of new files that it is
+/// expected to read. `null` and `sum` are `data_bits + description_bits` of
+/// the start and of the candidate.
+pub fn expected_saving_bits(predicted_read: f64, null: f64, sum: f64) -> f64 {
+    predicted_read * (null - sum)
+}
+
 /// A candidate: a description that is possible on the files seen.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Node {
@@ -219,13 +237,15 @@ pub struct Node {
     /// that led to it ([`Proposal::claims`]), the first move first.
     pub claims: Vec<Claim>,
     /// The share of new files that it is expected to read
-    /// ([`predicted_read`]): 1 for the start. It is given with the result
-    /// and nothing more: it changes neither the order of the search nor
-    /// what is kept.
+    /// ([`predicted_read`]): 1 for the start.
     pub predicted_read: f64,
+    /// Its value, which the search orders by and keeps by: what it is
+    /// expected to save on a file never seen
+    /// ([`expected_saving_bits`]). It is 0 for the start.
+    pub expected_saving_bits: f64,
     #[serde(skip)]
     pub library: Library,
-    /// `data_bits + description_bits`: what the search orders by.
+    /// `data_bits + description_bits`.
     #[serde(skip)]
     pub sum: f64,
     /// Whether it takes fewer bits than the candidate it was made from.
@@ -233,7 +253,7 @@ pub struct Node {
     gains: bool,
 }
 
-/// A candidate that is kept: of the front, or of the least sum.
+/// A candidate that is kept: of the greatest value, or of the front.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Kept {
     pub id: usize,
@@ -242,8 +262,10 @@ pub struct Kept {
     /// What it claims, as [`Node::claims`].
     pub claims: Vec<Claim>,
     /// The share of new files that it is expected to read, as
-    /// [`Node::predicted_read`]: what is kept does not depend on it.
+    /// [`Node::predicted_read`].
     pub predicted_read: f64,
+    /// Its value, as [`Node::expected_saving_bits`].
+    pub expected_saving_bits: f64,
     /// Its whole score, with the files kept out.
     pub score: Score,
     /// What paid the bytes of the first file seen: `[start, end, path,
@@ -325,14 +347,32 @@ fn front(nodes: &[Node]) -> Vec<usize> {
     front.map(|node| node.id).collect()
 }
 
-/// The candidates that are kept: those of the least sum, the least first,
-/// then candidates of the front. When the front has more than can be kept,
-/// those that are kept are taken at even steps along it, from the
+/// The order of the candidates by their value: the greatest first, and of
+/// two of the same value, the one that was verified first.
+fn by_value(one: &Node, other: &Node) -> std::cmp::Ordering {
+    let by_value = other
+        .expected_saving_bits
+        .total_cmp(&one.expected_saving_bits);
+    by_value.then(one.id.cmp(&other.id))
+}
+
+/// The candidate that is expanded next: of those that were not expanded and
+/// that take fewer bits than the one they were made from, the one of the
+/// greatest value.
+fn next(nodes: &[Node]) -> Option<usize> {
+    let open = nodes.iter().filter(|node| node.gains && !node.expanded);
+    open.min_by(|one, other| by_value(one, other))
+        .map(|node| node.id)
+}
+
+/// The candidates that are kept: those of the greatest value, the greatest
+/// first, then candidates of the front. When the front has more than can be
+/// kept, those that are kept are taken at even steps along it, from the
 /// description that takes the fewest bits to the one that takes the most.
 fn kept(nodes: &[Node], front: &[usize]) -> Vec<usize> {
-    let mut least: Vec<&Node> = nodes.iter().collect();
-    least.sort_by(|one, other| one.sum.total_cmp(&other.sum).then(one.id.cmp(&other.id)));
-    let mut kept: Vec<usize> = least.iter().take(KEPT_LEAST).map(|node| node.id).collect();
+    let mut best: Vec<&Node> = nodes.iter().collect();
+    best.sort_by(|one, other| by_value(one, other));
+    let mut kept: Vec<usize> = best.iter().take(KEPT_BEST).map(|node| node.id).collect();
     let described = |id: &usize| nodes[*id].score["description_bits"].as_f64();
     let mut along: Vec<usize> = front
         .iter()
@@ -391,9 +431,11 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         expanded: false,
         claims: Vec::new(),
         predicted_read: predicted_read(&[], seen.len()),
+        expected_saving_bits: 0.0,
         library: start.clone(),
         gains: true,
     }];
+    let null_sum = nodes[0].sum;
     let mut ledger = Ledger::default();
     let mut reached = Reached::default();
     let spent = |ledger: &Ledger| match () {
@@ -402,10 +444,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         () => None,
     };
     let stopped = 'search: loop {
-        let open = nodes.iter().filter(|node| node.gains && !node.expanded);
-        let next =
-            open.min_by(|one, other| one.sum.total_cmp(&other.sum).then(one.id.cmp(&other.id)));
-        let Some(next) = next.map(|node| node.id) else {
+        let Some(next) = next(&nodes) else {
             break Stopped::NothingLeft;
         };
         if let Some(stopped) = spent(&ledger) {
@@ -459,6 +498,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                             files: proposal.files,
                         });
                     }
+                    let predicted = predicted_read(&claims, seen.len());
                     nodes.push(Node {
                         id: nodes.len(),
                         parent: Some(next),
@@ -468,7 +508,8 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                         score: slim(&score),
                         order: ledger.verified as usize,
                         expanded: false,
-                        predicted_read: predicted_read(&claims, seen.len()),
+                        predicted_read: predicted,
+                        expected_saving_bits: expected_saving_bits(predicted, null_sum, sum),
                         claims,
                         gains: sum < nodes[next].sum,
                         sum,
@@ -503,6 +544,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
             outline: outline(library),
             claims: nodes[*id].claims.clone(),
             predicted_read: nodes[*id].predicted_read,
+            expected_saving_bits: nodes[*id].expected_saving_bits,
             score: whole(library).ok()?,
             spans: spans(library),
         })
@@ -534,7 +576,11 @@ mod tests {
 
     use super::*;
 
-    /// A candidate whose data and whose description take these bits.
+    /// What the start takes, for the candidates of these tests.
+    const NULL: f64 = 2000.0;
+
+    /// A candidate whose data and whose description take these bits, and
+    /// that claims nothing.
     fn node(id: usize, data: f64, described: f64) -> Node {
         Node {
             id,
@@ -547,10 +593,70 @@ mod tests {
             expanded: false,
             claims: Vec::new(),
             predicted_read: 1.0,
+            expected_saving_bits: expected_saving_bits(1.0, NULL, data + described),
             library: Library::default(),
             sum: data + described,
             gains: true,
         }
+    }
+
+    /// A candidate that takes so many bits in all, and is expected to read
+    /// this share of the new files.
+    fn claiming(id: usize, sum: f64, predicted_read: f64) -> Node {
+        Node {
+            predicted_read,
+            expected_saving_bits: expected_saving_bits(predicted_read, NULL, sum),
+            ..node(id, sum, 0.0)
+        }
+    }
+
+    #[test]
+    fn the_value_is_the_bits_saved_times_the_share_of_new_files_read() {
+        assert_eq!(expected_saving_bits(1.0, 2000.0, 1500.0), 500.0);
+        assert_eq!(expected_saving_bits(0.9, 2000.0, 1000.0), 900.0);
+        assert_eq!(expected_saving_bits(0.5, 2000.0, 2000.0), 0.0);
+        // A candidate that takes more bits than the start loses them.
+        assert_eq!(expected_saving_bits(0.5, 2000.0, 2100.0), -50.0);
+    }
+
+    #[test]
+    fn the_candidate_of_the_greatest_value_is_expanded_next() {
+        // The first saves 1000 bits and is expected to read 9 new files in
+        // 10: 900. The second saves 950 and claims nothing: 950. The third
+        // saves 940.
+        let mut nodes = vec![
+            claiming(0, 1000.0, 0.9),
+            claiming(1, 1050.0, 1.0),
+            claiming(2, 1060.0, 1.0),
+            claiming(3, 1050.0, 1.0),
+        ];
+        assert_eq!(next(&nodes), Some(1));
+        // Then the one of the same value that was verified after it, then
+        // the third, and last the one of the least sum.
+        nodes[1].expanded = true;
+        assert_eq!(next(&nodes), Some(3));
+        nodes[3].expanded = true;
+        assert_eq!(next(&nodes), Some(2));
+        nodes[2].expanded = true;
+        assert_eq!(next(&nodes), Some(0));
+        // One that takes more bits than the candidate it was made from is
+        // not expanded.
+        nodes[0].gains = false;
+        assert_eq!(next(&nodes), None);
+    }
+
+    #[test]
+    fn what_is_kept_first_is_of_the_greatest_value() {
+        // Ten candidates, each of fewer bits than the one before. The
+        // last two claim much: they are of the least value.
+        let line = |id: usize| {
+            let share = if id >= 8 { 0.1 } else { 1.0 };
+            claiming(id, 1000.0 - 10.0 * id as f64, share)
+        };
+        let nodes: Vec<Node> = (0..10).map(line).collect();
+        let kept = kept(&nodes, &[]);
+        assert_eq!(kept, [7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(kept.len(), KEPT_BEST);
     }
 
     #[test]
@@ -602,8 +708,9 @@ mod tests {
         let nodes: Vec<Node> = (0..20).map(line).collect();
         let front = front(&nodes);
         assert_eq!(front.len(), 20);
-        // The eight of the least sum, then eight of the twelve others: the
-        // first, the last, and six between them.
+        // The eight of the greatest value, which here take the fewest bits,
+        // then eight of the twelve others: the first, the last, and six
+        // between them.
         let expected = [19, 18, 17, 16, 15, 14, 13, 12, 0, 1, 3, 4, 6, 7, 9, 11];
         assert_eq!(kept(&nodes, &front), expected);
         // A front that is short is kept whole.

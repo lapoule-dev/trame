@@ -41,7 +41,6 @@ fn the_structure_that_files_were_made_with_is_found() {
     let found = searched(&seen, &held, &limits(60));
     let best = &found.kept[0];
     for line in [
-        "f0: constant 48 44 52 21\n",
         ": structure, repeated until _.tag == 0xee\n  tag: u1\n  length: u2be\n",
         "    0xa0:\n",
         ": constant 45 4e 44 2e\n",
@@ -139,13 +138,23 @@ fn the_front_is_what_no_candidate_beats_and_what_is_kept_is_along_it() {
     }
     // The start is of the front: no description takes fewer bits.
     assert_eq!(found.front[0], 0);
-    // The eight of the least sum are kept, the least first.
+    // The value of a candidate is the bits that it saves on the files
+    // seen, times the share of new files that it is expected to read.
     let sum = |id: usize| of(id).0 + of(id).1;
-    let mut least: Vec<usize> = ids.collect();
-    least.sort_by(|one, other| sum(*one).total_cmp(&sum(*other)).then(one.cmp(other)));
+    let value = |id: usize| found.nodes[id].expected_saving_bits;
+    for node in &found.nodes {
+        let saved = node.predicted_read * (sum(0) - sum(node.id));
+        assert!((value(node.id) - saved).abs() < 1e-6, "{}", node.words);
+    }
+    // The eight of the greatest value are kept, the greatest first.
+    let mut best: Vec<usize> = ids.collect();
+    best.sort_by(|one, other| value(*other).total_cmp(&value(*one)).then(one.cmp(other)));
     let kept: Vec<usize> = found.kept.iter().map(|kept| kept.id).collect();
-    let first = trame_search::KEPT_LEAST;
-    assert_eq!(kept[..first], least[..first]);
+    let first = trame_search::KEPT_BEST;
+    assert_eq!(kept[..first], best[..first]);
+    for kept in &found.kept {
+        assert_eq!(kept.expected_saving_bits, value(kept.id));
+    }
     // Then candidates of the front, from the first to the last along it.
     let along = &kept[first..];
     assert!(along.iter().all(|id| found.front.contains(id)), "{along:?}");
@@ -166,22 +175,19 @@ fn the_front_is_what_no_candidate_beats_and_what_is_kept_is_along_it() {
 }
 
 #[test]
-fn the_candidate_of_the_least_sum_is_expanded_next() {
+fn the_candidate_of_the_greatest_value_is_expanded_next() {
     let two = Limits {
         each: 2,
         ..limits(4)
     };
     let found = searched(&sample(12, 48), &[], &two);
-    let sum = |id: usize| {
-        let score = &found.nodes[id].score;
-        bits(score, "data_bits") + bits(score, "description_bits")
-    };
+    let value = |id: usize| found.nodes[id].expected_saving_bits;
     assert_eq!(found.nodes.len(), 5);
     let parent = |id: usize| found.nodes[id].parent;
     assert_eq!((parent(1), parent(2)), (Some(0), Some(0)));
-    assert!(sum(1) != sum(2));
-    let least = if sum(1) < sum(2) { 1 } else { 2 };
-    assert_eq!((parent(3), parent(4)), (Some(least), Some(least)));
+    assert!(value(1) != value(2));
+    let best = if value(1) > value(2) { 1 } else { 2 };
+    assert_eq!((parent(3), parent(4)), (Some(best), Some(best)));
     // The best move of a candidate is verified first.
     assert!(found.nodes[1].estimate_bits >= found.nodes[2].estimate_bits);
     assert!(found.nodes[3].estimate_bits >= found.nodes[4].estimate_bits);
