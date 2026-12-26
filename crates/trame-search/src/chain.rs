@@ -317,6 +317,7 @@ mod tests {
             room: false,
             tag: None,
             cases: 0,
+            context: crate::views::Context::default(),
             views: files.iter().enumerate().map(view).collect(),
         }
     }
