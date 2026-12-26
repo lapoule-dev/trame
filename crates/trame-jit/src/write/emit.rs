@@ -42,7 +42,7 @@ pub(crate) const NO_DIGITS: i64 = i64::MIN;
 /// The version of the code this module generates, and of all that it reads
 /// and writes besides its arguments. Raise it with any change there: code
 /// kept on disk under the version before is then left aside.
-pub(crate) const CODE: u32 = 2;
+pub(crate) const CODE: u32 = 3;
 
 /// A value of those that are given, by its place among them.
 #[repr(C)]
@@ -504,7 +504,7 @@ impl Emit<'_, '_> {
         }
         match (one.array, &one.item) {
             (Some(array), Item::Column(leaf)) => {
-                self.of_kind(value, kind::LIST, slow);
+                self.list(one, value, slow);
                 let array = self.field_of(array);
                 let array = self.b.ins().ishl_imm_u(array, 32);
                 let number = self.b.ins().bor_imm_s(array, *leaf as i64);
@@ -514,7 +514,7 @@ impl Emit<'_, '_> {
                 self.b.ins().jump(done, &[]);
             }
             (Some(array), item) => {
-                let cell = self.of_kind(value, kind::LIST, slow);
+                let cell = self.list(one, value, slow);
                 self.elements(site, array, cell, item);
             }
             (None, item) => self.item(item, site),
@@ -523,6 +523,17 @@ impl Emit<'_, '_> {
         self.asked(one.place, one.place + 1);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
+    }
+
+    /// The list that a repeated field is given. One that ends at an element
+    /// and is given none is for the host, which refuses it.
+    fn list(&mut self, one: &One, value: Value, slow: Block) -> Value {
+        let cell = self.of_kind(value, kind::LIST, slow);
+        if one.ends_at_one {
+            let count = self.half(cell, offset_of!(Cell, long) as i32);
+            self.guard(count, slow);
+        }
+        cell
     }
 
     /// The elements of a list.
