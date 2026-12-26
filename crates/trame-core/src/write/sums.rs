@@ -27,7 +27,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::spliced::Moved;
-use super::{By, Edit, Leaf, Put, Refused, Writer, digits_like};
+use super::{By, Edit, Leaf, Put, Refused, Was, Writer, digits_like};
 use crate::computed::{Read, Related, Spans, Values, Worked, Worth};
 use crate::expr::EvalError;
 use crate::plan::Parsed;
@@ -195,12 +195,13 @@ impl Writer<'_> {
     pub(super) fn relate<'v>(
         &self,
         (values, reads): (&Values<'v, Spans<'v>>, &[Option<Read<'v>>]),
-        stays: &Stays,
+        was: &Was,
         settled: bool,
         edits: &mut BTreeMap<Leaf, Edit>,
     ) -> Result<Option<usize>, Refused> {
+        let stays = &was.stays;
         // Without a change every relation is what it was.
-        let is_same = edits.is_empty() && matches!(stays, Stays::Before(_));
+        let is_same = edits.is_empty() && !was.is_other && matches!(stays, Stays::Before(_));
         if is_same || !self.library.has_relations() {
             return Ok(None);
         }

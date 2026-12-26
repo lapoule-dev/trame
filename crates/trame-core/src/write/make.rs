@@ -32,6 +32,9 @@ use crate::plan::{Parsed, Span, Stream};
 use crate::prim::Order;
 
 pub mod code;
+mod placed;
+
+pub(super) use placed::{Here, placed};
 
 /// How many bytes of a file may be said by no value: the room that a size or
 /// a position leaves.
@@ -54,6 +57,8 @@ pub(super) struct Made {
     pub free: Vec<usize>,
     /// The lists that were not given and that have an element.
     pub lists: Vec<usize>,
+    /// The texts: what each holds is not among the fields.
+    pub texts: Vec<usize>,
     /// Where each field is among the values, when it was given.
     pub given: Vec<Option<At>>,
     /// The values that were given and that the description works out.
@@ -188,6 +193,8 @@ struct Maker<'m, 'a> {
     first: Vec<usize>,
     free: Vec<usize>,
     lists: Vec<usize>,
+    /// The texts, which are written whole.
+    whole: Vec<usize>,
     computed: HashSet<At>,
     /// The place of the next thing that was not given.
     next: At,
@@ -207,6 +214,8 @@ struct Maker<'m, 'a> {
     found: Vec<(At, Left)>,
     /// Whether structures nest deeper than they may on this stack.
     is_deep: bool,
+    /// The names that lead to what is made, when it is no whole file.
+    here: Option<String>,
 }
 
 /// The fields of a plan, by the fields of the description.
@@ -405,15 +414,26 @@ fn once<'m>(
     with: impl Fn() -> With<'m> + Sync,
     more: &'m mut Rooms,
 ) -> Once {
+    let here = |more: &mut Rooms, levels| once_here(writer, data, with(), more, levels);
+    with_room(data, more, here)
+}
+
+/// Makes something of these values on this stack, or on a larger one when
+/// that takes more levels than are written here: `make` then gives nothing.
+fn with_room<T: Send>(
+    data: &Put,
+    more: &mut Rooms,
+    make: impl Fn(&mut Rooms, usize) -> Option<Result<T, Refused>> + Sync,
+) -> Result<T, Refused> {
     if !data.nests_deeper(SHALLOW) {
         // Structures may nest deeper than the values that are given.
-        if let Some(made) = once_here(writer, data, with(), more, SHALLOW) {
+        if let Some(made) = make(more, SHALLOW) {
             return made;
         }
         more.clear();
     }
     std::thread::scope(|scope| {
-        let whole = || once_here(writer, data, with(), more, DEEPEST);
+        let whole = || make(more, DEEPEST);
         let thread = std::thread::Builder::new().stack_size(STACK);
         match thread.spawn_scoped(scope, whole) {
             Ok(thread) => {
@@ -438,45 +458,13 @@ fn once_here(
     more: &mut Rooms,
     levels: usize,
 ) -> Option<Once> {
-    let Some(given) = Given::new(data) else {
-        return Some(Err(Refused::Given {
-            path: String::new(),
-            why: format!("values nest deeper than {DEEPEST}"),
-        }));
-    };
-    let count = given.how_many();
-    let known = std::sync::Arc::clone(&writer.known);
-    let steps = most_work(count * 8, count);
-    let beside = with.left.map_or(HashMap::new(), |left| given.beside(left));
-    let from = with.from;
-    let original = from.map(|(input, parsed)| Original::new(writer.lowered, input, parsed, &given));
-    let values = Values::new(writer.library, known, given, &writer.lowered.unread, steps);
-    let mut maker = Maker {
-        writer,
-        values,
+    let made = Maker::new(writer, data, with, more).map(|maker| Maker {
         run: code.map(|code| code.start()),
-        fields: fields_of(writer.library, writer.lowered),
-        uses: uses(writer.library, writer.lowered),
-        used: RefCell::default(),
-        texts: text::has_text(writer.library).then(|| Types::new(writer.library)),
-        are_text: HashMap::new(),
-        windows: Vec::new(),
-        nodes: Vec::new(),
-        first: Vec::new(),
-        free: Vec::new(),
-        lists: Vec::new(),
-        computed: HashSet::new(),
-        next: At::MAX / 2,
-        room: ROOM,
-        last: with.placed.clone(),
-        with,
-        short: 0,
-        more,
-        beside,
-        dropped: Vec::new(),
-        original,
-        found: Vec::new(),
-        is_deep: false,
+        ..maker
+    });
+    let mut maker = match made {
+        Ok(maker) => maker,
+        Err(why) => return Some(Err(why)),
     };
     let end = maker.whole(data, levels);
     if maker.is_deep && levels < DEEPEST {
@@ -488,7 +476,56 @@ fn once_here(
     }))
 }
 
-impl<'a> Maker<'_, 'a> {
+impl<'m, 'a> Maker<'m, 'a> {
+    fn new(
+        writer: &'m Writer<'a>,
+        data: &'m Put,
+        with: With<'m>,
+        more: &'m mut Rooms,
+    ) -> Result<Maker<'m, 'a>, Refused> {
+        let given = Given::new(data).ok_or(Refused::Given {
+            path: String::new(),
+            why: format!("values nest deeper than {DEEPEST}"),
+        })?;
+        let count = given.how_many();
+        let known = std::sync::Arc::clone(&writer.known);
+        let steps = most_work(count * 8, count);
+        let beside = with.left.map_or(HashMap::new(), |left| given.beside(left));
+        let from = with.from;
+        let original =
+            from.map(|(input, parsed)| Original::new(writer.lowered, input, parsed, &given));
+        let unread = &writer.lowered.unread;
+        Ok(Maker {
+            writer,
+            run: None,
+            values: Values::new(writer.library, known, given, unread, steps),
+            fields: fields_of(writer.library, writer.lowered),
+            uses: uses(writer.library, writer.lowered),
+            used: RefCell::default(),
+            texts: text::has_text(writer.library).then(|| Types::new(writer.library)),
+            are_text: HashMap::new(),
+            windows: Vec::new(),
+            nodes: Vec::new(),
+            first: Vec::new(),
+            free: Vec::new(),
+            lists: Vec::new(),
+            whole: Vec::new(),
+            computed: HashSet::new(),
+            next: At::MAX / 2,
+            room: ROOM,
+            last: with.placed.clone(),
+            with,
+            short: 0,
+            more,
+            beside,
+            dropped: Vec::new(),
+            original,
+            found: Vec::new(),
+            is_deep: false,
+            here: None,
+        })
+    }
+
     /// Writes all that there is, and gives where what is read in sequence
     /// ends.
     fn whole(&mut self, data: &Put, levels: usize) -> Result<usize, Refused> {
@@ -510,6 +547,9 @@ impl<'a> Maker<'_, 'a> {
 
     /// Refuses a field, by the names that lead to it.
     fn no<T>(&self, holder: usize, slot: Slot<'a>, why: impl Into<String>) -> Result<T, Refused> {
+        if let (NONE, Some(_)) = (holder, &self.here) {
+            return self.at(holder, "", why);
+        }
         let ty = self.values.type_at(slot.by()).0;
         let mut path = self.values.name_at(ty, slot.place()).into_owned();
         if let Some(index) = slot.index() {
@@ -552,6 +592,11 @@ impl<'a> Maker<'_, 'a> {
                 }
             });
             next = holder;
+        }
+        if let Some(here) = &self.here {
+            // The last is what is made.
+            steps.pop();
+            steps.push(here.clone());
         }
         steps
             .iter()
@@ -1086,6 +1131,19 @@ impl<'a> Maker<'_, 'a> {
                 _ => {}
             }
         }
+        self.all(slot, value, holder, cursor, deep)
+    }
+
+    /// Writes a field that is there, with all its elements.
+    fn all(
+        &mut self,
+        slot: Slot<'a>,
+        value: Option<At>,
+        holder: usize,
+        cursor: &mut Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        let attr = slot.attr();
         let Some(repeat) = &attr.repeat else {
             return self.one(slot, value, holder, cursor, deep);
         };
@@ -1372,6 +1430,7 @@ impl<'a> Maker<'_, 'a> {
         };
         self.put(cursor.window, cursor.at, text, None, node)?;
         cursor.at += text.len();
+        self.whole.push(node);
         Ok(())
     }
 
@@ -1863,6 +1922,7 @@ impl<'a> Maker<'_, 'a> {
             },
             free: self.free.iter().map(|node| places[*node]).collect(),
             lists: self.lists.iter().map(|node| places[*node]).collect(),
+            texts: self.whole.iter().map(|node| places[*node]).collect(),
             given,
             computed: self.computed,
             unsaid,

@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use trame_core::contents::quoted;
 use trame_core::hash::Hash;
-use trame_core::write::{DEEPEST, Gap, Left, Piece, Put, Rest, Run};
+use trame_core::write::{Comes, DEEPEST, Gap, Left, Piece, Put, Rest, Run};
 use trame_ksy::yaml::{self, Yaml};
 
 /// The name under which what no value says of a structure stands beside its
@@ -45,6 +45,24 @@ pub fn values(text: &str) -> Result<Given, String> {
     is_given |= !rest.left.is_empty();
     let rest = is_given.then_some(rest);
     Ok(Given { values, rest })
+}
+
+/// One value that comes in a file, with what no value says of it when it is
+/// there under [`REST`].
+pub fn comes(text: &str) -> Result<Comes, String> {
+    let held = yaml::load_to(text, DEEPEST).map_err(|error| format!("not JSON: {error}"))?;
+    let mut held = Put::List(vec![value(&held)?]);
+    let mut left = Left::default();
+    beside(&mut held, &mut left);
+    let Put::List(mut all) = held else {
+        return Err("no value".into());
+    };
+    let is = all.pop().unwrap_or_default();
+    if is == Put::Null {
+        return Err("a value is asked for, and null is none".into());
+    }
+    let left = left.inside.remove(&0).unwrap_or_default();
+    Ok(Comes { is, left })
 }
 
 /// Takes what no value says out of the structures that a value holds.

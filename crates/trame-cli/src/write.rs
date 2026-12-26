@@ -2,11 +2,12 @@
 
 use std::fmt;
 
-use trame_core::lower::Lowered;
+use trame_core::lower::{Lowered, Reading};
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
 use trame_core::write::{
-    self, Change, Dropped, Other, Put, Refused, Rest, Said, Unmade, Unsaid, Writer,
+    self, Came, Change, Comes, Dropped, Edited, Other, Put, Refused, Rest, Said, Spot, Swap,
+    Unmade, Unsaid, Writer, Written,
 };
 
 use crate::formats::Damaged;
@@ -110,6 +111,27 @@ pub struct Rewritten {
     /// The sizes, counts and positions that are not what the file says, and
     /// that no engine looks at.
     pub not_so: Vec<NotSo>,
+    /// The bytes of what came in the file ([`Edit::Add`], [`Edit::Put`]) that
+    /// no value says and that were not given: they are zeros.
+    pub unsaid: Vec<Unsaid>,
+}
+
+/// What is done to a file that is written again. The places are those of the
+/// file that is read, whatever else is done to it.
+#[derive(Clone, Copy, Debug)]
+pub enum Edit<'e> {
+    /// The field at a path is worth something else, which is written as for a
+    /// parameter: `chunks[2].body.width`, `640`.
+    Set(&'e str, &'e str),
+    /// The same, for a value: a list or a structure is then another one.
+    Put(&'e str, &'e Comes),
+    /// An element comes before the one at this place, `chunks[2]`, or after
+    /// the last, `chunks[]`. Or a field comes that was not there, by its name.
+    /// Several that come at the same place are in the order that they are
+    /// given.
+    Add(&'e str, &'e Comes),
+    /// An element goes, or a field that a condition says is there.
+    Remove(&'e str),
 }
 
 /// A file that was made from its values, and read again.
@@ -174,24 +196,117 @@ impl Parser {
     /// assert_eq!(parser.path_of(&written.fields, written.followed[0]), "size");
     /// ```
     pub fn write(&self, input: &[u8], changes: &[(&str, &str)]) -> Result<Rewritten, NotWritten> {
+        let edits = changes.iter().map(|(path, to)| Edit::Set(path, to));
+        self.edit(input, &edits.collect::<Vec<_>>())
+    }
+
+    /// The same with elements that come and that go, and structures that are
+    /// others. What follows from that is changed too: numbers of elements,
+    /// sizes, positions, checksums, and what says that a field is there.
+    ///
+    /// ```
+    /// use trame_cli::{Edit, Engine, Parser, given};
+    /// # use trame_core::model::Library;
+    /// # let source = "
+    /// # meta: {id: t, encoding: ASCII}
+    /// # seq: [{id: count, type: u1}, {id: names, type: strz, repeat: expr, repeat-expr: count}]
+    /// # ";
+    /// # let library = Library::alone(trame_ksy::import::import(source).unwrap());
+    /// // seq: [{id: count, type: u1}, {id: names, type: strz, repeat: expr, repeat-expr: count}]
+    /// let parser = Parser::new(&library, Engine::Tiered).unwrap();
+    /// let new = given::comes("new").unwrap();
+    /// let edits = [Edit::Add("names[1]", &new), Edit::Remove("names[0]")];
+    /// let written = parser.edit(b"\x02one\0two\0", &edits).unwrap();
+    /// assert_eq!(written.bytes, b"\x02new\0two\0");
+    /// ```
+    pub fn edit(&self, input: &[u8], edits: &[Edit<'_>]) -> Result<Rewritten, NotWritten> {
         let parsed = self.fields(input).map_err(failed)?;
         let parsed = parsed.ok_or(NotWritten::NoMatch)?;
         let library = self.described()?;
         let writer = self.writer(library);
-        let mut all: Vec<Change> = Vec::with_capacity(changes.len());
-        for (path, value) in changes {
-            let wrong = |why: String| NotWritten::Change(path.to_string(), why);
+        let mut changes: Vec<Change> = Vec::with_capacity(edits.len());
+        let mut swaps: Vec<Swap> = Vec::new();
+        for edit in edits {
+            let (Edit::Set(path, _) | Edit::Put(path, _) | Edit::Add(path, _) | Edit::Remove(path)) =
+                *edit;
+            let wrong = |why: String| {
+                let values = self.values(input, &parsed).ok();
+                let values = values.map(|values| Put::from(values.contents.root()));
+                let text = values.and_then(|values| writer.text_around(&parsed, &values, path));
+                let why = match text {
+                    Some(text) => format!("{text} is a text, which is given whole"),
+                    None => why,
+                };
+                NotWritten::Change(path.to_string(), why)
+            };
+            let mut swap = |goes, comes: Option<&Comes>| {
+                let (holder, spot) = writer.spot(&parsed, path).map_err(wrong)?;
+                // Of what is there, it is told before anything is written.
+                if let (Spot::Nth(_), true) = (&spot, goes) {
+                    writer.find(&parsed, path).map_err(wrong)?;
+                }
+                let comes = comes.cloned();
+                swaps.push(Swap {
+                    holder,
+                    spot,
+                    goes,
+                    comes,
+                });
+                Ok::<(), NotWritten>(())
+            };
+            let to = match edit {
+                Edit::Set(_, to) => Put::Said(to.to_string()),
+                Edit::Put(_, comes) => comes.is.clone(),
+                Edit::Add(_, comes) => {
+                    swap(false, Some(comes))?;
+                    continue;
+                }
+                Edit::Remove(_) => {
+                    swap(true, None)?;
+                    continue;
+                }
+            };
             let (field, number) = writer.find(&parsed, path).map_err(wrong)?;
-            if all
-                .iter()
-                .any(|one| (one.field, one.number) == (field, number))
+            // What is beside a value comes with it.
+            if let Edit::Put(_, comes) = edit
+                && (!comes.left.is_empty() || number.is_none() && self.holds(&parsed, field))
             {
+                swap(true, Some(comes))?;
+                continue;
+            }
+            let is_same = |one: &Change| (one.field, one.number) == (field, number);
+            if changes.iter().any(is_same) {
                 return Err(wrong("changed twice".into()));
             }
-            let to = Put::Said(value.to_string());
-            all.push(Change { field, number, to });
+            changes.push(Change { field, number, to });
         }
-        self.written(&writer, input, &parsed, &all)
+        if swaps.is_empty() {
+            return self.written(&writer, input, &parsed, &changes);
+        }
+        let values = self.values(input, &parsed).map_err(NotWritten::Failed)?;
+        let data = Put::from(values.contents.root());
+        drop(values);
+        let edited = writer.edit(input, &parsed, &data, &changes, &swaps);
+        let Edited {
+            written,
+            unsaid,
+            dropped,
+            came,
+        } = edited.map_err(|why| self.unmade(&why))?;
+        if !dropped.is_empty() {
+            return Err(NotWritten::NotBeside(dropped));
+        }
+        let written = self.read_again(&writer, written, &came)?;
+        Ok(Rewritten { unsaid, ..written })
+    }
+
+    /// Whether a field is a list or a structure.
+    fn holds(&self, parsed: &Parsed, field: usize) -> bool {
+        let reading = &self.lowered.fields[parsed.spans[field].field as usize].reading;
+        matches!(
+            reading,
+            Reading::Array | Reading::Column { .. } | Reading::Structure
+        )
     }
 
     /// The same with changes that are values, and the fields that were
@@ -404,11 +519,31 @@ impl Parser {
     ) -> Result<Rewritten, NotWritten> {
         let written = writer.write(input, parsed, changes);
         let written = written.map_err(|why| self.unmade(&why))?;
+        self.read_again(writer, written, &Came::default())
+    }
+
+    /// What is written is read again before it is given: it is as it was to
+    /// be, and what came in it is worth what was given.
+    fn read_again(
+        &self,
+        writer: &Writer<'_>,
+        mut written: Written,
+        came: &Came,
+    ) -> Result<Rewritten, NotWritten> {
         let again = self.fields(&written.bytes).map_err(failed)?;
         let again = again.ok_or(NotWritten::ReadsAnother(None))?;
-        if let Some(field) = writer.differs(&written, &again) {
+        let other = came.fill(writer, &mut written, &again).err();
+        if let Some(field) = other.or_else(|| writer.differs(&written, &again)) {
             let path = self.path_of(&written.fields, field);
             return Err(NotWritten::ReadsAnother(Some(path)));
+        }
+        if !came.is_empty() {
+            let values = self.values(&written.bytes, &again);
+            let values = values.map_err(NotWritten::Failed)?;
+            let others = came.others(values.contents.root());
+            if !others.is_empty() {
+                return Err(NotWritten::NotWorth(others));
+            }
         }
         let unheld = writer.unheld(&written.bytes, &again);
         if let Some(new) = unheld.iter().find(|one| !written.unheld.contains(one)) {
@@ -423,6 +558,7 @@ impl Parser {
             unheld: named(unheld),
             repaired: named(repaired),
             not_so: self.sizes_not_so(&again, &written.not_so),
+            unsaid: Vec::new(),
             bytes: written.bytes,
             fields: again,
         })

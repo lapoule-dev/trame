@@ -106,10 +106,10 @@ pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, BothWays, Function, Functions, Left, NotRead, Reader};
-pub use trame_core::write::{Among, Change, Dropped, Other, Put, Rest, Unsaid};
+pub use trame_core::write::{Among, Change, Comes, Dropped, Other, Put, Rest, Unsaid};
 pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
-pub use write::{Made, Making, NotWritten, Rewritten};
+pub use write::{Edit, Made, Making, NotWritten, Rewritten};
 
 use scribe::Scribe;
 use std::fmt;
