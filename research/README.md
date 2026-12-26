@@ -82,6 +82,7 @@ in the order to test them.
 | `01-acceptance` | Does it tell the format of a file that a description reads it? (rank 6 of the review) | No, as predicted: each of the 273 files is accepted by descriptions of other formats, the median file by 28. |
 | `02-boundaries` | Do the statistics of neighbouring bytes find the fields? (rank 22) | No, as predicted: median F1 of 0.22 and 0.19 at the exact place, under the blind rule "a cut every 2 bytes" (0.36). |
 | `03-description-against-compressors` | Does the true description shorten the file, with the files there are? (rank 7) | Not settled: the measure paid bytes several times. Asked again in `04`. |
+| `04-each-byte-once` | The same, with each byte paid once and a code that may ignore the description | |
 
 ## The instrument
 

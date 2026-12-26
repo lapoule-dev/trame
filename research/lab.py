@@ -256,6 +256,33 @@ def classes(record, data):
     return out
 
 
+def owner(record):
+    """For each byte of the file, the field of the plan that names it, -1
+    for none. A byte that several fields name, as when an instance reads
+    again what a field took as bytes, goes to the shortest of them."""
+    size = record.head["len"]
+    out = np.full(size, -1, np.int64)
+    leaves = record.leaves()
+    leaves = leaves[(leaves["end"] <= size) & (leaves["end"] > leaves["start"])]
+    lengths = (leaves["end"] - leaves["start"]).astype(np.int64)
+    leaves, lengths = leaves[np.argsort(-lengths, kind="stable")], np.sort(lengths)[::-1]
+    index = np.repeat(leaves["start"].astype(np.int64) - np.cumsum(lengths) + lengths, lengths)
+    index += np.arange(lengths.sum())
+    out[index] = np.repeat(leaves["field"].astype(np.int64), lengths)  # the last written stays
+    return out
+
+
+def classes_once(record, data):
+    """As `classes`, with each byte of the file in one class only: that of
+    `owner`. The bytes that no field names are the class -1. What is read
+    in a decoded stream is not in the file, and is left out."""
+    whole = np.frombuffer(data, np.uint8)
+    named = owner(record)
+    order = np.argsort(named, kind="stable")
+    cuts = np.flatnonzero(np.diff(named[order])) + 1
+    return {int(named[group[0]]): whole[group].tobytes() for group in np.split(order, cuts) if len(group)}
+
+
 def bits_planes(data, each):
     """Numbers of `each` bytes: the first bytes of all, then the second
     bytes, and so on, each run by the code of Krichevsky and Trofimov.
