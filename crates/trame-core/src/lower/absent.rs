@@ -837,7 +837,6 @@ impl<'a> Absent<'a> {
         }
         match expr {
             Expr::Array(items) if held => self.each_there(at, items),
-            Expr::Member(list, _) if held && self.is_held(&at.scope, list) => self.there(at, list),
             Expr::Index(list, _) if held && !matches!(**list, Expr::Array(_)) => {
                 self.there(at, list)
             }
@@ -893,25 +892,21 @@ impl<'a> Absent<'a> {
     /// made: there is no list elsewhere. One that is nothing as a condition
     /// says no can be, and where nothing tells the two, that is refused.
     fn each_there(&self, at: &At<'a>, items: &[Expr]) -> Option<Expr> {
+        let any = |names: Vec<&Expr>, of: &Names| {
+            let named = |one| self.named(&at.scope, one);
+            names.into_iter().filter_map(named).any(|name| of.has(name))
+        };
         let mut all = Vec::new();
         for item in items {
-            let mut asked = Vec::new();
-            self.made(at, item, &mut asked);
-            asked.retain(is_of_read);
-            let any = |names: Vec<&Expr>, of: &Names| {
-                let named = |one| self.named(&at.scope, one);
-                names.into_iter().filter_map(named).any(|name| of.has(name))
-            };
             let values = || self.values(&at.scope, item);
             let lost =
                 any(values(), &self.lost) || any(self.holders(&at.scope, item), &self.unread);
-            asked.extend(match any(values(), &self.said_no) {
+            let there = match any(values(), &self.said_no) {
                 _ if !lost => None,
                 false => self.there(at, item),
                 true => Some(Expr::Name(UNSAID.into())),
-            });
-            let new = asked.into_iter().filter(|one| !all.contains(one));
-            all.extend(new.collect::<Vec<_>>());
+            };
+            all.extend(there.filter(|there| !all.contains(there)));
         }
         all.into_iter().reduce(and)
     }

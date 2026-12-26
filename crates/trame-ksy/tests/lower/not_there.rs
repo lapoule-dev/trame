@@ -62,6 +62,9 @@ fn one_that_is_known_to_be_there_is_not_asked() {
         b == 1 and f.as<s>.q == 1 => 2
         a == 9 and f.as<s>.q == 1 => 2
         a == 9 and b == 1 and f.as<s>.q == 1 => 1
+        # Any of its cases is a structure: its own condition says it.
+        f._io.size == 9 => 2
+        b == 1 and f._io.size == 9 => 1
         "#,
         |cells| {
             given(

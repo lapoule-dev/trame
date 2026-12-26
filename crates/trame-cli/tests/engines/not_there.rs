@@ -112,6 +112,8 @@ fn an_instance_that_asks_one_is_left_out() {
         => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"i":""}
         seq: [$f, {id: b, type: u1}, $e], instances: {i: {io: f._io, size: 0, if: a == 9}}, types: {$s} => 01 => {"a":1,"b":3,"e":2}
         => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"i":""}
+        seq: [$f, {id: b, type: u1}, $e], instances: {i: {io: g, pos: 1, size: 0}, g: {value: f._io}}, types: {$s} => 01 => {"a":1,"b":3,"e":2}
+        => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"i":""}
         "#,
     );
 }
@@ -156,6 +158,8 @@ fn so_is_one_of_a_choice_an_instance_or_an_element() {
         seq: [$a, {id: f, type: {switch-on: a, cases: {9: s}}, if: a < 10}, {id: b, type: u1, if: g._parent.a > 1}, $e], instances: {g: {value: f, if: a < 10}}, types: {$s} => 01 => no match
         => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"g":{"path":"f"}}
         # The same condition says something else later.
+        seq: [$a, {id: f, type: s, if: _io.pos == 2}, {id: b, type: u1}, {id: c, type: u1, if: _io.pos == 2 and (a == 9 or f.q != 3)}, $e], types: {$s} => 01 => no match
+        => 09 => {"a":9,"b":3,"c":2,"e":5}
         seq: [$a, {id: f, type: s, if: _io.pos == 2}, {id: b, type: u1}, {id: c, type: u1, if: a == 9 or g.q != 3}, $e], instances: {g: {value: f, if: _io.pos == 2}}, types: {$s} => 01 => no match
         => 09 => {"a":9,"b":3,"c":2,"e":5}
         seq: [$f, {id: b, type: u1, if: j.q == 0}, $e], instances: {j: {pos: 3, type: s, if: a == 9}}, types: {$s} => 01 => no match
@@ -210,6 +214,11 @@ fn so_is_its_stream_or_a_list_of_it() {
         => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"g":[3,300]}
         seq: [$f, {id: b, type: u1, if: "g[0].size == 1"}, $e], instances: {g: {value: "[f.l, f.l]"}}, types: {$s} => 01 => no match
         => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"g":[[5],[5]]}
+        # Whichever element is asked for: there is no list.
+        seq: [$f, {id: b, type: u1, if: "g[1].size == 2"}, $e], instances: {g: {value: "[f.l, k]"}, k: {pos: 1, type: u1, repeat: expr, repeat-expr: 2}}, types: {$s} => 01 => no match
+        => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"g":[[5],[3,2]],"k":[3,2]}
+        seq: [$f, {id: b, type: 'tl(a == 9 ? g[a - 9] : k)', if: a == 9}, $e], instances: {g: {value: '[f.l, h]'}, h: {value: f.l, if: a > 1}, k: {pos: 1, type: u1, repeat: expr, repeat-expr: 2}}, types: {$s, tl: {params: [{id: y, type: 'u1[]'}], seq: [{id: n, type: u1, if: 'y[0] == 5'}]}} => 01 => {"a":1,"e":3,"k":[3,2]}
+        => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":{"n":4},"e":6,"g":[[5],[5]],"h":[5],"k":[3,2]}
         seq: [$f, {id: b, type: u1, if: h.size == 1}, $e], instances: {g: {value: f.l}, h: {value: g}}, types: {$s} => 01 => no match
         => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"g":[5],"h":[5]}
         seq: [$f, {id: b, type: u1, if: "h[1].size == 1"}, $e], instances: {g: {value: f.l}, h: {value: "[g, g]"}}, types: {$s} => 01 => no match
