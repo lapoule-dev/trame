@@ -247,18 +247,21 @@ pub fn corpus(
     seed: u64,
     count: usize,
 ) -> BTreeMap<String, Tally> {
-    by_type(entries, store, descriptions, |parser, name, input, to| {
-        file(parser, name, input, seed, count, to)
-    })
+    by_type(
+        entries,
+        store,
+        descriptions,
+        |[_, parser], name, input, to| file(parser, name, input, seed, count, to),
+    )
 }
 
-/// What each file of a corpus gives, by their types. The types are read side
-/// by side.
+/// What each file of a corpus gives, by their types: the parsers are those of
+/// the reference engine and of compiled code. The types are read side by side.
 pub fn by_type<T: Default + Send + PartialEq>(
     entries: &[Entry],
     store: &Path,
     descriptions: &Path,
-    file: impl Fn(&Parser, &str, &[u8], &mut T) + Sync,
+    file: impl Fn([&Parser; 2], &str, &[u8], &mut T) + Sync,
 ) -> BTreeMap<String, T> {
     let mut types: HashMap<&str, Vec<&Entry>> = HashMap::new();
     for entry in entries {
@@ -268,10 +271,11 @@ pub fn by_type<T: Default + Send + PartialEq>(
     let of = |at: usize| {
         let (kind, entries) = &types[at];
         let mut tally = T::default();
-        if let Ok(parser) = Parsers::new(descriptions, kind).compiled {
+        let parsers = Parsers::new(descriptions, kind);
+        if let (Ok(reference), Ok(compiled)) = (parsers.reference, parsers.compiled) {
             for entry in entries {
                 if let Ok(input) = fs::read(store::place(store, entry)) {
-                    file(&parser, &entry.path, &input, &mut tally);
+                    file([&reference, &compiled], &entry.path, &input, &mut tally);
                 }
             }
         }

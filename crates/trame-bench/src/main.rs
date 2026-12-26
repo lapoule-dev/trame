@@ -296,7 +296,9 @@ fn main() -> ExitCode {
             descriptions,
         } => {
             let all = made::corpus(&entries, store, descriptions);
-            let right = all.values().all(|tally| tally.not_whole.is_empty());
+            let is_right =
+                |tally: &made::Tally| tally.not_whole.is_empty() && tally.other.is_empty();
+            let right = all.values().all(is_right);
             let told = out.write_all(made::render(&all).as_bytes());
             told.map(|()| right)
         }

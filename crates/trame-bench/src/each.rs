@@ -69,7 +69,12 @@ pub fn file(parser: &Parser, name: &str, input: &[u8], to: &mut Tally) {
 }
 
 pub fn corpus(entries: &[Entry], store: &Path, descriptions: &Path) -> BTreeMap<String, Tally> {
-    by_type(entries, store, descriptions, file)
+    by_type(
+        entries,
+        store,
+        descriptions,
+        |[_, parser], name, input, to| file(parser, name, input, to),
+    )
 }
 
 /// The report.
