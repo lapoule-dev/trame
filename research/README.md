@@ -93,7 +93,7 @@ in the order to test them.
 | `04-each-byte-once` | The same, with each byte paid once and a code that may ignore the description | As predicted, after `03` was read: the data of 47 files of 220 is shorter, by 1.9 % at the median; with its own cost the description beats the null for 3 types of 101. |
 | `05-what-follows` | What is it worth in bits that a value which follows from others need not be sent, with the writer as decoder? (ranks 1 and 7) | As predicted: the writer makes again 186 files of 186; a value follows in 185; the data of 116 files is shorter, against 41; with its own cost the description still beats the null for 2 types of 91. The claim pays, not the description. |
 | `06-relations` | With one to five files, does a true relation gather enough bits to be believed, and how often does a false one, drawn by Monte Carlo, gather as much? (rank 9) | What the bits are counted against decides: by width, false claims pass 7000 times too often; by a code that learns from the same number and from the numbers of other formats, under the bound. That code accepts 175 of 275 true relations from one file, the rule of the brief 41. A margin of 4 bits leaves 10 % false, e-BH 4 %. Half of the stated relations are outside the family tried. |
-| `07-claims-in-file` | With the candidates taken among all the fields of the file, does a true relation still pay for the choice, and do the claims that hold by accident in the same file stay under the bound? (what notebook 06 leaves open) | |
+| `07-claims-in-file` | With the candidates taken among all the fields of the file, does a true relation still pay for the choice, and do the claims that hold by accident in the same file stay under the bound? (what notebook 06 leaves open) | The choice is the cost that matters: 18 candidates at the median, and 42 % of the true relations accepted with one file, against 64 %; 31 % with a thousand candidates. The strongest claims that no description states are true ones, stated in another form. On a number that has one value, a true relation met once and a coincidence cannot be told by bits. |
 
 ## The instrument
 
@@ -187,9 +187,11 @@ be measured. They are ranks 11, 12 and 19 of the review.
 ## Order
 
 Done first, since they need the files and the true descriptions only:
-notebooks 00 to 06. Next: the same relations with fields that are found
-and not given, where the candidates are many, and with false claims taken
-in the same file (what notebook 06 leaves open); the
+notebooks 00 to 07. Next: a law over claims, learnt from the descriptions
+that exist, so that the likely candidates are cheap; the truth of a claim
+taken from the writer and not from the text of a description; what an
+intervention tells of a number that has one value (what notebook 07
+leaves open); the
 null inputs, with the choice of the structure paid for (rank 2);
 the census of constructs over the gallery and of the occurrences of each
 rule (ranks 3 and 4); then what needs false structures made from true ones
