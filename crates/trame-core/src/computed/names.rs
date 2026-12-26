@@ -133,9 +133,15 @@ impl Known {
             known
                 .computed
                 .push(computed.map(|(index, _)| index).collect());
-            known
-                .so_far
-                .push(kept_so_far(node.ty, node.parent.is_none()));
+            let types = |what: &What| match what {
+                What::User { path, .. } => {
+                    let found = tree.find_type(ty, path)?;
+                    Some(tree.nodes()[found].ty)
+                }
+                _ => None,
+            };
+            let first = node.parent.is_none();
+            known.so_far.push(kept_so_far(node.ty, first, &types));
             asked.extend(node.ty.seq.iter().flat_map(|attr| asked_by(attr).all()));
             for one in &node.ty.instances {
                 instances.entry(&one.id).or_default().push(one);

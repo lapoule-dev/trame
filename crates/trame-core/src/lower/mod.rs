@@ -379,6 +379,7 @@ mod roots;
 mod rules;
 mod same_stream;
 mod scope;
+mod shared;
 mod shifts;
 mod sides;
 mod simpler;
@@ -425,6 +426,7 @@ pub use meanings::Gathered;
 pub use params::MAX_NAMES;
 pub(crate) use reached::{asked_anew, names_one, says_where};
 pub use rules::MAX_KEPT;
+pub use shared::MAX_SHARED;
 pub(crate) use sizes::{Sizes, bytes_for};
 pub use work::{MAX_TRY, MAX_WORK};
 
@@ -438,9 +440,8 @@ use crate::prim::Order;
 pub(crate) use added::{is_added, stands_for};
 use constants::Fixed;
 use lists_handed::DROPPED;
-use refusals::NOT_YET;
+use refusals::{NOT_YET, SO_FAR};
 use simpler::simpler;
-use unplaced::ELSEWHERE;
 use work::out_of_work;
 
 pub use left_out::LeftOut;
@@ -742,16 +743,29 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     let awaited = OnceCell::new();
     // So may a structure that a function is handed before it is read, by who
     // hands it, and an instance that another structure asks for, in that one.
+    // The same of one that depends on when what is read asks for it first.
     let (handed_later, read_inside) = (OnceCell::new(), OnceCell::new());
-    type Way = fn(Source) -> Option<Rewritten>;
-    let ways: [(&str, &OnceCell<Option<Rewritten>>, Way); 3] = [
-        (NOT_YET, &awaited, awaited::written_out),
-        (DROPPED, &handed_later, handed_later::read_again),
-        (ELSEWHERE, &read_inside, read_inside::read_inside),
+    let shared = OnceCell::new();
+    type Made = OnceCell<Option<Rewritten>>;
+    type Way<'a> = (&'a [&'a str], &'a Made, fn(Source) -> Option<Rewritten>);
+    let ways: [Way; 4] = [
+        (&[NOT_YET], &awaited, awaited::written_out),
+        (
+            &[SO_FAR, wandering::ELSEWHERE],
+            &shared,
+            shared::written_out,
+        ),
+        (&[DROPPED], &handed_later, handed_later::read_again),
+        (
+            &[unplaced::ELSEWHERE],
+            &read_inside,
+            read_inside::read_inside,
+        ),
     ];
     let written_out = |refused: &[Unsupported]| {
-        ways.iter().find_map(|(construct, made, write)| {
-            let any = refused.iter().any(|one| one.construct == *construct);
+        ways.iter().find_map(|(constructs, made, write)| {
+            let mut refused = refused.iter();
+            let any = refused.any(|one| constructs.contains(&&*one.construct));
             let written = any.then(|| made.get_or_init(|| write(source)))?;
             written.as_ref().map(Rewritten::source)
         })

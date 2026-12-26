@@ -321,6 +321,7 @@ impl Lowerer<'_> {
             "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
             _ if seen(name).is_some() => self.bad(scope, "expr/a structure as a value"),
             UNSAID | TOO_LONG => self.bad(scope, name),
+            _ if let Some(kept) = self.shared_slot(scope, name) => kept,
             "_sizeof" => {
                 let bits = self.bits_of_type(scope.ty);
                 self.sized(scope, bits, "_sizeof")

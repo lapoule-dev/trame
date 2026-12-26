@@ -53,6 +53,7 @@ mod rewritten;
 mod same_as_kaitai;
 mod same_stream;
 mod shapes;
+mod shared;
 mod skipped;
 mod so_far;
 mod spoilt;

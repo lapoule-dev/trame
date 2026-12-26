@@ -381,6 +381,7 @@ types:
         .as_str(),
         "if: x.last.n == 3 => t/x: STILL",
     );
+    // At a written place, it is what it was for the first that asked.
     letters(
         "
 seq: [{id: x, type: p(_index), parent: _root, repeat: expr, repeat-expr: 3}]
@@ -390,7 +391,10 @@ types:
     seq: [{id: a, type: u1}, {id: k, type: u1, if: _parent.x.size > 5}, {id: c, type: u1, if: 'i == 2 and _root.x[0].n == $'}]
     instances: {n: {value: _root.x.size}}
 ",
-        "2 => t/x: STILL",
+        r#"
+        2 => {"x":[{"a":122},{"a":121},{"a":120,"c":119}]}
+        3 => {"x":[{"a":122},{"a":121},{"a":120}]}
+        "#,
     );
     // One type uses it in its sequence, and the other once something asks:
     // then it is 3 for Kaitai, as `z` asks, and was 1 as the second was read.

@@ -227,6 +227,7 @@ impl<'a> Lowerer<'a> {
         let path = self.nodes[scope.ty].path.clone();
         let mut ops = Vec::new();
         scope.is_begun();
+        ops.extend(self.shared_before(scope));
         // Where each field stands in a byte.
         let stands = self.stands(scope.ty, scope.key.2);
         for (index, attr) in ty.seq.iter().enumerate() {

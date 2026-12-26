@@ -13,7 +13,7 @@
 //! as for an instance that depends on where the stream stands (`reached`).
 //! What is read in an element is handed the instance whether it asks for it
 //! or not, so which element is the first to ask is not known: that is refused
-//! by name. So is one that is no number, and one whose `if` changes too:
+//! by name, unless the two types can share the instance (`shared`). So is one that is no number, and one whose `if` changes too:
 //! where that says no, Kaitai keeps nothing. An element of the array at a
 //! written place is the same whenever it is asked for, and an instance that
 //! is the array itself is the one that is being read.
@@ -25,13 +25,15 @@ use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::expr::Expr;
-use crate::model::{Attr, Instance, InstanceBody, Type};
+use crate::model::{Attr, Instance, InstanceBody, Type, What};
 
 use super::Lowerer;
 use super::absent::cond_of;
 use super::floats::Nature;
 use super::refusals::SO_FAR;
 use super::scope::Scope;
+use super::shared::parts;
+use super::text::held;
 use super::unplaced::{Said, said};
 
 /// The names of the computed instances of a type that change while an array
@@ -140,9 +142,14 @@ impl<'a> Own<'a> {
 }
 
 /// The computed instances of a type, by their places, that keep what an
-/// array was when one of its keys first asked for them. `first` says that the
-/// type is the first of its description.
-pub(crate) fn kept_so_far(ty: &Type, first: bool) -> BTreeSet<usize> {
+/// array was when one of its keys first asked for them, or the sequence of an
+/// element. `first` says that the type is the first of its description, and
+/// `types` which type of the library a field reads.
+pub(crate) fn kept_so_far<'t>(
+    ty: &Type,
+    first: bool,
+    types: &dyn Fn(&What) -> Option<&'t Type>,
+) -> BTreeSet<usize> {
     let own = Own { ty, first };
     let read = ty.instances.iter().filter_map(|one| match &one.body {
         InstanceBody::Read { attr, .. } => Some((&one.id, &**attr)),
@@ -160,8 +167,27 @@ pub(crate) fn kept_so_far(ty: &Type, first: bool) -> BTreeSet<usize> {
             let changing = changing.get_or_insert_with(|| own.changing(array));
             kept.extend(own.all_named(expr, changing));
         }
+        for (what, _) in held([&attr.what]) {
+            let seq = types(what).map_or(&[][..], |ty| &ty.seq);
+            for (_, expr) in seq.iter().flat_map(said) {
+                let changing = changing.get_or_insert_with(|| own.changing(array));
+                for name in from_inside(expr).filter(|name| changing.contains(*name)) {
+                    kept.extend(own.all_named(&Expr::Name(name.into()), changing));
+                }
+            }
+        }
     }
     kept
+}
+
+/// The members of the structure around it, or of the first, that an
+/// expression names.
+fn from_inside(expr: &Expr) -> impl Iterator<Item = &str> {
+    let around = |of: &Expr| matches!(of, Expr::Name(name) if name == "_parent" || name == "_root");
+    parts(expr).into_iter().filter_map(move |part| match part {
+        Expr::Member(of, name) if around(of) => Some(name.as_str()),
+        _ => None,
+    })
 }
 
 /// Whether a key of an array is worked out at each element.
