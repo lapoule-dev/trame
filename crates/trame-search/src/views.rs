@@ -145,6 +145,10 @@ pub struct Leaf<'f> {
     pub path: String,
     pub place: Place,
     pub reach: Reach,
+    /// Whether it is there only when there is room for it: a field that a
+    /// cut took out of a leaf whose size the description does not fix. A
+    /// file where it is absent has no view of it.
+    pub room: bool,
     /// The tag of the record that it is the body of, when it is one: the
     /// number of that name read before it in its type.
     pub tag: Option<Tag>,
@@ -207,6 +211,7 @@ pub fn leaves<'f>(
             cases: cases(attr),
             place,
             reach,
+            room: attr.cond.is_some(),
             tag,
             views: Vec::new(),
         });

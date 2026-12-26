@@ -1,16 +1,24 @@
 //! A move claims only what the files show: a relation needs something that
-//! varies, and a constant needs two views.
+//! varies, a constant needs two views, and a field cut out refuses no file.
 
 mod common;
 
-use common::{Random, holds, proposed, record};
+use common::{ONE, Random, holds, proposed, record, recorded, slices};
+use trame_core::model::Library;
+use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
+use trame_search::views::leaves;
 use trame_search::{outline, start};
+
+/// The move of these words on a description, when it is proposed.
+fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
+    let moves = proposed(library, files).moves.into_iter();
+    moves.into_iter().find(|one| one.words == words)
+}
 
 /// The move of these words on the null, when it is proposed.
 fn the_move(files: &[Vec<u8>], words: &str) -> Option<Proposal> {
-    let moves = proposed(&start(), files).moves.into_iter();
-    moves.into_iter().find(|one| one.words == words)
+    the_move_on(&start(), files, words)
 }
 
 /// Files of four records each, whose bodies have so many bytes.
@@ -118,4 +126,198 @@ fn two_views_in_one_file_show_a_constant() {
     let words = "null::t0/f2: starts with the 2 bytes 49 44";
     let prefix = moves.iter().find(|one| one.words == words);
     holds(&chain.library, prefix.expect("a prefix"), &one);
+}
+
+/// Bytes that start with three of two values, then so many of any value:
+/// the three are worth cutting apart.
+fn headed(random: &mut Random, len: usize) -> Vec<u8> {
+    [random.among(b"\x00\x01", 3), random.bytes(len)].concat()
+}
+
+/// How many of the files never seen a description reads, and the writer
+/// makes again, when it is possible on the files seen.
+fn read(library: &Library, seen: &[Vec<u8>], held: &[Vec<u8>]) -> usize {
+    let (seen, held) = (slices(seen), slices(held));
+    let files = Files {
+        seen: &seen,
+        held: &held,
+    };
+    let score = score(library, &files).expect("possible on the files seen");
+    assert_eq!(score.held.files, held.len());
+    score.held.possible
+}
+
+#[test]
+fn a_field_cut_out_refuses_no_file_that_is_shorter_than_the_cut() {
+    // Every file seen is long.
+    let mut random = Random::new(7);
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| headed(&mut random, 30)).collect();
+    let cut = the_move(&seen, "null/f0: its first 3 bytes apart").expect("a cut");
+    assert_eq!(
+        outline(&cut.library),
+        "f0: bytes [3], when there is room\nf1: bytes [to the end]\n"
+    );
+    // It is possible, and gains what it said: the files seen cost as much
+    // as if the field were always there, and the description says more.
+    holds(&start(), &cut, &seen);
+    // Files never seen of no byte, of two, of three and of many: each is
+    // read and made again.
+    let held = [vec![], vec![1, 0], vec![1, 0, 1], headed(&mut random, 9)];
+    assert_eq!(read(&cut.library, &seen, &held), 4);
+}
+
+/// Files of records whose bodies start as [`headed`] says, each of twelve
+/// bytes at least.
+fn long_bodies(random: &mut Random, files: usize) -> Vec<Vec<u8>> {
+    let file = |random: &mut Random| {
+        let tags = [0xa0, 0xa1, 0xa0, 0xa2];
+        let body = |random: &mut Random| {
+            let len = 9 + random.below(9);
+            headed(random, len)
+        };
+        let records = tags.map(|tag| record(tag, &body(random)));
+        records.concat()
+    };
+    (0..files).map(|_| file(random)).collect()
+}
+
+#[test]
+fn a_field_cut_out_of_a_body_refuses_no_body_that_is_shorter() {
+    let mut random = Random::new(8);
+    let seen = long_bodies(&mut random, 12);
+    let chain = the_move(&seen, TO_THE_END).expect("a chain");
+    let words = "null::t0/f2: its first 3 bytes apart";
+    let cut = the_move_on(&chain.library, &seen, words).expect("a cut");
+    let lines = [
+        "f0: structure, repeated to the end",
+        "  tag: u1",
+        "  length: u2be",
+        "  f2: structure [length - 2]",
+        "    f0: bytes [3], when there is room",
+        "    f1: bytes [to the end]",
+        "",
+    ];
+    assert_eq!(outline(&cut.library), lines.join("\n"));
+    holds(&chain.library, &cut, &seen);
+    // Files never seen with a body of two bytes, and with one of none,
+    // among bodies that are long.
+    let short = |body: &[u8], random: &mut Random| {
+        let long = headed(random, 12);
+        [record(0xa0, &long), record(0xa1, body), record(0xa2, &long)].concat()
+    };
+    let held = [short(&[1, 0], &mut random), short(&[], &mut random)];
+    assert_eq!(read(&cut.library, &seen, &held), 2);
+    // The chain alone reads them too: the cut took nothing away.
+    assert_eq!(read(&chain.library, &seen, &held), 2);
+}
+
+#[test]
+fn a_number_put_on_a_field_cut_out_is_there_when_there_is_room() {
+    // Files that start with two bytes of three values.
+    let mut random = Random::new(9);
+    let heads: [&[u8]; 3] = [b"\x01\x02", b"\x02\x01", b"\x12\x34"];
+    let file = |random: &mut Random| [heads[random.below(3)], &random.bytes(30)].concat();
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let cut = the_move(&seen, "null/f0: its first 2 bytes apart").expect("a cut");
+    let number = the_move_on(&cut.library, &seen, "null/f0: a number, u2be");
+    let number = number.expect("a number");
+    assert_eq!(
+        outline(&number.library),
+        "f0: u2be, when there is room\nf1: bytes [to the end]\n"
+    );
+    holds(&cut.library, &number, &seen);
+    // A file of one byte has no number, and is read.
+    let held = [vec![0x12], vec![0x12, 0x34], vec![]];
+    assert_eq!(read(&number.library, &seen, &held), 3);
+}
+
+#[test]
+fn a_cut_inside_bytes_of_a_fixed_size_has_no_condition() {
+    // Two bytes come before the records: a chain says so, and it is a
+    // claim. What is cut inside them is always there.
+    let seen = recorded(&mut Random::new(10), 14, false);
+    let words = "null/f0: after 2 bytes, records of a tag of one byte, a length u2be and \
+                 length - 2 bytes, until the tag 0xee";
+    let chain = the_move(&seen, words).expect("a chain");
+    assert!(outline(&chain.library).starts_with("f0: bytes [2]\nf1: structure"));
+    let cut = the_move_on(&chain.library, &seen, "null/f0: its first 1 bytes apart");
+    let cut = cut.expect("a cut");
+    let lines = "f0: bytes [1]\nf1: bytes [1]\nf2: structure, repeated until";
+    assert!(
+        outline(&cut.library).starts_with(lines),
+        "{}",
+        outline(&cut.library)
+    );
+    holds(&chain.library, &cut, &seen);
+    // Nor has a number put on one of them.
+    let number = the_move_on(&cut.library, &seen, "null/f0: a number, u1");
+    let number = number.expect("a number");
+    let lines = "f0: u1\nf1: bytes [1]\nf2: structure, repeated until";
+    assert!(
+        outline(&number.library).starts_with(lines),
+        "{}",
+        outline(&number.library)
+    );
+    holds(&cut.library, &number, &seen);
+}
+
+#[test]
+fn what_is_made_of_a_field_cut_out_keeps_its_condition_but_a_constant() {
+    // Files that start with one byte that is always the same, then three
+    // of two values.
+    let mut random = Random::new(11);
+    let file = |random: &mut Random| [&[7][..], &headed(random, 30)].concat();
+    let seen: Vec<Vec<u8>> = (0..30).map(|_| file(&mut random)).collect();
+    let on = |library: &Library, words: &str| {
+        the_move_on(library, &seen, words).unwrap_or_else(|| panic!("no move {words}"))
+    };
+    let four = on(&start(), "null/f0: its first 4 bytes apart");
+    // A cut inside it: each part is there when there is room for it.
+    let inside = on(&four.library, "null/f0: its first 1 bytes apart");
+    let lines = [
+        "f0: bytes [1], when there is room",
+        "f1: bytes [3], when there is room",
+        "f2: bytes [to the end]",
+        "",
+    ];
+    assert_eq!(outline(&inside.library), lines.join("\n"));
+    holds(&four.library, &inside, &seen);
+    // It is the description that two cuts of the bytes to the end give.
+    let one = on(&start(), "null/f0: its first 1 bytes apart");
+    let then = on(&one.library, "null/f1: its first 3 bytes apart");
+    assert_eq!(inside.library, then.library);
+    // A constant is a claim: it has no condition. What is left has one.
+    let prefix = on(&four.library, "null/f0: starts with the 1 bytes 07");
+    let lines = [
+        "f0: constant 07",
+        "f1: bytes [3], when there is room",
+        "f2: bytes [to the end]",
+        "",
+    ];
+    assert_eq!(outline(&prefix.library), lines.join("\n"));
+    holds(&four.library, &prefix, &seen);
+    // A file of two bytes that starts as the others is read by each; one
+    // of no byte is read but where a constant is said.
+    let held = [vec![7, 1], vec![]];
+    assert_eq!(read(&four.library, &seen, &held), 2);
+    assert_eq!(read(&inside.library, &seen, &held), 2);
+    assert_eq!(read(&prefix.library, &seen, &held), 1);
+}
+
+#[test]
+fn a_field_that_is_absent_has_no_view() {
+    let mut random = Random::new(12);
+    let mut files: Vec<Vec<u8>> = (0..10).map(|_| headed(&mut random, 30)).collect();
+    let cut = the_move(&files, "null/f0: its first 3 bytes apart").expect("a cut");
+    // One file more, of two bytes: the field cut out is not in it.
+    files.push(vec![0, 1]);
+    let found = leaves(&cut.library, &slices(&files), ONE).unwrap();
+    let [apart, rest] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!((apart.path.as_str(), apart.room), ("null/f0", true));
+    assert_eq!((rest.path.as_str(), rest.room), ("null/f1", false));
+    assert_eq!((apart.views.len(), rest.views.len()), (10, 11));
+    assert!(apart.views.iter().all(|view| view.bytes.len() == 3));
+    assert_eq!(rest.views[10].bytes, [0, 1]);
 }

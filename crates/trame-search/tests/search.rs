@@ -123,7 +123,7 @@ fn a_score_of_the_tree_has_neither_fields_nor_files_kept_out() {
 
 #[test]
 fn the_front_is_what_no_candidate_beats_and_what_is_kept_is_along_it() {
-    let found = searched(&sample(11, 10), &[], &limits(60));
+    let found = searched(&sample(11, 10), &[], &limits(100));
     let of = |id: usize| {
         let score = &found.nodes[id].score;
         (bits(score, "data_bits"), bits(score, "description_bits"))
@@ -151,12 +151,15 @@ fn the_front_is_what_no_candidate_beats_and_what_is_kept_is_along_it() {
     assert!(along.iter().all(|id| found.front.contains(id)), "{along:?}");
     assert_eq!(kept.len(), trame_search::KEPT_MOST);
     assert_eq!(along[0], 0);
+    // Two candidates of the front may cost the same: one that has the
+    // cases of three tags of four, and one that has three others.
     let described = |id: &usize| of(*id).1;
     assert!(
         along
             .windows(2)
-            .all(|pair| described(&pair[0]) < described(&pair[1]))
+            .all(|pair| described(&pair[0]) <= described(&pair[1]))
     );
+    assert!(described(&along[0]) < described(&along[along.len() - 1]));
     let not_kept = found.front.iter().filter(|id| !kept.contains(id)).count();
     assert!(not_kept > 0);
     assert_eq!(found.bounds.front_not_kept, not_kept);
