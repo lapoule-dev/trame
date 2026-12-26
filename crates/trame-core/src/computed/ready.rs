@@ -43,7 +43,7 @@ const ASIDE: usize = 1 << 10;
 const MOST: usize = 1 << 16;
 
 /// What is looked for in a file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Looked(u8);
 
 impl Looked {
@@ -54,7 +54,9 @@ impl Looked {
     /// What has a relation.
     pub const RELATED: Looked = Looked(4);
     pub const ALL: Looked = Looked(7);
-    const NONE: Looked = Looked(0);
+    /// A bit field: nobody looks for one, but where a stream stands after a
+    /// structure that has some is not said here.
+    const BITS: Looked = Looked(8);
 
     /// With the other.
     fn and(self, other: Looked) -> Looked {
@@ -170,7 +172,7 @@ struct Choice {
 struct Said {
     repeats: bool,
     /// Whether something said of it asks where the stream stands, and it is
-    /// read there, after whole bytes.
+    /// read there.
     follows: bool,
     cond: Option<Code>,
     count: Option<Code>,
@@ -206,6 +208,8 @@ struct Type {
     /// Its fields and then its instances: nothing for one that is computed.
     fields: Vec<Option<Said>>,
     slots: usize,
+    /// What may be looked for in it.
+    holds: Looked,
     /// The fields that have a condition.
     conditional: Vec<usize>,
     /// The description that it is of, and whether it is the first one there.
@@ -283,7 +287,9 @@ impl Ready {
 fn spread(types: &mut [Type]) {
     let asks = |ty: &Type| {
         let fields = ty.fields.iter().flatten();
-        fields.fold(Looked::NONE, |all, one| all.and(one.own).and(one.inside))
+        fields.fold(Looked::default(), |all, one| {
+            all.and(one.own).and(one.inside)
+        })
     };
     // The fields that read each type.
     let mut read: Vec<Vec<(usize, usize)>> = vec![Vec::new(); types.len()];
@@ -294,7 +300,7 @@ fn spread(types: &mut [Type]) {
             }
         }
     }
-    // Each is gone through again when it has more, so three times at most.
+    // Each is gone through again when it has more, so four times at most.
     let mut left: Vec<usize> = (0..types.len()).collect();
     while let Some(ty) = left.pop() {
         let more = asks(&types[ty]);
@@ -306,6 +312,9 @@ fn spread(types: &mut [Type]) {
                 left.push(by);
             }
         }
+    }
+    for ty in types {
+        ty.holds = asks(ty);
     }
 }
 
@@ -390,8 +399,7 @@ impl<'a> Making<'_, 'a> {
             });
             self.is_where = false;
             let mut said = self.said(ty, attr, at.unwrap_or_default());
-            let follows = body.is_none() && self.is_where;
-            said.follows = follows && !values.sizes().has_bits();
+            said.follows = body.is_none() && self.is_where;
             Some(said)
         });
         let fields = fields.collect();
@@ -429,6 +437,8 @@ impl<'a> Making<'_, 'a> {
             What::Switch(choice) => choice.cases.iter().map(|(_, what)| what).collect(),
             what => vec![what],
         };
+        let is_bits = |what: &&What| matches!(what, What::Bits { .. });
+        let reads_bits = read.iter().any(is_bits);
         let mut choices: Vec<Choice> = Vec::new();
         for what in read {
             let Some(read) = self.values.reads(ty, what) else {
@@ -456,15 +466,16 @@ impl<'a> Making<'_, 'a> {
                 (is_said, Looked::RULES),
                 (attr.process.is_some(), Looked::KEYS),
                 (attr.relation.is_some(), Looked::RELATED),
+                (reads_bits, Looked::BITS),
             ];
             let all = all.into_iter().filter(|(is, _)| *is);
-            all.fold(Looked::NONE, |all, (_, one)| all.and(one))
+            all.fold(Looked::default(), |all, (_, one)| all.and(one))
         };
         let own = asks(is_said);
         // Of each element of a list, only its size is said.
         let inside = match attr.repeat.is_some() {
             true => asks(size.is_some()),
-            false => Looked::NONE,
+            false => Looked::default(),
         };
         let is_decoded = attr.process.is_some();
         Said {
@@ -1016,26 +1027,40 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 
-    /// Where the stream stands before a field is read.
+    /// Where the stream stands before a field is read. The byte that a
+    /// structure starts in may be one that bits are left of.
     fn begins(&self, at: At, said: &Said) -> Option<u64> {
-        let is_known = said.follows && !said.is_decoded;
-        is_known.then(|| self.spans[at as usize - 1].start)
+        if !said.follows || said.is_decoded {
+            return None;
+        }
+        let sizes = self.values.sizes();
+        let is_whole = !sizes.has_bits()
+            || match &self.values.source().field(at)?.reading {
+                Reading::Bits { .. } => false,
+                Reading::Structure if !said.is_stream => {
+                    sizes.starts_whole(self.type_of(at, said)?)
+                }
+                _ => true,
+            };
+        is_whole.then(|| self.spans[at as usize - 1].start)
     }
 
-    /// Where it stands once an element was read. Of what has an end that is
-    /// looked for, that is not said here.
+    /// Where it stands once an element was read. After what has an end that
+    /// is looked for, that is not said here.
     fn ends(&self, at: At, said: &Said) -> Option<u64> {
-        let is_known = said.follows && !said.is_decoded;
+        if !said.follows || said.is_decoded {
+            return None;
+        }
         let is_whole = match &self.values.source().field(at)?.reading {
             Reading::Number(_) => true,
             Reading::Structure if !said.is_stream => {
                 let ty = self.type_of(at, said)?;
-                !self.values.sizes().is_moved(ty)
+                !self.ready.types[ty].holds.has(Looked::BITS) && !self.values.sizes().is_moved(ty)
             }
             Reading::Structure | Reading::Bytes(_) => said.size.is_some(),
             _ => false,
         };
-        (is_known && is_whole).then(|| self.spans[at as usize - 1].end)
+        is_whole.then(|| self.spans[at as usize - 1].end)
     }
 
     /// Whether the position and the size of what takes these bytes are so.
