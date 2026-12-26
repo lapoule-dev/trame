@@ -440,7 +440,7 @@ use crate::prim::Order;
 pub(crate) use added::{is_added, stands_for};
 use constants::Fixed;
 use lists_handed::DROPPED;
-use refusals::{NOT_YET, SO_FAR};
+use refusals::{NOT_YET, OF_A_PARAMETER, SO_FAR};
 use simpler::simpler;
 use work::out_of_work;
 
@@ -729,6 +729,30 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     let source = named.as_ref().map_or(source, Rewritten::source);
     let absent = absent::written_out(source);
     let source = absent.as_ref().map_or(source, Rewritten::source);
+    let as_it_is = tried(source, work);
+    let refused = match &as_it_is {
+        Ok(lowered) => lowered.why_unread.concat(),
+        Err(refused) => refused.clone(),
+    };
+    if !refused.iter().any(|one| one.construct == OF_A_PARAMETER) {
+        return as_it_is;
+    }
+    // A type that is handed several kinds of list may be read as several.
+    let apart = any::by_list(source, work).and_then(|one| tried(one.source(), work).ok());
+    let unread = |lowered: &Lowered| {
+        let named = lowered.unread.iter().map(|name| any::as_one(name));
+        named.collect::<BTreeSet<_>>().len()
+    };
+    match (apart, &as_it_is) {
+        (Some(apart), Ok(lowered)) if unread(&apart) >= unread(lowered) => as_it_is,
+        (Some(apart), _) => Ok(apart),
+        (None, _) => as_it_is,
+    }
+}
+
+/// The plan of a library that is written as it is to be read, within these
+/// steps.
+fn tried(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
     if let Some((lowered, steps)) = at_once(source) {
         *work = work.saturating_sub(steps);
         return Ok(lowered);

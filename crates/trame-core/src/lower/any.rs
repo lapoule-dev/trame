@@ -32,6 +32,12 @@
 //! a member of one of the types of the choice is found there. As a number it
 //! is refused by name.
 //!
+//! A type that is handed arrays (`u1[]`) is written once for each kind of
+//! list in the same way ([`by_list`]), where an element of one is refused
+//! for being handed both an array that is read and a list that an expression
+//! makes, arrays of several sorts, or lists of several sizes. An element of
+//! `piece<list 2>` is then found as where there is no other.
+//!
 //! A composite is named by the hash of what it is, which a list would
 //! change: a library that has one is left as it is.
 
@@ -45,6 +51,7 @@ use crate::typing::{Kind, Scope, Typing};
 
 use super::floats::Nature;
 use super::given::{each, name_of};
+use super::handed_arrays::KindOfList;
 use super::simpler::to_copy;
 use super::text::read;
 use super::{Lowerer, Rewritten, Source};
@@ -57,18 +64,47 @@ pub const MAX_COPIES: usize = 64;
 /// handed. Each time costs as much as the library is long.
 pub const MAX_PASSES: usize = 128;
 
+/// What the number of a copy that is written for a kind of list is after.
+const LIST: &str = "<list ";
+
 /// Where a type is: its description, then the place of each type among those
 /// nested in the one around it. A type that is added comes after the others,
 /// so this is the same afterwards.
 type At = (usize, Vec<usize>);
 
-/// A type that is handed values of any type.
+/// What a type is written once for each list of.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    /// The sorts of what its parameters of any type are handed.
+    Sort,
+    /// The kinds of list that its parameters which are arrays are handed.
+    List,
+}
+
+impl By {
+    /// Whether a type is written for what this parameter is handed.
+    fn takes(self, param: &Param) -> bool {
+        match self {
+            By::Sort => open(param),
+            By::List => matches!(param.ty, Some(ValueType::Array(_))),
+        }
+    }
+}
+
+/// What is known of a value that a type is handed.
+#[derive(Clone, PartialEq)]
+enum Handed {
+    Sort(ValueType),
+    List(KindOfList),
+}
+
+/// A type that is handed values of any type, or arrays.
 struct Taker {
     /// As it is while nothing is known of what it is handed.
     open: Type,
     /// The lists of what it is handed, each with the name of the type that
     /// is written for it: the type itself for the first.
-    lists: Vec<(Vec<ValueType>, String)>,
+    lists: Vec<(Vec<Handed>, String)>,
 }
 
 /// Why a name of a type, or of one in a cast, leads nowhere, when it is one
@@ -85,6 +121,15 @@ pub(super) fn no_copy(name: &str) -> Option<String> {
     }
 }
 
+/// A name in a type, without what tells it from those that are written for
+/// other lists.
+pub(super) fn as_one(name: &str) -> String {
+    let mut parts = name.split(LIST);
+    let first = parts.next().unwrap_or_default().to_string();
+    let after = parts.filter_map(|part| part.split_once('>'));
+    after.fold(first, |name, (_, after)| name + after)
+}
+
 /// Whether a parameter says nothing of what it is handed.
 fn open(param: &Param) -> bool {
     param.ty == Some(ValueType::Any) && param.enum_name.is_none()
@@ -95,11 +140,20 @@ fn open(param: &Param) -> bool {
 /// library is gone through takes a step of `work` for each type and for each
 /// field: it stops there when they are out.
 pub(super) fn settled(source: Source, work: &mut usize) -> Option<Rewritten> {
+    written_by(By::Sort, source, work)
+}
+
+/// The same for each kind of list of what a type with a parameter that is an
+/// array is handed. Nothing when each is handed one kind.
+pub(super) fn by_list(source: Source, work: &mut usize) -> Option<Rewritten> {
+    written_by(By::List, source, work)
+}
+
+fn written_by(by: By, source: Source, work: &mut usize) -> Option<Rewritten> {
     let types = to_copy(source)?;
     let composite = |(what, _): &(&What, bool)| matches!(what, What::Composite { .. });
-    if !types.iter().any(|(ty, _)| ty.params.iter().any(open))
-        || types.iter().any(|(ty, _)| read(ty).iter().any(composite))
-    {
+    let takes = |(ty, _): &(&Type, _)| ty.params.iter().any(|param| by.takes(param));
+    if !types.iter().any(takes) || types.iter().any(|(ty, _)| read(ty).iter().any(composite)) {
         return None;
     }
     let mut written = Rewritten::of(source);
@@ -116,6 +170,7 @@ pub(super) fn settled(source: Source, work: &mut usize) -> Option<Rewritten> {
         };
         *work = left;
         let mut found = Found {
+            by,
             known,
             takers: &mut takers,
             copies: &mut copies,
@@ -140,10 +195,11 @@ pub(super) fn settled(source: Source, work: &mut usize) -> Option<Rewritten> {
             write(&mut written.library, &at, &takers[&at], &list);
         }
     }
-    if takers.is_empty() {
+    let copied = |taker: &Taker| taker.lists.len() > 1;
+    if takers.is_empty() || by == By::List && !takers.values().any(copied) {
         return None;
     }
-    if takers.values().any(|taker| taker.lists.len() > 1) {
+    if takers.values().any(copied) {
         let before = written.clone();
         let known = Known::of(before.source(), last);
         written.each_type(&mut |place, ty| {
@@ -206,6 +262,16 @@ impl<'a> Known<'a> {
         };
         let array = |of: ValueType, _| ValueType::Array(of.into());
         Some((0..lists).fold(one, array))
+    }
+
+    /// What is known of a value that a type hands.
+    fn handed(&mut self, by: By, from: usize, value: &Expr) -> Option<Handed> {
+        if by == By::Sort {
+            return self.sort(from, value).map(Handed::Sort);
+        }
+        let source = self.source;
+        let lowerer = self.lowerer.get_or_insert_with(|| Lowerer::new(source));
+        lowerer.kind_of_list(from, value).map(Handed::List)
     }
 
     /// Whether nothing is known of what a type is handed: nothing reads it.
@@ -293,11 +359,12 @@ fn places(tree: &Tree) -> Vec<At> {
 
 /// What is found when a library is gone through.
 struct Found<'a, 'f> {
+    by: By,
     known: Known<'a>,
     takers: &'f mut BTreeMap<At, Taker>,
     copies: &'f mut usize,
     /// The lists found this time, each with the type that is handed it.
-    new: Vec<(At, Vec<ValueType>)>,
+    new: Vec<(At, Vec<Handed>)>,
 }
 
 impl Found<'_, '_> {
@@ -309,13 +376,14 @@ impl Found<'_, '_> {
         let (ty, at) = (tree.nodes()[callee].ty, self.known.places[callee].clone());
         let params = self.takers.get(&at).map_or(ty, |taker| &taker.open);
         let params = &params.params;
-        if params.len() != args.len() || !params.iter().any(open) {
+        let by = self.by;
+        if params.len() != args.len() || !params.iter().any(|param| by.takes(param)) {
             return None;
         }
-        let handed = params.iter().zip(args).filter(|(param, _)| open(param));
+        let handed = params.iter().zip(args).filter(|(param, _)| by.takes(param));
         let known = &mut self.known;
-        let list = handed.map(|(_, arg)| known.sort(from, arg));
-        let list: Vec<ValueType> = list.collect::<Option<_>>()?;
+        let list = handed.map(|(_, arg)| known.handed(by, from, arg));
+        let list: Vec<Handed> = list.collect::<Option<_>>()?;
         let taker = self.takers.entry(at.clone()).or_insert_with(|| Taker {
             open: ty.clone(),
             lists: Vec::new(),
@@ -326,6 +394,9 @@ impl Found<'_, '_> {
         let own = taker.lists.is_empty();
         let name = match own {
             true => ty.id.clone(),
+            false if by == By::List => {
+                format!("{}{LIST}{}>", taker.open.id, taker.lists.len() + 1)
+            }
             false => format!("{}<{}>", taker.open.id, said(&list)),
         };
         // Past the bound no type has the name, and `user` refuses it.
@@ -338,10 +409,13 @@ impl Found<'_, '_> {
     }
 }
 
-/// A list of what a type is handed, as the name of a copy says it.
-fn said(list: &[ValueType]) -> String {
-    let one = |ty: &ValueType| name_of(Some(ty));
-    list.iter().map(one).collect::<Vec<_>>().join(", ")
+/// The sorts of what a type is handed, as the name of a copy says them.
+fn said(list: &[Handed]) -> String {
+    let one = |handed: &Handed| match handed {
+        Handed::Sort(ty) => Some(name_of(Some(ty))),
+        _ => None,
+    };
+    list.iter().filter_map(one).collect::<Vec<_>>().join(", ")
 }
 
 /// Goes through the types that a type reads, in the order they are written
@@ -367,11 +441,13 @@ fn each_call(ty: &mut Type, on: &mut dyn FnMut(&mut Path, &[Expr])) {
 }
 
 /// Writes the type of a list: the type that is there, or a copy beside it.
-fn write(library: &mut Library, (file, inside): &At, taker: &Taker, list: &[ValueType]) {
+fn write(library: &mut Library, (file, inside): &At, taker: &Taker, list: &[Handed]) {
     let declare = |ty: &mut Type| {
         let params = ty.params.iter_mut().filter(|param| open(param));
         for (param, handed) in params.zip(list) {
-            param.ty = Some(handed.clone());
+            if let Handed::Sort(ty) = handed {
+                param.ty = Some(ty.clone());
+            }
         }
     };
     let mut around = &mut library.roots[*file];
