@@ -112,7 +112,7 @@ const UNSAID: &str = "a list of what is not said";
 /// A structure whose rule would give its place back when nothing recorded is
 /// at that place any more: that rule reads ahead, or reads an element again
 /// of an array that is not written down.
-const DROPPED: &str = "expr/a structure that is read later or read again, handed";
+pub(super) const DROPPED: &str = "expr/a structure that is read later or read again, handed";
 
 /// What a function made of the data of another structure would be asked of a
 /// structure that reads itself ahead, or of such an element.

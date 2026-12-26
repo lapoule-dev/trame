@@ -308,6 +308,7 @@
 //!   its place, its size and what it is handed (see `again`). Kaitai reads
 //!   it again each time it is asked for, and finds the same.
 
+mod added;
 mod again;
 mod any;
 mod array_values;
@@ -340,6 +341,7 @@ mod forgets;
 mod functions;
 mod given;
 mod handed_arrays;
+mod handed_later;
 mod holders;
 mod in_turn;
 mod index_of;
@@ -430,7 +432,9 @@ use crate::plan::build::call_into;
 use crate::plan::{Plan, Rule};
 use crate::prim::Order;
 
+pub(crate) use added::{is_added, stands_for};
 use constants::Fixed;
+use lists_handed::DROPPED;
 use refusals::NOT_YET;
 use simpler::simpler;
 use work::out_of_work;
@@ -730,10 +734,20 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     // computes a value from it is read, may be read when the value is asked
     // for: the library with such values written there, made once.
     let awaited = OnceCell::new();
+    // So may a structure that a function is handed before it is read, by who
+    // hands it.
+    let handed_later = OnceCell::new();
+    type Way = fn(Source) -> Option<Rewritten>;
+    let ways: [(&str, &OnceCell<Option<Rewritten>>, Way); 2] = [
+        (NOT_YET, &awaited, awaited::written_out),
+        (DROPPED, &handed_later, handed_later::read_again),
+    ];
     let written_out = |refused: &[Unsupported]| {
-        let awaits = refused.iter().any(|one| one.construct == NOT_YET);
-        let written = awaits.then(|| awaited.get_or_init(|| awaited::written_out(source)))?;
-        written.as_ref().map(Rewritten::source)
+        ways.iter().find_map(|(construct, made, write)| {
+            let any = refused.iter().any(|one| one.construct == *construct);
+            let written = any.then(|| made.get_or_init(|| write(source)))?;
+            written.as_ref().map(Rewritten::source)
+        })
     };
     let mut now = source;
     let first = settle(now, &chosen, work).or_else(|refused| {

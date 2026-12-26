@@ -27,7 +27,7 @@ use crate::computed::{
 use crate::encoding::utf8;
 use crate::expr::{EvalError, Value};
 use crate::found;
-use crate::lower::{Field, Gathered, Lowered, Reading};
+use crate::lower::{Field, Gathered, Lowered, Reading, is_added};
 use crate::model::{Constant, Library, Meaning};
 use crate::plan::{MAX_DEPTH, Parsed, Recorded, Span};
 
@@ -578,6 +578,11 @@ impl<'a> Walk<'a, '_> {
             _ => None,
         };
         holder.found += 1;
+        // What the lowering added to read something is in no data.
+        if is_added(&field.name) {
+            self.index = span.after(index, holder.end);
+            return Ok(());
+        }
         // An instance that was left out left a mark, and no data.
         if let Reading::LeftOut(_) = field.reading {
             self.index += 1;

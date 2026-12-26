@@ -9,6 +9,7 @@ use super::quick::{Numbers, Quick, Scratch};
 use super::{At, Evaluated, Handle, Held, Holding, Source, Spans, Values, unsupported};
 use crate::expr::{EvalError, Value};
 use crate::found::Found;
+use crate::lower::stands_for;
 use crate::model::InstanceBody;
 
 /// A field, by its name in the structure that has it, and for an instance
@@ -127,6 +128,9 @@ impl<'a> Values<'a, Spans<'a>> {
         (name, instance): Named,
         index: Option<usize>,
     ) -> Option<Holding<'a>> {
+        if let Some(names) = stands_for(name) {
+            return self.stood_for(by, &names);
+        }
         let ty = self.structure(by).ty;
         let after = self.ty(ty).seq.len();
         let unnamed = || name.strip_prefix("_unnamed")?.parse::<usize>().ok();
@@ -140,6 +144,35 @@ impl<'a> Values<'a, Spans<'a>> {
             attr: self.attr_at(ty, place)?,
             place,
             index,
+        })
+    }
+
+    /// What is held by the field that these names lead to from the structure
+    /// at `by`, which are those of structures around it but for the last.
+    fn stood_for(&self, mut by: At, names: &[&str]) -> Option<Holding<'a>> {
+        let (name, above) = names.split_last()?;
+        for name in above {
+            let around = match *name {
+                "_root" => Value::Obj(self.structure(by).root),
+                _ => self.parent(by).ok()?,
+            };
+            by = match around {
+                Value::Obj(around) => match Handle::of(around) {
+                    Handle::Structure(at) => at,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+        }
+        let ty = self.structure(by).ty;
+        let Some(Member::Field(place)) = self.table(ty).get(name) else {
+            return None;
+        };
+        Some(Holding {
+            by,
+            attr: self.attr_at(ty, place)?,
+            place,
+            index: None,
         })
     }
 

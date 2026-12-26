@@ -163,7 +163,7 @@ impl<'a> Lowerer<'a> {
             true => self.counter(scope, attr, &count),
             false => None,
         };
-        if attr.repeat.is_some() && self.placed.contains(&(scope.ty, scope.place())) {
+        if self.placed.contains(&(scope.ty, scope.place())) {
             let known = scope.places.get(&scope.place()).copied();
             let start = known.unwrap_or_else(|| scope.take());
             scope.places.insert(scope.place(), start);
