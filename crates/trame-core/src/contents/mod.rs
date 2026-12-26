@@ -43,7 +43,7 @@ pub use column::Column;
 pub use event::Event;
 pub(crate) use leaf::{bits, kept};
 pub use pass::{Pass, Stopped};
-pub use print::Json;
+pub use print::{Json, quoted};
 pub(crate) use print::{name as key, name_of};
 pub use shown::Shown;
 pub(crate) use walk::within;

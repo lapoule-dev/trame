@@ -804,6 +804,9 @@ fn written(args: &Args, parser: &Parser) -> ExitCode {
     for one in &written.unheld {
         told("does not hold, as before", one);
     }
+    for one in &written.not_so {
+        told("does not hold", one);
+    }
     for one in &written.repaired {
         told("did not hold before", one);
     }
@@ -846,6 +849,11 @@ fn made(from: &Path, adjust: bool, parser: &Parser) -> ExitCode {
             from.display(),
             one.told(given::REST)
         );
+    }
+    let unheld = made.unheld.iter().map(ToString::to_string);
+    let not_so = made.not_so.iter().map(ToString::to_string);
+    for one in unheld.chain(not_so) {
+        eprintln!("trame: {}: does not hold: {one}", from.display());
     }
     if let Some(Unsaid { count, path, at }) = made.unsaid {
         let are = match count {

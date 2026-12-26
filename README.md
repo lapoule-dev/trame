@@ -584,8 +584,12 @@ asked, nothing is given, and the reason is told:
 trame: crates/trame-cli/tests/data/tone.wav: chunk.len is asked to be 44 by the size of chunk.data_slot, and to be something else
 ```
 
-What the description does not say cannot follow: a checksum, as the one of
-each chunk of a PNG, is not worked out again.
+A checksum follows as well, when it is known to be one: those of PNG, gzip,
+ZIP, Ogg, IPv4, TrueType, tar and a few others are, in
+[`formats/relations.tsv`](formats/relations.tsv), and a description of yours
+says it with [`-relation`](brief/representation/model.md). `trame check` tells
+the ones that are wrong. A checksum that nothing says is one is a field as the
+others, and does not follow.
 
 ### Making a file from its values
 
@@ -597,6 +601,15 @@ is the same sound without them, and with two samples more, by `jq`:
 trame parse --format media/wav crates/trame-cli/tests/data/tone.wav |
   jq 'del(.. | .len?) | .subchunks[1].chunk_data.data += "e803e803"' |
   trame write --format media/wav --from - > longer.wav
+```
+
+A comment put in a PNG, with its length and its checksum left to be worked
+out:
+
+```sh
+trame parse --format image/png crates/trame-core/tests/data/tiny.png |
+  jq '.chunks |= [{type_raw: "74455874", body: {keyword: "Comment", text: "a pixel or six"}}] + .' |
+  trame write --format image/png --from - > comment.png
 ```
 
 An element is added to a list as `jq` adds one: here a second question to the
@@ -622,12 +635,13 @@ A file may hold more than its values: bytes that are in no field, or data
 that could be compressed in many ways. `trame parse --whole` prints that too,
 in each structure under the name `_rest`, and the file comes back the same to
 the last byte. As it stands with its structure, it goes where `jq` puts it:
-here the packets of a capture get another time to live, and one is taken out.
-Every other byte stays, the options and the padding included.
+here the packets of a capture get another time to live and the checksum that
+goes with it, and one is taken out. Every other byte stays, the options and
+the padding included.
 
 ```sh
 trame parse --whole --format network/pcap capture.pcap |
-  jq '(.. | .ttl? | select(.)) = 9 | del(.packets[1])' |
+  jq '(.. | .ttl? | select(.)) = 9 | del(.. | .header_checksum?) | del(.packets[1])' |
   trame write --format network/pcap --from - > other.pcap
 ```
 

@@ -37,7 +37,11 @@ fn made(parser: &Parser, text: &str, adjust: bool) -> Result<(Vec<u8>, Vec<Strin
     let unsaid = made.unsaid.iter();
     let unsaid =
         unsaid.map(|one| format!("{} unsaid from {} in `{}`", one.count, one.at, one.path));
-    let told = told.chain(unsaid);
+    let unheld = made.unheld.iter();
+    let unheld = unheld.map(|one| format!("does not hold: {one}"));
+    let not_so = made.not_so.iter();
+    let not_so = not_so.map(|one| format!("does not hold: {one}"));
+    let told = told.chain(unsaid).chain(unheld).chain(not_so);
     let others = made.others.iter();
     let others = others.map(|other| format!("{}: {}, not {}", other.path, other.is, other.given));
     Ok((made.bytes, told.chain(others).collect()))
@@ -147,7 +151,10 @@ fn makes(lines: &str) {
         let input = bytes(file);
         let all = parsers(&source).map(|parser| {
             let mut text = whole(&parser, &input);
-            assert_eq!(made(&parser, &text, false), Ok((input.clone(), vec![])));
+            let (same, told) = made(&parser, &text, false).unwrap();
+            assert_eq!(same, input);
+            let unheld = |one: &String| one.starts_with("does not hold: ");
+            assert!(told.iter().all(unheld), "{told:?}");
             for change in changes.split(" ; ").filter(|change| !change.is_empty()) {
                 let (from, to) = change.split_once("->").expect("this -> that");
                 let (from, to) = (from.trim(), to.trim());
@@ -230,6 +237,37 @@ fn a_value_is_spelled_as_it_was_while_it_is_the_same() {
         => 6162004142 0100c07f 0000803f 0200c0ff => "a":"ab" -> "a":"xy" => a: the bytes given for it are of another value (_rest.written) / 78790000000100c07f0000803f0200c0ff, a: the bytes given for it are of another value (_rest.written)
         => 6162004142 0100c07f 0000803f 0200c0ff => "l":[1,"NaN"] -> "l":["NaN",1] => l[1]: the bytes given for it are of another value (_rest.written) / 61620041420100c07f0000c07f0000803f, l[1]: the bytes given for it are of another value (_rest.written)
         => 6162004142 0100c07f 0000803f 0200c0ff => "a":["6162004142" -> "b":["6162004142" => _rest: not as parse prints it / _rest: not as parse prints it
+        "#,
+    );
+}
+
+/// A checksum that was wrong stays so, and is told, while nothing changes in
+/// what it is over.
+#[test]
+fn what_did_not_hold_stays_while_it_is_the_same() {
+    makes(
+        r#"
+        seq: [{id: a, size: 2}, {id: c, type: u1, -relation: {checksum: sum, field: a}}, {id: b, type: u1}] => 0102 03 00 => => {"a":"0102","c":3,"b":0,"_rest":{"size":4}}
+        => 0102 07 00 => => {"a":"0102","c":7,"b":0,"_rest":{"size":4,"unheld":{"c":["7","3"]}}}
+        => 0102 07 00 => "b":0 -> "b":1 => 01020701, does not hold: c is 0x07, and should be 0x03
+        => 0102 07 00 => "a":"0102" -> "a":"0204" => c: 7 is given, and 6 follows from the rest / 02040600, c: 6, not 7
+        => 0102 07 00 => "c":7 -> "c":8 => c: 8 is given, and 3 follows from the rest / 01020300, c: 3, not 8
+        => 0102 07 00 => "c":7 -> "c":3 => 01020300
+        => 0102 07 00 => "c":7, ->  => 01020300
+        => 0102 07 00 => "a":"0102" -> "a":"0204" ; "c":7, ->  => 02040600
+        ## Digits, bytes, and one of a list that is one field.
+        seq: [{id: a, type: u1}, {id: c, type: str, size: 5, -relation: {checksum: sum, field: a, base: 8}}, {id: m, size: 16, -relation: {checksum: md5, field: a}}] => 01 '0"01 ' 00*16 => => {"a":1,"c":"0\"01 ","m":"00000000000000000000000000000000","_rest":{"size":22,"unheld":{"c":["0\"01 ","0001 "],"m":["00000000000000000000000000000000","55a54008ad1ba589aa210d2629c1df41"]}}}
+        => 01 '0002 ' 00*16 => => {"a":1,"c":"0002 ","m":"00000000000000000000000000000000","_rest":{"size":22,"unheld":{"c":["0002 ","0001 "],"m":["00000000000000000000000000000000","55a54008ad1ba589aa210d2629c1df41"]}}}
+        => 01 '0002 ' 00*16 => "a":1 -> "a":2 => m: 00000000000000000000000000000000 is given, and 9e688c58a5487b8eaf69c9e1005ad0bf follows from the rest / 0230303032209e688c58a5487b8eaf69c9e1005ad0bf, m: 9e688c58a5487b8eaf69c9e1005ad0bf, not 00000000000000000000000000000000
+        seq: [{id: n, type: u2, repeat: expr, repeat-expr: 2, -relation: {value: 'b[_index]'}}, {id: b, type: u1, repeat: expr, repeat-expr: 2}] => 0100 0900 01 02 => => {"n":[1,9],"b":[1,2],"_rest":{"size":6,"unheld":{"n[1]":["9","2"]}}}
+        => 0100 0900 01 02 => "b":[1,2] -> "b":[3,2] => n[0]: 1 is given, and 3 follows from the rest / 030009000302, does not hold: n[1] is 9, and should be 2, n[0]: 3, not 1
+        => 0100 0900 01 02 => "b":[1,2] -> "b":[1,4] => n[1]: 9 is given, and 4 follows from the rest / 010004000104, n[1]: 4, not 9
+        ## It goes where its structure goes.
+        seq: [{id: l, type: l, repeat: eos}], types: {l: {seq: [{id: b, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: b}}]}} => 0101 0205 => => {"l":[{"b":1,"c":1},{"b":2,"c":5,"_rest":{"unheld":{"c":["5","2"]}}}],"_rest":{"size":4}}
+        => 0101 0205 => {"b":1,"c":1}, ->  => 0205, does not hold: l[0].c is 0x05, and should be 0x02
+        ## What cannot be worked out is told each time.
+        seq: [{id: a, type: u1}, {id: c, type: u1, -relation: {checksum: unknown, field: a}}] => 01 02 => => {"a":1,"c":2,"_rest":{"size":2}}
+        => 01 02 => "a":1 -> "a":2 => 0202, does not hold: c: what it should be cannot be worked out: unsupported checksum: nothing here says how to work it out
         "#,
     );
 }

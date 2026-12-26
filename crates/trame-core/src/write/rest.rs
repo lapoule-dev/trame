@@ -37,6 +37,10 @@ pub struct Left {
     /// How a value that holds no others is written, when it is not as others
     /// of its worth are: its bytes, and those that stand for it otherwise.
     pub spelled: Option<(Vec<u8>, Vec<u8>)>,
+    /// Of a value that is not what a relation of the description asks for, a
+    /// checksum among others: what it is, and what it should be. It stays
+    /// what it is while both are the same.
+    pub unheld: Option<(String, String)>,
     /// The same for the values that it holds, by their places among them.
     pub inside: BTreeMap<usize, Left>,
 }

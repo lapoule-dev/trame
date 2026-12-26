@@ -30,6 +30,9 @@ fn written(parser: &Parser, input: &[u8], changes: &str) -> String {
     for one in &written.repaired {
         told += &format!(" | before: {one}");
     }
+    for one in &written.not_so {
+        told += &format!(" | {one}");
+    }
     told
 }
 
@@ -61,6 +64,18 @@ fn writes(lines: &str) {
         );
         first
     });
+}
+
+/// The size of a number, which no engine looks at.
+#[test]
+fn a_size_that_is_not_so_is_told() {
+    writes(
+        "
+        seq: [{id: n, type: u1}, {id: a, size: n, type: {switch-on: n, cases: {_: u2}}}, {id: b, type: u1}] => 05 0001 02 => b: 3 => 05000103 | a: its size is said to be 5, and is 2
+        => 02 0001 02 => n: 5 => 05000102 | a: its size is said to be 5, and is 2
+        => 02 0001 02 => b: 5 => 02000105
+        ",
+    );
 }
 
 #[test]
@@ -116,16 +131,16 @@ fn what_is_over_a_checksum_follows_it() {
 fn what_is_given_has_to_be_what_follows() {
     writes(
         "
-        seq: [{id: a, size: 2}, {id: c, type: u1, -relation: {checksum: sum, field: a}}] => 0102 03 => c: 4 => c is given 0x04, and 0x03 follows from the rest
-        => 0102 03 => a: 0204; c: 3 => c is given 0x03, and 0x06 follows from the rest
+        seq: [{id: a, size: 2}, {id: c, type: u1, -relation: {checksum: sum, field: a}}] => 0102 03 => c: 4 => c is given 4, and 0x03 follows from the rest
+        => 0102 03 => a: 0204; c: 3 => c is given 3, and 0x06 follows from the rest
         => 0102 03 => a: 0204; c: 6 => 020406
         ## Even where it was wrong before, and is given what it was.
-        => 0102 07 => c: 7 => c is given 0x07, and 0x03 follows from the rest
+        => 0102 07 => c: 7 => c is given 7, and 0x03 follows from the rest
         => 0102 07 => c: 3 => 010203 | before: c is 0x07, and should be 0x03
         ## A length, digits, one of a list.
         seq: [{id: n, type: u1, -relation: {len: a}}, {id: a, size-eos: true}] => 02 'ab' => n: 3 => n is given 3, and 2 follows from the rest
         => 02 'ab' => n: 3; a: 010203 => 03010203
-        seq: [{id: a, type: u1}, {id: c, type: str, size: 4, -relation: {checksum: sum, field: a, base: 8}}] => 01 '001 ' => c: 0002 => c is given \"0002\", and \"0001\" follows from the rest
+        seq: [{id: a, type: u1}, {id: c, type: str, size: 4, -relation: {checksum: sum, field: a, base: 8}}] => 01 '001 ' => c: 0002 => c is given 0002, and \"0001\" follows from the rest
         seq: [{id: n, type: u2, repeat: expr, repeat-expr: 2, -relation: {value: 'b + _index'}}, {id: b, type: u1}] => 0001 0002 01 => n[1]: 9 => n[1] is given 9, and 2 follows from the rest
         ## Two that say it: the size of a field, and a relation.
         seq: [{id: n, type: u1, -relation: {len: b}}, {id: a, size: n}, {id: b, size-eos: true}] => 02 0102 0304 => a: 010203 => n is asked to be 3 by what uses it, and 2 by its relation
@@ -153,8 +168,8 @@ fn what_did_not_hold_before_is_told() {
             0761000005 p | as before: n is 7, and should be 3
         ## Digits that say no number.
         seq: [{id: a, type: u1}, {id: c, type: str, size: 3, -relation: {checksum: sum, field: a, base: 8}}, {id: b, type: u1}] => 01 '   ' 00 => b: 1 =>
-            0120202001 | as before: c should be \"1  \", and is not: invalid \"   \", which is no number in base 8
-        => 01 'zzz' 00 => a: 2 => 0230303200 c | before: c should be \"001\", and is not: invalid \"zzz\", which is no number in base 8
+            0120202001 | as before: c is \"   \", and should be \"1  \"
+        => 01 'zzz' 00 => a: 2 => 0230303200 c | before: c is \"zzz\", and should be \"001\"
         ## One that cannot be worked out, over bytes that are the same.
         seq: [{id: a, type: str, size: 2}, {id: n, type: u1, -relation: {len: {field: a, decoded: hex}}}, {id: b, type: u1}] => 'zz' 01 00 => b: 1 =>
             7a7a0101 | as before: n: what it should be cannot be worked out: invalid bytes that do not decode: a byte that is not a digit, at byte 0
@@ -359,6 +374,6 @@ trame: in: changed too: b
         write("a=5"),
         (Some(0), "\u{5}\u{5}\u{2}\u{8}".into(), told.into())
     );
-    let why = "trame: in: b is given 0x02, and 0x01 follows from the rest\n";
+    let why = "trame: in: b is given 2, and 0x01 follows from the rest\n";
     assert_eq!(write("b=2"), (Some(1), String::new(), why.into()));
 }

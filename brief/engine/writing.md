@@ -51,9 +51,26 @@ nothing moves, 64 times at most.
 - What cannot be turned round, or could be in two ways, is refused, with the
   field and the reason. Of two ways, one that would undo what is right
   already is not taken.
-- What the file already said wrongly is no business of a change.
+- What the file already said wrongly is no business of a change: it stays, and
+  is told. So is the size that a description gives to a number, which no
+  engine looks at and which may be another.
 - Bytes that are all the same, and whose size cannot be turned round, are
   padding: they take the size that they are to have.
+
+**Relations.** What a description says that a field is (a checksum, a length,
+a count, a place: `-relation`, [point 120](../representation/model.md)) follows
+as well. Lengths, counts and places are worked out with the sizes; checksums
+come once all of those have settled, from the inside out, until nothing
+moves. As built, to confirm:
+
+- a value that is given has to be the one that its relation says, and is
+  refused otherwise, with both;
+- a checksum that was wrong before a change is told. It is left as it is while
+  what it is over is the same, and is worked out again, and told, when
+  something of it changes;
+- one that cannot be worked out (`checksum: unknown`) is told each time, and
+  what it is over is not changed with `--set`. In a file that is made from its
+  values it is what was given, or the file is refused when it is not given.
 
 **Where things stand.** What is written keeps the order that it had. The
 places of the fields before and after make a map from the old places to the
@@ -83,7 +100,7 @@ closed already and had to be longer.
 file:
 
 - A value that does not agree with the others (a size, a count, a position, a
-  computed value) is refused, with the path and both values. Working it out
+  checksum, a computed value) is refused, with the path and both values. Working it out
   again is asked for (`--adjust`), and each one is told.
 - A value under a name that the description does not have, a name given
   twice, a list where one value is asked for, a number that does not fit, a
@@ -130,6 +147,10 @@ confirm:
   something after its end or a NaN with bits of its own, has its bytes beside
   it, with those that it would have. They are for that value, and refused
   with another one.
+- A value that is not what its relation says, as a checksum that is wrong in
+  the file, has beside it what it is and what it should be (`unheld`). It
+  stays and is told while both are the same. Otherwise it is a value that does
+  not agree with the others.
 - Compressed bytes are found by the hash of what they decode to: they are
   used where a value was not changed, and what was changed is compressed anew.
 - What remains goes by its place in the file, which a hash holds to the very
@@ -152,8 +173,10 @@ give the same is found out. As built, to confirm.
   values, in JSON or in YAML, as `trame parse` prints them.
 - `trame parse --whole` prints with the values what they do not say, in each
   structure under the name `_rest`, and `write --from` takes it: `gaps` and
-  `after` are bytes, how many zeros, or a list of both, and `written` has the values that are
-  written in another way, each with its bytes and those it would have.
+  `after` are bytes, how many zeros, or a list of both; `written` has the
+  values that are written in another way, each with its bytes and those it
+  would have; `unheld` has those that are not what their relation says, each
+  with what it is and what it should be.
 
 **How it is held to be right.**
 
@@ -176,8 +199,8 @@ give the same is found out. As built, to confirm.
 
 What it does not do:
 
-- A checksum is not worked out again: no description of Kaitai says that a
-  field is one. It comes with the relations of the model (5.2).
+- A checksum that neither its description nor `formats/relations.tsv` says is
+  one is a field as the others: nobody can know that it had to follow.
 - A size that is divided, as `n / 2`, is not turned round, and neither is a
   number of variable length that needs one more byte.
 - An element is neither added to an array nor taken away with `--set`: the
@@ -185,6 +208,6 @@ What it does not do:
 - A Parquet file is not written.
 
 To come, in this order: elements added and taken
-away; what cannot be turned round yet; checksums; Parquet; the writer
+away; what cannot be turned round yet; Parquet; the writer
 compiled unit by unit, checked against the one of reference on the whole
 corpus.

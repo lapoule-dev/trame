@@ -217,7 +217,11 @@ cargo run -p trame-bench --bin corpus -- check corpus/manifest.tsv <store>
 `corpus read [-I <directory>]... corpus/manifest.tsv <store> <descriptions>`
 then reads each file with the description of its type, by both engines,
 and writes the report. A type of text with no description is read with
-the structure `model::known` holds for it. A test that needs the files
+the structure `model::known` holds for it. With the same arguments,
+`corpus write` writes each file again with other values, `corpus make`
+makes it again from what is printed of it, `corpus each` reads it element
+by element, and `corpus relations` holds the lines of
+`formats/relations.tsv` to it. A test that needs the files
 of the corpus finds the store in `TRAME_CORPUS_STORE` and is skipped,
 and says so, without it.
 
@@ -284,7 +288,9 @@ crates/
     hash        content hashes
     write       a file that was read written back with other values, or one
                 made from its values alone (`make`): what follows from
-                them, and why something is refused; it takes values, and
+                them, the relations of the description included (`sums`),
+                what no value says and that goes beside them (`rest`), and
+                why something is refused; it takes values, and
                 knows nothing of JSON
     contents    the values of a file in memory, from the fields any engine
                 found and what the lowering says each field is: the one
@@ -295,12 +301,14 @@ crates/
     found       the value that what reads a type found: made in Rust, kept
                 as bytes, written in the data as any other
     computed    what a description computes from the fields that were
-                found (`value`), for the data and for the judge
+                found (`value`), for the data and for the judge, and what
+                its relations ask for (`related`)
     typing      what each value of a library is, and all that is wrong
                 with how it is used, by its place
   trame-codec   byte codecs behind one interface: base64, hex, deflate,
                 zlib, gzip, LZ4, Zstandard, Snappy; each a proven crate, next
-                to a bench that measures it against what trame wrote
+                to a bench that measures it against what trame wrote; and
+                checksums (`sums`)
   trame-jit     plans compiled to machine code with Cranelift, unit by unit
                 and when that pays (tiers), kept on disk for other
                 processes (store), checked against the reference engine;
@@ -308,7 +316,9 @@ crates/
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports from the
                 directories a command is given (`args`), all that
-                is wrong in a description, by its place (`check`),
+                is wrong in a description, by its place (`check`), relations
+                by the key `-relation` and those that are known of a format
+                (`relations`),
                 construct census, coverage reports, the round trip through the
                 store, what the types of descriptions depend on, and the
                 specifications of Kaitai's test suite (`kst`)
@@ -344,7 +354,9 @@ crates/
                 the build of trame-cli that carries it
 corpus/         manifest.tsv: the files of the corpus, which stay out of git
 formats/        descriptions of formats that the gallery does not have, and
-                `inside.tsv`: formats that are another one with more
+                `inside.tsv`: formats that are another one with more;
+                `relations.tsv`: checksums, lengths and places that
+                descriptions do not say, each with the page that does
 kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
 design/         working documents on what is not decided yet; what is agreed goes

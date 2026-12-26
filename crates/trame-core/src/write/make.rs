@@ -1267,6 +1267,15 @@ impl<'a> Maker<'_, 'a> {
             What::Str { .. } if self.size(slot) == Some(0) => {
                 Some((Put::Str(String::new()), false))
             }
+            // What says it has the place of all its digits, or of its bytes.
+            What::Bytes | What::Opaque | What::Str { .. } if slot.attr().relation.is_some() => {
+                let long = self.size(slot).filter(|long| *long <= super::PADDING)?;
+                let zeros = match what {
+                    What::Str { .. } => Put::Str("0".repeat(long)),
+                    _ => Put::Bytes(vec![0; long]),
+                };
+                Some((zeros, true))
+            }
             _ => None,
         }
     }

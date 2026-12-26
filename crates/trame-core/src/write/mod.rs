@@ -31,7 +31,7 @@
 //! a file does so before giving it to anyone.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -55,8 +55,10 @@ mod sums;
 mod text;
 
 pub use given::DEEPEST;
+use given::Given;
 use layout::{Patch, Source};
 pub use rest::{Gap, Left, Piece, Rest, Run};
+use sums::Stays;
 pub use sums::Unheld;
 
 /// How many times what follows from a change is worked out at most: each
@@ -136,6 +138,20 @@ pub struct Written {
     /// is as it was, unless it is among those that followed or was given a
     /// value.
     pub unheld: Vec<Unheld>,
+    /// The sizes, counts and positions that the file says and that are not
+    /// so: no engine looks at them. In a file that changed, they are as they
+    /// were or as they were asked to be.
+    pub not_so: Vec<NotSo>,
+}
+
+/// A size, a count or a position that is not what a file says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotSo {
+    /// The field that it is of, by its place among those of the run.
+    pub field: usize,
+    pub of: Said,
+    pub said: i128,
+    pub is: i128,
 }
 
 /// What a size, a count or a position is.
@@ -216,6 +232,9 @@ pub struct Made {
     pub dropped: Vec<Dropped>,
     /// The values that were given and that follow from others.
     follow: HashSet<At>,
+    /// The values that are not what their relation says, for an array which of
+    /// its numbers, with what each is and should be.
+    unheld: Vec<(At, Option<usize>, (String, String))>,
     /// Whether it is a text: no field is said of it.
     is_text: bool,
 }
@@ -267,7 +286,7 @@ impl Made {
         let given = given::Given::new(data).expect("values that a file was made from");
         let mut same = same::Same {
             given: &given,
-            follow: &self.follow,
+            follow: self.follow.clone(),
             others: Vec::new(),
         };
         same.look(read)?;
@@ -395,7 +414,7 @@ impl<'a> Writer<'a> {
             let wrong = rules.iter().filter(|rule| rule.is_wrong());
             wrong.map(|one| (one.field, one.said)).collect()
         });
-        self.settle(input, parsed, edits, (&before, true), &|_| false)
+        self.settle(input, parsed, edits, (&before, true), &|_| false, None)
     }
 
     /// A file made from its values, as those that a file gives: a structure
@@ -411,7 +430,7 @@ impl<'a> Writer<'a> {
     /// With what they do not say of a file ([`Writer::rest`]), it is that
     /// file.
     pub fn make(&self, data: &Put, rest: Option<&Rest>) -> Result<Made, Box<Unmade>> {
-        let mut made = self.made(data, rest)?;
+        let mut made = self.made(data, rest, false)?;
         let Some(rest) = rest else {
             return Ok(made);
         };
@@ -456,7 +475,16 @@ impl<'a> Writer<'a> {
             left,
             other: None,
         };
-        let made = self.made(data, Some(&rest))?.written.bytes;
+        let made = self.made(data, Some(&rest), true)?;
+        if !made.unheld.is_empty()
+            && let Some(given) = Given::new(data)
+        {
+            for (at, number, unheld) in made.unheld {
+                let steps: Vec<usize> = given.steps(at).into_iter().chain(number).collect();
+                rest.left.at(&steps).unheld = Some(unheld);
+            }
+        }
+        let made = made.written.bytes;
         if made != input {
             let pieces = match self.is_text {
                 true => rest::of_text(self.lowered, &made, input, parsed),
@@ -467,7 +495,9 @@ impl<'a> Writer<'a> {
         Ok(rest)
     }
 
-    fn made(&self, data: &Put, rest: Option<&Rest>) -> Result<Made, Box<Unmade>> {
+    /// The file as its values and what is beside them make it, before what
+    /// goes by its place in it. `as_is`: what does not hold stays so.
+    fn made(&self, data: &Put, rest: Option<&Rest>, as_is: bool) -> Result<Made, Box<Unmade>> {
         if self.is_text {
             // What goes with the values goes with them once they are printed.
             let printed = rest.map(|_| text::printed(data));
@@ -476,6 +506,7 @@ impl<'a> Writer<'a> {
             return Ok(Made {
                 written: Written {
                     unheld: Vec::new(),
+                    not_so: Vec::new(),
                     fields: no_fields(bytes.len()),
                     bytes,
                     followed: Vec::new(),
@@ -483,6 +514,7 @@ impl<'a> Writer<'a> {
                 unsaid: None,
                 dropped: Vec::new(),
                 follow: HashSet::new(),
+                unheld: Vec::new(),
                 is_text: true,
             });
         }
@@ -494,15 +526,29 @@ impl<'a> Writer<'a> {
             })
         };
         let kept = |field: usize| made.given[field].is_some();
+        let stays = match rest {
+            _ if as_is => Stays::All,
+            Some(rest) if self.library.has_relations() => {
+                let unheld = given_unheld(data, rest, &made.given);
+                self.known((&made.bytes, &made.fields), &unheld)
+            }
+            _ => Stays::Known(HashMap::new()),
+        };
         let settle = |must| {
             let (edits, before) = (BTreeMap::new(), HashSet::new());
-            let written = self.settle(&made.bytes, &made.fields, edits, (&before, must), &kept)?;
-            match self.never_said(&written, &made.free, must) {
-                Some(field) => Err(Refused::Missing { field }),
-                None => Ok(written),
-            }
+            let how = (&before, must);
+            let written = self.settle(&made.bytes, &made.fields, edits, how, &kept, Some(&stays));
+            let written = written?;
+            self.said(&written, &made.free, must)?;
+            Ok(written)
         };
         let written = settle(true).or_else(|_| settle(false)).map_err(unmade)?;
+        let unheld = written.unheld.iter().filter_map(|one| {
+            let told = |put: &Result<Put, String>| Some(sums::said(put.as_ref().ok()?));
+            let both = (told(&one.is)?, told(&one.wanted)?);
+            Some((made.given[one.field]?, one.number, both))
+        });
+        let unheld: Vec<_> = unheld.collect();
         let mut follow = made.computed;
         follow.extend(
             written
@@ -515,18 +561,23 @@ impl<'a> Writer<'a> {
             unsaid: made.unsaid,
             dropped: made.dropped,
             follow,
+            unheld: match as_is {
+                true => unheld,
+                false => Vec::new(),
+            },
             is_text: false,
         })
     }
 
-    /// The first of these fields that nothing in the file says, or nothing
-    /// that `must` be so.
-    fn never_said(&self, written: &Written, free: &[usize], must: bool) -> Option<usize> {
+    /// Refuses the first of these fields that nothing in the file says, or
+    /// nothing that `must` be so.
+    fn said(&self, written: &Written, free: &[usize], must: bool) -> Result<(), Refused> {
         if free.is_empty() {
-            return None;
+            return Ok(());
         }
+        let related = self.related((&written.bytes, &written.fields), free)?;
         let said: HashSet<usize> = self.look(&written.bytes, &written.fields, |values, reads| {
-            let mut said = HashSet::new();
+            let mut said = HashSet::from_iter(related);
             for rule in rules(values, reads) {
                 let read = reads[rule.field].as_ref();
                 let read = read.filter(|_| rule.must || !must);
@@ -537,13 +588,18 @@ impl<'a> Writer<'a> {
             }
             said
         });
-        free.iter().copied().find(|field| !said.contains(field))
+        match free.iter().find(|field| !said.contains(field)) {
+            Some(field) => Err(Refused::Missing { field: *field }),
+            None => Ok(()),
+        }
     }
 
     /// Changes what says a size, a number of elements or a position that is
     /// not so any more, until all is. `before` is what was not so already,
     /// and stays, and `must` whether only what has to be so is looked at. A
-    /// field that is `kept` changes when nothing else can.
+    /// field that is `kept` changes when nothing else can. `stays` is which
+    /// relations are left as they are in a file that is made: in one that
+    /// changes, those that did not hold.
     fn settle(
         &self,
         input: &[u8],
@@ -551,11 +607,18 @@ impl<'a> Writer<'a> {
         mut edits: BTreeMap<Leaf, Edit>,
         (before, must): (&HashSet<(usize, Said)>, bool),
         kept: &dyn Fn(usize) -> bool,
+        stays: Option<&Stays>,
     ) -> Result<Written, Refused> {
         let mut keys = self.look(input, parsed, |values, reads| {
             self.keys(parsed, values, reads)
         });
-        let (_, not_held) = self.not_held(input, parsed);
+        let is_made = stays.is_some();
+        let not_held = match is_made {
+            true => Vec::new(),
+            false => self.not_held(input, parsed).1,
+        };
+        let was = Stays::before(&not_held);
+        let stays = stays.unwrap_or(&was);
         // The last field that its relation changed.
         let mut related = None;
         let mut now = self.laid_out(input, parsed, &edits, &keys)?;
@@ -567,7 +630,7 @@ impl<'a> Writer<'a> {
                 let same = !rules.iter().any(Rule::is_wrong) && new == keys;
                 keys = new;
                 self.follow(input, parsed, (values, reads), &rules, &mut edits, kept)?;
-                related = self.relate((values, reads), &not_held, same, &mut edits)?;
+                related = self.relate((values, reads), stays, same, &mut edits)?;
                 Ok(same && related.is_none())
             })?;
             if settled {
@@ -583,8 +646,23 @@ impl<'a> Writer<'a> {
                 followed.dedup();
                 followed
                     .retain(|field| bytes(parsed, input, *field) != bytes(&now.1, &now.0, *field));
+                let not_held = match is_made {
+                    true => self.not_held(&now.0, &now.1).1,
+                    false => not_held,
+                };
+                let not_so = self.look(&now.0, &now.1, |values, reads| {
+                    let rules = rules(values, reads).into_iter();
+                    let wrong = rules.filter(Rule::is_wrong).map(|rule| NotSo {
+                        field: rule.field,
+                        of: rule.said,
+                        said: rule.is,
+                        is: rule.wanted,
+                    });
+                    wrong.collect()
+                });
                 return Ok(Written {
                     followed,
+                    not_so,
                     unheld: not_held.into_iter().map(|(unheld, _)| unheld).collect(),
                     bytes: now.0,
                     fields: now.1,
@@ -1016,6 +1094,37 @@ impl<'a> Writer<'a> {
         }
         keys
     }
+}
+
+/// What is known not to hold of the fields of a file that is made, from what
+/// is beside its values.
+fn given_unheld<'r>(
+    data: &Put,
+    rest: &'r Rest,
+    fields: &[Option<At>],
+) -> HashMap<Leaf, &'r (String, String)> {
+    let mut all = HashMap::new();
+    let Some(given) = Given::new(data) else {
+        return all;
+    };
+    let mut known = given.beside(&rest.left);
+    known.retain(|_, left| left.unheld.is_some());
+    if known.is_empty() {
+        return all;
+    }
+    for (field, at) in fields.iter().enumerate() {
+        let Some(at) = at else {
+            continue;
+        };
+        let numbers = given.held(*at).iter().enumerate();
+        let numbers = numbers.map(|(index, at)| (Some(index), at));
+        for (number, at) in [(None, at)].into_iter().chain(numbers) {
+            if let Some(unheld) = known.get(at).and_then(|left| left.unheld.as_ref()) {
+                all.insert((field, number), unheld);
+            }
+        }
+    }
+    all
 }
 
 /// A number in digits, as long as those of a text, and with the zeros or the

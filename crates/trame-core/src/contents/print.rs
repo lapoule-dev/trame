@@ -222,6 +222,14 @@ fn hex(out: &mut impl Write, bytes: &[u8], style: Style) -> Result {
     out.write_char('"')
 }
 
+/// A text as a string of JSON, between quotes.
+pub fn quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    // Nothing fails to be put in a string.
+    let _ = string(&mut out, text);
+    out
+}
+
 /// A string of JSON: quotes, backslashes and control characters escaped.
 fn string(out: &mut impl Write, text: &str) -> Result {
     out.write_char('"')?;

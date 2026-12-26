@@ -5,11 +5,13 @@ use std::fmt;
 use trame_core::lower::Lowered;
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
-use trame_core::write::{Change, Dropped, Other, Put, Refused, Rest, Said, Unmade, Unsaid, Writer};
+use trame_core::write::{
+    self, Change, Dropped, Other, Put, Refused, Rest, Said, Unmade, Unsaid, Writer,
+};
 
 use crate::formats::Damaged;
 use crate::given::REST;
-use crate::relations::{Unheld, shown};
+use crate::relations::{NotSo, Unheld, shown};
 use crate::{Failed, Parser, why};
 
 /// Why a file is not written.
@@ -103,6 +105,9 @@ pub struct Rewritten {
     pub unheld: Vec<Unheld>,
     /// Those that did not hold before, as they were then, and that do now.
     pub repaired: Vec<Unheld>,
+    /// The sizes, counts and positions that are not what the file says, and
+    /// that no engine looks at.
+    pub not_so: Vec<NotSo>,
 }
 
 /// A file that was made from its values, and read again.
@@ -116,6 +121,12 @@ pub struct Made {
     pub others: Vec<Other>,
     /// The bytes that no value says and that were not given: they are zeros.
     pub unsaid: Option<Unsaid>,
+    /// The relations that do not hold: what is known of them is given beside
+    /// the values ([`Making::rest`]), or they cannot be worked out.
+    pub unheld: Vec<Unheld>,
+    /// The sizes, counts and positions that are not what the file says, and
+    /// that no engine looks at.
+    pub not_so: Vec<NotSo>,
     /// What was given beside a value and does not go with it any more. None
     /// unless this was asked for ([`Making::adjust`]).
     pub dropped: Vec<Dropped>,
@@ -255,6 +266,20 @@ impl Parser {
         let parsed = self.fields(bytes).map_err(failed)?;
         let parsed = parsed.ok_or_else(|| self.not_so(bytes))?;
         let values = self.values(bytes, &parsed).map_err(NotWritten::Failed)?;
+        // What was written is what is read again, its relations included. The
+        // fields are not in the order that an engine finds them in.
+        let named = |of: &Parsed, all: Vec<write::Unheld>| -> Vec<Unheld> {
+            all.into_iter().map(|one| self.named(of, one)).collect()
+        };
+        let known = named(
+            &made.written.fields,
+            std::mem::take(&mut made.written.unheld),
+        );
+        let unheld = named(&parsed, writer.unheld(bytes, &parsed));
+        if let Some(new) = unheld.iter().find(|one| !known.contains(one)) {
+            return Err(NotWritten::Unheld(new.clone()));
+        }
+        let not_so = self.sizes_not_so(&made.written.fields, &made.written.not_so);
         let others = made.same(data, values.contents.root());
         drop(values);
         let others = others.map_err(|other| NotWritten::NotWorth(vec![*other]))?;
@@ -263,6 +288,8 @@ impl Parser {
         }
         Ok(Made {
             unsaid: made.unsaid,
+            unheld,
+            not_so,
             bytes: made.written.bytes,
             fields: parsed,
             others,
@@ -278,6 +305,16 @@ impl Parser {
         let library = self.described()?;
         let rest = self.writer(library).rest(input, parsed, &data);
         rest.map_err(|why| self.unmade(&why))
+    }
+
+    fn sizes_not_so(&self, parsed: &Parsed, all: &[write::NotSo]) -> Vec<NotSo> {
+        let named = all.iter().map(|one| NotSo {
+            path: self.path_of(parsed, one.field),
+            of: one.of,
+            said: one.said,
+            is: one.is,
+        });
+        named.collect()
     }
 
     fn unmade(&self, Unmade { refused, fields }: &Unmade) -> NotWritten {
@@ -333,6 +370,7 @@ impl Parser {
             followed: written.followed,
             unheld: named(unheld),
             repaired: named(repaired),
+            not_so: self.sizes_not_so(parsed, &written.not_so),
         })
     }
 }
