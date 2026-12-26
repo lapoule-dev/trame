@@ -60,6 +60,13 @@ fn what_is_not_one_stream_around_the_type_is_refused() {
         {id: z, type: pa(_io), size: 1} => sub: {seq: [{id: w, type: u1, if: _parent.p.pos == 2}]}, pa: {params: [{id: p, type: io}], seq: [{id: v, type: sub}]} => t/z: MOVING
         # The type hands it to itself.
         {id: z, type: pa(_io)} => pa: {params: [{id: p, type: io}], seq: [{id: v, type: u1}, {id: n, type: pa(p), if: p.pos < 4}]} => t/z: MOVING
+        # Named by a field that reads one of two of its type.
+        {id: p, type: b, size: 3}, {id: z, type: b, size: 3} => b: {seq: [{id: y, type: pb}]}, pb: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _root.p._io.pos == 1}]} => t::pb/w: MOVING
+        # Asked by a type that is read elsewhere as well: in another stream, in
+        # bytes of its own, and in a stream that is named.
+        {id: p, type: b, size: 3}, {id: z, type: pb} => b: {seq: [{id: y, type: pb}]}, pb: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _root.p._io.pos == 1}]} => t::pb/w: MOVING
+        {id: p, type: b, size: 5} => b: {seq: [{id: y, type: pb}, {id: x, type: pb, size: 2}]}, pb: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _root.p._io.pos == 1}]} => t::pb/w: MOVING
+        {id: p, type: b, size: 3} => b: {seq: [{id: y, type: pb}], instances: {x: {io: _root._io, pos: 0, type: pb}}}, pb: {seq: [{id: v, type: u1}, {id: w, type: u1, if: _root.p._io.pos == 1}]} => t::pb/w: MOVING
         # Looking for that, whichever way it does, leaves enough for the others.
         {id: y, type: b(_io)}, {id: z, type: pa(_io)} => b: {params: [{id: o, type: io}], seq: [{id: v, type: u1}, {type: b(o), if: o.pos == 4}, {type: b(o), if: o.pos == 5}, {type: b(o), if: o.pos == 6}]}, TYPES => t/y: MOVING
         ";

@@ -72,6 +72,7 @@ use super::arrays::Array;
 use super::at_last::while_read;
 use super::casts::seen;
 use super::compared::BEGIN;
+use super::names::Found;
 use super::paths::{START, WHICH, anchor, chain, members, named_in, of_io};
 use super::refusals::NEVER;
 use super::rules::MAX_KEPT;
@@ -79,7 +80,7 @@ use super::scope::Scope;
 use super::text::read;
 use super::unplaced::MOVED;
 use super::values::{Sort, said};
-use super::{Lowerer, PASSES};
+use super::{Lowerer, PASSES, sides};
 
 /// The stream of a structure asked for what it has no more once it is
 /// read, or for what a stream does not have.
@@ -314,7 +315,24 @@ impl<'a> Lowerer<'a> {
     /// and for a structure that has bytes of its own: they are passed over
     /// before it is read, and the stream above stands still.
     pub(super) fn where_above_stands(&mut self, scope: &mut Scope, asked: &Expr) -> Option<Num> {
-        let names = chain(asked).filter(|_| moves(asked))?;
+        let stream = stands(asked)?;
+        if !moves(asked) {
+            let above = match stream {
+                Expr::Member(above, name) if name == "_io" => above,
+                _ => return None,
+            };
+            let Some(Found::Structure(ty, _)) = self.find(scope, above) else {
+                return None;
+            };
+            return match self.is_in_stream_with(scope, ty) {
+                Some(true) => {
+                    Some(self.num(scope, &sides::put(asked, stream, &Expr::Name("_io".into()))))
+                }
+                Some(false) => None,
+                None => Some(self.bad(scope, MOVING)),
+            };
+        }
+        let names = chain(asked)?;
         let stream = names.iter().position(|name| *name == "_io")?;
         let (above, own) = names.split_at(stream);
         match self.is_in_stream_of(scope, above) {
