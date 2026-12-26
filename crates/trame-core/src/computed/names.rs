@@ -34,6 +34,9 @@ pub struct Known {
     /// Those that reading an instance at a position may ask for once its
     /// stream has moved there, in the same way.
     moved: HashMap<String, bool>,
+    /// The same for an instance that is read in another stream than that of
+    /// the first structure, and for what the structures read there ask for.
+    moved_apart: HashMap<String, bool>,
     /// The type that holds each field of the plan, when it is one type.
     holders: Vec<Option<usize>>,
     /// What the parameters of the first structure are given.
@@ -116,7 +119,8 @@ impl Known {
         };
         let mut instances: HashMap<&str, Vec<&Instance>> = HashMap::new();
         let (mut asked, mut moved) = (Vec::new(), Vec::new());
-        for node in tree.nodes() {
+        let (mut moved_apart, apart) = (Vec::new(), read_apart(tree));
+        for (ty, node) in tree.nodes().iter().enumerate() {
             let computed = |one: &Instance| matches!(one.body, InstanceBody::Value { .. });
             let all = node.ty.instances.iter().enumerate();
             let computed = all.filter(|(_, one)| computed(one));
@@ -126,13 +130,20 @@ impl Known {
             asked.extend(node.ty.seq.iter().flat_map(|attr| asked_by(attr).all()));
             for one in &node.ty.instances {
                 instances.entry(&one.id).or_default().push(one);
-                if let InstanceBody::Read { attr, .. } = &one.body {
+                if let InstanceBody::Read { io, attr, .. } = &one.body {
                     moved.extend(asked_by(attr).once_there());
+                    if apart.contains(&ty) || io.is_some() {
+                        moved_apart.extend(asked_by(attr).once_there());
+                        let below = below(tree, read_by(tree, ty, attr)).into_iter();
+                        let fields = below.flat_map(|ty| &tree.nodes()[ty].ty.seq);
+                        moved_apart.extend(fields.flat_map(|attr| asked_by(attr).all()));
+                    }
                 }
             }
         }
         known.asked = reached(asked, &instances);
         known.moved = reached(moved, &instances);
+        known.moved_apart = reached(moved_apart, &instances);
         known.named = known.asked.keys().cloned().collect();
         for one in instances.values().flatten() {
             for expr in asked_by_instance(one) {
@@ -202,10 +213,70 @@ impl Known {
         self.asked(name) == Some(true) || self.moved.contains_key(name)
     }
 
+    /// Whether an instance may ask for this from a place that it went to in
+    /// another stream than that of the first structure.
+    pub(super) fn asked_apart(&self, name: &str) -> bool {
+        self.moved_apart.contains_key(name)
+    }
+
     /// The type that holds a field of the plan.
     pub(crate) fn holder(&self, field: usize) -> Option<usize> {
         self.holders.get(field).copied().flatten()
     }
+}
+
+/// The types that a field reads.
+fn read_by(tree: &Tree, ty: usize, attr: &Attr) -> Vec<usize> {
+    let find = |what: &What| match what {
+        What::User { path, .. } => tree.find_type(ty, path),
+        _ => None,
+    };
+    match &attr.what {
+        What::Switch(choice) => {
+            let cases = choice.cases.iter();
+            cases.filter_map(|(_, what)| find(what)).collect()
+        }
+        what => find(what).into_iter().collect(),
+    }
+}
+
+/// These types, and all that reading one of them may read.
+fn below(tree: &Tree, mut left: Vec<usize>) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    while let Some(ty) = left.pop() {
+        if found.insert(ty) {
+            let (seq, instances) = (&tree.nodes()[ty].ty.seq, &tree.nodes()[ty].ty.instances);
+            let placed = instances.iter().filter_map(|one| match &one.body {
+                InstanceBody::Read { attr, .. } => Some(&**attr),
+                InstanceBody::Value { .. } => None,
+            });
+            left.extend(
+                seq.iter()
+                    .chain(placed)
+                    .flat_map(|attr| read_by(tree, ty, attr)),
+            );
+        }
+    }
+    found
+}
+
+/// The types that may be read in another stream than that of the first
+/// structure.
+fn read_apart(tree: &Tree) -> HashSet<usize> {
+    let mut apart = Vec::new();
+    for (ty, node) in tree.nodes().iter().enumerate() {
+        let fields = node.ty.seq.iter().map(|attr| (attr, false));
+        let placed = node.ty.instances.iter().filter_map(|one| match &one.body {
+            InstanceBody::Read { io, attr, .. } => Some((&**attr, io.is_some())),
+            InstanceBody::Value { .. } => None,
+        });
+        for (attr, elsewhere) in fields.chain(placed) {
+            if elsewhere || attr.extent.is_some() || attr.process.is_some() {
+                apart.extend(read_by(tree, ty, attr));
+            }
+        }
+    }
+    below(tree, apart)
 }
 
 /// The sides of the conditionals of a library, and the lists among lists,

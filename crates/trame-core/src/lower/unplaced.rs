@@ -321,6 +321,12 @@ impl<'a> Asks<'a> {
         asks
     }
 
+    /// The fields that read a type, each by its type and its place there.
+    pub(super) fn readers(&self, ty: usize) -> impl Iterator<Item = (usize, usize)> {
+        let all = [&self.shared, &self.apart].into_iter();
+        all.flat_map(move |readers| readers.get(&ty).into_iter().flatten().copied())
+    }
+
     /// The types that the fields of a type read, and those that these read,
     /// in turn: of the fields whose places `from` takes. With `shared`, only
     /// those that are read in the same stream. One that is read in another
@@ -718,6 +724,11 @@ impl<'a> Lowerer<'a> {
         };
         self.unplaced.asks = Some(Rc::clone(&asks));
         asks
+    }
+
+    /// The same, where they were gathered before.
+    pub(super) fn known_asks(&self) -> Option<&Asks<'a>> {
+        self.unplaced.asks.as_deref()
     }
 
     /// Which of the instances left aside may ask for one from where their

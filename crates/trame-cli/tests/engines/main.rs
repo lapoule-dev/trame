@@ -50,6 +50,7 @@ mod shapes;
 mod skipped;
 mod so_far;
 mod spoilt;
+mod stands_inside;
 mod stood_there;
 mod streams_asked;
 mod streams_handed;
