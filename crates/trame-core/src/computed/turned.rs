@@ -235,6 +235,19 @@ impl<'a> Values<'a, Spans<'a>> {
         }
     }
 
+    /// What a function of `process` is handed, or nothing when a part of it
+    /// is not known.
+    pub(crate) fn args_of(
+        &self,
+        index: usize,
+        read: &Read<'a>,
+        args: &'a [Expr],
+    ) -> Option<Vec<Value>> {
+        let at = self.beside_field(index, read);
+        let value = |arg| self.settle(|| self.whole(self.work_out(arg, at)?)).ok();
+        args.iter().map(value).collect()
+    }
+
     /// Every way for an expression of the attribute of a field to be worth
     /// `wanted` by changing what one part of it names: the fields that have
     /// to be other numbers, all together. `settled` says which fields may

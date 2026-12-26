@@ -39,7 +39,7 @@ use crate::expr::{Expr, Value};
 use crate::hash::Hash;
 use crate::lower::{Cut, Lowered, Reading};
 use crate::model::{Extent, Library, Process, Repeat, Size};
-use crate::plan::{Parsed, Span};
+use crate::plan::{Arg, Functions, Parsed, Span};
 use trame_codec::{Codec, Settings};
 
 mod beside;
@@ -290,6 +290,8 @@ pub struct Writer<'a> {
     known: Arc<Known>,
     /// Whether what it writes is a text, and nothing else.
     is_text: bool,
+    /// Those that `process` names.
+    functions: Functions,
 }
 
 /// Why a field has other bytes.
@@ -338,7 +340,17 @@ impl<'a> Writer<'a> {
             lowered,
             known,
             is_text: text::is_text(library),
+            functions: Functions::new(),
         }
+    }
+
+    /// The same, with the functions that `process` names: one that says its
+    /// way back ([`Function::encode`]) has what it decodes written.
+    ///
+    /// [`Function::encode`]: crate::plan::Function::encode
+    pub fn with_functions(self, functions: &Functions) -> Writer<'a> {
+        let functions = functions.clone();
+        Writer { functions, ..self }
     }
 
     /// The file with these changes, and with what follows from them.
@@ -405,7 +417,7 @@ impl<'a> Writer<'a> {
             let (from, at) = layout::read_from(parsed, index);
             let read = &layout::bytes_of(input, parsed, from)[at];
             let bytes = &parsed.streams[index].bytes;
-            let is_said = match undo.encode(&[], &[], Some(bytes), field) {
+            let is_said = match undo.encode(&[], &[], Some(bytes), &self.functions, field) {
                 Ok(again) => again.as_deref() == Some(read),
                 Err(_) => false,
             };
@@ -924,6 +936,7 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        let functions = &self.functions;
         let sources: Vec<Option<Source<'_>>> = keys
             .iter()
             .enumerate()
@@ -932,7 +945,8 @@ impl<'a> Writer<'a> {
                 let old = &parsed.streams[index].bytes;
                 let (from, at) = layout::read_from(parsed, index);
                 let read = &layout::bytes_of(input, parsed, from)[at];
-                let encode = move |new: Option<&[u8]>| undo.encode(read, old, new, *field);
+                let encode =
+                    move |new: Option<&[u8]>| undo.encode(read, old, new, functions, *field);
                 Some(Source {
                     field: *field,
                     encode: Box::new(encode),
@@ -976,7 +990,9 @@ impl<'a> Writer<'a> {
             let key = || values.key_of(index, read).filter(|key| !key.is_empty());
             let undo = match process {
                 Process::Zlib => Undo::Zlib,
-                Process::Custom { name, .. } => Undo::Function(name.clone()),
+                Process::Custom { name, args } => {
+                    Undo::Function(name.clone(), values.args_of(index, read, args))
+                }
                 Process::Xor(_) => key().map_or(Undo::NoKey, Undo::Xor),
                 Process::Rol(_) => key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0] & 7)),
                 Process::Ror(_) => {
@@ -1029,14 +1045,15 @@ fn steps(path: &str) -> Result<Vec<Step<'_>>, String> {
 }
 
 /// How the bytes of a stream are encoded.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Undo {
     Xor(Vec<u8>),
     /// Rotated to the left by so many bits when they are decoded.
     Rotate(u8),
     Zlib,
-    /// A function that nothing undoes.
-    Function(String),
+    /// A function by its name, and what it is handed: nothing when that is
+    /// not known.
+    Function(String, Option<Vec<Value>>),
     /// Its key is not known.
     NoKey,
 }
@@ -1049,6 +1066,7 @@ impl Undo {
         read: &[u8],
         old: &[u8],
         new: Option<&[u8]>,
+        functions: &Functions,
         field: usize,
     ) -> Result<Option<Vec<u8>>, Refused> {
         let bytes = new.unwrap_or(old);
@@ -1065,11 +1083,49 @@ impl Undo {
                 .iter()
                 .map(|byte| byte.rotate_right(u32::from(*by)))
                 .collect(),
-            _ if new.is_none() => return Ok(None),
+            Undo::Zlib | Undo::NoKey if new.is_none() => return Ok(None),
             Undo::Zlib => zlib(read, old, bytes),
-            Undo::Function(_) | Undo::NoKey => return Err(Refused::Made { field }),
+            Undo::Function(name, args) => {
+                let args = args.as_ref();
+                let args =
+                    args.and_then(|args| args.iter().map(handed).collect::<Option<Vec<_>>>());
+                let args = match args {
+                    Some(args) => args,
+                    None if new.is_none() => return Ok(None),
+                    None => return Err(Refused::Made { field }),
+                };
+                // What it is handed may be other than it was.
+                if new.is_none() {
+                    let now = functions.decode(name, &args, read);
+                    if now.is_ok_and(|now| now.is_ok_and(|now| now == old)) {
+                        return Ok(None);
+                    }
+                }
+                let refused = |why| Refused::Value { field, why };
+                let made = functions.encode(name, &args, bytes);
+                let made = made.map_err(|broken| refused(broken.to_string()))?;
+                made.ok_or(Refused::Made { field })?.map_err(refused)?
+            }
+            Undo::NoKey => return Err(Refused::Made { field }),
         }))
     }
+}
+
+/// A value as a function is handed it: a structure and a stream are not known
+/// when a file is written.
+fn handed(value: &Value) -> Option<Arg<'_>> {
+    Some(match value {
+        Value::Int(number) | Value::Enum { value: number, .. } => {
+            // As wide as those that the run hands.
+            Arg::Int(*number as i64)
+        }
+        Value::Float(number) => Arg::Float(*number),
+        Value::Bool(truth) => Arg::Bool(*truth),
+        Value::Str(text) => Arg::Str(text),
+        Value::Bytes(bytes) => Arg::Bytes(bytes),
+        Value::Array(all) => Arg::List(all.iter().map(handed).collect::<Option<_>>()?),
+        Value::Obj(_) => return None,
+    })
 }
 
 /// Bytes compressed as those of the file were, when the encoder finds how,

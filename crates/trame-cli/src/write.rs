@@ -285,7 +285,7 @@ impl Parser {
     }
 
     fn writer<'a>(&'a self, library: &'a Library) -> Writer<'a> {
-        Writer::new(library, &self.lowered, self.given.clone())
+        Writer::new(library, &self.lowered, self.given.clone()).with_functions(&self.functions)
     }
 
     fn written(
