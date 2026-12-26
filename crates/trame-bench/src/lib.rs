@@ -4,5 +4,6 @@
 
 #![forbid(unsafe_code)]
 
+pub mod battery;
 pub mod family;
 pub mod suite;

@@ -1,0 +1,22 @@
+//! A battery of generated formats, each with its truth, and the measure of
+//! a search on it (brief, section 9).
+//!
+//! - [`rng`]: the numbers that all of it is drawn from, by a seed;
+//! - [`say`], [`values`], [`ways`]: what descriptions and values are made
+//!   with;
+//! - [`piece`]: some fields of a structure with what draws their values;
+//! - [`families`]: a piece for each construct that makes a format hard to
+//!   find;
+//! - [`format`]: a format, its truth and its files;
+//! - [`table`]: the formats of the battery.
+//!
+//! Nothing here names or knows an existing format.
+
+pub mod families;
+pub mod format;
+pub mod piece;
+pub mod rng;
+pub mod say;
+pub mod table;
+pub mod values;
+pub mod ways;
