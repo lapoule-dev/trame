@@ -1817,11 +1817,12 @@ impl Undo {
                     None => return Err(Refused::Made { field }),
                 };
                 // What it is handed may be other than it was.
-                if new.is_none() {
+                let is_same = || {
                     let now = functions.decode(name, &args, read);
-                    if now.is_ok_and(|now| now.is_ok_and(|now| now == old)) {
-                        return Ok(None);
-                    }
+                    now.is_ok_and(|now| now.is_ok_and(|now| now == old))
+                };
+                if new.is_none() && (args.is_empty() || is_same()) {
+                    return Ok(None);
                 }
                 let refused = |why| Refused::Value { field, why };
                 let made = functions.encode(name, &args, bytes);
