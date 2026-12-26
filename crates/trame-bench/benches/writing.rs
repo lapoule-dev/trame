@@ -15,7 +15,9 @@
 //! from JSON, are not in a time.
 //!
 //! What each side does is written next to its name: not all do the same. The
-//! formats and their inputs are those of the bench `values`, and times are
+//! formats and their inputs are those of the bench `values`, with one that is
+//! described here and that no crate writes: columns of numbers of several
+//! types in structures, beside the loop that one would write by hand. Times are
 //! taken as it takes them: `TRAME_BENCH_MS`, `TRAME_BENCH_SAMPLES` and
 //! `TRAME_BENCH_ONLY` mean the same here. Words after `--` name the formats
 //! that are timed, by a part of their title: all are when there is none.
@@ -29,9 +31,11 @@ use img_parts::Bytes;
 use saphyr::{LoadableYamlNode, YamlEmitter};
 use trame_cli::{Engine, Put};
 use trame_core::lower::lower;
+use trame_core::model::Library;
 use trame_core::write::Writer;
 use trame_core::write::writing::Writing;
 use trame_jit::Units;
+use trame_ksy::import::import;
 
 #[allow(dead_code)]
 mod formats;
@@ -45,6 +49,68 @@ mod timer;
 use formats::Format;
 use table::Table;
 use timer::Timer;
+
+/// What no file format is: numbers of both orders, whole and not, in columns
+/// that stand in structures.
+const TRACKS: &str = "
+meta: {id: tracks, endian: be}
+seq:
+  - {id: count, type: u4}
+  - {id: tracks, type: track, repeat: expr, repeat-expr: count}
+types:
+  track:
+    seq:
+      - {id: name, type: strz, encoding: ASCII}
+      - {id: points, type: u4}
+      - {id: times, type: u8, repeat: expr, repeat-expr: points}
+      - {id: heights, type: f4, repeat: expr, repeat-expr: points}
+      - {id: places, type: f8le, repeat: expr, repeat-expr: points}
+      - {id: kinds, type: u2, repeat: expr, repeat-expr: points}
+";
+
+struct Track {
+    name: String,
+    times: Vec<u64>,
+    heights: Vec<f32>,
+    places: Vec<f64>,
+    kinds: Vec<u16>,
+}
+
+/// How many points each has, of 22 bytes.
+const POINTS: usize = 1000;
+
+fn tracks(count: usize) -> Vec<Track> {
+    let mut seed = 1_u64;
+    let mut next = move || {
+        // Any numbers do, when they are the same each time.
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        seed >> 16
+    };
+    let one = |index| Track {
+        name: format!("track {index}"),
+        times: (0..POINTS).map(|_| next() >> 8).collect(),
+        heights: (0..POINTS).map(|_| next() as f32 / 1e6).collect(),
+        places: (0..POINTS).map(|_| next() as f64 / 1e9).collect(),
+        kinds: (0..POINTS).map(|_| next() as u16).collect(),
+    };
+    (0..count).map(one).collect()
+}
+
+/// The file of these, as one writes it by hand.
+fn file_of(tracks: &[Track]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend((tracks.len() as u32).to_be_bytes());
+    for track in tracks {
+        out.extend(track.name.as_bytes());
+        out.push(0);
+        out.extend((track.times.len() as u32).to_be_bytes());
+        out.extend(track.times.iter().flat_map(|one| one.to_be_bytes()));
+        out.extend(track.heights.iter().flat_map(|one| one.to_be_bytes()));
+        out.extend(track.places.iter().flat_map(|one| one.to_le_bytes()));
+        out.extend(track.kinds.iter().flat_map(|one| one.to_be_bytes()));
+    }
+    out
+}
 
 /// The lines of the other writers of a format, each given what its own
 /// parser found in the same file.
@@ -113,6 +179,14 @@ fn others<'a>(table: &mut Table<'a>, format: &'a Format) {
             "each chunk with its kind; samples as bytes",
             move || riff.clone().encoder().bytes(),
         );
+    } else if title.starts_with("Tracks") {
+        let tracks = tracks(input.len() / (22 * POINTS));
+        assert!(file_of(&tracks) == input, "the same tracks");
+        table.row(
+            "a loop written by hand",
+            "`to_be_bytes` of each number, added to a `Vec`",
+            move || file_of(&tracks),
+        );
     } else if title.starts_with("Lines") {
         let text = std::str::from_utf8(input).unwrap();
         let lines: Vec<&str> = text.lines().collect();
@@ -138,7 +212,13 @@ fn main() {
         timer.samples
     );
     // What is made of values alone has no indentation: it is the text above.
-    let formats = formats::all(timer.quick);
+    let mut formats = formats::all(timer.quick);
+    let library = Library::alone(import(TRACKS).expect("a description"));
+    let file = file_of(&tracks(
+        (inputs::sizes(timer.quick).0 / 2).div_ceil(22 * POINTS),
+    ));
+    let gives = "each track; every number of its columns";
+    formats.push(Format::new("Tracks, described here", library, file, gives));
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&String> = words.iter().filter(|word| !word.starts_with('-')).collect();
     let is_asked =
