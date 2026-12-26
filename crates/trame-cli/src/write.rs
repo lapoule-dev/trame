@@ -778,15 +778,18 @@ seq: [{id: len, type: u1}, {id: text, size: len % 4}, {id: rest, size-eos: true}
         // The second has nothing that depends on the sizes of its types.
         for (description, lowerings) in [(COMPUTES, 1), (SAYS_ONLY, 0)] {
             let one = parser(description);
+            for file in FILES {
+                let fields = one.fields(file).unwrap().expect("a match");
+                one.values(file, &fields).unwrap();
+            }
+            let read = one.computed().map(|known| known.works().all);
             reads_and_writes(&one);
             let once = works(&one);
             assert_eq!(once.lowerings, lowerings, "{once:?}");
-            // For what is read and for what is written together.
-            let read = one.computed().map(|known| known.works().lowerings);
-            assert!(
-                read.is_none_or(|read| read == lowerings),
-                "{read:?}, {once:?}"
-            );
+            // What is written adds to what is kept for the files that are read.
+            let both = one.computed().map(|known| known.works());
+            assert!(both.is_none_or(|both| both.lowerings == lowerings));
+            assert!(both.is_none_or(|both| Some(both.all) > read), "{read:?}");
 
             reads_and_writes(&one);
             assert_eq!(works(&one), once);
