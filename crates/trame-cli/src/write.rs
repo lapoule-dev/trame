@@ -463,6 +463,7 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
         Said::Count if *wanted == 1 => "have 1 element".into(),
         Said::Count => format!("have {wanted} elements"),
         Said::Position => format!("stand at {wanted}"),
+        Said::Condition | Said::End => format!("hold: {}", *wanted == 1),
     };
     match refused {
         Refused::Value { field, why } => format!("{}: {why}", path(field)),
@@ -492,6 +493,32 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
             path(field),
             path(by)
         ),
+        Refused::Untrue {
+            field,
+            number,
+            name,
+            said,
+            holds,
+            expr,
+            why,
+        } => {
+            let mut path = field.map_or(String::new(), |field| path(&field));
+            if let Some(number) = number {
+                path += &format!("[{number}]");
+            }
+            if let Some(name) = name {
+                path += if path.is_empty() { "" } else { "." };
+                path += name;
+            }
+            let why = why.map_or(String::new(), |why| format!(": {why}"));
+            let told = match (said, holds) {
+                (Said::End, true) => "is not the last, and what ends its list holds",
+                (Said::End, false) => "is the last, and what ends its list does not hold",
+                (_, true) => "is not there, and its condition holds",
+                (_, false) => "is there, and its condition does not hold",
+            };
+            format!("{path} {told}: {expr}{why}")
+        }
         Refused::Unlike {
             field,
             number,

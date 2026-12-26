@@ -75,6 +75,7 @@ mod related;
 mod spans;
 mod streams;
 mod told;
+mod truths;
 mod turned;
 mod written;
 
@@ -86,6 +87,7 @@ pub use spans::Spans;
 pub(crate) use spans::same;
 pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
+pub(crate) use truths::{Of, Truth};
 pub use turned::Among;
 pub(crate) use turned::{ALL, Becomes, HeldBits, Leaf, Numbers, Read, Turned, Unturned};
 pub(crate) use written::{Slot, is_name};
@@ -285,7 +287,7 @@ struct Structure<'a> {
 /// Where an expression stands: in a structure, and for a repeated field at
 /// an element.
 #[derive(Clone, Copy)]
-struct Place {
+pub(crate) struct Place {
     within: At,
     /// The place of the field whose key it is, where it is one that says
     /// how an element is read.
@@ -301,6 +303,9 @@ struct Place {
 enum When {
     /// Once the stream was read up to there.
     Read(Stand),
+    /// Once the element at [`Place::index`] was read, which `_` is: the stream
+    /// stands there, when that is known.
+    Ended(Option<Stand>),
     /// When this instance of the structure is first asked for.
     Asked(usize),
     /// It is not known.

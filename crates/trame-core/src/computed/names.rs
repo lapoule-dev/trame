@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use super::quick::Numbers;
-use super::{Evaluated, Handle, NONE, NOTHING, Place, Source, Values, invalid, unsupported};
+use super::{Evaluated, Handle, NONE, NOTHING, Place, Source, Values, When, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one};
 use crate::model::tree::Tree;
@@ -802,6 +802,9 @@ impl<S: Source> Env for Scope<'_, '_, S> {
             ("null", _) if self.said => Ok(Value::Obj(NOTHING)),
             ("_", _) if self.measured.is_some() => Ok(Value::Obj(MEASURED)),
             ("_index", Some(index)) => Ok(Value::Int(index as i128)),
+            ("_", Some(_)) if matches!(self.at.when, When::Ended(_)) => {
+                self.values.just_read(self.at)
+            }
             ("_io", _) => self.values.stream(self.at.within),
             ("_sizeof", _) => match self.said {
                 true => unsupported(SIZE_OF),

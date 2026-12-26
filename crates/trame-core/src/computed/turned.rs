@@ -4,6 +4,7 @@
 
 use super::fits::{Fits, least_with};
 use super::names::Member;
+use super::truths::is_truth;
 use super::{At, FIRST, Handle, Held, Holding, Place, Source, Spans, Values, When, names};
 use crate::expr::{self, BinOp, Expr, UnOp, Value};
 use crate::lower::Reading;
@@ -13,7 +14,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 /// How many instances and parameters lead to a field at most.
-const FAR: usize = 64;
+pub(super) const FAR: usize = 64;
 
 /// How a field of a run was read.
 #[derive(Clone, Copy)]
@@ -110,7 +111,7 @@ pub(crate) struct Turned {
 }
 
 /// What an expression that only leads somewhere leads to.
-enum Leads<'a> {
+pub(super) enum Leads<'a> {
     /// A field that holds a number, and its place in the source.
     Leaf(At, Leaf),
     /// A text that is read as a number in this base.
@@ -130,14 +131,16 @@ pub(crate) type HeldBits<'s> = dyn Fn(Leaf) -> i128 + 's;
 pub(crate) const ALL: i128 = -1;
 
 /// Turning one expression round.
-struct Aim<'s> {
+pub(super) struct Aim<'s> {
     /// Which bits of a field may not change: all, for one that is settled.
-    held: &'s HeldBits<'s>,
+    pub held: &'s HeldBits<'s>,
     /// Each way that was found to have the number that is wanted.
-    ways: Vec<Numbers>,
+    pub ways: Vec<Numbers>,
     /// Why there is none, as far as was seen.
-    why: Unturned,
-    rounds: bool,
+    pub why: Unturned,
+    pub rounds: bool,
+    /// Whether what is so already, of a truth, is turned round too.
+    pub is_all: bool,
 }
 
 /// Bits that a field takes in a number.
@@ -240,7 +243,7 @@ impl<'a> Values<'a, Spans<'a>> {
     }
 
     /// Where an expression of the attribute of a field stands.
-    fn beside_field(&self, index: usize, read: &Read<'a>) -> Place {
+    pub(crate) fn beside_field(&self, index: usize, read: &Read<'a>) -> Place {
         let begins = self.settle(|| self.begins(self.source(), index as At + 1, read.held));
         Place {
             within: read.held.by,
@@ -285,13 +288,9 @@ impl<'a> Values<'a, Spans<'a>> {
         Some((pos.as_ref()?, range.start))
     }
 
-    /// The whole number that an expression of the attribute of a field is
-    /// worth, or nothing when it is none, or cannot be worked out.
-    pub(crate) fn number_of(&self, index: usize, read: &Read<'a>, expr: &'a Expr) -> Option<i128> {
-        self.whole_number(expr, self.beside_field(index, read))
-    }
-
-    fn whole_number(&self, expr: &'a Expr, at: Place) -> Option<i128> {
+    /// The whole number that an expression is worth, or nothing when it is
+    /// none, or cannot be worked out.
+    pub(crate) fn whole_number(&self, expr: &'a Expr, at: Place) -> Option<i128> {
         match self.settle(|| self.work_out(expr, at)).ok()? {
             Value::Int(number) | Value::Enum { value: number, .. } => Some(number),
             _ => None,
@@ -335,30 +334,17 @@ impl<'a> Values<'a, Spans<'a>> {
     /// to be other numbers, all together. `held` says what may not change.
     pub(crate) fn turn(
         &self,
-        index: usize,
-        read: &Read<'a>,
         expr: &'a Expr,
+        at: Place,
         wanted: i128,
         held: &HeldBits<'_>,
     ) -> Turned {
-        let mut aim = Aim {
-            held,
-            ways: Vec::new(),
-            why: Unturned::Fixed,
-            rounds: false,
-        };
-        let at = self.beside_field(index, read);
+        let mut aim = Aim::new(held);
         self.aim(expr, at, Ok(Fits::one(wanted)), &mut aim, FAR);
-        Turned {
-            ways: match aim.ways.is_empty() {
-                true => Err(aim.why),
-                false => Ok(aim.ways),
-            },
-            rounds: aim.rounds,
-        }
+        aim.turned()
     }
 
-    fn aim(
+    pub(super) fn aim(
         &self,
         expr: &'a Expr,
         at: Place,
@@ -384,6 +370,12 @@ impl<'a> Values<'a, Spans<'a>> {
             Leads::Computes => {}
         }
         match expr {
+            // One or zero.
+            _ if is_truth(expr) => match (fits.has(1), fits.has(0)) {
+                (false, false) => aim.fails(Unturned::OneWay),
+                (true, true) => {}
+                (wanted, _) => self.aim_truth(expr, at, wanted, aim, far),
+            },
             Expr::Unary(UnOp::Neg, inner) => self.aim(inner, at, fits.negated(), aim, far),
             Expr::Unary(UnOp::BitNot, inner) => self.aim(inner, at, fits.flipped(), aim, far),
             Expr::Binary(op, left, right) => {
@@ -567,8 +559,16 @@ impl<'a> Values<'a, Spans<'a>> {
     }
 
     /// Where an expression leads when it only names something.
-    fn leads(&self, expr: &'a Expr, at: Place) -> Leads<'a> {
+    pub(super) fn leads(&self, expr: &'a Expr, at: Place) -> Leads<'a> {
         match expr {
+            Expr::Name(name) if name == "_" && matches!(at.when, When::Ended(_)) => {
+                let array = self.array_at(at).ok().flatten();
+                let element = array.zip(at.index);
+                match element.and_then(|(array, index)| self.source().element(array, index)) {
+                    Some(element) => self.leaf(element),
+                    None => Leads::Nowhere,
+                }
+            }
             Expr::Name(name) => self.leads_to(at.within, name),
             Expr::Member(of, name) => match self.settle(|| self.work_out(of, at)) {
                 Ok(Value::Obj(of)) => match Handle::of(of) {
@@ -691,7 +691,7 @@ fn apart(digits: &mut [Digits]) -> bool {
 
 /// Whether something of the file may be in an expression: one of numbers
 /// alone has nothing to undo.
-fn names(expr: &Expr) -> bool {
+pub(super) fn names(expr: &Expr) -> bool {
     matches!(expr, Expr::Name(_)) || expr.parts().into_iter().any(names)
 }
 
@@ -703,8 +703,28 @@ fn rounds(op: BinOp) -> bool {
     )
 }
 
-impl Aim<'_> {
-    fn fails(&mut self, why: Unturned) {
+impl<'s> Aim<'s> {
+    pub fn new(held: &'s HeldBits<'s>) -> Aim<'s> {
+        Aim {
+            held,
+            ways: Vec::new(),
+            why: Unturned::Fixed,
+            rounds: false,
+            is_all: false,
+        }
+    }
+
+    pub fn turned(self) -> Turned {
+        Turned {
+            ways: match self.ways.is_empty() {
+                true => Err(self.why),
+                false => Ok(self.ways),
+            },
+            rounds: self.rounds,
+        }
+    }
+
+    pub fn fails(&mut self, why: Unturned) {
         self.why = self.why.max(why);
     }
 

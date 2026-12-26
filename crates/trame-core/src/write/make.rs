@@ -1002,7 +1002,9 @@ impl<'a> Maker<'_, 'a> {
             match (value, holds) {
                 (None, Some(false) | None) => return Ok(()),
                 (Some(_), Some(false)) => {
-                    return self.no(holder, slot, "it is given, and its condition does not hold");
+                    let cond = self.values.told_of(slot, cond);
+                    let why = format!("it is given, and its condition does not hold: {cond}");
+                    return self.no(holder, slot, why);
                 }
                 _ => {}
             }
@@ -1010,6 +1012,19 @@ impl<'a> Maker<'_, 'a> {
         let Some(repeat) = &attr.repeat else {
             return self.one(slot, value, holder, cursor, deep);
         };
+        // What ends it is asked of an element.
+        if let Repeat::Until(end) = repeat {
+            let is_none = match value.and_then(|at| self.values.source().get(at)) {
+                None => Some("it is not given".to_string()),
+                Some(Put::List(items)) if items.is_empty() => Some(format!(
+                    "it has one element at least, for which {end} holds"
+                )),
+                Some(_) => None,
+            };
+            if let Some(why) = is_none {
+                return self.no(holder, slot, why);
+            }
+        }
         let items: Vec<At> = match value.map(|at| (at, self.values.source().get(at))) {
             Some((at, Some(Put::List(_)))) => self.values.source().held(at).to_vec(),
             Some(_) => return self.no(holder, slot, "a list is asked for"),

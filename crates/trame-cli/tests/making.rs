@@ -98,7 +98,7 @@ fn a_value_gives_the_bytes_of_its_field() {
         => {k: {name: six, value: 2}} => k: no value of it is named six
         => {k: 7} => 07
         => {k: 1, a: 5} => 0105
-        => {k: two, a: 5} => a: it is given, and its condition does not hold
+        => {k: two, a: 5} => a: it is given, and its condition does not hold: (k == k::one), where k is t::k::two
         => {k: three} => k: no value of it is named three
         seq: [{id: a, size: 2}, {id: t, type: str, size: 2}] => {a: beef, t: ab} => beef6162
         => {a: be, t: ab} => a would take 1 byte, and its size is 2: no field of the file says it
@@ -192,6 +192,54 @@ fn what_is_rounded_is_told_or_asked_for() {
         => {n: 4, a: ''} => 04
         seq: [{id: n, type: u1}, {id: a, size: n}, {id: p, size: (4 - n % 4) % 4}] => {a: '01', p: '000000'} => 0101000000
         => {a: '01', p: '0000'} => p would take 2 bytes, and its size is 3: several numbers would say it
+        ",
+    );
+}
+
+/// A number that is not given is what its use as a truth says, when one alone
+/// does: a flag above all.
+#[test]
+fn what_a_field_depends_on_follows_from_it() {
+    makes(
+        "
+        seq: [{id: has, type: b1}, {id: r, type: b7}, {id: s, type: u1, if: has}] => {r: 0, s: 5} => 8005
+        => {r: 0} => 00
+        => {has: true, r: 0} => s: it is not given
+        => {has: false, r: 0, s: 5} => s: it is given, and its condition does not hold: has, where has is false
+        seq: [{id: v, type: u1}, {id: s, type: u1, if: v != 0}] => {} => 00
+        => {s: 5} => s is there, and its condition does not hold: (v != 0), where v is 0: several numbers would say it
+        => {v: 9, s: 5} => 0905
+        seq: [{id: v, type: u1}, {id: s, type: u1, if: v == 3}] => {s: 5} => 0305
+        => {} => v: it is not given
+        seq: [{id: v, type: u1}, {id: s, type: u1, if: 255 <= v}] => {s: 5} => ff05
+        => {v: 7} => 07
+        ## One bit of others, which are told.
+        seq: [{id: f, type: u1}, {id: a, type: u1, if: f & 1 == 1}, {id: b, type: u1, if: f & 0x10 != 0}] => {a: 7, b: 8} => 110708 (f is 17, and only its bits 0x11 follow from the rest)
+        => {b: 8} => 1008 (f is 16, and only its bits 0x11 follow from the rest)
+        => {f: 0x81, a: 7} => 8107
+        seq: [{id: v, type: u1}, {id: f, type: b1}, {id: g, type: b7}, {id: s, type: u1, if: v >= 2 and f}] => {v: 3, g: 0, s: 5} => 038005
+        => {v: 3, g: 0} => 0300
+        => {v: 1, g: 0, s: 5} => s: it is given, and its condition does not hold: ((v >= 2) and f), where v is 1
+        => {v: 1, g: 0} => f: it is not given
+        seq: [{id: a, type: b1}, {id: b, type: b1}, {id: c, type: b6}, {id: s, type: u1, if: a or b}] => {c: 0} => 00
+        => {c: 0, s: 5} => s is there, and its condition does not hold: (a or b), where a is false and b is false: several fields say it together
+        => {a: false, c: 0, s: 5} => 4005
+        seq: [{id: k, type: u1, enum: k}, {id: s, type: u1, if: k == k::two}], enums: {k: {1: one, 2: two}} => {s: 5} => 0205
+        ## The size of another says it too.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n}, {id: s, type: u1, if: n > 2}] => {t: abc, s: 5} => 0361626305
+        => {t: ab, s: 5} => s is there, and its condition does not hold: (n > 2), where n is 2
+        => {t: abc} => s is not there, and its condition holds: (n > 2), where n is 3
+        ## What ends a list.
+        seq: [{id: l, type: e, repeat: until, repeat-until: _.last}], types: {e: {seq: [{id: last, type: b1}, {id: v, type: b7}]}} => {l: [{v: 1}, {v: 2}]} => 0182
+        => {l: [{v: 1}]} => 81
+        => {l: []} => l: it has one element at least, for which _.last holds
+        => {} => l: it is not given
+        => {l: [{last: false, v: 1}]} => l[0] is the last, and what ends its list does not hold: _.last, where _.last is false
+        seq: [{id: l, type: u1, repeat: until, repeat-until: _ == 0}] => {l: [1, 2, 0]} => 010200
+        => {l: [1, 2]} => l[1] is the last, and what ends its list does not hold: (_ == 0), where _ is 2
+        => {l: [0, 2, 0]} => l[0] is not the last, and what ends its list holds: (_ == 0), where _ is 0
+        seq: [{id: l, type: u1, repeat: until, repeat-until: _io.eof}] => {l: [1, 2]} => 0102
+        seq: [{id: l, type: u1, repeat: until, repeat-until: _io.eof}, {id: a, type: u1}] => {l: [1, 2], a: 3} => l[1] is the last, and what ends its list does not hold: _io.eof, where _io.eof is false
         ",
     );
 }
