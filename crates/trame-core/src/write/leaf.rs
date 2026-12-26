@@ -229,18 +229,12 @@ pub(super) fn column(prim: Prim, values: &List) -> Option<Cow<'_, [u8]>> {
     let mut bytes = Vec::new();
     let is_float = prim.kind() == Kind::Float;
     if let Some((column, is_in_digits)) = values.numbers() {
+        // A value says that a float is no number, and not which of these.
+        if column.prim() == prim && !column.has_nan() {
+            return Some(Cow::Borrowed(column.bytes()));
+        }
         let written = match (column.floats(), is_float) {
-            (Some(all), true) => {
-                // A value says that one is no number, and not which of these.
-                let is_same = column.prim() == prim && !all.iter().any(|one| one.is_nan());
-                if is_same {
-                    return Some(Cow::Borrowed(column.bytes()));
-                }
-                prim.write_floats(&all, &mut bytes)
-            }
-            (None, false) if column.prim() == prim => {
-                return Some(Cow::Borrowed(column.bytes()));
-            }
+            (Some(all), true) => prim.write_floats(&all, &mut bytes),
             (None, false) => prim.write_wholes(&column.wholes()?, &mut bytes),
             // In digits, one is the float next to it.
             (None, true) if is_in_digits => {

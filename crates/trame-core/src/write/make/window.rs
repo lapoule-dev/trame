@@ -289,6 +289,9 @@ impl Windows {
 /// How many bytes are looked at before they are written.
 const BLOCK: usize = 1 << 12;
 
+/// The mask of a value that says every bit.
+static ALL: [u8; BLOCK] = [0xff; BLOCK];
+
 /// Writes the bits of the mask over others, all of them when there is none.
 /// Whether that says something new: another bit, or one that nothing said.
 /// Else the place of the first byte where a bit that was said is another one,
@@ -299,38 +302,26 @@ pub(super) fn over(
     new: &[u8],
     mask: Option<&[u8]>,
 ) -> Result<bool, usize> {
-    match mask {
-        None => over_by(old, said, new, |_| std::iter::repeat(0xff)),
-        Some(mask) => over_by(old, said, new, |from| mask[from..].iter().copied()),
-    }
-}
-
-fn over_by<M: Iterator<Item = u8>>(
-    old: &mut [u8],
-    said: &mut [u8],
-    new: &[u8],
-    mask: impl Fn(usize) -> M,
-) -> Result<bool, usize> {
     let mut is_new = false;
     let blocks = old.chunks_mut(BLOCK).zip(said.chunks_mut(BLOCK));
     for (index, ((old, said), new)) in blocks.zip(new.chunks(BLOCK)).enumerate() {
-        let from = index * BLOCK;
-        let all = || old.iter().zip(&*said).zip(new).zip(mask(from));
-        let is_other = |old: u8, said: u8, new: u8, mask: u8| (old ^ new) & mask & said;
+        let (from, long) = (index * BLOCK, new.len());
+        let (old, said) = (&mut old[..long], &mut said[..long]);
+        let mask = mask.map_or(&ALL[..long], |mask| &mask[from..from + long]);
+        let is_other =
+            |(((old, said), new), mask): (((&u8, &u8), &u8), &u8)| (old ^ new) & mask & said;
         let (mut others, mut news) = (0, 0);
-        for (((old, said), new), mask) in all() {
-            others |= is_other(*old, *said, *new, mask);
+        for (((old, said), new), mask) in old.iter().zip(&*said).zip(new).zip(mask) {
+            others |= is_other((((old, said), new), mask));
             news |= (old ^ new | !said) & mask;
         }
         if others != 0 {
-            let mut all = all();
-            let first =
-                all.position(|(((old, said), new), mask)| is_other(*old, *said, *new, mask) != 0);
+            let mut all = old.iter().zip(&*said).zip(new).zip(mask);
+            let first = all.position(|one| is_other(one) != 0);
             return Err(from + first.expect("one of them is another"));
         }
         is_new |= news != 0;
-        let all = old.iter_mut().zip(said).zip(new).zip(mask(from));
-        for (((old, said), new), mask) in all {
+        for (((old, said), new), mask) in old.iter_mut().zip(said).zip(new).zip(mask) {
             *old = *old & !mask | new & mask;
             *said |= mask;
         }

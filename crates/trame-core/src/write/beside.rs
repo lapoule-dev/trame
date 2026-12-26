@@ -121,7 +121,7 @@ pub(super) fn gathered(given: &Given<'_>, found: Vec<(At, Left)>) -> Left {
 pub(super) fn gaps(said: &[u8], held: &[Range<usize>]) -> (Vec<Range<usize>>, usize) {
     let end = held.iter().map(|one| one.end).max().unwrap_or(0);
     let is_none = |mask| mask == 0;
-    let after = many(said.rchunks_exact(BLOCK), said.iter().rev(), is_none);
+    let after = many(said.as_rchunks().1.iter().rev(), said.iter().rev(), is_none);
     let end = end.max(said.len() - after);
     let mut held = held.to_vec();
     held.sort_by_key(|one| one.start);
@@ -133,12 +133,8 @@ pub(super) fn gaps(said: &[u8], held: &[Range<usize>]) -> (Vec<Range<usize>>, us
             continue;
         }
         let next = held.peek().map_or(end, |one| one.start.min(end));
-        let first = |from: usize, is: fn(u8) -> bool| {
-            let left = &said[from..next];
-            from + many(left.chunks_exact(BLOCK), left.iter(), is)
-        };
-        let start = first(at, |mask| mask == 0xff);
-        at = first(start, |mask| mask != 0xff);
+        let start = past(&said[..next], at, |mask| mask == 0xff);
+        at = past(&said[..next], start, |mask| mask != 0xff);
         match all.last_mut() {
             Some(last) if last.end == start => last.end = at,
             _ if start < at => all.push(start..at),
@@ -150,14 +146,21 @@ pub(super) fn gaps(said: &[u8], held: &[Range<usize>]) -> (Vec<Range<usize>>, us
 
 const BLOCK: usize = 64;
 
+/// The first place from this one on whose mask is not what `is` says, or
+/// where they end.
+fn past(said: &[u8], from: usize, is: impl Fn(u8) -> bool) -> usize {
+    let left = &said[from..];
+    from + many(left.as_chunks().0.iter(), left.iter(), is)
+}
+
 /// How many of the first masks are what `is` says: they are looked at by
 /// blocks as long as all of one are.
 fn many<'s>(
-    blocks: impl Iterator<Item = &'s [u8]>,
+    blocks: impl Iterator<Item = &'s [u8; BLOCK]>,
     each: impl Iterator<Item = &'s u8>,
     is: impl Fn(u8) -> bool,
 ) -> usize {
-    let all = |block: &&[u8]| block.iter().fold(true, |all, mask| all & is(*mask));
+    let all = |block: &&[u8; BLOCK]| block.iter().fold(true, |all, mask| all & is(*mask));
     let past = BLOCK * blocks.take_while(all).count();
     past + each.skip(past).take_while(|mask| is(**mask)).count()
 }
