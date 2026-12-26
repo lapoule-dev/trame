@@ -319,7 +319,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 30] = [
+    let cases: [(&[&str], &str); 31] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -339,7 +339,14 @@ fn arguments_that_make_no_command_are_refused() {
             &["check", "--verbose", &format, &png],
             "unknown option: --verbose",
         ),
-        (&["check", &format, "-", &png], "unknown option: -"),
+        (
+            &["check", &format, "-", &png, "-"],
+            "-: the standard input is one file",
+        ),
+        (
+            &["parse", "--format", "parquet", "-"],
+            "--format parquet: - is not taken, a file is read by parts",
+        ),
         (&["check", &format, &png, "--jobs"], "--jobs: no count"),
         (
             &["parse", "--jobs", "0", &format, &png],
@@ -736,6 +743,35 @@ fn write_prints_a_file_with_other_values() {
 
 /// What is printed of a file makes it again. Told alone, the values say what
 /// they lack, and what is not so among them is refused.
+/// `parse | write | parse`, with no file between them.
+#[test]
+fn a_dash_is_the_standard_input() {
+    let (riff, wav) = (description("riff.ksy"), sample("tiny.wav"));
+    let with = |args: &[&str], input: &[u8]| command::run_with(TRAME, Path::new("."), args, input);
+    let old = fs::read(&wav).unwrap();
+    let (_, values, _) = run(&["parse", &riff, &wav]);
+    let parsed = with(&["parse", &riff, "-"], &old);
+    let ok = |out: &[u8]| (Some(0), out.to_vec(), String::new());
+    assert_eq!(parsed, ok(values.as_bytes()));
+    assert_eq!(with(&["write", "--from", "-", &riff], &parsed.1), ok(&old));
+
+    // Beside a file, in its place.
+    let (code, out, _) = with(&["parse", &riff, &wav, "-", &wav], b"");
+    let lines = format!("{values}null\n{values}");
+    assert_eq!((code, out), (Some(1), lines.into_bytes()));
+    let line = format!("-: ok, {0} of {0} bytes\n", old.len());
+    assert_eq!(with(&["check", &riff, "-"], &old), ok(line.as_bytes()));
+
+    let set = ["write", "--set", "size=1", &riff, "-"];
+    let (code, out, told) = with(&set, &old);
+    assert_eq!((code, &out[..]), (Some(1), &b""[..]));
+    assert!(told.starts_with("trame: -: size "), "{told}");
+
+    let told = "trame: -: it is not text in UTF-8\n";
+    let not = with(&["write", "--from", "-", &riff], b"\xff");
+    assert_eq!(not, (Some(1), Vec::new(), told.into()));
+}
+
 #[test]
 fn write_makes_a_file_from_what_parse_prints() {
     let dir = command::directory("made", &[("none", "")]);
