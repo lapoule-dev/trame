@@ -25,7 +25,7 @@ use super::paths::{
     END, PLACE, START, WHICH, anchor, handed_whole, members, named_in, of_io, past_its_stream,
     strip, there,
 };
-use super::refusals::{AGAIN_INSIDE, NEVER, NOT_YET, UNNAMED};
+use super::refusals::{AGAIN_INSIDE, NEVER, UNNAMED};
 use super::rules::MAX_KEPT;
 use super::scope::{Frame, It, Scope};
 use super::skipped::SKIPPED;
@@ -290,10 +290,7 @@ impl<'a> Lowerer<'a> {
             handed: None,
         };
         let Some(stage) = self.arrive(scope, &here) else {
-            return match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            };
+            return self.not_yet(scope);
         };
         let key = (scope.ty, field);
         if name == PLACE {
@@ -427,10 +424,7 @@ impl<'a> Lowerer<'a> {
         let member =
             (high || !rest.is_empty() && sort(&attr.what).is_some()).then(|| members(&rest));
         let Some(stage) = self.arrive(scope, &array) else {
-            return match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            };
+            return self.not_yet(scope);
         };
         // Asked for later, an element is one of the array read to its end.
         if let Stage::Before | Stage::After = stage
@@ -644,10 +638,7 @@ impl<'a> Lowerer<'a> {
         if first != "_" && field >= after {
             self.reach(scope, field - after);
         } else if first != "_" && field >= scope.read {
-            return Some(match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            });
+            return Some(self.not_yet(scope));
         }
         Some(self.given_as(scope, field, inside))
     }

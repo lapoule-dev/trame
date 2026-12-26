@@ -8,7 +8,7 @@
 //! holds there.
 
 use super::names::unknown;
-use super::{Kind, Scope, Typing, Wrong};
+use super::{IS_READ, Kind, Scope, Typing, Wrong};
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::model::Enum;
 
@@ -92,6 +92,7 @@ impl<'a> Typing<'a> {
                 self.choice(at, [condition, then, other], depth)
             }
             Expr::Member(base, name) if name == "_sizeof" => self.size_of(at, base, depth),
+            Expr::Member(_, name) if name == IS_READ => Ok(Kind::Bool),
             Expr::Member(base, name) => {
                 let base = self.at_depth(at, base, depth)?;
                 self.member_of(at, &base, name, depth)

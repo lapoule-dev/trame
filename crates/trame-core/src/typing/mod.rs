@@ -63,6 +63,11 @@ pub use names::is_name;
 use names::{Slot, State, Use, Worked};
 pub use wrong::{Fault, Step, Wrong, path};
 
+/// A member that no description can write: whether a field of the structure
+/// itself has been read. It is what the lowering writes of a value that is
+/// worked out elsewhere than where the structure that has it is named.
+pub(crate) const IS_READ: &str = "?";
+
 /// How many levels of expressions are gone through at once: those of an
 /// expression, of the values it names, and so on. One takes four kilobytes
 /// of stack at most in a debug build: half of what a thread has.

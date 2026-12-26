@@ -83,7 +83,7 @@ use super::at_last::is_at_last;
 use super::compared::{BEGIN, BYTES};
 use super::fields::nothing;
 use super::paths::{THERE, there};
-use super::refusals::{LATER_INSIDE, SO_FAR};
+use super::refusals::{LATER_INSIDE, NOT_YET, SO_FAR};
 use super::scope::Scope;
 use super::wandering::ELSEWHERE;
 use super::{Key, Lowerer, ReadAgain, unsupported};
@@ -605,6 +605,22 @@ impl Lowerer<'_> {
             self.later.hit = true;
             num(0)
         })
+    }
+
+    /// What is named before it is read: it is asked for later, or it is no
+    /// match where that is reached, as Kaitai stops there. It is refused
+    /// where a file that matches has to reach it, and where something else
+    /// than the field being written may ask for the same value later.
+    pub(super) fn not_yet(&mut self, scope: &mut Scope) -> Num {
+        if let Some(later) = self.later(scope) {
+            return later;
+        }
+        let own = scope.home.is_none() && scope.again.is_none() && scope.reading.is_none();
+        if own && scope.perhaps && scope.doubt.is_none() && !scope.tried {
+            scope.demand(num(0), Vec::new());
+            return num(0);
+        }
+        self.bad(scope, NOT_YET)
     }
 
     /// Starts working out a value that may not be known yet, and says

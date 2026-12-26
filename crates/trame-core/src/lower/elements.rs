@@ -34,7 +34,6 @@ use super::compared::{AFTER, BEFORE, BEGIN, BYTES, Piece, by_bytes, walk};
 use super::constants::Fixed;
 use super::fields::{named_as, sort};
 use super::names::Found;
-use super::refusals::NOT_YET;
 use super::scope::Scope;
 use super::sides::spread;
 use super::strings::{ALIASES, Measure, Named, literal};
@@ -251,10 +250,7 @@ impl Lowerer<'_> {
         let late = |value: Num| (value.clone(), value);
         match self.arrive(scope, array) {
             None => {
-                return late(match self.later(scope) {
-                    Some(later) => later,
-                    None => self.bad(scope, NOT_YET),
-                });
+                return late(self.not_yet(scope));
             }
             Some(Stage::Again) => {
                 let construct = format!(
@@ -299,10 +295,7 @@ impl Lowerer<'_> {
             return nowhere();
         }
         if self.arrive(scope, array).is_none() {
-            let late = match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            };
+            let late = self.not_yet(scope);
             return (late.clone(), late);
         }
         let kept = kept_as(extreme, array.field).map(|kept_as| {

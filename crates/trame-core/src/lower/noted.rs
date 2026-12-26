@@ -65,7 +65,7 @@ use super::arrays::{Array, Pick, Stage};
 use super::cases::once;
 use super::casts::seen;
 use super::paths::{anchor, named_in, there};
-use super::refusals::{NOT_YET, STANDS};
+use super::refusals::STANDS;
 use super::rules::MAX_KEPT;
 use super::scope::Scope;
 use super::strings::Measure;
@@ -259,10 +259,7 @@ impl Lowerer<'_> {
     /// down, 0 when it has none.
     pub(super) fn noted_here(&mut self, scope: &mut Scope, array: &Array) -> Num {
         let Some(stage) = self.arrive(scope, array) else {
-            return match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            };
+            return self.not_yet(scope);
         };
         // Asked for later, it is the array read to its end.
         if let Stage::Before | Stage::After = stage

@@ -76,7 +76,6 @@ use super::fields::{named_as, sort};
 use super::names::Found;
 use super::numbers::word;
 use super::paths::{WHICH, anchor, chain, members, written};
-use super::refusals::NOT_YET;
 use super::scope::{It, Scope};
 use super::values::Sort;
 use super::{Cut, Lowerer};
@@ -608,14 +607,6 @@ impl Lowerer<'_> {
             return Some(self.not_yet(scope));
         }
         Some(self.given_as(scope, field, asked(members(rest))))
-    }
-
-    /// A field that is not read yet: asked for later, or refused.
-    fn not_yet(&mut self, scope: &Scope) -> Num {
-        match self.later(scope) {
-            Some(later) => later,
-            None => self.bad(scope, NOT_YET),
-        }
     }
 
     /// `bytes` or `a string` when an expression names that, in this

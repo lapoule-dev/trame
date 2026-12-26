@@ -17,7 +17,8 @@
 //! value or a structure, and a parameter. Nor does what an instance of
 //! another structure gives, which that structure keeps: it is asked for it
 //! at the same time. An array does while it is read, and is named only
-//! where it is known to be whole. A stream moves: where it stands stays
+//! where it is known to be whole, or not to be read yet: there is no match
+//! where that is reached. A stream moves: where it stands stays
 //! refused, by the name of the field that is not read yet.
 //!
 //! What the structure is not asked for any more is asked otherwise:
@@ -47,6 +48,8 @@ use std::collections::BTreeSet;
 
 use crate::expr::{BinOp, Expr, MAX_DEPTH};
 use crate::model::{Attr, Instance, InstanceBody, Type, ValueType, What};
+
+use crate::typing::IS_READ;
 
 use super::casts::Cast;
 use super::given::each_placed;
@@ -253,12 +256,21 @@ impl<'a> Lowerer<'a> {
         };
         let mut written = self.value_of(&asked(ty, way.steps.len()), name, depth, left)?;
         let first = way.steps.first()?;
-        let after = || self.comes_after(asker, &way.above, first.holder, first.place);
-        if !(written.late || written.outside && after()) {
+        let after = self.comes_after(asker, &way.above, first.holder, first.place);
+        if !(written.late || written.outside && after) {
             return None;
         }
-        // From the outermost in, and each before which element it is.
         let mut there = Vec::new();
+        // An array says how many elements it has: it has to be read for that.
+        if !after && first.element.is_none() {
+            // An instance is asked for at any time, before the structure is
+            // read too. The value need not name any of it.
+            let own =
+                asker.field.is_none() && self.is_itself_named(asker, &way.above, first.holder);
+            let field = own.then(|| self.nodes[first.holder].ty.seq[first.place].id.clone())??;
+            there.push(Expr::Member(Box::new(Expr::Name(field)), IS_READ.into()));
+        }
+        // From the outermost in, and each before which element it is.
         for (at, step) in way.steps.iter().enumerate() {
             if let Some(cond) = &step.attr.cond {
                 there.push(self.as_asked(&asked(step.holder, at), cond, depth, left)?.0);
@@ -445,7 +457,7 @@ impl<'a> Lowerer<'a> {
             } else {
                 self.field_place(owner, rest[0])?
             };
-            if array && !self.is_read_whole(&around, first) {
+            if array && !self.is_not_being_read(&around, first) {
                 return None;
             }
         } else if let Some(param) = node.params.iter().find(|one| one.id == **last) {
@@ -545,14 +557,26 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Whether an array that is in the field `place` of a structure, or in
-    /// what it reads, is read to its end where the value is asked for.
-    fn is_read_whole(&self, of: &Asked, place: usize) -> bool {
+    /// what it reads, is read to its end where the value is asked for, or not
+    /// at all: a field that comes before it is no match where it reaches it.
+    fn is_not_being_read(&self, of: &Asked, place: usize) -> bool {
         let way = of.way;
+        let after = |above: &[&str], holder, place| {
+            let own = self.is_itself_named(way.asker, above, holder);
+            own && way.asker.field.is_some_and(|field| field < place)
+                || self.comes_after(way.asker, above, holder, place)
+        };
         match way.steps.first().filter(|_| of.steps > 0) {
             // It is in what the way goes through.
-            Some(step) => self.comes_after(way.asker, &way.above, step.holder, step.place),
-            None => self.comes_after(way.asker, &of.above, of.ty, place),
+            Some(step) => after(&way.above, step.holder, step.place),
+            None => after(&of.above, of.ty, place),
         }
+    }
+
+    /// Whether the structure that these names lead to is the one that asks.
+    /// The first type names itself `_root` too, where it is one structure.
+    fn is_itself_named(&self, asker: Asker, above: &[&str], holder: usize) -> bool {
+        above.is_empty() || asker.ty == holder && above == ["_root"]
     }
 
     /// Whether what a field of a structure around whoever asks reads is read
@@ -560,9 +584,7 @@ impl<'a> Lowerer<'a> {
     /// of what the structure reads until then. Its instances may be read at
     /// any time.
     fn comes_after(&self, asker: Asker, above: &[&str], holder: usize, place: usize) -> bool {
-        // The first type names itself `_root` too, where it is one structure.
-        let itself = asker.ty == holder && above == ["_root"];
-        if above.is_empty() || itself {
+        if self.is_itself_named(asker, above, holder) {
             return asker.ty == holder && asker.field.is_some_and(|field| field > place);
         }
         let ty = self.nodes[holder].ty;

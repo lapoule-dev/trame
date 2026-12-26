@@ -322,9 +322,9 @@ fn a_value_that_is_asked_for_too_early_is_refused() {
         "
 meta: {id: t}
 seq: [{id: x, type: p}, $]
-instances: {j: {value: x.v}}
+instances: {j: {value: x.v}, k: {value: y.u}}
 types:
-  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.l.size}, w: {value: _root.m}}}
+  p: {seq: [{id: a, type: u1}], instances: {v: {value: _root.l.size}, w: {value: _root.m}, u: {value: '1 == 2 ? _root.m : 5'}}}
   q: {seq: [{id: b, type: u1, if: _root.x.v == 1}]}
 ",
         "
@@ -335,6 +335,8 @@ types:
         {id: l, type: u1, repeat: expr, repeat-expr: 2}, {id: z, type: u1, if: j == 2} => t/x: expr/field that is not read yet
         # One that is read before what it needs, where the other is not.
         {id: m, type: u1}, {id: z, type: u1, if: 'y.w == 1'}, {id: y, type: p} => t/z: expr/field that is not read yet
+        # What the value is does not say whether there is one to ask.
+        {id: z, type: u1, if: k == 5}, {id: y, type: p}, {id: m, type: u1} => t/z: expr/field that is not read yet
         ",
     );
 }

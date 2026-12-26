@@ -39,7 +39,7 @@ use super::names::Found;
 use super::params::undeclared;
 use super::parents::put;
 use super::paths::{anchor, chain, mentions, named_in, past_its_stream, strip};
-use super::refusals::{NEVER, NOT_YET};
+use super::refusals::NEVER;
 use super::rules::MAX_KEPT;
 use super::scope::{It, Scope};
 use super::sides::computed;
@@ -292,10 +292,7 @@ impl Lowerer<'_> {
             return Some(self.bad(scope, NEVER));
         }
         let Some(stage) = self.arrive(scope, &array) else {
-            return Some(match self.later(scope) {
-                Some(later) => later,
-                None => self.bad(scope, NOT_YET),
-            });
+            return Some(self.not_yet(scope));
         };
         // Asked for later, an element is one of the array read to its end.
         if let Stage::Before | Stage::After = stage
