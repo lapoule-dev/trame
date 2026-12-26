@@ -1,7 +1,7 @@
 //! The values that a file is made from, as expressions look at them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::make::join;
@@ -33,6 +33,11 @@ pub struct Given<'p> {
     /// how long it is when that is said.
     streams: RefCell<HashMap<At, usize>>,
     stands: RefCell<Vec<(usize, Option<usize>)>>,
+    /// The instances with no position that are not written, each by its
+    /// structure and its place among the instances there.
+    waiting: RefCell<HashSet<(At, usize)>>,
+    /// Those that were asked for, in the order in which they were.
+    asked: RefCell<Vec<(At, usize)>>,
 }
 
 impl<'p> Given<'p> {
@@ -44,6 +49,8 @@ impl<'p> Given<'p> {
             named: RefCell::default(),
             streams: RefCell::default(),
             stands: RefCell::default(),
+            waiting: RefCell::default(),
+            asked: RefCell::default(),
         };
         all.add(root, DEEPEST)?;
         Some(all)
@@ -162,6 +169,31 @@ impl<'p> Given<'p> {
         self.streams.borrow().get(&structure).copied()
     }
 
+    /// Says that an instance is written where it is first asked for.
+    pub fn waits(&self, structure: At, instance: usize) {
+        self.waiting.borrow_mut().insert((structure, instance));
+    }
+
+    /// Whether one is still to be asked for.
+    pub fn is_waiting(&self, structure: At, instance: usize) -> bool {
+        self.waiting.borrow().contains(&(structure, instance))
+    }
+
+    /// Whether some are.
+    pub fn has_waiting(&self) -> bool {
+        !self.waiting.borrow().is_empty()
+    }
+
+    /// Says that one is written now: whether it was not yet.
+    pub fn is_written(&self, structure: At, instance: usize) -> bool {
+        self.waiting.borrow_mut().remove(&(structure, instance))
+    }
+
+    /// Those that were asked for since this was last looked at.
+    pub fn asked(&self) -> Vec<(At, usize)> {
+        std::mem::take(&mut self.asked.borrow_mut())
+    }
+
     /// Says which number a name is.
     pub fn is_named(&self, at: At, number: i128) {
         self.named.borrow_mut().insert(at, number);
@@ -175,7 +207,10 @@ fn unsupported<T>(what: &str) -> Result<T, EvalError> {
 const NOT: &str = "a value that is not what the description says";
 
 impl Source for Given<'_> {
-    fn member(&self, at: At, name: &str, _: Option<usize>) -> Result<Option<At>, EvalError> {
+    fn member(&self, at: At, name: &str, instance: Option<usize>) -> Result<Option<At>, EvalError> {
+        if let Some(instance) = instance.filter(|one| self.is_waiting(at, *one)) {
+            self.asked.borrow_mut().push((at, instance));
+        }
         match self.under(at, name) {
             None => Err(EvalError::UnknownName(name.into())),
             found => Ok(found),

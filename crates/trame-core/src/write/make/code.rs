@@ -194,13 +194,7 @@ pub trait Host {
 
     /// Writes the instances of a structure that was told of, or leaves them
     /// for when what they stand in is over.
-    fn instances(
-        &mut self,
-        by: At,
-        node: Option<usize>,
-        stood: Stood,
-        deep: usize,
-    ) -> Result<(), Refused>;
+    fn instances(&mut self, by: At, node: Option<usize>, stood: Stood) -> Result<(), Refused>;
 
     /// Writes a value that holds no other as a field, in this room when there
     /// is one: its number, and where it ends.
@@ -401,14 +395,8 @@ impl Host for Maker<'_, '_> {
         Ok(cursor.into())
     }
 
-    fn instances(
-        &mut self,
-        by: At,
-        node: Option<usize>,
-        stood: Stood,
-        deep: usize,
-    ) -> Result<(), Refused> {
-        self.left_for_later(by, node_of(node), &stood.into(), deep)
+    fn instances(&mut self, by: At, node: Option<usize>, stood: Stood) -> Result<(), Refused> {
+        self.left_for_later(by, node_of(node), &stood.into())
     }
 
     fn value(

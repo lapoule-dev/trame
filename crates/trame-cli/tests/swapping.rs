@@ -79,6 +79,12 @@ fn an_element_comes_and_another_goes() {
         ## A type that is in itself, of which the first structure is one.
         seq: [{id: v, type: u1}, {id: n, type: u1}, {id: k, type: t, repeat: expr, repeat-expr: n}] => 01 01 02 00 => +k[0] {v: 5, k: [{v: 6, k: []}]} => 0102050106000200 n k[0].n k[0].k[0].n
         => 01 01 02 00 => +k[0].k[] {v: 5, k: []}; v: 9 => 090102010500 k[0].n k[0].k[0].n
+        ## An instance with no position goes with what asks for it, or ends what holds it.
+        seq: [{id: n, type: u1}, {id: a, type: p, repeat: expr, repeat-expr: n}, {id: e, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: c, type: u1, if: w == 5}], instances: {w: {type: u1}}}} => 02 010506 0207 ee => +a[1] {q: 3, c: 8, w: 5} => 030105060305080207ee n
+        => 02 010506 0207 ee => +a[] {q: 3, w: 4}; -a[0] => 0202070304ee
+        => 02 010506 0207 ee => +a[1] {q: 3, c: 8} => 030105060305080207ee n a[1].w
+        => 02 010506 0207 ee => -a[0].c => a[0].c is not there, and its condition holds: (w == 5), where w is 5: several numbers would say it
+        seq: [{id: n, type: u1}, {id: a, type: p, size: 2, repeat: expr, repeat-expr: n}, {id: e, type: u1}], types: {p: {seq: [{id: q, type: u1}], instances: {w: {type: u1}}}} => 02 0105 0206 ee => +a[1] {q: 3, w: 7}; -a[0] => 0203070206ee
         ## What is decoded from no byte stays before what comes there.
         seq: [{id: n, type: u1}, {id: v, size: 0, process: xor(1)}, {id: k, type: u1, repeat: expr, repeat-expr: n}] => 00 => +k[0] 5 => 0105 n
         seq: [{id: n, type: u1}, {id: k, type: u1, repeat: expr, repeat-expr: n}, {id: v, size: 0, process: xor(1)}, {id: e, type: u1}] => 00 ee => +k[0] 5; e: 7 => 010507 n

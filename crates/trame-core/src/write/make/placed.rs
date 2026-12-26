@@ -155,12 +155,18 @@ impl<'a> Maker<'_, 'a> {
 
     /// What was made, without what is before it.
     fn counted_from(self, from: usize, end: usize) -> Result<Made, Refused> {
-        if let Some(later) = self.windows[0].later.front() {
-            let (ty, _) = self.values.type_at(later.by);
+        let mut later = self.windows[0].later.iter();
+        let is_read = |later: &&Later| self.values.slot(later.by, later.place).is_some();
+        if let Some(later) = later.find(is_read) {
+            let (ty, of) = self.values.type_at(later.by);
             let name = self.values.name_at(ty, later.place);
+            let stands = match is_unplaced(&of.instances[later.place - of.seq.len()].body) {
+                true => "after what is read in sequence",
+                false => "at a position",
+            };
             return Err(Refused::Given {
                 path: join(&self.values.source().path(later.by), &name),
-                why: "it stands at a position, and only what stands in its place is added".into(),
+                why: format!("it stands {stands}, and only what stands in its place is added"),
             });
         }
         let path = self.here.clone().unwrap_or_default();
