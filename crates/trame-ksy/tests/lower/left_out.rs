@@ -330,11 +330,15 @@ types: {kid: {seq: [{id: b, type: u1}], instances: {there: {pos: _parent.far, ty
         => 09a5c06f0000c3 => {"a":9,"high":10,"kid":{"b":192},"three":3,"five":15}; far (t/far): OUTSIDE; kid/there (t::kid/there): UNPLACED
         "#,
     );
-    // Asked for by a field that comes after a byte begun, it is refused by
-    // name: where the stream goes to it cannot be said.
-    let found = refused(&source.replace('$', "{id: kid, type: kid, if: far == 6}"));
-    let expected = "t/kid: bits/before an instance that an expression needs";
-    assert!(found.iter().any(|one| one == expected), "{found:?}");
+    // Asked for by a field that comes after a byte begun, whether that field
+    // is there or not, the byte is passed.
+    leaves(
+        &source,
+        r#"
+        {id: kid, type: kid, if: far == 6} => 02a5c06f0000c3 => {"a":2,"high":10,"kid":{"b":192,"there":48},"three":3,"five":15,"far":6}
+        => 03a5c06f0000c3 => {"a":3,"high":10,"three":6,"five":0,"far":3}
+        "#,
+    );
 }
 
 #[test]
