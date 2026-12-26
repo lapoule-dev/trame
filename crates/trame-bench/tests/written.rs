@@ -82,7 +82,7 @@ enum Part {
 /// How a size is said by a field `n`: its type, the expression, and the
 /// bytes of the field for a size.
 type Way = (&'static str, &'static str, fn(usize) -> Vec<u8>);
-const WAYS: [Way; 13] = [
+const WAYS: [Way; 14] = [
     ("type: u1", "n", |size| vec![size as u8]),
     ("type: u2", "n - 3", |size| {
         (size as u16 + 3).to_be_bytes().into()
@@ -111,6 +111,7 @@ const WAYS: [Way; 13] = [
     ("type: pair", "(n.both + 1) / 2", |size| {
         (2 * size as u16).saturating_sub(1).to_be_bytes().into()
     }),
+    ("type: u1", "n & 0x1f", |size| vec![size as u8]),
 ];
 
 const ENCODED: [&str; 4] = [

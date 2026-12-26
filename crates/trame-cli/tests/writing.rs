@@ -157,6 +157,48 @@ fn what_says_a_size_that_is_divided_follows() {
     );
 }
 
+/// What a number was rounded to does not say which it was: it is changed when
+/// one alone does.
+#[test]
+fn what_says_a_size_that_is_rounded_follows_when_one_number_does() {
+    writes(
+        "
+        ## The bits that are not asked for stay.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n & 0x0f}] => a2 'ab' => t: abc => a3616263 n
+        => a2 'ab' => t: cd => a26364
+        => a2 'ab' => t: abcdefghijklmnop => t would take 16 bytes, and its size is 2: what says it cannot say that
+        seq: [{id: n, type: u1}, {id: t, type: str, size: (n & 0x0f) * 4}] => a1 'abcd' => t: abcdefgh => a26162636465666768 n
+        => a1 'abcd' => t: abcde => t would take 5 bytes, and its size is 4: what says it cannot say that
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n & ~3}] => 05 'abcd' => t: abcdefgh => 096162636465666768 n
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n | 3}] => 40 00*67 => t: abc => 00616263 n
+        => 40 00*67 => t: ab => t would take 2 bytes, and its size is 67: what says it cannot say that
+        ## Up to so many bytes: nothing says which.
+        seq: [{id: n, type: u1}, {id: a, size: (n + 3) & ~3}] => 03 01020304 => a: 05060708 => 0305060708
+        => 03 01020304 => a: 0102030405060708 => a would take 8 bytes, and its size is 4: several numbers would say it
+        => 03 01020304 => a: 0102030405060708; n: 5 => 050102030405060708
+        => 03 01020304 => n: 5 => a would take 4 bytes, and its size is 8: several numbers would say it
+        => 03 00*4 => n: 5 => 050000000000000000 a
+        seq: [{id: n, type: u1}, {id: a, size: (n + 3) & ~3, type: a}], types: {a: {seq: [{id: t, type: strz}]}} => 03 'abc' 00 => a.t: abcdefg => a would take 8 bytes, and its size is 4: several numbers would say it
+        ## One alone does at the end of what the field holds.
+        seq: [{id: n, type: b3}, {id: m, type: b5}, {id: t, type: str, size: (n + 6) & ~7}] => 0f '' => t: abcdefgh => t would take 8 bytes, and its size is 0: several numbers would say it
+        ## What is left.
+        seq: [{id: n, type: b2}, {id: m, type: b6}, {id: t, type: str, size: n % 4}] => 40 'a' => t: abc => c0616263 n
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n % 4}] => 05 'a' => t: abc => t would take 3 bytes, and its size is 1: several numbers would say it
+        => 05 'a' => t: abc; n: 7 => 07616263
+        => 05 'a' => t: abcd => t would take 4 bytes, and its size is 1: what says it cannot say that
+        ## With what is left of it, up to so many bytes.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n + (4 - n % 4) % 4}] => 04 'abcd' => t: abcdefgh => 086162636465666768 n
+        => 04 'abcd' => t: abcdefg => sizes and positions that never settle
+        ## What follows from a size that is known is padding.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n}, {id: p, size: (4 - n % 4) % 4}, {id: a, type: u1}] => 03 'abc' 20 07 => t: abcde => 05616263646520202007 n p
+        => 03 'abc' 20 07 => t: abcd => 046162636407 n p
+        => 03 'abc' 21 07 => t: ab => 026162212107 n p
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n}, {id: p, size: -n % 4}, {id: a, type: u1}] => 03 'abc' 20 07 => t: ab => 026162202007 n p
+        => 03 'abc' 20 07 => p: 0102 => p would take 2 bytes, and its size is 1: several numbers would say it
+        ",
+    );
+}
+
 #[test]
 fn an_end_and_a_room_are_kept() {
     writes(

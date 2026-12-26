@@ -41,7 +41,8 @@ use std::sync::Arc;
 
 pub use crate::computed::Among;
 use crate::computed::{
-    At, Becomes, Known, Leaf, Numbers, Read, Spans, Turned, Unturned, Values, most_work,
+    ALL, At, Becomes, HeldBits, Known, Leaf, Numbers, Read, Spans, Turned, Unturned, Values,
+    most_work,
 };
 use crate::contents::Item;
 use crate::expr::{Expr, Value};
@@ -443,10 +444,15 @@ impl Edit {
         others.find(|one| !takes(one)).map(|one| one.by)
     }
 
-    /// Whether something else than `by` asks for it and takes no other.
-    fn is_closed(&self, by: By) -> bool {
-        let is_closed = |one: &Asked| one.by != by && one.among.is_none();
-        self.asked.iter().any(is_closed)
+    /// Which bits of the number are asked for, but for what is by `by`.
+    fn held(&self, by: By) -> i128 {
+        let others = self.asked.iter().filter(|one| one.by != by);
+        let held = others.map(|one| match one.among {
+            None => ALL,
+            Some(Among::Bits(mask)) => mask,
+            Some(Among::To(_) | Among::Any) => 0,
+        });
+        held.fold(0, |all, one| all | one)
     }
 }
 
@@ -708,7 +714,7 @@ impl<'a> Writer<'a> {
         written
             .chosen
             .retain(|one| !free.contains(&(one.field, one.number)));
-        let more = self.chosen(&said, free.iter().copied());
+        let more = self.chosen(&written.fields, &said, free.iter().copied());
         written.chosen.extend(more);
         written.chosen.sort_by_key(|one| (one.field, one.number));
         Ok(())
@@ -727,15 +733,16 @@ impl<'a> Writer<'a> {
                 let Some(read) = &reads[rule.field] else {
                     continue;
                 };
-                let turned = values.turn(rule.field, read, rule.expr, rule.wanted, &|_| false);
+                let turned = values.turn(rule.field, read, rule.expr, rule.wanted, &|_| 0);
                 for one in turned.ways.into_iter().flatten().flatten() {
                     if one.among == Some(Among::Any) {
                         continue;
                     }
                     let among = one.among.map(|among| (one.to, among));
                     let all = said.entry(one.leaf).or_insert(among);
-                    let both = all.zip(among);
-                    *all = both.map(|((is, one), (_, other))| (is, one.and(other)));
+                    *all = all
+                        .zip(among)
+                        .and_then(|((is, one), (_, other))| Some((is, one.and(is, other)?)));
                 }
             }
             said
@@ -743,10 +750,23 @@ impl<'a> Writer<'a> {
     }
 
     /// Those of some fields that could be other numbers.
-    fn chosen(&self, choices: &Choices, of: impl Iterator<Item = Leaf>) -> Vec<Chosen> {
+    fn chosen(
+        &self,
+        fields: &Parsed,
+        choices: &Choices,
+        of: impl Iterator<Item = Leaf>,
+    ) -> Vec<Chosen> {
         let chosen = of.filter_map(|(field, number)| {
             let (is, among) = (*choices.get(&(field, number))?)?;
-            (among != Among::To(is)).then_some(Chosen {
+            let reading = &self.lowered.fields[fields.spans[field].field as usize];
+            let is_only = match among {
+                Among::Bits(mask) => {
+                    leaf::width(reading).is_some_and(|bits| mask | -1 << bits == -1)
+                }
+                Among::To(last) => last == is,
+                Among::Any => false,
+            };
+            (!is_only).then_some(Chosen {
                 field,
                 number,
                 is,
@@ -820,7 +840,7 @@ impl<'a> Writer<'a> {
                 let chosen = match open.peek() {
                     Some(_) => {
                         let choices = self.choices((&now.0, &now.1), must);
-                        self.chosen(&choices, open)
+                        self.chosen(&now.1, &choices, open)
                     }
                     None => Vec::new(),
                 };
@@ -1013,13 +1033,13 @@ impl<'a> Writer<'a> {
         edits: &mut BTreeMap<Leaf, Edit>,
         kept: &dyn Fn(usize) -> bool,
     ) -> Result<(), Refused> {
-        let turn = |rule: &Rule<'v>, settled: &dyn Fn(Leaf) -> bool| {
+        let turn = |rule: &Rule<'v>, held: &HeldBits<'_>| {
             let none = Turned {
                 ways: Err(Unturned::OneWay),
                 rounds: false,
             };
             reads[rule.field].as_ref().map_or(none, |read| {
-                values.turn(rule.field, read, rule.expr, rule.wanted, settled)
+                values.turn(rule.field, read, rule.expr, rule.wanted, held)
             })
         };
         // The fields that what is right as it is depends on, once a choice
@@ -1028,11 +1048,10 @@ impl<'a> Writer<'a> {
         let holds = |field: Leaf| {
             let held = held.get_or_init(|| {
                 let right = rules.iter().filter(|rule| !rule.is_wrong());
-                let fields =
-                    right.filter_map(|rule| match &turn(rule, &|_| false).ways.ok()?[..] {
-                        [only] => Some(only.iter().map(|one| one.leaf).collect::<Vec<_>>()),
-                        _ => None,
-                    });
+                let fields = right.filter_map(|rule| match &turn(rule, &|_| 0).ways.ok()?[..] {
+                    [only] => Some(only.iter().map(|one| one.leaf).collect::<Vec<_>>()),
+                    _ => None,
+                });
                 fields.flatten().collect::<HashSet<Leaf>>()
             });
             held.contains(&field)
@@ -1044,14 +1063,10 @@ impl<'a> Writer<'a> {
             let edited = |edits: &BTreeMap<Leaf, Edit>, field: Leaf, to: i128| {
                 edits.get(&field).and_then(|edit| edit.against(by, to))
             };
-            let settled = |field| {
-                edits
-                    .get(&field)
-                    .is_some_and(|edit: &Edit| edit.is_closed(by))
-            };
-            let turned = turn(one, &|field| settled(field) || kept(field.0));
+            let held = |field| edits.get(&field).map_or(0, |edit: &Edit| edit.held(by));
+            let turned = turn(one, &|field| if kept(field.0) { ALL } else { held(field) });
             let rounds = turned.rounds;
-            let turned = turned.ways.or_else(|_| turn(one, &settled).ways);
+            let turned = turned.ways.or_else(|_| turn(one, &held).ways);
             let free = |way: &&Numbers| !way.iter().any(|one| holds(one.leaf));
             let padding = |edits: &mut BTreeMap<Leaf, Edit>| {
                 let long = match kept(one.field) {
@@ -1103,7 +1118,7 @@ impl<'a> Writer<'a> {
                 Err(why) => why,
             };
             // The same, were every field free: one that is not is why.
-            let asked = turn(one, &|_| false).ways;
+            let asked = turn(one, &|_| 0).ways;
             let why = match asked {
                 Err(Unturned::Several) => SEVERAL,
                 _ => why,
