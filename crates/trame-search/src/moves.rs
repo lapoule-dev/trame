@@ -40,6 +40,14 @@
 //! and so does each part of a cut made in it, for its own size. A constant
 //! found at its start has none, as every constant: it is a claim, like the
 //! tag and the length of a record of a chain.
+//!
+//! A move is a **claim** when it says of every file something that a file
+//! never seen may not have ([`Proposal::claims`]): bytes that are always the
+//! same, records that walk, and a number put on a leaf whose size the
+//! description does not fix, which claims the width. Every view of that
+//! leaf had as many bytes as the number, and nothing in the description
+//! says so: a file where the leaf has fewer is refused. A number put on
+//! bytes of a fixed size claims nothing: it reads the same bytes.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -137,13 +145,6 @@ impl Kind {
             Kind::Number => "number",
         }
     }
-
-    /// Whether the move claims of every file something that a file never
-    /// seen may not have: bytes that are always the same, or records that
-    /// walk.
-    pub fn claims(self) -> bool {
-        matches!(self, Kind::Prefix | Kind::Suffix | Kind::Chain)
-    }
 }
 
 /// What a leaf would become.
@@ -162,6 +163,9 @@ pub(crate) struct Draft {
     pub change: Change,
     /// The bits that the bytes of the leaf would take.
     pub after: f64,
+    /// Whether it claims of every file something that a file never seen
+    /// may not have.
+    pub claims: bool,
     /// For a move that is proposed only when what the views show is worth
     /// more than saying it: the surprise of what they show, in bits. The
     /// move is dropped, and is not counted as proposed, unless this is more
@@ -181,6 +185,10 @@ pub struct Proposal {
     /// How many of the files seen have one view at least of the leaf that
     /// it changes.
     pub files: usize,
+    /// Whether the move claims of every file something that a file never
+    /// seen may not have: bytes that are always the same, records that
+    /// walk, the width of a leaf whose size the description does not fix.
+    pub claims: bool,
 }
 
 /// A leaf as an engine sees it.
@@ -332,6 +340,7 @@ pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("starts with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
+        claims: true,
         shown: None,
     }]
 }
@@ -367,6 +376,7 @@ pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("ends with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(parts),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
+        claims: true,
         shown: None,
     }]
 }
@@ -395,6 +405,7 @@ pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
             words: format!("its first {first} bytes apart"),
             change: Change::Parts(then_rest(leaf, vec![apart], first)),
             after: firsts.bits() + seen.bits_without(&firsts),
+            claims: false,
             shown: None,
         }
     };
@@ -404,7 +415,8 @@ pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
 /// The number that a leaf of one, two or four bytes in every view is: of
 /// the two orders, the one that costs less, and the first byte highest when
 /// they cost the same. On a field that is there when there is room for it,
-/// the number is there when there is room too.
+/// the number is there when there is room too. On a leaf whose size the
+/// description does not fix, it is a claim: it claims the width.
 pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
     let leaf = seen.leaf;
     let width = leaf.views.first().map_or(0, |view| view.bytes.len());
@@ -438,6 +450,9 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
             types: Vec::new(),
         }),
         after,
+        // Nothing but the views says that the leaf has so many bytes, when
+        // the description does not fix its size: the number claims it.
+        claims: !matches!(leaf.reach, Reach::Fixed(_)),
         shown: None,
     };
     least.map(draft).into_iter().collect()
@@ -470,6 +485,7 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("the bodies of the tag {value:#x} apart"),
         change: Change::Case(*value),
         after: counts.bits() + seen.bits_without(counts),
+        claims: false,
         shown: None,
     };
     values.iter().take(CASES_AT_ONCE).map(draft).collect()
@@ -538,6 +554,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 estimate: before - draft.after - grown,
                 library,
                 files,
+                claims: draft.claims,
             });
         }
     }
@@ -609,20 +626,6 @@ mod tests {
             cases: 0,
             views: vec![view],
         }
-    }
-
-    #[test]
-    fn a_constant_and_a_chain_are_claims_and_no_other_move_is() {
-        let claims = Kind::ALL.map(|kind| (kind.name(), kind.claims()));
-        let expected = [
-            ("prefix", true),
-            ("suffix", true),
-            ("chain", true),
-            ("case", false),
-            ("cut", false),
-            ("number", false),
-        ];
-        assert_eq!(claims, expected);
     }
 
     #[test]
