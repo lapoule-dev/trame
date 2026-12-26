@@ -78,10 +78,10 @@ in the order to test them.
 
 | Notebook | Question | Verdict |
 |---|---|---|
-| `00-codes` | Are the lengths counted in bits those of messages that a decoder reads back? Does a gate on entropy depend on the size of the window? | |
-| `01-acceptance` | Does it tell the format of a file that a description reads it? (rank 6 of the review) | |
-| `02-boundaries` | Do the statistics of neighbouring bytes find the fields? (rank 22) | |
-| `03-description-against-compressors` | Does the true description shorten the file, with the files there are? (rank 7) | |
+| `00-codes` | Are the lengths counted in bits those of messages that a decoder reads back? Does a gate on entropy depend on the size of the window? | Yes, and yes: no window of 128 random bytes is above 7.0 bits a byte. One prediction refuted: 15 types cost less than 0.5 bits a byte with no structure at all. |
+| `01-acceptance` | Does it tell the format of a file that a description reads it? (rank 6 of the review) | No, as predicted: each of the 273 files is accepted by descriptions of other formats, the median file by 28. |
+| `02-boundaries` | Do the statistics of neighbouring bytes find the fields? (rank 22) | No, as predicted: median F1 of 0.22 and 0.19 at the exact place, under the blind rule "a cut every 2 bytes" (0.36). |
+| `03-description-against-compressors` | Does the true description shorten the file, with the files there are? (rank 7) | Not settled: the measure paid bytes several times. Asked again in `04`. |
 
 ## The instrument
 

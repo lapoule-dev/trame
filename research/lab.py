@@ -90,7 +90,7 @@ class Record:
     def bytes_of(self, data, span):
         """The bytes of a field: in the file, or in what was decoded."""
         start, end = int(span["start"]), int(span["end"])
-        if end <= len(data):
+        if end <= len(data) or start == end:
             return data[start:end]
         for told, stream in zip(self.head["streams"], self.streams):
             if told["start"] <= start and end <= told["start"] + told["len"]:
@@ -191,11 +191,12 @@ def width(reading):
     return int(digits) // 8 if digits else None
 
 
-def boundaries(record, limit=None):
+def boundaries(record, limit=None, columns=True):
     """Where a field of the file starts or ends, as a mask over the places
     between its bytes, 0 and the end included: the fields that hold no
-    other, and each number of a column. Fields found in what was decoded
-    are not in the file, and do not count."""
+    other, and each number of a column, unless a column is to count as one
+    field. Fields found in what was decoded are not in the file, and do not
+    count."""
     size = record.head["len"]
     mask = np.zeros(size + 1, bool)
     leaves = record.leaves()
@@ -203,7 +204,7 @@ def boundaries(record, limit=None):
     mask[leaves["start"]] = True
     mask[leaves["end"]] = True
     for field, what in record.head["fields"].items():
-        if isinstance(what["reading"], dict) and "Column" in what["reading"]:
+        if columns and isinstance(what["reading"], dict) and "Column" in what["reading"]:
             each = width(what["reading"]) or 1
             for span in leaves[leaves["field"] == int(field)]:
                 mask[int(span["start"]) : int(span["end"]) + 1 : each] = True
@@ -247,9 +248,11 @@ def classes(record, data):
         index = np.repeat(group["start"].astype(np.int64) - np.cumsum(lengths) + lengths, lengths)
         index += np.arange(lengths.sum())
         out[int(group["field"][0])] = whole[index].tobytes()
+    decoded = {}
     for span in leaves[leaves["end"] > size]:
-        field = int(span["field"])
-        out[field] = out.get(field, b"") + bytes(record.bytes_of(data, span))
+        decoded.setdefault(int(span["field"]), []).append(bytes(record.bytes_of(data, span)))
+    for field, pieces in decoded.items():
+        out[field] = out.get(field, b"") + b"".join(pieces)
     return out
 
 
