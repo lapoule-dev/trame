@@ -19,6 +19,11 @@
 //! | case | the bodies of one tag value, as a type of their own |
 //! | cut | its first bytes, there when there is room for them, and the rest |
 //! | number | a `u1`, a `u2` or a `u4` |
+//! | whole | the number that is the size of its stream, less a constant |
+//!
+//! The last depends on what is around the leaf, the stream that holds it:
+//! [`crate::more`] says it, and what it claims. A number that a move made
+//! is a leaf still, for the move that takes one.
 //!
 //! A move claims only what the views show. A chain is proposed only when
 //! the length of its records takes two values at least, all views
@@ -75,8 +80,9 @@ use trame_score::code::Whole;
 use trame_score::description_bits;
 
 use crate::chain::chains;
+use crate::more::{whole, whole_bits};
 use crate::shape::{self, Parts, Reach};
-use crate::views::{Counts, Leaf, Sums, View};
+use crate::views::{Counts, Is, Leaf, Sums, View};
 
 /// The longest constant that a move writes, and the longest run of bytes
 /// that is told as always the same. A longer run that every view starts or
@@ -137,6 +143,8 @@ pub enum Kind {
     Case,
     Cut,
     Number,
+    /// The size of the stream, as a number ([`crate::more`]).
+    Whole,
     /// No move of its own: the kind of the claim of a prefix or of a suffix
     /// that is at an end of the file in every file seen. It is taken as a
     /// rule of the format, and not as a habit of the files seen.
@@ -145,13 +153,14 @@ pub enum Kind {
 
 impl Kind {
     /// The moves.
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Prefix,
         Kind::Suffix,
         Kind::Chain,
         Kind::Case,
         Kind::Cut,
         Kind::Number,
+        Kind::Whole,
     ];
 
     pub fn name(self) -> &'static str {
@@ -162,6 +171,7 @@ impl Kind {
             Kind::Case => "case",
             Kind::Cut => "cut",
             Kind::Number => "number",
+            Kind::Whole => "whole",
             Kind::Signature => "signature",
         }
     }
@@ -173,6 +183,8 @@ pub(crate) enum Change {
     Parts(Parts),
     /// One case more, for this value of its tag.
     Case(u64),
+    /// These fields in its place, whatever it is: plain bytes, or a number.
+    Fields(Vec<Attr>),
 }
 
 /// What an engine proposes for a leaf.
@@ -309,6 +321,17 @@ impl Seen<'_, '_> {
             counts.add_bytes(part(view.bytes));
         }
         counts
+    }
+
+    /// What the leaf costs now: its bytes by the coder of bytes, or its
+    /// values by the coder of numbers when it is a number.
+    pub(crate) fn now(&self) -> f64 {
+        let leaf = self.leaf;
+        let width = leaf.views.first().map_or(0, |view| view.bytes.len());
+        match (leaf.context.is, leaf.values()) {
+            (Is::Bytes, _) | (_, None) => self.all.bits(),
+            (is, Some(values)) => whole_bits(values.into_iter(), is.width(width)),
+        }
     }
 
     /// What the bytes of the views cost but for these.
@@ -574,23 +597,31 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
     }
     let mut seen = Seen::new(leaf, sums);
     seen.once = shape::once(library, &leaf.place);
+    let plain = leaf.context.is == Is::Bytes;
     let drafts = match part {
-        Part::Chains(from) => chains(&seen, from, reached),
+        Part::Chains(from) if plain => chains(&seen, from, reached),
+        Part::Chains(_) => Vec::new(),
         Part::Others => {
-            let mut drafts = prefix(&seen, reached);
-            drafts.extend(suffix(&seen, reached));
-            drafts.extend(case(&seen, reached));
-            drafts.extend(cut(&seen));
-            drafts.extend(number(&seen));
+            let mut drafts = Vec::new();
+            if plain {
+                drafts.extend(prefix(&seen, reached));
+                drafts.extend(suffix(&seen, reached));
+                drafts.extend(case(&seen, reached));
+                drafts.extend(cut(&seen));
+                drafts.extend(number(&seen));
+            }
+            drafts.extend(whole(&seen));
             drafts
         }
     };
-    let before = seen.all.bits();
+    let before = seen.now();
     let files = leaf.files();
     for draft in drafts {
+        let place = &leaf.place;
         let library = match draft.change {
-            Change::Parts(parts) => shape::put(library, &leaf.place, parts),
-            Change::Case(value) => shape::with_case(library, &leaf.place, value),
+            Change::Parts(parts) => shape::put(library, place, parts),
+            Change::Case(value) => shape::with_case(library, place, value),
+            Change::Fields(fields) => shape::replace(library, place, fields),
         };
         let grown = library
             .as_ref()
@@ -627,7 +658,9 @@ pub fn proposals(
     let mut work = Vec::new();
     for leaf in leaves.iter().filter(|leaf| !leaf.views.is_empty()) {
         work.push((leaf, Part::Others));
-        work.extend((0..=MAX_CUT).map(|from| (leaf, Part::Chains(from))));
+        if leaf.context.is == Is::Bytes {
+            work.extend((0..=MAX_CUT).map(|from| (leaf, Part::Chains(from))));
+        }
     }
     let mut all = Proposed::default();
     batch::in_order(
