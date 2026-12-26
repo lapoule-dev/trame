@@ -1,11 +1,11 @@
 //! A move claims only what the files show: a relation needs something that
-//! varies.
+//! varies, and a constant needs two views.
 
 mod common;
 
 use common::{Random, holds, proposed, record};
 use trame_search::moves::{Kind, Proposal};
-use trame_search::start;
+use trame_search::{outline, start};
 
 /// The move of these words on the null, when it is proposed.
 fn the_move(files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -66,4 +66,56 @@ fn the_lengths_that_count_are_those_of_the_records_that_a_chain_reads() {
     let until = TO_THE_END.replace("to the end", "until the tag 0xa2");
     let chain = the_move(&files, &until).expect("a chain");
     holds(&start(), &chain, &files);
+}
+
+/// How many prefixes and how many suffixes are proposed for the null.
+fn constants(files: &[Vec<u8>]) -> (Option<u64>, Option<u64>) {
+    let drafted = proposed(&start(), files).drafted;
+    let of = |kind: Kind| drafted.get(&kind).copied();
+    (of(Kind::Prefix), of(Kind::Suffix))
+}
+
+#[test]
+fn one_view_shows_no_constant() {
+    // One file: nothing says that another starts or ends as it does.
+    let one = vec![[&b"MAGIC"[..], &Random::new(3).bytes(40), b"END."].concat()];
+    assert_eq!(constants(&one), (None, None));
+    // A second file that starts the same: the start is proposed, and not
+    // the end, which differs.
+    let two = vec![
+        one[0].clone(),
+        [&b"MAGIC"[..], &Random::new(4).bytes(30)].concat(),
+    ];
+    assert_eq!(constants(&two), (Some(1), None));
+    let prefix = the_move(&two, "null/f0: starts with the 5 bytes 4d 41 47 49 43");
+    let prefix = prefix.expect("a prefix");
+    assert_eq!(
+        outline(&prefix.library),
+        "f0: constant 4d 41 47 49 43\nf1: bytes [to the end]\n"
+    );
+    holds(&start(), &prefix, &two);
+    // And one that ends the same: the end is proposed.
+    let two = vec![
+        one[0].clone(),
+        [&Random::new(5).bytes(30)[..], b"END."].concat(),
+    ];
+    assert_eq!(constants(&two), (None, Some(1)));
+    let suffix = the_move(&two, "null/f0: ends with the 4 bytes 45 4e 44 2e");
+    holds(&start(), &suffix.expect("a suffix"), &two);
+}
+
+#[test]
+fn two_views_in_one_file_show_a_constant() {
+    // One file of four records, whose bodies all start with the same two
+    // bytes: the body is seen four times.
+    let mut random = Random::new(6);
+    let bodies = [9, 14, 11, 9].map(|len| [&b"ID"[..], &random.bytes(len)].concat());
+    let tags = [0xa0, 0xa1, 0xa0, 0xa2];
+    let records = [0, 1, 2, 3].map(|at| record(tags[at], &bodies[at]));
+    let one = vec![records.concat()];
+    let chain = the_move(&one, TO_THE_END).expect("a chain");
+    let moves = proposed(&chain.library, &one).moves;
+    let words = "null::t0/f2: starts with the 2 bytes 49 44";
+    let prefix = moves.iter().find(|one| one.words == words);
+    holds(&chain.library, prefix.expect("a prefix"), &one);
 }

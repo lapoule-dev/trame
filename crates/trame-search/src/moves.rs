@@ -22,7 +22,9 @@
 //!
 //! A move claims only what the views show. A chain is proposed only when
 //! the length of its records takes two values at least, all views
-//! together: nothing shows that a number which never varies is a length.
+//! together: nothing shows that a number which never varies is a length. A
+//! prefix or a suffix is proposed only when two views at least show the
+//! same bytes: with one view nothing says that its bytes are constant.
 
 use std::collections::BTreeMap;
 use std::num::NonZero;
@@ -209,9 +211,10 @@ fn ends(one: &[u8], other: &[u8]) -> usize {
 }
 
 /// How many bytes every view shares with the first, at most
-/// [`MAX_CONSTANT`].
+/// [`MAX_CONSTANT`]. None when there is one view only: a constant needs two
+/// views, as nothing says of the bytes of one that they are always these.
 fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut Reached) -> usize {
-    let Some(first) = leaf.views.first() else {
+    let [first, _, ..] = &leaf.views[..] else {
         return 0;
     };
     let least = |so_far: usize, view: &View| so_far.min(same(first.bytes, view.bytes));
