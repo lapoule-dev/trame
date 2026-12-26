@@ -218,3 +218,114 @@ Taking the best of `2^q`
 combinations assumes costs add up per zone. Column models fitted over
 all records of a `Repeat`, and shared sub-structures paid once, break
 that.
+
+## Point 130. A first search, tried on JPEG files (8, 8.0, 8.2, 8.4)
+
+Decisions of the maintainer (2026-12-26): a first search goes with the first
+scorer (point 129), in Rust and not in Python. It is tried on sets of 1, 20
+and 200 JPEG files, the Kaitai descriptions ignored while searching. The
+result is shown, with the score of the Kaitai description of JPEG in it as
+the baseline.
+
+`trame-search` is that search. All that it chose is to confirm.
+
+**What it does.** The start is the null: one field of bytes to the end of
+the file. A move changes one leaf of plain bytes of a candidate into
+something that says more, proposed from the bytes that the leaf covers in
+every file seen, with an estimate of the bits it would gain:
+
+| Move | What the leaf becomes |
+|---|---|
+| prefix | the longest run of bytes that every view starts with, as `contents`, and the rest |
+| suffix | what comes before, and the longest run that every view ends with |
+| chain | some bytes, then records of a tag, a length and a body, to the end or until a tag, and the rest |
+| case | the bodies of one tag value, as a type of their own |
+| cut | its first bytes, and the rest |
+| number | a `u1`, a `u2` or a `u4` |
+
+The best few moves of a candidate are verified: the description is built,
+read and written back on every file seen, and scored. Only a candidate that
+is possible enters the tree; one that is not is counted and never shown
+(section 8.0). The search is best-first on `data_bits + description_bits`:
+this sum is the combination of this search, not of the scorer. It stops
+when nothing is left to expand, when its budget of candidates verified is
+spent, or when its time is: it says which. A description that two ways lead
+to is verified once. Nothing is random.
+
+Sixteen candidates at most are kept whole: the eight of the least sum, then
+candidates of the front on (`data_bits`, `description_bits`). The files kept
+out are tried on these and on the null, and on nothing else. No move knows a
+format, and the search reads no description that somebody wrote.
+
+Bounds, each told when it is reached: 1024 bytes for a constant, 65,536
+records in a walk, 64 cases, 8 levels of types, 8 bytes for a cut, 6 tags
+tried as the last of a chain; 300 candidates verified, 20 minutes, 6 moves
+verified for each candidate.
+
+`trame-search SEEN.tsv COUNT HELD.tsv STORE [--budget N] [--minutes M]`
+prints one JSON document: the ledger, every candidate with its parent, its
+move and its score, the front, the candidates kept with an outline, the
+bounds. No byte of a file is printed but those of a constant that the search
+found.
+
+**The files.** `corpus/jpeg.tsv` names 200 JPEG files that a search may see,
+its first line being the set of 1 and its first 20 lines the set of 20;
+`corpus/jpeg-held.tsv` names 86 that no search sees. Both say at their head
+how the files were taken and drawn.
+
+**What came**, in
+[`reports/2026-12-26-first-search.md`](../reports/2026-12-26-first-search.md),
+with the commands:
+
+| Files seen | Best candidate: bits saved | Its description, bits | Files kept out that it reads | Gallery: files seen read | Gallery: bits saved | Gallery: files kept out read |
+|---|---|---|---|---|---|---|
+| 1 | 22.74 % | 1,447 | 25 of 86 | 1 of 1 | 12.27 % | 82 of 86 |
+| 20 | 2.79 % | 10,856 | 64 of 86 | 20 of 20 | 2.67 % | 82 of 86 |
+| 200 | 0.15 % | 1,260 | 84 of 86 | 194 of 200 | 3.24 % | 82 of 86 |
+
+- With 1 and 20 files the search finds by itself the chain of records of
+  JPEG (a tag of two bytes, a length, a body, until one tag), then says too
+  much of what is inside: it saves as much as the description of the
+  gallery on the files seen, and reads far fewer of the files kept out.
+- With 200 files it does not find the chain. A move is proposed only when
+  it holds in every file seen, and the chain does not hold in 2 of the 200.
+  Scored apart, the chain alone reads 198 of the 200 and saves 1.51 % of
+  their bits. What follows from this is point 131.
+- The three searches stop on their budget. With 200 files, 276 of the 300
+  candidates verified are cuts of a few bytes.
+- No candidate verified was impossible, and each estimate is the gain that
+  the scorer found.
+
+The result is shown in a page of six views kept outside the repository:
+the three searches, the candidates on one scale, their criteria apart, the
+tree of what they say, the bytes of the first file, the progress and the
+stop. Only what is possible is in it; the description of the gallery is
+pinned beside as a reference.
+
+To confirm:
+
+- the six moves, and that a tag is a field named `tag` of a record of a
+  chain;
+- that every draft counts as proposed, and that only moves whose estimate
+  gains are verified, the best six of a candidate;
+- the order of the search, and its three stops;
+- what is kept, and that the front is on two criteria only;
+- the bounds above;
+- that of two orders of bytes that cost the same, the highest byte first is
+  taken;
+- how a suffix is written (bytes of a computed size, then the constant), and
+  that a cut always leaves something;
+- canonical names, and cases in the order of their values;
+- `trame-search` uses `Parser` of `trame-cli`, and so has `trame-ksy`
+  beneath it, though it reads no description: where `Parser` lives.
+
+Not done:
+
+- a candidate that takes more bits than the one it was made from is not
+  expanded: with exact estimates that is never reached, and no test sees it;
+- no suffix was verified on real files;
+- the search builds a description for each draft, which is where its time
+  goes;
+- `cargo-mutants` was not run on the two crates: they are not the engines.
+
+Checked: 37 breaks by hand. One is not seen, the first of the list above.

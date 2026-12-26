@@ -24,6 +24,10 @@ reports/            one dated Markdown report per milestone, with numbers
 
 `trame-core` and `trame-judge` have no dependency on search code.
 
+`trame-score` is the first scorer (point 129): whether it becomes
+`trame-judge` is to confirm. `trame-search` holds a first search for now
+(point 130). The scorer has no dependency on the search.
+
 ## 13. Engineering rules
 
 - Rust stable, edition 2024, one Cargo workspace. Licence: MIT.
