@@ -123,7 +123,10 @@ The
 maintainer decided on 2026-12-23 that writing comes after discovery.
 On 2026-12-24 the maintainer put it right after the optimised cores
 (11.3), before discovery, and on 2026-12-25 it was started (5.10): what
-follows stands until fields are written from their values.
+follows stands until fields are written from their values. That is done
+since 2026-12-26 (5.10, points 123 and 124), so the writer that gates 2 and 4
+need is there. How the judge uses it is part of its design, which is made
+with the maintainer.
 What follows from it is a reading, to confirm:
 - gate 2 (byte-exact round trip) and gate 4 (semantic mutation) of
   the judge need a writer. Until there is one, the judge has gates 1

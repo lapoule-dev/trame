@@ -289,8 +289,10 @@ crates/
     write       a file that was read written back with other values, or one
                 made from its values alone (`make`): what follows from
                 them, the relations of the description included (`sums`),
-                what no value says and that goes beside them (`rest`), and
-                why something is refused; it takes values, and
+                what no value says and that goes beside them (`rest`),
+                elements that come and go (`swapped`), how each type is
+                written, for who makes code of it (`writing`), and why
+                something is refused; it takes values, and
                 knows nothing of JSON
     contents    the values of a file in memory, from the fields any engine
                 found and what the lowering says each field is: the one
@@ -312,7 +314,9 @@ crates/
   trame-jit     plans compiled to machine code with Cranelift, unit by unit
                 and when that pays (tiers), kept on disk for other
                 processes (store), checked against the reference engine;
-                the only crate with `unsafe`
+                the only crate with `unsafe`; and what makes a file from its
+                values, compiled in the same way with the reference writer
+                for host (`write`)
   trame-ksy     the only crate that knows `.ksy`: YAML tree, importer into the
                 model, descriptions read with their imports from the
                 directories a command is given (`args`), all that
