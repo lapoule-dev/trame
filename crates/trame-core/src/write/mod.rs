@@ -53,10 +53,12 @@ mod rest;
 mod same;
 mod sums;
 mod text;
+pub mod writing;
 
 pub use given::DEEPEST;
 use given::Given;
 use layout::{Patch, Source};
+pub use make::code;
 pub use rest::{Gap, Left, Piece, Rest, Run};
 use sums::Stays;
 pub use sums::Unheld;
@@ -97,6 +99,20 @@ pub enum Put {
 }
 
 impl Put {
+    /// How many values it is made of, itself included.
+    pub fn count(&self) -> u64 {
+        let (mut count, mut left) = (0, vec![self]);
+        while let Some(one) = left.pop() {
+            count += 1;
+            match one {
+                Put::List(items) => left.extend(items),
+                Put::Map(items) => left.extend(items.iter().map(|(_, one)| one)),
+                _ => {}
+            }
+        }
+        count
+    }
+
     /// What is written, for one that is.
     fn written(&self) -> Option<&str> {
         match self {
@@ -221,7 +237,7 @@ pub enum Refused {
 }
 
 /// A file that was made from its values.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Made {
     pub written: Written,
     /// The bytes that no value says and that are not given beside them: they
@@ -329,6 +345,8 @@ pub struct Writer<'a> {
     is_text: bool,
     /// Those that `process` names.
     functions: Functions,
+    /// What makes the files, when it is not this.
+    code: Option<&'a dyn code::Code>,
 }
 
 /// Why a field has other bytes.
@@ -380,7 +398,20 @@ impl<'a> Writer<'a> {
             known,
             is_text: text::is_text(library),
             functions: Functions::new(),
+            code: None,
         }
+    }
+
+    /// Whether the files are texts, and nothing else.
+    pub fn is_text(&self) -> bool {
+        self.is_text
+    }
+
+    /// The same, whose files are made from their values by code
+    /// ([`Writer::make`]).
+    pub fn with_code(self, code: &'a dyn code::Code) -> Writer<'a> {
+        let code = Some(code);
+        Writer { code, ..self }
     }
 
     /// The same, with the functions that `process` names: one that says its
@@ -518,7 +549,8 @@ impl<'a> Writer<'a> {
                 is_text: true,
             });
         }
-        let made = make::make(self, data, rest).map_err(Unmade::early)?;
+        let code = self.code.filter(|_| !as_is);
+        let made = make::make(self, code, data, rest).map_err(Unmade::early)?;
         let unmade = |refused| {
             Box::new(Unmade {
                 refused,

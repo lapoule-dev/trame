@@ -559,10 +559,10 @@ pub(crate) enum Member {
 }
 
 /// The members of a type by their names.
-pub(super) struct Table<'a>(HashMap<&'a str, Member>);
+pub(crate) struct Table<'a>(HashMap<&'a str, Member>);
 
 impl<'a> Table<'a> {
-    pub(super) fn new(ty: &'a Type, path: &str, unread: &[String]) -> Table<'a> {
+    pub(crate) fn new(ty: &'a Type, path: &str, unread: &[String]) -> Table<'a> {
         let mut names = HashMap::new();
         // Of two of one name, the first is named.
         let mut add = |name: &'a String, member| _ = names.entry(name.as_str()).or_insert(member);
@@ -589,13 +589,13 @@ impl<'a> Table<'a> {
         Table(names)
     }
 
-    pub(super) fn get(&self, name: &str) -> Option<Member> {
+    pub(crate) fn get(&self, name: &str) -> Option<Member> {
         self.0.get(name).copied()
     }
 }
 
 /// The name of the field at a place of a type, as the data has it.
-pub(super) fn name_of(ty: &Type, place: usize) -> Cow<'_, str> {
+pub(crate) fn name_of(ty: &Type, place: usize) -> Cow<'_, str> {
     match ty.seq.get(place) {
         Some(attr) => match &attr.id {
             Some(id) => Cow::Borrowed(id),

@@ -59,6 +59,13 @@ impl<'a, S: Source> Values<'a, S> {
         (ty, self.ty(ty))
     }
 
+    /// What holds a structure: another, the place of the field there and the
+    /// number of the element. Nothing for the first.
+    pub(crate) fn held_by(&self, at: At) -> Option<(At, usize, Option<usize>)> {
+        let held = self.structure(at).held?;
+        Some((held.by, held.place, held.index))
+    }
+
     /// The field at a place of the type of a structure: nothing for an
     /// instance that is computed.
     pub(crate) fn slot(&self, by: At, place: usize) -> Option<Slot<'a>> {

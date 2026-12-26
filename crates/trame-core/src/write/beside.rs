@@ -26,7 +26,7 @@ impl<'f> Original<'f> {
         parsed: &'f Parsed,
         given: &Given<'_>,
     ) -> Original<'f> {
-        let mut values = vec![None; given.len()];
+        let mut values = vec![None; given.how_many()];
         let mut left = vec![(FIRST, 0..parsed.spans.len())];
         while let Some((at, within)) = left.pop() {
             let spans = kids(&parsed.spans, within);
