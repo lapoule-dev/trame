@@ -84,11 +84,16 @@ Decisions of the maintainer (2026-12-24):
 Decisions of the maintainer (2026-12-25):
 
 - of all this, the reading of Kaitai is finished first, with floats, when
-  a plan is compiled, the README, and the demonstration on Parquet (11.2).
-  The rest waits for January 2027;
-- writing files back does not wait with it: it is done now (5.10);
+  a plan is compiled, the README, and the demonstration on Parquet (11.2);
+- writing files back is done now (5.10);
 - a format that is known always runs compiled, and its compiled code is
   packaged in the app (5.8).
+
+Decision of the maintainer (2026-12-26): no work is put off to a later date
+any more. The order that follows from the decisions above is, to confirm:
+writing made fast; layers, read and written; what Parquet needs in the
+grammar (point 125), and Parquet described; a batch of files read fast; then
+the judge, whose design goes on meanwhile.
 
 What follows from them, to confirm: the measure of the pass is the time
 for the whole batch, compilation included, against the best parser there is
@@ -107,6 +112,35 @@ annotation of Claude: the maintainer says that it matters.
 The faults found so far, how to see each again and what is known upstream
 are in `reports/2026-12-24-kaitai-faults.md`. A fault found later is added
 there. Nothing is sent before.
+
+## 11.5 What was asked and is not there yet
+
+Looked up in the code on 2026-12-26. Phase 1 is not over: the gate of its
+step 4, a PNG read with its compressed data, does not hold.
+
+| What | Where it stands | Asked in |
+|---|---|---|
+| Layers over any node (base64, hex, gzip, zlib, deflate, LZ4, Zstandard, Snappy) | In the model; the lowering refuses them (`enrich/layer`), so neither engine reads or writes them. Only Kaitai's `process` is decoded | 5.6 |
+| A stream made of several fields end to end, as the data of a PNG | Not in the model | 11.1, step 4; point 40 |
+| Layers, text and composites written in a description | Only `-relation` can be; the rest is made in Rust | 5.2 |
+| Opaque regions | In the model; the lowering refuses them (`enrich/opaque`) | 5.2, 6.1 |
+| JSON and YAML as layers | In the model, never run | 5.6 |
+| The three levels at which a layer comes back | In the model, nothing in the engines | 5.6 |
+| C source and CSV | No description, and nine files in the corpus | 1, 5.5 |
+| Parquet and Thrift described | The structures of Thrift are; the rest is written by hand | point 125 |
+| The cache of compiled code, shared over a network; CLIF exchanged | Between the processes of one disk | 5.8, points 9, 13 and 14 |
+| Many files over many machines | Many files over the cores of one | 8.4, point 109 |
+| Invented formats in the corpus | None | 9 |
+| The report that ends M0, with its recommendation | Not written | 5.4 |
+
+What is written beside the language of descriptions, looked up the same day:
+
+| What | What for | What becomes of it |
+|---|---|---|
+| `trame-cli/src/parquet` | Parquet | Goes once Parquet is described (point 125) |
+| `model::known`: JSON, YAML, lines | They are in the grammar, but made in Rust, since a description cannot say a text | Become descriptions once it can |
+| `plan::known`: PNG, RIFF, JPEG, Base64, JSON, YAML, ZIP, lines | Plans written by hand, used by tests alone | Go, or stay with the tests, once each has a description that gives the same |
+| The values given to `trame write`, read by a crate for YAML | JSON given to the command | Could be read by trame's own JSON: to be measured |
 
 ## Point 29. Phase 1 (11.1)
 

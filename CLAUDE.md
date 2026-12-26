@@ -131,6 +131,29 @@ working, run the tests that the change concerns and print no more than that:
 own, over all the cores, and `.config/nextest.toml` says what is shown and how
 long a test may take. What each took is in `target/nextest/default/junit.xml`.
 
+### Formats and speed
+
+A format is expressed in the language of descriptions, and it is the
+execution of that language that is made fast (brief, section 13). No code is
+written for one format: what cannot be described is a construct that the
+grammar lacks, and it is added there, with its reading by both engines, its
+writing and its kernel. A kernel is chosen by the shape of a description,
+never by the name of a format, and is tested on descriptions that are none of
+the known ones. `crates/trame-cli/src/parquet` is from before this rule: it
+goes once Parquet is described (point 125), and nothing is added to it.
+
+### What was asked, and what is there
+
+It is checked regularly that what was asked for is implemented, and that work
+that was done is used again.
+
+- A step of the brief is over when a test holds its gate (section 11.1), and
+  not before. Section 11.5 lists what was asked and is not there yet: a pull
+  request that changes that changes the list.
+- Before something is written, what exists is looked for: a construct, a
+  kernel, a codec, a helper of the tests. After it is written, what any other
+  description could use goes into the engines.
+
 ### Tests
 
 - What a test needs to say a description, read it by every engine or name

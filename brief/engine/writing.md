@@ -5,8 +5,8 @@ right.
 
 ## 5.10 Writing
 
-Decisions of the maintainer (2026-12-25): writing files back is done now, and
-does not wait for January (11.3); the core of writing is independent of JSON.
+Decisions of the maintainer (2026-12-25): writing files back is done now
+(11.3); the core of writing is independent of JSON.
 It takes fields and typed values (`Change`, `Put`). Only the command reads a
 text as a value, and a test holds `trame_core::write`, with all the modules
 that it uses, to name no module of JSON.
