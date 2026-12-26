@@ -205,9 +205,8 @@ What it does not do:
   number of variable length that needs one more byte.
 - An element is neither added to an array nor taken away with `--set`: the
   values are printed, changed and made into a file.
-- A Parquet file is not written.
 
 To come, in this order: elements added and taken
-away; what cannot be turned round yet; Parquet; the writer
+away; what cannot be turned round yet; the writer
 compiled unit by unit, checked against the one of reference on the whole
 corpus.

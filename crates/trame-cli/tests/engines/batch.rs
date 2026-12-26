@@ -89,9 +89,9 @@ fn threads_are_started_when_they_are_worth_it() {
             });
             elsewhere
         };
-        assert_eq!(elsewhere(Duration::MAX, 20, 3), []);
-        assert_eq!(elsewhere(Duration::ZERO, 20, 1), []);
-        assert_eq!(elsewhere(Duration::ZERO, 1, 3), []);
+        assert_eq!(elsewhere(Duration::MAX, 20, 3), [0; 0]);
+        assert_eq!(elsewhere(Duration::ZERO, 20, 1), [0; 0]);
+        assert_eq!(elsewhere(Duration::ZERO, 1, 3), [0; 0]);
         assert_eq!(elsewhere(Duration::ZERO, 5, 3), [0, 1, 2, 3, 4]);
     });
 }

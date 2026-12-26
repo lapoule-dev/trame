@@ -13,7 +13,7 @@ use super::values::Values;
 use super::{Column, Error, MOST_VALUES, RowGroup, Selection, extract};
 
 /// What wrote a file, as its footer says it.
-const WRITER: &str = concat!("trame version ", env!("CARGO_PKG_VERSION"));
+pub const WRITER: &str = concat!("trame version ", env!("CARGO_PKG_VERSION"));
 
 pub const MAGIC: &[u8; 4] = b"PAR1";
 
@@ -264,6 +264,17 @@ pub struct File {
 /// # Ok::<(), Error>(())
 /// ```
 pub fn write(schema: &Schema, groups: &[RowGroup], settings: &Settings) -> Result<File, Error> {
+    written(schema, groups, settings, |_| ())
+}
+
+/// The same. `fault` is what a test does to the bytes before they are read
+/// again, as a writer that is wrong would.
+fn written(
+    schema: &Schema,
+    groups: &[RowGroup],
+    settings: &Settings,
+    fault: impl FnOnce(&mut [u8]),
+) -> Result<File, Error> {
     for (at, (name, _)) in settings.columns.iter().enumerate() {
         if !schema.columns().any(|column| column == name) {
             return Err(bad(format!("the schema has no column {name}")));
@@ -332,6 +343,7 @@ pub fn write(schema: &Schema, groups: &[RowGroup], settings: &Settings) -> Resul
     let footer = footer.with_structs(7, vec![order; schema.leaves.len()]);
     let mut bytes = out.bytes;
     close(&footer, &mut bytes)?;
+    fault(&mut bytes);
     match settings.unread {
         true => told.tell(
             None,
@@ -381,5 +393,71 @@ pub fn same(leaf: &Leaf, read: &Column, shape: &Shape, values: &Values) -> Resul
     match found.is_ok_and(|found| found == *shape) && read.values.same(values) {
         true => Ok(()),
         false => Err(other(&leaf.name)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Field, Physical};
+    use super::*;
+
+    #[test]
+    fn a_file_that_does_not_have_its_values_is_not_given() {
+        let fields = [
+            Field::column("a", Physical::Int32).optional(),
+            Field::column("b", Physical::Int64),
+        ];
+        let schema = Schema::new(&fields).unwrap();
+        let columns = vec![
+            Column::new(
+                0,
+                "a",
+                Some(vec![true, false]),
+                Values::Int32(vec![0x1234_5678]),
+            ),
+            Column::new(1, "b", None, Values::Int64(vec![0x1122_3344, 5])),
+        ];
+        let groups = [RowGroup { index: 0, columns }];
+        let settings = |unread| Settings {
+            pages: Pages {
+                // The values are in the file once.
+                statistics: false,
+                index: false,
+                ..Pages::default()
+            },
+            unread,
+            ..Settings::default()
+        };
+        // Changes the byte that is so far after these ones.
+        let fault = |after: &'static [u8], far: usize| {
+            move |bytes: &mut [u8]| {
+                let mut found = bytes.windows(after.len());
+                let at = found.position(|some| some == after).unwrap();
+                bytes[at + far] ^= 1;
+            }
+        };
+        let not = |what: &str| {
+            format!("{what}: what is read again is not what was written: no file is given")
+        };
+        let a: &[u8] = &[0x78, 0x56, 0x34, 0x12];
+        for (after, far, why) in [
+            (a, 0, not("a")),
+            // The level of the first row, before its value.
+            (&[0x03, 0x01, 0x78, 0x56], 1, String::new()),
+            (&[0x44, 0x33, 0x22, 0x11], 0, not("b")),
+        ] {
+            let made = written(&schema, &groups, &settings(false), fault(after, far));
+            let error = made.unwrap_err().0;
+            assert!(error == why || why.is_empty(), "{error}");
+            // It is the file read again that tells.
+            let made = written(&schema, &groups, &settings(true), fault(after, far));
+            let said = "it was not read again: nothing says that it has its values";
+            assert_eq!(made.unwrap().told, [said]);
+        }
+        let shapes = [shapes(&schema, &groups[0], &mut |_| ()).unwrap()];
+        let file = write(&schema, &groups, &settings(false)).unwrap().bytes;
+        assert_eq!(again(&schema, &file, &groups, &shapes), Ok(()));
+        let error = again(&schema, &file, &[], &shapes).unwrap_err();
+        assert_eq!(error.0, not("row groups"));
     }
 }

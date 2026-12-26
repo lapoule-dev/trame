@@ -559,7 +559,8 @@ trame parse --format yaml crates/trame-cli/tests/data/notes.yaml
 {"name":"trame","tags":["rust","binary"],"stable":true}
 ```
 
-Parquet is [above](#a-demonstration-parquet-by-column).
+Parquet is [above](#a-demonstration-parquet-by-column), and written
+[below](#writing-parquet).
 
 ### Writing a file back
 
@@ -644,6 +645,33 @@ trame parse --whole --format network/pcap capture.pcap |
   jq '(.. | .ttl? | select(.)) = 9 | del(.. | .header_checksum?) | del(.packets[1])' |
   trame write --format network/pcap --from - > other.pcap
 ```
+
+### Writing Parquet
+
+A value is named by its row, its column, and its place in a list. After `:=`
+it is JSON:
+
+```sh
+trame write --format parquet \
+  --set '[1].price=99.5' --set '[0].tags.list.element:=["tech"]' \
+  crates/trame-cli/tests/data/prices.parquet > other.parquet
+```
+
+Only the columns that change are written again, in the codec, the encoding and
+the sizes of page that they had; the bytes of the others are copied. What
+`trame parse` prints makes a file as well, with the columns of the one that is
+named. Here is the one above with two rows in its first group:
+
+```sh
+trame parse --format parquet crates/trame-cli/tests/data/prices.parquet |
+  jq '.row_groups[0].columns[].values |= .[:2]' |
+  trame write --format parquet --from - crates/trame-cli/tests/data/prices.parquet > two.parquet
+```
+
+What a file loses is told: a Bloom filter that is not worked out again, rows
+that are no longer said to be sorted, a number that its type rounds. The new
+file is read again before it is given, and nothing is given when it does not
+have its values.
 
 ## Roadmap
 

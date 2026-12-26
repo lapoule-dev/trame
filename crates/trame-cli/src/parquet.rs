@@ -14,8 +14,9 @@
 //!
 //! Written, from columns as they are read ([`write()`]): the same encodings,
 //! pages and codecs, with statistics, checksums and the page index. A file that
-//! is there is written with other values and other rows ([`change()`]). What is
-//! written is read again before it is given. Not written: Bloom filters.
+//! is there is written with other values and other rows ([`change()`]), which
+//! texts may give ([`Edits`]). What is written is read again before it is given.
+//! Not written: Bloom filters.
 
 mod change;
 mod chunk;
@@ -23,6 +24,7 @@ mod dictionary;
 mod encode;
 mod field;
 mod found;
+mod given;
 mod meaning;
 mod moves;
 mod order;
@@ -47,6 +49,7 @@ use crate::{Event, Kind};
 
 pub use change::{Added, Changes, Set, change};
 pub use field::{Field, Logical, Physical, Schema, Unit};
+pub use given::{Edits, from_lines};
 pub use pages::{Codec, Dictionaries, Encoding, Pages};
 pub use rows::Cell;
 pub use source::Source;

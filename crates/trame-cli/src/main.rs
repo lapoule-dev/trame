@@ -10,6 +10,8 @@
 //! trame parse --whole [the same options] DESCRIPTION FILE...
 //! trame parse --each FIELD [the same options] DESCRIPTION FILE
 //! trame write [the same options] --from VALUES [--adjust] DESCRIPTION
+//! trame write --format parquet --set PATH=VALUE... FILE
+//! trame write --format parquet --from VALUES FILE
 //! trame formats
 //! ```
 //!
@@ -101,6 +103,13 @@
 //! of a value that is another, is an error, or left out with `--adjust` and
 //! named.
 //!
+//! Of a file of Parquet, the path is a row and the name of a column
+//! (`[3].price`, and `[3].tags.list.element[0]` within a list), or that of the
+//! value in the data (`row_groups[0].columns[2].values[3]`). With a colon
+//! after it, the value is JSON, as `parse` prints it: `[3].price:=null`. What
+//! the new file does not have of the one before, as the Bloom filter of a
+//! column that changes, is told on standard error.
+//!
 //! An instance read at a position that cannot be read in a file, and
 //! that nothing the file needs asks for, is left out of its data: the
 //! file is what the description says all the same. Both commands say so
@@ -187,6 +196,8 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
        trame write [the options of parse] --set PATH=VALUE...
                    DESCRIPTION FILE
        trame write [the options of parse] [--adjust] --from VALUES DESCRIPTION
+       trame write --format parquet --set PATH=VALUE... FILE
+       trame write --format parquet --from VALUES FILE
        trame formats [--licences]
 
 parse   prints what each file holds as JSON, one line for each file
@@ -202,11 +213,14 @@ formats lists the formats that need no description: the name, the licence
 --format NAME   a format of that list, in place of DESCRIPTION
 --set PATH=VALUE
                 of write: the new value of a field, once for each, as
-                chunks[2].body.width=640; written as for --param
+                chunks[2].body.width=640; written as for --param.
+                Of Parquet, that of a column in a row, as [3].price=12.5,
+                or JSON after a colon, as [3].price:=null
 --from VALUES   of write: the values that the file is made from, in a file of
                 JSON or YAML as parse prints them (- for standard input); a
-                size, a count or a position may be left out, and one that is
-                not what follows from the rest is refused
+                size, a count, a position or a checksum may be left out, and
+                one that is not what follows from the rest is refused.
+                Of Parquet, the rows that it has, with the columns of FILE
 --adjust        of write --from: work out again what is given and is not what
                 follows from the rest, and tell it
 --whole         of parse: print what no value says of the file too, under
@@ -398,8 +412,16 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         if command != Command::Write {
             return Err("--from is for write".into());
         }
-        if !set.is_empty() || !files.is_empty() {
-            return Err("--from: it takes no file and no --set".into());
+        if !set.is_empty() {
+            return Err("--from: it takes no --set".into());
+        }
+        match (&by, files.len()) {
+            (By::Parquet(_), 1) => {}
+            (By::Parquet(_), _) => {
+                return Err("--from: a file of Parquet gives its columns".into());
+            }
+            (_, 0) => {}
+            _ => return Err("--from: it takes no file".into()),
         }
     } else if files.is_empty() {
         return Err("no file".into());
@@ -411,8 +433,8 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     if given > 0 && matches!(by, By::Parquet(_)) {
         return Err("--format parquet: - is not taken, a file is read by parts".into());
     }
-    if adjust && from.is_none() {
-        return Err("--adjust is for write --from".into());
+    if adjust && (from.is_none() || matches!(by, By::Parquet(_))) {
+        return Err("--adjust is for write --from, and not for --format parquet".into());
     }
     if whole && (command != Command::Parse || matches!(by, By::Parquet(_))) {
         return Err("--whole is for parse, and not for --format parquet".into());
@@ -432,8 +454,9 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         (Command::Write, false) if files.len() > 1 => {
             return Err("write: one file at a time".into());
         }
-        (Command::Write, _) if matches!(by, By::Parquet(_)) => {
-            return Err("--format parquet: it is not written".into());
+        (Command::Write, _) if matches!(&by, By::Parquet(of) if *of != Selection::default()) => {
+            let options = "--column, --column-index and --row-group";
+            return Err(format!("write: {options} are for parse and check"));
         }
         (Command::Parse | Command::Check, false) => return Err("--set is for write".into()),
         _ => {}
@@ -737,6 +760,12 @@ fn main() -> ExitCode {
     let parser = match &args.by {
         By::Description(description) => described(&args, description),
         By::Format(name) => Parser::known_with(name, args.engine.unwrap_or(Engine::Compiled)),
+        By::Parquet(_) if args.command == Command::Write => {
+            return written(&args, |input, set| match &args.from {
+                Some(from) => with_rows(input, from),
+                None => rewritten(input, set),
+            });
+        }
         By::Parquet(selection) => {
             return print(&args, |file| selected(selection, args.check(), file));
         }
@@ -754,9 +783,10 @@ fn main() -> ExitCode {
         }
     };
     told_first(&args, &parser);
-    match (args.command, &args.each) {
-        (Command::Write, _) => written(&args, &parser),
-        (_, Some(field)) => elements(field, &parser, &args.files[0]),
+    match (args.command, &args.each, &args.from) {
+        (Command::Write, _, Some(from)) => made(from, args.adjust, &parser),
+        (Command::Write, ..) => written(&args, |input, set| followed(&parser, input, set)),
+        (_, Some(field), _) => elements(field, &parser, &args.files[0]),
         _ => print(&args, |file| line(&args, &parser, file)),
     }
 }
@@ -776,45 +806,74 @@ fn told_first(args: &Args, parser: &Parser) {
     parser.expect(args.files.iter().map(size).sum());
 }
 
-/// Prints the one file again, with the values that are given.
-fn written(args: &Args, parser: &Parser) -> ExitCode {
-    if let Some(from) = &args.from {
-        return made(from, args.adjust, parser);
+/// The path and the new value of each field that is to change.
+type Set<'a> = [(&'a str, &'a str)];
+
+/// A file with other values, and what is said of it on standard error.
+type Written = Result<(Vec<u8>, Vec<String>), String>;
+
+/// A file with other values, and what is told of it: what does not hold in
+/// it, or did not before, and the fields that changed too.
+fn followed(parser: &Parser, input: &[u8], set: &Set) -> Written {
+    let written = parser.write(input, set);
+    let written = written.map_err(|error| error.to_string())?;
+    let mut told = Vec::new();
+    let mut tell = |what: &str, one: &dyn Display| told.push(format!("{what}: {one}"));
+    for one in &written.unheld {
+        tell("does not hold, as before", one);
     }
+    for one in &written.not_so {
+        tell("does not hold", one);
+    }
+    for one in &written.repaired {
+        tell("did not hold before", one);
+    }
+    for field in &written.followed {
+        tell("changed too", &parser.path_of(&written.fields, *field));
+    }
+    Ok((written.bytes, told))
+}
+
+/// The same for a file of Parquet, and what it lost.
+fn rewritten(input: &[u8], set: &Set) -> Written {
+    let made = || {
+        let mut edits = parquet::Edits::new(input)?;
+        for (path, to) in set {
+            edits.set(path, to)?;
+        }
+        edits.write()
+    };
+    let made = made().map_err(|error| error.to_string())?;
+    Ok((made.bytes, made.told))
+}
+
+/// A file of Parquet with the rows of a text, and the columns of another.
+fn with_rows(input: &[u8], from: &Path) -> Written {
+    let said = |why: String| format!("{}: {why}", from.display());
+    let text = read(from).map_err(|error| said(error.to_string()))?;
+    let text = String::from_utf8(text).map_err(|_| said("it is not text in UTF-8".into()))?;
+    let made = parquet::from_lines(input, &text).map_err(|error| said(error.to_string()))?;
+    Ok((made.bytes, made.told))
+}
+
+/// Prints the one file again, with the values that are given.
+fn written(args: &Args, write: impl Fn(&[u8], &Set) -> Written) -> ExitCode {
     let file = &args.files[0];
-    let set: Vec<(&str, &str)> = args
-        .set
-        .iter()
-        .map(|(path, to)| (&path[..], &to[..]))
-        .collect();
+    let set = args.set.iter();
+    let set: Vec<(&str, &str)> = set.map(|(path, to)| (&path[..], &to[..])).collect();
     let read = read(file).map_err(|error| error.to_string());
-    let written = read.and_then(|input| {
-        let written = parser.write(&input, &set);
-        written.map_err(|error| error.to_string())
-    });
-    let written = match written {
+    let (bytes, told) = match read.and_then(|input| write(&input, &set)) {
         Ok(written) => written,
         Err(why) => {
             eprintln!("trame: {}: {why}", file.display());
             return ExitCode::FAILURE;
         }
     };
-    let told =
-        |what: &str, one: &dyn Display| eprintln!("trame: {}: {what}: {one}", file.display());
-    for one in &written.unheld {
-        told("does not hold, as before", one);
-    }
-    for one in &written.not_so {
-        told("does not hold", one);
-    }
-    for one in &written.repaired {
-        told("did not hold before", one);
-    }
-    for field in written.followed {
-        told("changed too", &parser.path_of(&written.fields, field));
+    for line in told {
+        eprintln!("trame: {}: {line}", file.display());
     }
     // It fails where nobody reads any more.
-    match io::stdout().lock().write_all(&written.bytes) {
+    match io::stdout().lock().write_all(&bytes) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }

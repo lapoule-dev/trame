@@ -3,12 +3,12 @@
 
 use std::ops::Range;
 
-use super::Error;
 use super::encode::start;
 use super::meaning;
 use super::schema::Leaf;
-use super::shape::{Shape, count};
+use super::shape::{Depth, Shape, count};
 use super::values::{Value, Values};
+use super::{Column, Error};
 
 /// A value of its own, or a list of them: what a row has in one column.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +83,21 @@ impl Held {
             shape: Shape::none(leaf),
             values: leaf.none()?,
         })
+    }
+
+    /// The same column as the reader gives it, but for the levels of what is
+    /// missing.
+    pub fn column(self, index: usize, name: &str) -> Column {
+        let present = |depth: &Depth| depth.levels.iter().map(|one| *one == depth.all).collect();
+        let (values, lists) = self.shape.0.split_last().expect("that of the values");
+        let present_of = (values.all > values.least).then(|| present(values));
+        let mut column = Column::new(index, name, present_of, self.values);
+        let lists = lists.iter().map(|depth| super::List {
+            present: present(depth),
+            ends: depth.ends.clone(),
+        });
+        column.lists = lists.collect();
+        column
     }
 
     /// Adds what stands in one row of its own.

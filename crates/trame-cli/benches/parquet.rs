@@ -1,6 +1,6 @@
 //! What is selected of a Parquet file, from its bytes in memory to typed
-//! values in memory, by trame and by the `parquet` crate, on one
-//! thread.
+//! values in memory, and the way back for the whole of it, by trame and by
+//! the `parquet` crate, on one thread.
 //!
 //! ```sh
 //! cargo bench -p trame-cli --bench parquet
@@ -22,6 +22,12 @@
 //!   the C library. Both decode Snappy with `snap`.
 //! - the parser of trame is made once for the process, outside the
 //!   time. Both read the footer in the time.
+//! - writing: both start from the values as they read them, and write
+//!   dictionaries of 1 MiB at most, pages of 20,000 rows, the statistics and
+//!   the page index. trame leaves a dictionary that is not shorter than the
+//!   values, where the crate goes on until it is full, and reads the file
+//!   again before it gives it: a line of its own says what that costs.
+//!   Their Snappy is the same crate, and their Zstandard at level 1.
 //!
 //! `TRAME_BENCH_MS` and `TRAME_BENCH_SAMPLES` set the samples.
 
@@ -36,7 +42,9 @@ use parquet::file::properties::WriterProperties;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
-use trame_cli::parquet::{Column, RowGroup, Selection, Values, extract};
+use trame_cli::parquet::{
+    Codec, Column, Pages, RowGroup, Schema, Selection, Settings, Values, extract,
+};
 
 #[allow(dead_code)]
 #[path = "../../trame-jit/benches/timer/mod.rs"]
@@ -258,6 +266,39 @@ fn same(column: &Column, read: &Read) -> bool {
     }
 }
 
+/// A file of these columns, written by the crate.
+fn put(groups: &[Vec<Read>], compression: Compression) -> Vec<u8> {
+    let schema = Arc::new(parse_message_type(SCHEMA).unwrap());
+    let properties = WriterProperties::builder().set_compression(compression);
+    let mut writer =
+        SerializedFileWriter::new(Vec::new(), schema, properties.build().into()).unwrap();
+    for group in groups {
+        let mut rows = writer.next_row_group().unwrap();
+        for read in group {
+            let mut column = rows.next_column().unwrap().unwrap();
+            macro_rules! put {
+                ($levels:ident, $values:ident, $type:ty) => {{
+                    let levels = (!$levels.is_empty()).then_some(&$levels[..]);
+                    let column = column.typed::<$type>();
+                    column.write_batch($values, levels, None).unwrap();
+                }};
+            }
+            match read {
+                Read::Boolean(levels, values) => put!(levels, values, BoolType),
+                Read::Int32(levels, values) => put!(levels, values, Int32Type),
+                Read::Int64(levels, values) => put!(levels, values, Int64Type),
+                Read::Float(levels, values) => put!(levels, values, FloatType),
+                Read::Double(levels, values) => put!(levels, values, DoubleType),
+                Read::Bytes(levels, values) => put!(levels, values, ByteArrayType),
+                Read::Fixed(levels, values) => put!(levels, values, FixedLenByteArrayType),
+            }
+            column.close().unwrap();
+        }
+        rows.close().unwrap();
+    }
+    writer.into_inner().unwrap()
+}
+
 fn check(ours: &[RowGroup], theirs: &[Vec<Read>]) {
     assert_eq!(ours.len(), theirs.len());
     for (ours, theirs) in ours.iter().zip(theirs) {
@@ -287,10 +328,14 @@ fn main() {
         "{:<12} {:<27} {:>14} {:>14} {:>9}",
         "compression", "selection", "trame", "parquet", "ratio"
     );
-    for (name, compression) in [
-        ("none", Compression::UNCOMPRESSED),
-        ("Snappy", Compression::SNAPPY),
-        ("Zstandard", Compression::ZSTD(Default::default())),
+    for (name, compression, codec) in [
+        ("none", Compression::UNCOMPRESSED, Codec::None),
+        ("Snappy", Compression::SNAPPY, Codec::Snappy),
+        (
+            "Zstandard",
+            Compression::ZSTD(Default::default()),
+            Codec::Zstd,
+        ),
     ] {
         let file = file(compression);
         for (line, selection) in &lines {
@@ -309,6 +354,38 @@ fn main() {
                 times[0] / times[1],
             );
         }
-        println!("{name:<12} the file is of {} bytes", file.len());
+        let all = Selection::default();
+        let (ours, theirs) = (extract(&file[..], &all).unwrap(), theirs(&file, &all));
+        let schema = Schema::of(&file[..]).unwrap();
+        let mut length = 0;
+        for (line, unread) in [("writing, not read again", true), ("writing", false)] {
+            let pages = Pages {
+                codec,
+                ..Pages::default()
+            };
+            let settings = Settings {
+                pages,
+                unread,
+                ..Settings::default()
+            };
+            let write = || {
+                trame_cli::parquet::write(&schema, &ours, &settings)
+                    .unwrap()
+                    .bytes
+            };
+            assert_eq!(extract(&write()[..], &all).unwrap(), ours);
+            length = write().len();
+            let times = timer.time(&mut [call(write), call(|| put(&theirs, compression))]);
+            println!(
+                "{name:<12} {line:<27} {:>14} {:>14} {:>8.1}x",
+                pretty_time(times[0]),
+                pretty_time(times[1]),
+                times[0] / times[1],
+            );
+        }
+        println!(
+            "{name:<12} the file is of {} bytes, and of {length} by trame",
+            file.len()
+        );
     }
 }
