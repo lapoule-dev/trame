@@ -1,7 +1,9 @@
 //! Changes given as texts, and files made of the lines that `trame parse`
 //! prints.
 
-use serde::Deserialize;
+use std::fmt;
+
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use super::change::{Added, Changes, Set, change};
@@ -55,6 +57,45 @@ fn one_of(number: i64, count: usize) -> Option<usize> {
         Err(_) => from_end(number.unsigned_abs()),
     };
     at.filter(|at| *at < count)
+}
+
+/// How a row is named.
+const ROW: &str = "a row is given by its number, as [3]";
+
+/// The number of a row, `[3]`: nothing for the place after the last, `[]`.
+fn row_of(path: &str) -> Result<Option<i64>, Error> {
+    if path == "[]" {
+        return Ok(None);
+    }
+    match numbers(path).as_deref() {
+        Some([row]) => Ok(Some(*row)),
+        _ => Err(bad(format!("{path}: {ROW}"))),
+    }
+}
+
+/// The names of an object with what each has, in the order they are there.
+struct RowOf<'t>(Vec<(String, &'t RawValue)>);
+
+impl<'t> Deserialize<'t> for RowOf<'t> {
+    fn deserialize<D: Deserializer<'t>>(from: D) -> Result<Self, D::Error> {
+        struct Names;
+        impl<'t> Visitor<'t> for Names {
+            type Value = RowOf<'t>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object with the names of the columns")
+            }
+
+            fn visit_map<M: MapAccess<'t>>(self, mut map: M) -> Result<RowOf<'t>, M::Error> {
+                let mut all = Vec::new();
+                while let Some(one) = map.next_entry()? {
+                    all.push(one);
+                }
+                Ok(RowOf(all))
+            }
+        }
+        from.deserialize_map(Names)
+    }
 }
 
 impl<'f> Edits<'f> {
@@ -174,6 +215,71 @@ impl<'f> Edits<'f> {
         let at = one_of(row, rows);
         let at = at.ok_or_else(|| bad(format!("no row {row}: the file has {rows}")))?;
         self.changes.removed.push(at);
+        Ok(())
+    }
+
+    /// Removes the row that a path leads to: `[3]`.
+    pub fn remove_at(&mut self, path: &str) -> Result<(), Error> {
+        match row_of(path)? {
+            Some(row) => self.remove(row),
+            None => Err(bad(format!("{path}: {ROW}"))),
+        }
+    }
+
+    /// Adds a row before the one that a path leads to, `[3]`, or after the
+    /// last, `[]`. It is a JSON object with the value of each column by its
+    /// name, `null` for none: `{"price":12.5,"tags":["a","b"]}`.
+    pub fn add_at(&mut self, path: &str, row: &str) -> Result<(), Error> {
+        let said = |why: String| bad(format!("{path}: {why}"));
+        let count: usize = self.groups.iter().sum();
+        let before = match row_of(path)? {
+            None => count,
+            Some(row) if usize::try_from(row) == Ok(count) => count,
+            Some(row) => {
+                let at = one_of(row, count);
+                at.ok_or_else(|| said(format!("no row {row}: the file has {count}")))?
+            }
+        };
+        let row: RowOf = serde_json::from_str(row).map_err(|error| {
+            let error = error.to_string();
+            let why = error
+                .split(" at line ")
+                .next()
+                .unwrap_or(&error)
+                .to_string();
+            said(why)
+        })?;
+        let mut given: Vec<Option<&RawValue>> = vec![None; self.schema.leaves.len()];
+        for (name, value) in row.0 {
+            let mut all = self.schema.leaves.iter().zip(&mut given);
+            let of = all.by_ref().find(|(leaf, _)| leaf.name == name);
+            let Some((_, place)) = of else {
+                return Err(said(format!("no such column: {name}")));
+            };
+            if all.any(|(leaf, _)| leaf.name == name) {
+                return Err(said(format!("several columns are named {name}")));
+            }
+            if place.replace(value).is_some() {
+                return Err(said(format!("{name} is given twice")));
+            }
+        }
+        let mut cells = Vec::new();
+        let mut told = Vec::new();
+        for (leaf, value) in self.schema.leaves.iter().zip(given) {
+            let name = &leaf.name;
+            let value = value.ok_or_else(|| {
+                said(format!(
+                    "{name} is not given: null says that it has no value"
+                ))
+            })?;
+            let mut rounded = Rounded::default();
+            let cell = json(leaf, leaf.lists.len(), value.get(), &mut rounded);
+            cells.push(cell.map_err(|why| said(format!("{name}{why}")))?);
+            told.extend(rounded.told(&format!("{path}.{name}")));
+        }
+        let rows = vec![cells];
+        self.changes.added.push(Added { before, rows });
+        self.told.extend(told);
         Ok(())
     }
 
@@ -433,14 +539,14 @@ fn single(leaf: &Leaf, lists: usize, text: &str, rounded: &mut Rounded) -> Resul
 
 /// A line that `trame parse` prints: these names, each there once, and no
 /// other.
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Line<'t> {
     #[serde(borrow)]
     row_groups: Vec<GroupOfLine<'t>>,
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupOfLine<'t> {
     index: usize,
@@ -448,7 +554,7 @@ struct GroupOfLine<'t> {
     columns: Vec<ColumnOfLine<'t>>,
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ColumnOfLine<'t> {
     index: usize,
@@ -908,6 +1014,45 @@ mod tests {
             ]
         );
         assert_eq!(line(&made.bytes).matches("Troyes").count(), 2);
+    }
+
+    /// One row, by the names of the columns, in any order.
+    #[test]
+    fn a_row_is_given_by_the_names_of_its_columns() {
+        let first = file();
+        let mut edits = Edits::new(&first).unwrap();
+        let mut names: Vec<String> = edits.schema.columns().map(String::from).collect();
+        names.reverse();
+        let row = |of: &dyn Fn(&str) -> &'static str| {
+            let all = names.iter().map(|name| format!("\"{name}\":{}", of(name)));
+            format!("{{{}}}", all.collect::<Vec<_>>().join(","))
+        };
+        let new = row(&|name| match name {
+            "float" => "16777217",
+            "text" => "\"Troyes\"",
+            "l.list.element" => "[1,null]",
+            _ => "null",
+        });
+        edits.add_at("[-1]", &new).unwrap();
+        edits.add_at("[4]", &row(&|_| "null")).unwrap();
+        edits.remove_at("[-1]").unwrap();
+        let made = edits.write().unwrap();
+        let told = "[-1].float: 16777217 is rounded to 16777216.0, which FLOAT has room for";
+        assert_eq!(made.told, [told]);
+        let of = |column: &str| printed_of(&made.bytes, column);
+        assert_eq!(of("text"), "[null,null] [null,\"Troyes\",null]");
+        assert_eq!(of("float"), "[null,null] [null,16777216,null]");
+        assert_eq!(of("l"), "[[],[null,null]] [[],[1,null],null]");
+    }
+
+    #[test]
+    fn columns_of_one_name_take_no_row() {
+        let one = |name: &str| Field::column(name, Physical::Int32);
+        let schema = Schema::new(&[one("a.b"), Field::group("a", vec![one("b")])]).unwrap();
+        let file = write(&schema, &[], &Settings::default()).unwrap().bytes;
+        let mut edits = Edits::new(&file).unwrap();
+        let refused = edits.add_at("[]", r#"{"a.b":1}"#).unwrap_err();
+        assert_eq!(refused.0, "[]: several columns are named a.b");
     }
 
     #[test]
