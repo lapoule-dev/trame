@@ -3,6 +3,7 @@
 
 use super::Refused;
 use crate::plan::{Parsed, Span, Stream};
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// Bytes in the place of others.
@@ -108,22 +109,51 @@ pub(super) fn copies(parsed: &Parsed, one: usize, other: usize) -> bool {
     true
 }
 
+/// Bytes that others take the place of, more or fewer of them.
+struct Move {
+    at: Range<usize>,
+    long: usize,
+    /// The field that they are of.
+    of: usize,
+    /// How much further what comes before it stands, and what comes after.
+    before: isize,
+    after: isize,
+}
+
 /// How the places of one stream move.
 #[derive(Default)]
 struct Moves {
-    /// What is replaced, in order, with how many bytes take its place, and
-    /// the field that they are of.
-    all: Vec<(Range<usize>, usize, usize)>,
+    /// What is replaced, in order.
+    all: Vec<Move>,
 }
 
 impl Moves {
+    /// One that comes after all the others.
+    fn push(&mut self, patch: &Patch) {
+        let before = self.all.last().map_or(0, |last| last.after);
+        let (at, long) = (patch.at.clone(), patch.bytes.len());
+        self.all.push(Move {
+            after: before + long as isize - at.len() as isize,
+            at,
+            long,
+            of: patch.field,
+            before,
+        });
+    }
+
     /// The new place of an address of a field: where it starts, or ends.
     /// Nothing when it stands inside bytes that are others.
     fn place(&self, address: usize, one: &Piece, spans: &[Span], is_end: bool) -> Option<usize> {
         let field = one.field;
+        // Those that end before it.
+        let past = self.all.partition_point(|one| one.at.end < address);
+        let Some(next) = self.all.get(past) else {
+            let last = self.all.last().map_or(0, |last| last.after);
+            return address.checked_add_signed(last);
+        };
+        let mut place = address.checked_add_signed(next.before)?;
         let inside = spans.get(field).map_or(0, |span| span.inside as usize);
-        let mut place = address;
-        for (at, long, of) in &self.all {
+        for Move { at, long, of, .. } in &self.all[past..] {
             if at.start > address {
                 break;
             }
@@ -208,20 +238,15 @@ fn is_after(spans: &[Span], one: &Range<u64>, other: usize) -> bool {
 
 /// Puts patches in the bytes of a stream.
 fn patched(old: &[u8], mut patches: Vec<Patch>) -> Result<(Vec<u8>, Moves), Refused> {
-    let mut bytes = old.to_vec();
+    let mut bytes = Cow::Borrowed(old);
     // The bits of a byte first, which several fields may share.
-    let mut set = vec![
-        0u8;
-        if patches.iter().any(|one| one.mask.is_some()) {
-            old.len()
-        } else {
-            0
-        }
-    ];
+    let mut set = Vec::new();
     for patch in &patches {
         let Some(mask) = &patch.mask else {
             continue;
         };
+        set.resize(old.len(), 0u8);
+        let bytes = bytes.to_mut();
         for ((at, new), mask) in patch.at.clone().zip(&patch.bytes).zip(mask) {
             if (bytes[at] ^ new) & mask & set[at] != 0 {
                 return Err(Refused::Overlap { field: patch.field });
@@ -234,18 +259,34 @@ fn patched(old: &[u8], mut patches: Vec<Patch>) -> Result<(Vec<u8>, Moves), Refu
     patches.sort_by_key(|patch| (patch.at.start, patch.at.end, patch.field));
     // What is read twice is changed once.
     patches.dedup_by(|b, a| a.at == b.at && a.bytes == b.bytes && !a.at.is_empty());
-    let mut moves = Moves::default();
-    let mut to = Vec::with_capacity(bytes.len());
     let mut from = 0;
-    for patch in patches {
+    for patch in &patches {
         let bits = set.get(patch.at.clone());
         if patch.at.start < from || bits.is_some_and(|set| set.iter().any(|set| *set != 0)) {
             return Err(Refused::Overlap { field: patch.field });
         }
+        from = patch.at.end;
+    }
+    let mut moves = Moves::default();
+    // What is as long as what it replaces moves nothing.
+    for patch in &patches {
+        if patch.bytes.len() != patch.at.len() {
+            moves.push(patch);
+        }
+    }
+    let Some(last) = moves.all.last() else {
+        let mut bytes = bytes.into_owned();
+        for patch in patches {
+            bytes[patch.at].copy_from_slice(&patch.bytes);
+        }
+        return Ok((bytes, moves));
+    };
+    let mut to = Vec::with_capacity(bytes.len().saturating_add_signed(last.after));
+    let mut from = 0;
+    for patch in patches {
         to.extend_from_slice(&bytes[from..patch.at.start]);
         to.extend_from_slice(&patch.bytes);
         from = patch.at.end;
-        moves.all.push((patch.at, patch.bytes.len(), patch.field));
     }
     to.extend_from_slice(&bytes[from..]);
     Ok((to, moves))
@@ -320,18 +361,29 @@ pub(super) fn lay_out(
         let one = Piece { field, at };
         Ok(moved(one.at.start, &one, false)?..moved(one.at.end, &one, true)?)
     };
-    let mut spans = Vec::with_capacity(parsed.spans.len());
-    for (field, span) in parsed.spans.iter().enumerate() {
+    let is_there = |(one, start): (&Stream, &u64)| one.start == *start;
+    let stays = all.iter().all(|(_, moves)| moves.all.is_empty())
+        && parsed.streams.iter().zip(&starts[1..]).all(is_there);
+    let new = |(field, span): (usize, &Span)| {
         let at = match is_number(span) {
             true => span.start..span.end,
             false => both(field, span.start..span.end)?,
         };
-        spans.push(Span {
+        Ok(Span {
             start: at.start,
             end: at.end,
             ..*span
-        });
-    }
+        })
+    };
+    let spans = match stays {
+        true => parsed.spans.clone(),
+        false => parsed
+            .spans
+            .iter()
+            .enumerate()
+            .map(new)
+            .collect::<Result<_, _>>()?,
+    };
     let after_all = both(parsed.spans.len(), parsed.end as u64..parsed.end as u64)?;
     let end = after_all.end as usize;
     let mut streams = Vec::with_capacity(count - 1);
@@ -371,4 +423,81 @@ pub(super) fn read_from(parsed: &Parsed, index: usize) -> (usize, Range<usize>) 
         from,
         (read.start - start) as usize..(read.end - start) as usize,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    use trame_testing::drawn::{Choices, drawn};
+
+    use super::*;
+
+    /// The new place of an address, by all that is replaced before it.
+    fn place(patches: &[Patch], address: usize, is_end: bool, field: usize) -> Option<usize> {
+        let mut place = address;
+        for Patch {
+            at,
+            bytes,
+            field: of,
+            ..
+        } in patches
+        {
+            let is_before = match (at.is_empty(), at.end.cmp(&address)) {
+                (_, Less) | (false, Equal) => true,
+                _ if at.start >= address && !at.is_empty() => false,
+                (true, Equal) => *of != field || is_end,
+                (true, Greater) => false,
+                (false, Greater) if bytes.len() == at.len() => false,
+                (false, Greater) => return None,
+            };
+            if is_before {
+                place = place + bytes.len() - at.len();
+            }
+        }
+        Some(place)
+    }
+
+    fn patches(choices: &mut Choices, long: usize) -> Vec<Patch> {
+        let mut from = 0;
+        let count = choices.below(6);
+        let patch = |_| {
+            let start = from + choices.below(long - from + 1);
+            let end = start + choices.below((long - start).min(3) + 1);
+            from = end;
+            Patch {
+                at: start..end,
+                bytes: (0..choices.below(4)).map(|_| 0xf0).collect(),
+                mask: None,
+                field: choices.below(4),
+            }
+        };
+        (0..count).map(patch).collect()
+    }
+
+    #[test]
+    fn what_stands_after_other_bytes_moves_with_them() {
+        drawn(3000, 40, |choices| {
+            let old: Vec<u8> = (0..choices.below(12) as u8).collect();
+            let mut all = patches(choices, old.len());
+            all.sort_by_key(|patch| (patch.at.start, patch.at.end, patch.field));
+            let (new, moves) = patched(&old, all.clone()).unwrap();
+            let mut wanted = old.clone();
+            for patch in all.iter().rev() {
+                wanted.splice(patch.at.clone(), patch.bytes.iter().copied());
+            }
+            assert_eq!(new, wanted, "{all:?}");
+            let one = Piece {
+                field: choices.below(4),
+                at: 0..0,
+            };
+            for address in 0..=old.len() {
+                for is_end in [false, true] {
+                    let is = moves.place(address, &one, &[], is_end);
+                    let wanted = place(&all, address, is_end, one.field);
+                    assert_eq!(is, wanted, "{address} {is_end} {} {all:?}", one.field);
+                }
+            }
+        });
+    }
 }
