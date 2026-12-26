@@ -8,7 +8,7 @@
 use std::sync::{Arc, OnceLock};
 
 use super::Contents;
-use super::walk::{Unwritten, computes_within, one_within};
+use super::walk::{NotYet, Unwritten, computes_within, one_within};
 use crate::computed::{Known, STEPS_IN_ONE};
 use crate::expr::Value;
 use crate::lower::Lowered;
@@ -78,7 +78,7 @@ impl Trees for Shown {
         let mut left = whole;
         let mut tree = || {
             let computed = known.map(|known| (&*self.library, known));
-            let of = (run.found, at);
+            let of = (run.found, at, run.called_for);
             one_within(computed, &self.lowered, of, run.input, &mut left)
         };
         let tree = match apart {
@@ -90,7 +90,10 @@ impl Trees for Shown {
         };
         *steps -= (whole - left).div_ceil(STEPS_IN_ONE).min(*steps);
         match tree {
-            Ok(tree) => Some(Ok(tree)),
+            Ok(tree) => Some(tree.map_err(|NotYet { what, needed }| Unhanded::NotYet {
+                what: what.to_string(),
+                needed,
+            })),
             Err(Unwritten::TooMuch(_)) => None,
             Err(Unwritten::NoValue(_)) => Some(Err(Unhanded::NoValue)),
             Err(Unwritten::Malformed(_)) => Some(Err(Unhanded::Nowhere)),

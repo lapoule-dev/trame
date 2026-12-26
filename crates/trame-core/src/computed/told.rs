@@ -40,6 +40,7 @@ impl fmt::Display for Uncomputed {
             EvalError::Invalid(what) => write!(f, "it cannot be worked out: {what}")?,
             why if of_the_file(why) => write!(f, "it cannot be worked out: {why}")?,
             EvalError::Unsupported(what) => write!(f, "not known how to work it out: {what}")?,
+            EvalError::NotYet(what) => write!(f, "it is not known yet: {what}")?,
             why => write!(f, "not known how to work it out: {why}")?,
         }
         match self.others {
@@ -327,7 +328,7 @@ impl<'a> Values<'a, Spans<'a>> {
         Ok(match Handle::of(object) {
             Handle::Nothing => Seen::Nothing,
             Handle::Structure(at) => Seen::Structure(self.path(at)?),
-            Handle::Array(at) => Seen::Array(self.source.count(at)),
+            Handle::Array(at) => Seen::Array(self.count(at)?),
             Handle::Leaf(at) => Seen::Field(at),
             Handle::Kept(at) => Seen::Kept(self.kept(at)),
             Handle::Loose(at) => self.loose_seen(at, |held| self.path_held(held))?,

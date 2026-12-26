@@ -29,7 +29,7 @@ impl fmt::Display for Missing {
             Missing::TooDeep => "it is nested too deep",
             Missing::TooLong => "reading it takes too many steps",
             Missing::TooMuch => "reading it decodes too many bytes",
-            Missing::GaveUp => "what reads its type gave up",
+            Missing::GaveUp => "a function, or what reads its type, gave up",
         })
     }
 }

@@ -30,9 +30,9 @@ impl<'a, S: Source> Values<'a, S> {
     /// How many elements of an array were read when an expression that
     /// stands at a place asked for them.
     pub(super) fn count_for(&self, array: At, from: Place) -> Result<usize, EvalError> {
-        let count = self.source.count(array);
+        let count = || self.count(array);
         let Some(held) = self.holdings.borrow().get(&array).copied() else {
-            return Ok(count);
+            return count();
         };
         // What asks, from the inside out: a structure, the place of the field
         // that is read there, and the element of it.
@@ -57,7 +57,7 @@ impl<'a, S: Source> Values<'a, S> {
                         // The one that was just read is there.
                         Some(index) if is_ended => Ok(index + 1),
                         Some(index) => Ok(index),
-                        None => Ok(count),
+                        None => count(),
                     };
                 }
                 let ty = self.ty(self.structure(at).ty);
@@ -65,16 +65,16 @@ impl<'a, S: Source> Values<'a, S> {
                     let asked = self.asked_with(held);
                     match asked.contains(&*ty.instances[instance].id) {
                         true => unsure = true,
-                        false => return Ok(count),
+                        false => return count(),
                     }
                 }
             }
             if at == held.by {
-                return Ok(count);
+                return count();
             }
             self.spend(1)?;
             let Some(around) = self.structure(at).held else {
-                return Ok(count);
+                return count();
             };
             at = around.by;
             field = Some((around.place, around.index));

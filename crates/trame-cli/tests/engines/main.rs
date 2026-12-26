@@ -34,6 +34,7 @@ mod handed_again;
 mod handed_arrays;
 mod handed_later;
 mod handed_trees;
+mod handed_while_read;
 mod late_constants;
 mod leftovers;
 mod limits;

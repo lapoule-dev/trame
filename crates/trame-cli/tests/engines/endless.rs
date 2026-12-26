@@ -555,7 +555,7 @@ instances: {far: {pos: 1, type: deep}, byte: {pos: 1, type: u1}}
     assert_eq!((told(&few), few.json.as_str()), (vec![], json));
     let many = data(&parsers, &[1; 3000]);
     assert_eq!(many.json, r#"{"n":1,"byte":1}"#);
-    let why = "left out: far (t/far): what reads its type gave up";
+    let why = "left out: far (t/far): a function, or what reads its type, gave up";
     assert_eq!(told(&many), [why]);
 }
 

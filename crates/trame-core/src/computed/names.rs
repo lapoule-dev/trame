@@ -973,7 +973,10 @@ impl<S: Source> Env for Scope<'_, '_, S> {
             Handle::Array(array) => {
                 let len = values.source.count(array);
                 let within = at.ok().filter(|&at| at < len);
-                Some(within.map_or_else(|| out_of(len), |at| values.element_of(array, at)))
+                Some(match within {
+                    Some(at) => values.element_of(array, at),
+                    None => values.past_those(array, index),
+                })
             }
             Handle::Leaf(leaf) => {
                 let bytes = values.source.bytes(leaf)?;

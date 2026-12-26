@@ -107,6 +107,8 @@ pub enum How<'a> {
         /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not
         /// in.
         levels: usize,
+        /// The first field that is read in the decoded bytes.
+        called_for: Option<u32>,
     },
     Type(Typed<'a>),
 }
@@ -123,6 +125,8 @@ pub struct Typed<'a> {
     pub spans: &'a [Span],
     /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not in.
     pub levels: usize,
+    /// The first field that is read in what was found.
+    pub called_for: Option<u32>,
 }
 
 /// How many bytes say what a member that was asked for is.
@@ -350,12 +354,14 @@ impl Streams {
                 args,
                 spans,
                 levels,
+                called_for,
             } => {
                 let streams = &self.list;
                 let run = SoFar {
                     input,
                     found: Recorded { spans, streams },
                     levels,
+                    called_for,
                 };
                 let args = match handed(run, functions, args, left) {
                     Ok(args) => args,
@@ -421,6 +427,7 @@ impl Streams {
             input,
             found: Recorded { spans, streams },
             levels: typed.levels,
+            called_for: typed.called_for,
         };
         let args = match handed(run, typed.functions, typed.args, left) {
             Ok(args) => args,
@@ -610,6 +617,10 @@ fn not_handed(not: Not, name: &str, left: &mut u64) -> Result<Result<usize, Unde
     let name = name.into();
     match not {
         Not::Steps => Err(no_step(left)),
+        // It says nothing of the bytes.
+        Not::There(_, Unhanded::NotYet { what, needed }) => {
+            Err(Over::Function(Broken::NotYet { name, what, needed }))
+        }
         Not::There(place, why) => Ok(Err(Undecoded::Argument { name, place, why })),
         Not::Told => Err(Over::Function(Broken::NotTold(name))),
     }

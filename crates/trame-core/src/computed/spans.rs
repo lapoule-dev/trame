@@ -27,6 +27,9 @@ pub struct Spans<'r> {
     run: Recorded<'r>,
     input: &'r [u8],
     known: Arc<Known>,
+    /// In a run that goes on, the field that a function is called for, when
+    /// it is known. Nothing once it is over.
+    goes_on: Option<Option<u32>>,
     /// The elements of the arrays that were asked for some.
     elements: RefCell<Places<At, Rc<Elements>>>,
     /// Those of them that are one field, by the places of their numbers.
@@ -68,21 +71,24 @@ impl<'r> Spans<'r> {
         input: &'r [u8],
         known: Arc<Known>,
     ) -> Spans<'r> {
-        Spans::of(lowered, parsed.recorded(), input, known)
+        Spans::of(lowered, parsed.recorded(), input, known, None)
     }
 
-    /// The same for what a run found so far.
+    /// The same for what a run found so far, where it calls a function for
+    /// this field, if it goes on.
     pub(crate) fn of(
         lowered: &'r Lowered,
         run: Recorded<'r>,
         input: &'r [u8],
         known: Arc<Known>,
+        goes_on: Option<Option<u32>>,
     ) -> Spans<'r> {
         Spans {
             lowered,
             run,
             input,
             known,
+            goes_on,
             elements: RefCell::default(),
             numbers: RefCell::default(),
         }
@@ -171,6 +177,11 @@ impl<'r> Spans<'r> {
         self.lowered
     }
 
+    /// The field that a function is called for, in a run that goes on.
+    pub(super) fn goes_on(&self) -> Option<Option<u32>> {
+        self.goes_on
+    }
+
     /// Whether the field at a place is still being read.
     pub(super) fn is_open(&self, at: At) -> bool {
         self.span(at).is_some_and(|span| span.is_open())
@@ -188,6 +199,13 @@ impl<'r> Spans<'r> {
     /// The bytes between two addresses, when they are of one stream.
     pub(super) fn between(&self, start: u64, end: u64) -> Option<&'r [u8]> {
         crate::plan::bytes_at(self.input, self.run.streams, start, end)
+    }
+
+    /// The address after the last byte of the stream that an address is of,
+    /// when it is one that the run decoded.
+    pub(super) fn stream_of(&self, address: u64) -> Option<u64> {
+        let stream = stream_at(self.run.streams, address)?;
+        Some(stream.start + stream.bytes.len() as u64)
     }
 
     /// The addresses of the bytes that those of a field were decoded from:
@@ -234,6 +252,11 @@ impl<'r> Spans<'r> {
         self.held_by(at).filter_map(field)
     }
 
+    /// The elements of an array that were read whole.
+    fn read_whole(&self, array: At) -> impl Iterator<Item = At> {
+        self.held_by(array).filter(|at| !self.is_open(*at))
+    }
+
     /// An element of an array of which none holds a field.
     pub(super) fn leaf(&self, array: At, index: usize) -> Option<At> {
         let inside = self.span(array)?.inside as usize;
@@ -245,7 +268,7 @@ impl<'r> Spans<'r> {
     pub(super) fn elements_of(&self, array: At) -> usize {
         match self.column(array) {
             Some((of, bytes)) => bytes.len() / of.size(),
-            None => self.held_by(array).count(),
+            None => self.read_whole(array).count(),
         }
     }
 
@@ -261,7 +284,7 @@ impl<'r> Spans<'r> {
                 None => Elements::Listed(Vec::new()),
             },
             None if count == inside => Elements::Leaves(array + 1, count),
-            None => Elements::Listed(self.held_by(array).collect()),
+            None => Elements::Listed(self.read_whole(array).collect()),
         });
         self.elements.borrow_mut().insert(array, Rc::clone(&found));
         found

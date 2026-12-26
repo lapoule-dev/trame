@@ -14,8 +14,9 @@ pub enum Bound {
     /// What the streams hold:
     /// [`Error::TooMuchDecoded`](super::Error::TooMuchDecoded).
     Decoded,
-    /// That of what reads a type that is not in the plan, which gave up:
-    /// [`Broken::GaveUp`](super::Broken::GaveUp).
+    /// That of what reads a type that is not in the plan, which gave up, or
+    /// of a function that is handed what is not known yet:
+    /// [`Broken::gave_up`](super::Broken::gave_up).
     Reader,
 }
 

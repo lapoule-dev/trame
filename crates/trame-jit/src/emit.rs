@@ -77,7 +77,7 @@ pub(crate) const LAYOUT: u32 = 10;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 18;
+pub(crate) const CODE: u32 = 19;
 
 /// A number of so many operations is worked out once, where a slot takes it
 /// ([`Emit::now`]).
@@ -183,8 +183,8 @@ pub(crate) mod decoding {
     /// The function that the `b` bytes at the address `a` of the memory of
     /// the process name: what `crate::function::written` wrote, which stands
     /// among the tables of the unit. The numbers it is handed are the first
-    /// of `given`, one or two for each argument, and one number more follows
-    /// them: how deep the run is.
+    /// of `given`, one or two for each argument, and two numbers more follow
+    /// them: how deep the run is, and the first field that is read next.
     pub const FUNCTION: i64 = 5;
     /// As `FUNCTION`, what reads a type that is not in the plan: what
     /// `crate::function::written_type` wrote. The address where what the
@@ -276,10 +276,10 @@ const WIDE: i64 = 16;
 const _: () = assert!(WIDE as u64 == RUN_STEP);
 
 // The numbers that a function is handed, two for each argument at most and
-// how deep the run is after them, and those that bytes are made
+// how deep the run is and a field after them, and those that bytes are made
 // with, two for each piece and each change at most, have their places in
 // `given`.
-const _: () = assert!(2 * MAX_ARGS < MAX_SLOTS);
+const _: () = assert!(2 * MAX_ARGS + 1 < MAX_SLOTS);
 const _: () = assert!(2 * (MAX_PIECES + MAX_CHANGES) <= MAX_SLOTS);
 
 /// The most ranges a vector of bytes is compared with.
@@ -1015,12 +1015,12 @@ impl<'a, 'b> Emit<'a, 'b> {
                     }
                     Decoder::Function { name, args } => {
                         let written = crate::function::written(name, args);
-                        let (address, len) = self.function(&written, args, inside, limit);
+                        let (address, len) = self.function(&written, args, body, inside, limit);
                         (decoding::FUNCTION, address, len)
                     }
                     Decoder::Type { name, args, asked } => {
                         let written = crate::function::written_type(name, args, asked);
-                        let (address, len) = self.function(&written, args, inside, limit);
+                        let (address, len) = self.function(&written, args, body, inside, limit);
                         (decoding::TYPE, address, len)
                     }
                 };
@@ -1318,12 +1318,14 @@ impl<'a, 'b> Emit<'a, 'b> {
     }
 
     /// Leaves the numbers that a function is handed in the context, then how
-    /// deep the run is, and gives the address and the length of what names it
-    /// and is constant, among the tables of the unit.
+    /// deep the run is and which field `body` reads first, and gives the
+    /// address and the length of what names it and is constant, among the
+    /// tables of the unit.
     fn function(
         &mut self,
         written: &[u8],
         args: &[Given],
+        body: &Op,
         inside: i64,
         limit: Value,
     ) -> (Value, Value) {
@@ -1333,6 +1335,13 @@ impl<'a, 'b> Emit<'a, 'b> {
         // each at most.
         let place = GIVEN + 8 * count;
         self.b.ins().store(field(), depth, self.context, place);
+        let called_for = match body.first_field() {
+            Some(index) => self.word(record::field(self.calls.len(), self.fields[&index])),
+            None => (self.b.ins()).iconst(I64, crate::function::NO_FIELD),
+        };
+        self.b
+            .ins()
+            .store(field(), called_for, self.context, place + 8);
         self.constant(written)
     }
 
