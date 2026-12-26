@@ -10,6 +10,7 @@ mod manifest;
 mod read;
 mod relations;
 mod text;
+mod write;
 
 use std::ffi::OsStr;
 use std::fs;

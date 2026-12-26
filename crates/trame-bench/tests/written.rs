@@ -5,8 +5,9 @@
 use std::cell::Cell;
 
 use trame_bench::made;
+use trame_bench::swapped;
 use trame_bench::written::{Tally, file};
-use trame_cli::{Engine, Parser, given};
+use trame_cli::{Comes, Edit, Engine, Parser, given};
 use trame_codec::{Codec, Settings};
 use trame_core::model::Library;
 use trame_ksy::import::import;
@@ -17,7 +18,7 @@ use trame_testing::tag;
 #[tag(drawn)]
 #[test]
 fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
-    let (all, whole) = (Cell::new([0; 2]), Cell::new(0));
+    let (all, whole) = (Cell::new([0; 3]), Cell::new(0));
     let by_code = Cell::new(0);
     drawn(1500, 900, |choices| {
         let input = descriptions::file(choices, 60);
@@ -29,8 +30,10 @@ fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
         let Ok(parser) = Parser::new(&library, Engine::Reference) else {
             return;
         };
-        let mut tally = Tally::default();
+        let (mut tally, mut swaps) = (Tally::default(), Tally::default());
         file(&parser, "drawn", &input, seed, 6, &mut tally);
+        swapped::file(&parser, "drawn", &input, seed, 6, &mut swaps);
+        tally.wrong.append(&mut swaps.wrong);
         assert!(
             tally.wrong.is_empty(),
             "{:?}\n{input:?}\n{source}",
@@ -55,12 +58,14 @@ fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
             "{not:?}\n{input:?}\n{source}"
         );
         whole.set(whole.get() + again.whole);
-        let [files, written] = all.get();
-        all.set([files + tally.files, written + tally.written]);
+        let [files, written, swapped] = all.get();
+        let written = written + tally.written;
+        all.set([files + tally.files, written, swapped + swaps.written]);
     });
     // Enough of them were read, and written.
-    let [files, written] = all.get();
+    let [files, written, swapped] = all.get();
     assert!(files > 200 && written > 400, "{files} {written}");
+    assert!(swapped > 60, "{swapped}");
     assert!(whole.get() * 100 >= files * 95, "{} {files}", whole.get());
     assert!(by_code.get() > 150, "{}", by_code.get());
 }
@@ -72,8 +77,17 @@ enum Part {
     Text(usize, String),
     /// One that ends at a zero.
     Ended(String),
+    /// One whose size is said by the elements of a list together, three bits
+    /// in each, and how many there are at least.
+    Grown(usize, String),
     /// So many numbers.
     Numbers(Vec<u8>),
+    /// So many texts, each with its size.
+    List(Vec<String>),
+    /// Numbers of 7 bits, each with one that says whether it is the last.
+    Until(Vec<u8>),
+    /// A text that ends at a zero, and that a bit says is there.
+    Maybe(Option<String>),
     /// Others in bytes of their own, and how these are encoded. The first
     /// text has its size in what holds it.
     Held(usize, String, Vec<Part>),
@@ -151,10 +165,18 @@ fn letters(choices: &mut Choices) -> String {
 }
 
 fn parts(choices: &mut Choices, deep: usize) -> Vec<Part> {
-    let part = |choices: &mut Choices| match choices.below(if deep > 0 { 5 } else { 3 }) {
+    let part = |choices: &mut Choices| match choices.below(if deep > 0 { 9 } else { 7 }) {
         0 => Part::Text(choices.below(WAYS.len()), letters(choices)),
         1 => Part::Ended(letters(choices)),
         2 => Part::Numbers(choices.bytes(5)),
+        3 => Part::Grown(1 + choices.below(3), letters(choices)),
+        4 => Part::List((0..choices.below(4)).map(|_| letters(choices)).collect()),
+        5 => Part::Until(
+            (0..=choices.below(3))
+                .map(|_| choices.byte() & 0x7f)
+                .collect(),
+        ),
+        6 => Part::Maybe(choices.one_in(2).then(|| letters(choices))),
         _ => Part::Held(
             choices.below(ENCODED.len()),
             letters(choices),
@@ -162,6 +184,11 @@ fn parts(choices: &mut Choices, deep: usize) -> Vec<Part> {
         ),
     };
     (0..=choices.below(4)).map(|_| part(choices)).collect()
+}
+
+/// How many elements say the size of a text: no fewer than there were.
+fn groups(least: usize, text: &str) -> usize {
+    least.max(1 + usize::from(text.len() > 7))
 }
 
 /// The fields of these parts, the types that they are of, and their bytes.
@@ -193,6 +220,44 @@ fn made(parts: &[Part], at: &str, types: &mut Vec<String>) -> (String, Vec<u8>) 
                 bytes.push(all.len() as u8);
                 bytes.extend(all);
             }
+            Part::Grown(least, text) => {
+                then("n", "type: small");
+                then("t", &format!("type: str, size: n{index}.v"));
+                let count = groups(*least, text);
+                bytes.extend((0..count).map(|nth| {
+                    let more = if nth + 1 < count { 0x80 } else { 0 };
+                    more | (text.len() >> (3 * nth) & 7) as u8
+                }));
+                bytes.extend(text.bytes());
+            }
+            Part::List(all) => {
+                then("n", "type: u1");
+                then(
+                    "l",
+                    &format!("type: item, repeat: expr, repeat-expr: n{index}"),
+                );
+                bytes.push(all.len() as u8);
+                for text in all {
+                    bytes.push(text.len() as u8);
+                    bytes.extend(text.bytes());
+                }
+            }
+            Part::Until(all) => {
+                then("u", "type: one, repeat: until, repeat-until: _.last");
+                let last = all.len() - 1;
+                let marked = all.iter().enumerate();
+                bytes.extend(marked.map(|(nth, one)| one | u8::from(nth == last) << 7));
+            }
+            Part::Maybe(text) => {
+                then("b", "type: b1");
+                then("r", "type: b7");
+                then("t", &format!("type: strz, if: b{index}"));
+                bytes.push(u8::from(text.is_some()) << 7);
+                if let Some(text) = text {
+                    bytes.extend(text.bytes());
+                    bytes.push(0);
+                }
+            }
             Part::Held(how, first, parts) => {
                 let name = format!("{at}_{index}");
                 let (inside, held) = made(parts, &name, types);
@@ -220,6 +285,12 @@ fn whole(parts: &[Part]) -> (String, Vec<u8>) {
     let mut types = vec![
         "pair: {seq: [{id: high, type: u1}, {id: low, type: u1}], instances: {both: {value: high * 256 + low}}}"
             .to_string(),
+        "small: {seq: [{id: g, type: group, repeat: until, repeat-until: not _.more}], \
+         instances: {v: {value: 'g[0].v + (g.size > 1 ? g[1].v << 3 : 0) + (g.size > 2 ? g[2].v << 6 : 0)'}}}"
+            .to_string(),
+        "group: {seq: [{id: more, type: b1}, {id: r, type: b4}, {id: v, type: b3}]}".to_string(),
+        "item: {seq: [{id: n, type: u1}, {id: t, type: str, size: n}]}".to_string(),
+        "one: {seq: [{id: last, type: b1}, {id: v, type: b7}]}".to_string(),
     ];
     let (seq, held) = made(parts, "p", &mut types);
     let source = format!(
@@ -233,25 +304,121 @@ fn whole(parts: &[Part]) -> (String, Vec<u8>) {
     (source, bytes)
 }
 
-/// Gives another value to what is drawn among these parts, and says what
-/// that is as changes of a file.
-fn change(choices: &mut Choices, parts: &mut [Part], at: &str, to: &mut Vec<(String, String)>) {
+/// What is done to a file.
+#[derive(Clone, Debug)]
+enum Do {
+    Set(String, String),
+    /// The value is JSON.
+    Add(String, String),
+    Remove(String),
+}
+
+/// Makes some of the elements of a list others, some go and some come: each
+/// place is that of the list as it was. `set` says the path of one within an
+/// element, and its text.
+fn change_all<T: Clone>(
+    choices: &mut Choices,
+    (all, least): (&mut Vec<T>, usize),
+    (list, to): (&str, &mut Vec<Do>),
+    new: impl Fn(&mut Choices) -> T,
+    (within, text): (&str, impl Fn(&T) -> String),
+    json: impl Fn(&T) -> String,
+) {
+    let was = std::mem::take(all);
+    let mut dones = Vec::new();
+    for nth in 0..=was.len() {
+        if choices.one_in(6) {
+            let one = new(choices);
+            let path = match nth == was.len() && choices.one_in(2) {
+                true => format!("{list}[]"),
+                false => format!("{list}[{nth}]"),
+            };
+            dones.push(Do::Add(path, json(&one)));
+            all.push(one);
+        }
+        let Some(one) = was.get(nth) else {
+            break;
+        };
+        // What is left is enough, whatever comes after.
+        let can_go = all.len() + was.len() - nth > least;
+        if can_go && choices.one_in(6) {
+            // From the end too.
+            dones.push(Do::Remove(match choices.one_in(2) {
+                true => format!("{list}[{nth}]"),
+                false => format!("{list}[-{}]", was.len() - nth),
+            }));
+            continue;
+        }
+        all.push(match choices.one_in(4) {
+            true => {
+                let one = new(choices);
+                dones.push(Do::Set(format!("{list}[{nth}]{within}"), text(&one)));
+                one
+            }
+            false => one.clone(),
+        });
+    }
+    // Those that come at different places may be given in any order.
+    let from = choices.below(dones.len() + 1);
+    dones.rotate_left(from);
+    to.extend(dones);
+}
+
+/// Changes what is drawn among these parts, and says how that is done to a
+/// file.
+fn change(choices: &mut Choices, parts: &mut [Part], at: &str, to: &mut Vec<Do>) {
     for (index, part) in parts.iter_mut().enumerate() {
+        let quoted = |text: &String| format!("\"{text}\"");
         let other = choices.one_in(3).then(|| letters(choices));
         match (part, other) {
             (Part::Text(_, text) | Part::Ended(text), Some(other)) => {
-                to.push((format!("{at}t{index}"), other.clone()));
+                to.push(Do::Set(format!("{at}t{index}"), other.clone()));
                 *text = other;
             }
-            (Part::Numbers(all), Some(_)) if !all.is_empty() => {
-                let (place, number) = (choices.below(all.len()), choices.byte());
-                to.push((format!("{at}a{index}[{place}]"), number.to_string()));
-                all[place] = number;
+            (Part::Grown(least, text), Some(other)) => {
+                to.push(Do::Set(format!("{at}t{index}"), other.clone()));
+                *least = groups(*least, text);
+                *text = other;
+            }
+            (Part::Numbers(all), Some(_)) => {
+                let list = format!("{at}a{index}");
+                let number = |one: &u8| one.to_string();
+                let to = (&list[..], &mut *to);
+                change_all(choices, (all, 0), to, Choices::byte, ("", number), number);
+            }
+            (Part::List(all), Some(_)) => {
+                let list = format!("{at}l{index}");
+                let json = |one: &String| format!("{{\"t\":\"{one}\"}}");
+                let to = (&list[..], &mut *to);
+                change_all(choices, (all, 0), to, letters, (".t", String::clone), json);
+            }
+            (Part::Until(all), Some(_)) => {
+                let list = format!("{at}u{index}");
+                let new = |choices: &mut Choices| choices.byte() & 0x7f;
+                let json = |one: &u8| format!("{{\"v\":{one}}}");
+                let to = (&list[..], &mut *to);
+                change_all(choices, (all, 1), to, new, (".v", u8::to_string), json);
+            }
+            (Part::Maybe(text), Some(other)) => {
+                let path = format!("{at}t{index}");
+                match (text.is_some(), choices.one_in(2)) {
+                    (true, true) => {
+                        to.push(Do::Remove(path));
+                        *text = None;
+                    }
+                    (is_there, _) => {
+                        to.push(match is_there {
+                            true => Do::Set(path, other.clone()),
+                            false => Do::Add(path, quoted(&other)),
+                        });
+                        *text = Some(other);
+                    }
+                }
             }
             (Part::Held(_, first, parts), other) => {
                 let at = format!("{at}h{index}.");
                 if let Some(other) = other {
-                    to.push((format!("{at}f"), other.clone()));
+                    to.push(Do::Set(format!("{at}f"), other.clone()));
                     *first = other;
                 }
                 change(choices, parts, &at, to);
@@ -261,11 +428,15 @@ fn change(choices: &mut Choices, parts: &mut [Part], at: &str, to: &mut Vec<(Str
     }
 }
 
-/// Takes the numbers that say a size, a count or a position out of values.
+/// Takes the numbers that say a size, a count or a position, and the bits that
+/// say that something is there or is the last, out of values.
 fn unsaid(data: &mut serde_json::Value) {
+    if let Some(all) = data.as_array_mut() {
+        all.iter_mut().for_each(unsaid);
+    }
     if let Some(items) = data.as_object_mut() {
         let is_said = |name: &str| name.starts_with(['n', 'f', 'o']);
-        items.retain(|name, value| !(is_said(name) && value.is_number()));
+        items.retain(|name, value| !(is_said(name) && value.is_number() || value.is_boolean()));
         items.values_mut().for_each(unsaid);
     }
 }
@@ -274,7 +445,7 @@ fn unsaid(data: &mut serde_json::Value) {
 #[tag(drawn)]
 #[test]
 fn what_says_sizes_counts_and_positions_is_what_it_has_to_be() {
-    let followed = Cell::new(0);
+    let (followed, moved) = (Cell::new(0), Cell::new(0));
     drawn(1200, 300, |choices| {
         let mut parts = parts(choices, 3);
         let (source, before) = whole(&parts);
@@ -285,14 +456,23 @@ fn what_says_sizes_counts_and_positions_is_what_it_has_to_be() {
             Library::alone(import(&source).unwrap_or_else(|why| panic!("{why}\n{source}")));
         let parser = Parser::new(&library, Engine::Reference);
         let parser = parser.unwrap_or_else(|why| panic!("{why}\n{source}"));
-        let asked: Vec<(&str, &str)> = changes
-            .iter()
-            .map(|(path, to)| (&path[..], &to[..]))
-            .collect();
-        let written = parser.write(&before, &asked);
+        let values = changes.iter().map(|one| match one {
+            Do::Add(_, value) => given::comes(value).unwrap(),
+            _ => Comes::default(),
+        });
+        let values: Vec<Comes> = values.collect();
+        let edits = changes.iter().zip(&values).map(|(one, value)| match one {
+            Do::Set(path, to) => Edit::Set(path, to),
+            Do::Add(path, _) => Edit::Add(path, value),
+            Do::Remove(path) => Edit::Remove(path),
+        });
+        let edits: Vec<Edit> = edits.collect();
+        let written = parser.edit(&before, &edits);
         let written =
-            written.unwrap_or_else(|why| panic!("{why}\n{asked:?}\n{before:?}\n{source}"));
-        assert_eq!(written.bytes, after, "{asked:?}\n{before:?}\n{source}");
+            written.unwrap_or_else(|why| panic!("{why}\n{changes:?}\n{before:?}\n{source}"));
+        assert_eq!(written.bytes, after, "{changes:?}\n{before:?}\n{source}");
+        let moves = |one: &Do| !matches!(one, Do::Set(..));
+        moved.set(moved.get() + changes.iter().filter(|one| moves(one)).count());
 
         // The same file is made of what it holds, without its sizes.
         let data = parser.data(&after).unwrap().unwrap().json;
@@ -312,4 +492,5 @@ fn what_says_sizes_counts_and_positions_is_what_it_has_to_be() {
         followed.set(followed.get() + usize::from(!written.followed.is_empty()));
     });
     assert!(followed.get() > 300, "{}", followed.get());
+    assert!(moved.get() > 300, "{}", moved.get());
 }
