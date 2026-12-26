@@ -20,10 +20,22 @@
 //! what its encoder was told, it is a mapping, and encoding again gives the
 //! same bytes ([`Level::Exact`]): `{codec: base64, padding: false}`. A
 //! setting is one of the names of [`KNOBS`], and its value an expression.
+//!
+//! The codec may be chosen by a value of the file, as a type is, and `none`
+//! is then no layer: the bytes are read as they stand.
+//!
+//! ```yaml
+//! -layers: [{switch-on: codec, cases: {0: none, 1: snappy, 2: gzip}}]
+//! ```
+//!
+//! Where no case has the value and none is `_`, nothing says what the bytes
+//! are in, and there is no match. A choice is a codec too, when settings go
+//! with it: `{codec: {switch-on: ..., cases: ...}, effort: 9}`. They are for
+//! those of the codecs that take them.
 
-use trame_core::model::{Alphabet, Codec, Knob, Layer, Level, Setting};
+use trame_core::model::{Alphabet, Codec, Coding, Knob, Layer, Level, Setting};
 
-use crate::import::{Res, expression, key_text, mapping, refuse, text};
+use crate::import::{Res, expression, key_text, mapping, refuse, switch, text};
 use crate::yaml::Yaml;
 
 /// The key of a field that says its layers.
@@ -42,6 +54,9 @@ pub const CODECS: [(&str, Codec); 10] = [
     ("base64url", Codec::Base64(Alphabet::Url)),
     ("hex", Codec::Hex),
 ];
+
+/// No layer, as a case of a choice.
+const NONE: &str = "none";
 
 /// What each thing that an encoder can be told is named.
 pub const KNOBS: [(&str, Knob); 8] = [
@@ -78,15 +93,28 @@ pub(crate) fn layers(key: &Yaml, node: &Yaml) -> Res<Vec<Layer>> {
     }
 }
 
-/// One layer: its name, or a mapping of what its encoder was told too.
-fn layer(node: &Yaml) -> Res<Layer> {
+/// The codec of a layer, or what chooses it.
+fn coding(node: &Yaml) -> Res<Coding> {
     if !matches!(node, Yaml::Map(_)) {
-        return Ok(Layer::new(codec(node, "layers/codec")?, Level::Frozen));
+        return Ok(codec(node, "layers/codec")?.into());
+    }
+    let case = |case: &Yaml| match case.text() {
+        Some(NONE) => Ok(None),
+        _ => codec(case, "layers/codec").map(Some),
+    };
+    let choice = switch(node, "layers/switch-on", case, |_| &mut [])?;
+    Ok(choice.into())
+}
+
+/// One layer: its codec, or a mapping of what its encoder was told too.
+fn layer(node: &Yaml) -> Res<Layer> {
+    if !matches!(node, Yaml::Map(_)) || node.get("switch-on").is_some() {
+        return Ok(Layer::new(coding(node)?, Level::Frozen));
     }
     let (mut coded, mut settings) = (None, Vec::new());
     for (key, value) in mapping(node, "layers/not a mapping")? {
         match key_text(key, "layers")? {
-            "codec" => coded = Some(codec(value, "layers/codec")?),
+            "codec" => coded = Some(coding(value)?),
             name => {
                 let Some((_, knob)) = KNOBS.iter().find(|(known, _)| *known == name) else {
                     return refuse(key, format!("unknown key/layers: {name}"), "not known");

@@ -69,13 +69,15 @@
 //! comes out, a number, a structure, and any case of a choice. A number or a
 //! structure need not fill it. A layer covers all the bytes of its field:
 //! where bytes are left after the stream there is no match, unless they are
-//! streams too and the codec has files made so, as gzip does. What is
+//! streams too and the codec has files made so, as gzip does. A codec that
+//! a value chooses is a number that the run works out, as it does a key, and
+//! where the value is that of no case there is no match. What is
 //! refused under a layer is a bit field, and a layer that is a syntax.
 
 use crate::expr::Expr;
-use crate::model::{self, Attr, Extent, Process, What};
-use crate::plan::build::{ahead, decode, field, num, set, skip, slot, sub};
-use crate::plan::{Codec, Decoder, Given, MAX_ARGS, Num, Op};
+use crate::model::{self, Attr, Coding, Extent, Process, Switch, What};
+use crate::plan::build::{ahead, case, decode, field, num, set, skip, slot, sub, switch_or};
+use crate::plan::{Codec, Decoder, Given, MAX_ARGS, NO_CASE, NO_LAYER, Num, Op};
 
 use super::bytes::{cut, measured, up_to};
 use super::instances::moved;
@@ -97,8 +99,8 @@ enum Bytes {
 impl Lowerer<'_> {
     /// Refuses the layers that a plan cannot say, by name.
     pub(super) fn layers(&mut self, scope: &Scope, attr: &Attr) {
-        for layer in &attr.layers {
-            match layer.codec {
+        for codec in attr.layers.iter().flat_map(|layer| layer.codec.codecs()) {
+            match codec {
                 model::Codec::Json => self.refuse(scope, "enrich/layer that is json"),
                 model::Codec::Yaml => self.refuse(scope, "enrich/layer that is yaml"),
                 _ => {}
@@ -274,13 +276,42 @@ impl Lowerer<'_> {
         scope.flush(before);
         let mut all = Vec::new();
         if let Some(process) = &attr.process {
-            all.push(self.processed(scope, process, passes, before)?);
+            all.push(self.processed(scope, process, passes.clone(), before)?);
         }
         for layer in &attr.layers {
-            let codec = layer.codec.of_bytes()?;
-            all.push(Decoder::Layer(num(codec as i64)));
+            all.push(Decoder::Layer(match &layer.codec {
+                Coding::Fixed(codec) => number_of(Some(*codec))?,
+                Coding::Switch(choice) => {
+                    self.chosen_codec(scope, choice, passes.clone(), before)?
+                }
+            }));
         }
         Some(all)
+    }
+
+    /// The number of the codec that a value chooses, kept in a slot of the
+    /// rule, or nothing when one of them is refused.
+    fn chosen_codec(
+        &mut self,
+        scope: &mut Scope,
+        choice: &Switch<Option<model::Codec>>,
+        passes: Op,
+        before: &mut Vec<Op>,
+    ) -> Option<Num> {
+        let (on, keys) = self.once_read(scope, |own, scope| own.chosen(scope, choice));
+        let number = scope.borrow();
+        let (mut cases, mut other) = (Vec::new(), set(number, NO_CASE));
+        for ((_, codec), key) in choice.cases.iter().zip(keys) {
+            let taken = set(number, number_of(*codec)?);
+            match key {
+                Some(key) => cases.push(case(key, taken)),
+                None => other = taken,
+            }
+        }
+        let mut on = on;
+        past_the_bytes(scope, passes, vec![&mut on], before);
+        before.push(switch_or(on, cases, other));
+        Some(slot(number))
     }
 
     /// What undoes a `process`, or nothing when it is refused.
@@ -341,6 +372,15 @@ impl Lowerer<'_> {
         let name = name.into();
         Some(Decoder::Function { name, args })
     }
+}
+
+/// The number of a codec in a plan, or of none; nothing for a syntax.
+fn number_of(codec: Option<model::Codec>) -> Option<Num> {
+    let number = match codec {
+        Some(codec) => codec.of_bytes()? as i64,
+        None => NO_LAYER,
+    };
+    Some(num(number))
 }
 
 /// Puts before a field what works out the key, the count or the arguments

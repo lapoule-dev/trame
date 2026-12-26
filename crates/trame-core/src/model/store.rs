@@ -38,7 +38,7 @@ use std::fmt;
 
 use super::enrich::{from_bitmap, to_bitmap};
 use super::{
-    Algorithm, Alphabet, Attr, Codec, Constant, Endian, Enum, Evidence, Extent, Instance,
+    Algorithm, Alphabet, Attr, Codec, Coding, Constant, Endian, Enum, Evidence, Extent, Instance,
     InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Own, Param, Path, Process,
     Quantity, Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid,
     ValueType, What,
@@ -55,6 +55,9 @@ const FORM: &[u8] = b"trame model ";
 /// The tag of a type whose description may name types that nothing defines.
 /// It comes before the tag of the evidence, and is none of those.
 const OPAQUE_TYPES: u8 = 3;
+
+/// Before a codec that a value chooses, where the tag of a fixed one stands.
+const CHOSEN_CODEC: u8 = 11;
 
 /// How many types may be inside one another, the root of a description
 /// included.
@@ -760,7 +763,7 @@ impl Writer {
             level,
             evidence,
         } = layer;
-        self.codec(*codec);
+        self.coding(codec);
         match level {
             Level::Exact(settings) => {
                 self.tag(0);
@@ -770,6 +773,20 @@ impl Writer {
             Level::Frozen => self.tag(2),
         }
         self.option(evidence.as_ref(), Self::evidence);
+    }
+
+    /// A codec that is fixed is written as one was before any could be
+    /// chosen: the tag of a choice is that of no codec.
+    fn coding(&mut self, coding: &Coding) {
+        match coding {
+            Coding::Fixed(codec) => self.codec(*codec),
+            Coding::Switch(choice) => {
+                self.tag(CHOSEN_CODEC);
+                self.switch(choice, |writer, codec| {
+                    writer.option(codec.as_ref(), |writer, codec| writer.codec(*codec));
+                });
+            }
+        }
     }
 
     fn codec(&mut self, codec: Codec) {
@@ -1415,8 +1432,20 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn codec(&mut self) -> Result<Codec, Error> {
+    fn coding(&mut self) -> Result<Coding, Error> {
         Ok(match self.byte()? {
+            CHOSEN_CODEC => Coding::Switch(self.switch(|reader| reader.option(Self::codec))?),
+            tag => Coding::Fixed(self.codec_of(tag)?),
+        })
+    }
+
+    fn codec(&mut self) -> Result<Codec, Error> {
+        let tag = self.byte()?;
+        self.codec_of(tag)
+    }
+
+    fn codec_of(&mut self, tag: u8) -> Result<Codec, Error> {
+        Ok(match tag {
             0 => Codec::Base64(match self.byte()? {
                 0 => Alphabet::Standard,
                 1 => Alphabet::Url,
@@ -1438,7 +1467,7 @@ impl<'a> Reader<'a> {
 
     fn layer(&mut self) -> Result<Layer, Error> {
         Ok(Layer {
-            codec: self.codec()?,
+            codec: self.coding()?,
             level: match self.byte()? {
                 0 => Level::Exact(self.list(Self::setting)?),
                 1 => Level::Tree,

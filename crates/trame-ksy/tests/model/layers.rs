@@ -2,7 +2,9 @@
 //! the keys that are nearly one of trame's own or stand where none is read.
 
 use trame_core::expr::Expr;
-use trame_core::model::{Alphabet, Attr, Codec, Extent, Knob, Layer, Level, Setting, Size, What};
+use trame_core::model::{
+    Alphabet, Attr, Codec, Extent, Knob, Layer, Level, Setting, Size, Switch, What,
+};
 use trame_ksy::check::check_alone;
 use trame_ksy::import::import;
 use trame_ksy::layers::{CODECS, KNOBS};
@@ -60,6 +62,32 @@ fn a_layer_is_a_name_or_a_name_with_what_its_encoder_was_told() {
     );
 }
 
+/// As a type is, by `switch-on` and `cases`. `none` is no layer.
+#[test]
+fn a_codec_is_chosen_by_a_value() {
+    let layers = |said: &str| attr(&format!("size-eos: true, -layers: {said}")).layers;
+    let choice = |cases: &[(Option<Expr>, Option<Codec>)]| Switch {
+        on: Expr::Name("k".into()),
+        cases: cases.to_vec(),
+    };
+    let cases = [
+        (Some(Expr::Int(0)), None),
+        (Some(Expr::Str("s".into())), Some(Codec::Snappy)),
+        (Some(Expr::Name("k".into())), Some(Codec::Hex)),
+        (None, Some(Codec::Gzip)),
+    ];
+    let said = "{switch-on: k, cases: {0: none, '\"s\"': snappy, _on: hex, _: gzip}}";
+    let frozen = Layer::new(choice(&cases), Level::Frozen);
+    assert_eq!(layers(&format!("[{said}]")), std::slice::from_ref(&frozen));
+    assert_eq!(layers(&format!("[{{codec: {said}}}]")), [frozen]);
+    let effort = Setting {
+        knob: Knob::Effort,
+        value: Some(Expr::Int(9)),
+    };
+    let exact = Layer::new(choice(&cases), Level::Exact(vec![effort]));
+    assert_eq!(layers(&format!("[{{codec: {said}, effort: 9}}]")), [exact]);
+}
+
 /// The size, the terminator and the padding are those of the bytes in the
 /// file, with what a field without layers has none for.
 #[test]
@@ -94,6 +122,13 @@ fn what_is_said_wrong_is_refused_with_its_line() {
         -layers: {codec: gzip} => 2: layers/not a list
         -layers: [gz] => 2: layers/codec
         -layers: [json] => 2: layers/codec
+        # No layer is one that is not written.
+        -layers: [none] => 2: layers/codec
+        -layers: [{switch-on: k}] => read
+        -layers: [{cases: {0: none}}] => 2: unknown key/layers: cases
+        -layers: [{codec: {cases: {0: none}}}] => 2: layers/switch-on
+        -layers: [{switch-on: k, cases: {0: gz}}] => 2: layers/codec
+        -layers: [{switch-on: k, cases: {0: none}, effort: 9}] => 2: unknown key/switch: effort
         -layers: [[gzip]] => 2: layers/codec
         -layers: [{padding: true}] => 2: layers/codec
         -layers: [{codec: gzip, level: 9}] => 2: unknown key/layers: level
@@ -125,6 +160,9 @@ fn a_setting_that_its_codec_does_not_take_is_told() {
         gzip, effort: 10 => /seq/0/-layers/0: `effort` has no such value
         gzip, padding: true => /seq/0/-layers/0: this codec is not told `padding`
         snappy, effort: 1 => /seq/0/-layers/0: this codec is not told `effort`
+        {switch-on: 1, cases: {1: gzip, 2: none}}, effort: 9 => fine
+        {switch-on: nil, cases: {1: gzip}} => /seq/0/-layers/0: `nil` is no field, parameter or instance of the type `t`
+        {switch-on: 1, cases: {1: gzip, '\"a\"': none}} => /seq/0/-layers/0: a whole number is not compared with a string
         ",
         |cells| {
             let source = field(&format!("size: 4, -layers: [{{codec: {}}}]", cells[0]));

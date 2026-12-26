@@ -35,8 +35,8 @@ pub mod store;
 pub mod tree;
 
 pub use enrich::{
-    Algorithm, Alphabet, Codec, Constant, Evidence, Knob, Layer, Level, Meaning, Own, Quantity,
-    Region, Relation, Setting, Text,
+    Algorithm, Alphabet, Codec, Coding, Constant, Evidence, Knob, Layer, Level, Meaning, Own,
+    Quantity, Region, Relation, Setting, Text,
 };
 
 /// A description and those it imports, directly or not.
@@ -154,6 +154,17 @@ pub struct Switch<T> {
 }
 
 impl<T> Switch<T> {
+    /// What it is chosen by, then the keys of its cases.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let keys = self.cases.iter().filter_map(|(key, _)| key.as_ref());
+        std::iter::once(&self.on).chain(keys)
+    }
+
+    pub(crate) fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let keys = self.cases.iter_mut().filter_map(|(key, _)| key.as_mut());
+        std::iter::once(&mut self.on).chain(keys)
+    }
+
     /// What is taken when no key equals the value.
     pub fn default(&self) -> Option<&T> {
         let keyless = |(key, _): &&(Option<Expr>, T)| key.is_none();

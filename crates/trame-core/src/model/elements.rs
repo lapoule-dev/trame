@@ -29,7 +29,7 @@ use std::fmt;
 
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Extent, InstanceBody, Level, Library, Process, Quantity, Repeat, Size, Switch,
+    Attr, Endian, Extent, InstanceBody, Layer, Library, Process, Quantity, Repeat, Size, Switch,
     Text, Type, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
@@ -496,9 +496,5 @@ fn said<'a>(attr: &'a Attr, to: &mut Vec<&'a Expr>) {
         }
         to.push(&relation.value);
     }
-    for layer in &attr.layers {
-        if let Level::Exact(settings) = &layer.level {
-            to.extend(settings.iter().filter_map(|setting| setting.value.as_ref()));
-        }
-    }
+    to.extend(attr.layers.iter().flat_map(Layer::exprs));
 }

@@ -323,7 +323,7 @@ fn meta(node: &Yaml, ty: &mut Type) -> Res<()> {
 
 /// `{switch-on: expr, cases: {key: value}}`. `exprs` are the expressions of
 /// what a case says: `_on` is the value switched on there and in the keys.
-fn switch<T>(
+pub(crate) fn switch<T>(
     node: &Yaml,
     construct: &str,
     case: impl Fn(&Yaml) -> Res<T>,

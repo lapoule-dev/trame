@@ -11,8 +11,8 @@ use trame_core::model::store::{ErrorKind, parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
     Algorithm, Alphabet, Attr, Codec, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
-    Library, Number, Own, Process, Quantity, Region, Relation, Repeat, Setting, Size, Text, Type,
-    What,
+    Library, Number, Own, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text,
+    Type, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
@@ -289,6 +289,16 @@ fn frozen(codec: Codec) -> Layer {
     Layer::new(codec, level)
 }
 
+/// One layer, of the codec that a value chooses.
+fn chosen(on: &str, cases: &[(Option<&str>, Option<Codec>)]) -> Library {
+    let cases = cases.iter().map(|(key, codec)| (key.map(expr), *codec));
+    let choice = Switch {
+        on: expr(on),
+        cases: cases.collect(),
+    };
+    under(vec![Layer::new(choice, Level::Frozen)])
+}
+
 fn exact(knob: Knob, value: Option<&str>) -> Library {
     let value = value.map(expr);
     under(vec![Layer::new(
@@ -337,6 +347,18 @@ fn layers_are_kept_and_count_in_the_hash() {
     all.push(under(vec![hex(), zlib()]));
     all.push(under(vec![zlib(), hex()]));
     all.push(under(vec![hex(), hex()]));
+    // One that a value chooses, of which each part counts.
+    all.extend([
+        chosen("n", &[]),
+        chosen("m", &[]),
+        chosen("n", &[(None, None)]),
+        chosen("n", &[(None, Some(Codec::Hex))]),
+        chosen("n", &[(Some("1"), None)]),
+        chosen("n", &[(Some("2"), None)]),
+        chosen("n", &[(Some("1"), Some(Codec::Hex))]),
+        chosen("n", &[(Some("1"), Some(Codec::Base64(Alphabet::Url)))]),
+        chosen("n", &[(Some("1"), Some(Codec::Hex)), (None, None)]),
+    ]);
     // The `process` of a description is another way to say zlib.
     let mut process = under(vec![]);
     process.roots[0].seq[0].process = Some(Process::Zlib);
@@ -353,6 +375,8 @@ fn an_unknown_codec_level_or_setting_is_refused() {
     };
     let base64 = |alphabet| one(Codec::Base64(alphabet));
     unknown_tag("a codec", &one(Codec::Hex), &one(Codec::Zlib));
+    let case = |codec| chosen("n", &[(None, Some(codec))]);
+    unknown_tag("a codec", &case(Codec::Hex), &case(Codec::Zlib));
     unknown_tag(
         "an alphabet",
         &base64(Alphabet::Standard),
@@ -377,6 +401,8 @@ fn the_lowering_refuses_by_name_the_layers_that_a_plan_cannot_say() {
     is(under(vec![frozen(Codec::Yaml)]), "layer that is yaml");
     let both = vec![frozen(Codec::Gzip), frozen(Codec::Json)];
     is(under(both), "layer that is json");
+    let cases = [(Some("1"), Some(Codec::Hex)), (None, Some(Codec::Json))];
+    is(chosen("1", &cases), "layer that is json");
     // Nothing says where its bytes end, and bits are no bytes.
     let over = |attr| {
         holding(vec![Attr {

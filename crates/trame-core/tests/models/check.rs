@@ -1203,6 +1203,39 @@ fn a_setting_has_a_value_its_codec_takes() {
     wrong(of("_index"), SETTING, Wrong::NoIndex);
 }
 
+/// One layer whose codec is one of these.
+fn chosen(codecs: &[Option<Codec>], level: Level) -> Attr {
+    let keys = (0..).map(|key| Some(Expr::Int(key)));
+    let choice = Switch {
+        on: expr("0"),
+        cases: keys.zip(codecs.iter().copied()).collect(),
+    };
+    Attr {
+        layers: vec![Layer::new(choice, level)],
+        ..to_end(What::Bytes)
+    }
+}
+
+#[test]
+fn a_codec_that_is_chosen_gives_bytes() {
+    let (zlib, hex) = (Some(Codec::Zlib), Some(Codec::Hex));
+    fine(vec![chosen(&[None, zlib, hex], Level::Frozen)]);
+    for syntax in [Codec::Json, Codec::Yaml] {
+        let seq = vec![chosen(&[zlib, Some(syntax)], Level::Frozen)];
+        wrong(seq, LAYER, Wrong::ChosenTree);
+    }
+    wrong(vec![chosen(&[None], Level::Tree)], LAYER, Wrong::NoTree);
+    // A setting is for those that take it, and right for each of them.
+    let effort = |value| exact(&[(Knob::Effort, Some(value))]);
+    let zstd = Some(Codec::Zstd);
+    fine(vec![chosen(&[None, zlib, hex, zstd], effort("9"))]);
+    let is = |codecs: &[Option<Codec>], value, is| {
+        wrong(vec![chosen(codecs, effort(value))], SETTING, is);
+    };
+    is(&[None, hex], "9", Wrong::ForeignSetting(Knob::Effort));
+    is(&[zstd, zlib], "19", Wrong::SettingValue(Knob::Effort));
+}
+
 #[test]
 fn a_tree_is_kept_of_a_syntax_only() {
     let types = || vec![ty("empty", vec![])];

@@ -1511,6 +1511,9 @@ impl<'a> Absent<'a> {
         if let Some(parent) = &mut attr.parent {
             *parent = self.plain(&at, parent);
         }
+        for choice in attr.codec_choices_mut() {
+            self.choice(&at, choice);
+        }
     }
 
     /// What a value must be. It is none of those that are nothing.

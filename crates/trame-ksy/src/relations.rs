@@ -297,6 +297,7 @@ fn said(wrong: &Wrong) -> String {
         Wrong::SettingValue(knob) => {
             return format!("`{}` has no such value", layers::told(*knob));
         }
+        Wrong::ChosenTree => "one codec of a choice gives a tree, where the others give bytes",
         other => return format!("{other:?}"),
     };
     said.into()

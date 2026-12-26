@@ -269,6 +269,20 @@ fn the_settings_of_every_layer_are_read() {
 }
 
 #[test]
+fn what_chooses_the_codec_of_a_layer_is_read() {
+    let of = |at: usize| expr(&format!("sizeof<t{at}>"));
+    let choice = Switch {
+        on: of(0),
+        cases: vec![(Some(of(1)), None), (Some(of(2)), Some(Codec::Gzip))],
+    };
+    let mut field = attr(What::Bytes);
+    field.layers = vec![Layer::new(choice, Level::Frozen)];
+    let mut root = ty("root");
+    root.seq = vec![field];
+    assert_eq!(targets(root, 3), [1, 2, 3]);
+}
+
+#[test]
 fn a_composite_is_found_by_its_hash_wherever_it_is_used() {
     let mut library = Library::alone(ty("root"));
     let mut pair = ty("pair");
