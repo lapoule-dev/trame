@@ -457,6 +457,7 @@ impl<'a> Reader<'_, 'a> {
             }
         }
         self.expr(&relation.value);
+        self.option(&relation.cond);
     }
 
     fn what<'w>(&mut self, what: &'w What, via: Via, left: &mut Vec<Left<'w>>) {

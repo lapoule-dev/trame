@@ -1,13 +1,17 @@
 //! What the model says that Kaitai's grammar cannot (brief, section 5.2).
 //!
 //! Text is read, and so is a composite: the lowering writes each as a
-//! plan. Nothing else here is read or written yet: the lowering refuses
-//! each of the others by name.
+//! plan. A relation changes nothing of how a file is read: it is checked
+//! once the file is, and followed by who writes one ([`crate::write`]).
+//! Nothing else here is read or written yet: the lowering refuses each of
+//! the others by name.
 
 use super::{Attr, What};
 use crate::expr::{BinOp, Expr};
 use crate::plan::ByteSet;
 use serde::{Deserialize, Serialize};
+
+pub use trame_codec::sums::Algorithm;
 
 /// The value of a field, stated as following from the structure, so that a
 /// writer works it out again and a reader can check it.
@@ -17,28 +21,49 @@ use serde::{Deserialize, Serialize};
 /// `len` says that `len` is the length of `data`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Relation {
-    /// What is measured in the structure.
+    /// What is measured in the structure. What the value does not ask for
+    /// is not measured.
     pub of: Vec<Quantity>,
     /// The value of the field, from what is measured: `_[0]` is the first
     /// of `of`, `_[1]` the second. It may name other fields.
     pub value: Expr,
+    /// The structures that it is stated of: all of them when nothing says.
+    /// It may name the field itself.
+    pub cond: Option<Expr>,
+    /// The base of the digits that say the value, from 2 to 36, for a field
+    /// that is a text.
+    pub base: Option<u32>,
     pub evidence: Option<Evidence>,
 }
 
 impl Relation {
     /// The field is this quantity, and nothing is done to it.
     pub fn is(quantity: Quantity) -> Relation {
+        Relation::worth(vec![quantity], measured(0))
+    }
+
+    /// The field has this value, from what is measured.
+    pub fn worth(of: Vec<Quantity>, value: Expr) -> Relation {
         Relation {
-            of: vec![quantity],
-            value: measured(0),
+            of,
+            value,
+            cond: None,
+            base: None,
             evidence: None,
         }
     }
 
     /// Whether the value takes a checksum.
     pub fn is_checksum(&self) -> bool {
-        let sum = |of: &Quantity| matches!(of, Quantity::Checksum { .. });
-        self.of.iter().any(sum)
+        self.algorithms().next().is_some()
+    }
+
+    /// Those of the checksums that it measures.
+    pub fn algorithms(&self) -> impl Iterator<Item = Algorithm> {
+        self.of.iter().filter_map(|of| match of {
+            Quantity::Checksum { algorithm, .. } => Some(*algorithm),
+            _ => None,
+        })
     }
 }
 
@@ -64,7 +89,8 @@ pub fn align(x: Expr, n: u32) -> Expr {
 /// Something measured in a structure, once it is laid out.
 ///
 /// A field is named as an expression of the type names it: `data`,
-/// `_parent.data`, `entries[_index]`.
+/// `_parent.data`, `entries[_index]`. The whole of a repeated field is the
+/// bytes of all its elements.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Quantity {
     /// `len_of`: how many bytes a region takes.
@@ -74,19 +100,48 @@ pub enum Quantity {
     /// `offset_of`: where a field starts, in bytes from the start of the
     /// stream it stands in, as the position of an instance is counted.
     Offset(Expr),
-    /// The checksum of the bytes of a region, as they stand in the file.
+    /// The checksum of the bytes of a region.
     Checksum {
         algorithm: Algorithm,
         region: Region,
+        /// What the field of the checksum counts for, in a region that holds
+        /// it. Nothing: the region does not.
+        own: Option<Own>,
     },
 }
 
+impl Quantity {
+    /// The checksum of a region that does not hold the field.
+    pub fn checksum(algorithm: Algorithm, region: Region) -> Quantity {
+        Quantity::Checksum {
+            algorithm,
+            region,
+            own: None,
+        }
+    }
+}
+
+/// What a checksum takes in the place of its own field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// As many times this byte: 0 for IPv4 and Ogg, a space for tar.
+    Byte(u8),
+    /// Nothing: what comes after it follows what comes before.
+    LeftOut,
+}
+
 /// The bytes from the start of one field to the end of another, both
-/// included. It holds no position, so it moves with its fields.
+/// included, as they stand in the file. It holds no position, so it moves
+/// with its fields.
+///
+/// `_io` is a stream: from its start, or to its end.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
     pub first: Expr,
     pub last: Expr,
+    /// What decodes them, when what is measured is what they decode to, as
+    /// the checksum of gzip.
+    pub decoded: Option<Codec>,
 }
 
 impl Region {
@@ -97,24 +152,17 @@ impl Region {
 
     /// The bytes from one field to another.
     pub fn span(first: &str, last: &str) -> Region {
+        Region::between(Expr::Name(first.into()), Expr::Name(last.into()))
+    }
+
+    /// The bytes from one end to the other, not decoded.
+    pub fn between(first: Expr, last: Expr) -> Region {
         Region {
-            first: Expr::Name(first.into()),
-            last: Expr::Name(last.into()),
+            first,
+            last,
+            decoded: None,
         }
     }
-}
-
-/// How a checksum is worked out. Each gives a number: what a field keeps of
-/// it (its low bits, its complement) is said by the value of the relation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Algorithm {
-    /// The CRC-32 of gzip, PNG and ZIP: polynomial `0x04c11db7`, bits taken
-    /// from the lowest, started from and complemented with all ones.
-    Crc32,
-    /// Adler-32, as zlib computes it (RFC 1950).
-    Adler32,
-    /// The sum of the bytes, each a number from 0 to 255, not cut.
-    Sum,
 }
 
 /// Content that is delimited, nested or made of lines, as a syntax writes

@@ -7,7 +7,9 @@
 //! `doc-ref`), the descriptive entries of `meta`, the keys that start with
 //! `-`, which Kaitai's own tools ignore, and those that its compiler takes
 //! and makes nothing of where they stand, such as `consume` with no
-//! terminator.
+//! terminator. One key that starts with `-` is read, on a field:
+//! `-relation`, which says what its value is worth
+//! ([`crate::relations`]).
 //!
 //! Names are not resolved here: a type or an enum that is used is kept as
 //! the path that was written.
@@ -21,6 +23,7 @@ use trame_core::model::{
 };
 use trame_core::prim::{Kind, Order, Prim};
 
+use crate::relations;
 use crate::scalar::{self, Plain};
 use crate::yaml::{self, Scalar, Yaml, YamlError};
 
@@ -42,9 +45,9 @@ impl fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-type Res<T> = Result<T, ImportError>;
+pub(crate) type Res<T> = Result<T, ImportError>;
 
-fn refuse<T>(at: &Yaml, construct: impl Into<String>, msg: impl Into<String>) -> Res<T> {
+pub(crate) fn refuse<T>(at: &Yaml, construct: impl Into<String>, msg: impl Into<String>) -> Res<T> {
     Err(ImportError {
         line: at.line(),
         construct: construct.into(),
@@ -114,7 +117,7 @@ fn kind(scalar: &Scalar) -> (Plain, &str) {
 }
 
 /// The text of a key. A key that is not a scalar is refused.
-fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
+pub(crate) fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
     match key.word() {
         Some(text) => Ok(text),
         None => refuse(key, format!("{level}/key"), "a key is a scalar"),
@@ -122,7 +125,7 @@ fn key_text<'a>(key: &'a Yaml, level: &str) -> Res<&'a str> {
 }
 
 /// The text of a scalar. Nothing at all is no text.
-fn text<'a>(value: &'a Yaml, construct: &str) -> Res<&'a str> {
+pub(crate) fn text<'a>(value: &'a Yaml, construct: &str) -> Res<&'a str> {
     match (value.scalar().map(kind), value.word()) {
         (Some((Plain::Null, _)), _) => refuse(value, construct, "nothing is written"),
         (_, Some(text)) => Ok(text),
@@ -154,7 +157,7 @@ fn boolean(value: &Yaml, construct: &str) -> Res<bool> {
 /// An expression written as a scalar. A number is the one that YAML reads,
 /// which has more ways to write one than an expression: `010` is eight, and
 /// `.5` is a half. So has a boolean: `yes` is true.
-fn expression(value: &Yaml, construct: &str) -> Res<Expr> {
+pub(crate) fn expression(value: &Yaml, construct: &str) -> Res<Expr> {
     let source = text(value, construct)?;
     let float = |text: &str| text.replace('_', "").parse().ok();
     match value.scalar().map(kind) {
@@ -171,14 +174,14 @@ fn parsed(at: &Yaml, source: &str, construct: &str) -> Res<Expr> {
 
 /// An integer written as a literal, with a sign or not: the parser of
 /// expressions gives a negative literal as one integer.
-fn integer(value: &Yaml, construct: &str) -> Res<i128> {
+pub(crate) fn integer(value: &Yaml, construct: &str) -> Res<i128> {
     match expression(value, construct)? {
         Expr::Int(int) => Ok(int),
         _ => refuse(value, construct, "an integer is expected"),
     }
 }
 
-fn byte(value: &Yaml, construct: &str) -> Res<u8> {
+pub(crate) fn byte(value: &Yaml, construct: &str) -> Res<u8> {
     let int = integer(value, construct)?;
     u8::try_from(int).or_else(|_| refuse(value, construct, format!("{int} is not a byte")))
 }
@@ -254,7 +257,7 @@ fn spec(node: &Yaml, id: &str) -> Res<Type> {
     Ok(ty)
 }
 
-fn mapping<'a>(value: &'a Yaml, construct: &str) -> Res<&'a [(Yaml, Yaml)]> {
+pub(crate) fn mapping<'a>(value: &'a Yaml, construct: &str) -> Res<&'a [(Yaml, Yaml)]> {
     match value {
         Yaml::Map(pairs) => Ok(pairs),
         _ => refuse(value, construct, "a mapping is expected"),
@@ -769,6 +772,7 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             "parent" => attr.parent = Some(expression(value, "attr/parent")?),
             "pos" if instance => field.pos = Some(expression(value, "attr/pos")?),
             "io" if instance => field.io = Some(expression(value, "attr/io")?),
+            relations::KEY => attr.relation = Some(relations::relation(value)?),
             other if silent(other) => {}
             other => {
                 return refuse(key, format!("unknown key/attribute: {other}"), "not known");
@@ -947,7 +951,8 @@ fn instance(name: &Yaml, body: &Yaml) -> Res<Instance> {
         let allowed = ["value", "enum", "if"];
         for (key, _) in mapping(body, "instance/not a mapping")? {
             let key_name = key_text(key, "instance")?;
-            if !allowed.contains(&key_name) && !silent(key_name) {
+            let passed = silent(key_name) && key_name != relations::KEY;
+            if !allowed.contains(&key_name) && !passed {
                 let construct = format!("instance/value with {key_name}");
                 return refuse(key, construct, "a computed value is not read");
             }

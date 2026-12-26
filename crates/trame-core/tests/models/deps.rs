@@ -223,27 +223,21 @@ fn targets(mut root: Type, count: usize) -> Vec<usize> {
 #[test]
 fn every_expression_of_a_relation_is_read() {
     let s = |at: usize| expr(&format!("sizeof<t{at}>"));
-    let region = |at: usize| Region {
-        first: s(at),
-        last: s(at + 1),
-    };
+    let region = |at: usize| Region::between(s(at), s(at + 1));
     let mut field = attr(What::Bytes);
+    let of = vec![
+        Quantity::Len(region(0)),
+        Quantity::Count(s(2)),
+        Quantity::Offset(s(3)),
+        Quantity::checksum(Algorithm::Crc32, region(4)),
+    ];
     field.relation = Some(Relation {
-        of: vec![
-            Quantity::Len(region(0)),
-            Quantity::Count(s(2)),
-            Quantity::Offset(s(3)),
-            Quantity::Checksum {
-                algorithm: Algorithm::Crc32,
-                region: region(4),
-            },
-        ],
-        value: s(6),
-        evidence: None,
+        cond: Some(s(7)),
+        ..Relation::worth(of, s(6))
     });
     let mut root = ty("root");
     root.seq = vec![field];
-    assert_eq!(targets(root, 7), (1..=7).collect::<Vec<usize>>());
+    assert_eq!(targets(root, 8), (1..=8).collect::<Vec<usize>>());
 }
 
 #[test]

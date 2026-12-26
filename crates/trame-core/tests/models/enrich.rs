@@ -11,7 +11,8 @@ use trame_core::model::store::{ErrorKind, parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
     Algorithm, Alphabet, Attr, Codec, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
-    Library, Number, Process, Quantity, Region, Relation, Repeat, Setting, Size, Text, Type, What,
+    Library, Number, Own, Process, Quantity, Region, Relation, Repeat, Setting, Size, Text, Type,
+    What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
@@ -47,23 +48,31 @@ fn with_relation(relation: Relation) -> Library {
     }])
 }
 
-fn following(of: Vec<Quantity>, value: Expr) -> Relation {
-    Relation {
-        of,
-        value,
-        evidence: None,
-    }
+fn checksum(algorithm: Algorithm, region: Region) -> Relation {
+    Relation::is(Quantity::checksum(algorithm, region))
 }
 
-fn checksum(algorithm: Algorithm, region: Region) -> Relation {
-    Relation::is(Quantity::Checksum { algorithm, region })
+/// The checksum of `a`, where the bytes of the field count for this.
+fn own(own: Own) -> Library {
+    with_relation(Relation::is(Quantity::Checksum {
+        algorithm: Algorithm::Crc32,
+        region: Region::field("a"),
+        own: Some(own),
+    }))
+}
+
+fn decoded(codec: Codec) -> Region {
+    Region {
+        decoded: Some(codec),
+        ..Region::field("a")
+    }
 }
 
 #[test]
 fn a_relation_is_kept_and_counts_in_the_hash() {
     let is = |quantity| with_relation(Relation::is(quantity));
     let (a, b) = (Expr::Name("a".into()), Expr::Name("b".into()));
-    let of = |of: Vec<Quantity>, value| with_relation(following(of, value));
+    let of = |of: Vec<Quantity>, value| with_relation(Relation::worth(of, value));
     let len = Quantity::Len(Region::field("a"));
     told_apart(&[
         holding(vec![number()]),
@@ -78,6 +87,28 @@ fn a_relation_is_kept_and_counts_in_the_hash() {
         with_relation(checksum(Algorithm::Adler32, Region::field("a"))),
         with_relation(checksum(Algorithm::Sum, Region::field("a"))),
         with_relation(checksum(Algorithm::Crc32, Region::span("a", "b"))),
+        with_relation(checksum(Algorithm::Crc32, decoded(Codec::Deflate))),
+        with_relation(checksum(Algorithm::Crc32, decoded(Codec::Zstd))),
+        own(Own::LeftOut),
+        own(Own::Byte(0)),
+        own(Own::Byte(1)),
+        // Where it holds, and how it is written.
+        with_relation(Relation {
+            cond: Some(a.clone()),
+            ..Relation::is(len.clone())
+        }),
+        with_relation(Relation {
+            cond: Some(expr("b")),
+            ..Relation::is(len.clone())
+        }),
+        with_relation(Relation {
+            base: Some(8),
+            ..Relation::is(len.clone())
+        }),
+        with_relation(Relation {
+            base: Some(10),
+            ..Relation::is(len.clone())
+        }),
         // Arithmetic, with nothing measured, one quantity or two.
         of(vec![], expr("a + 1")),
         of(vec![len.clone()], expr("_[0] + 1")),
@@ -96,27 +127,25 @@ fn an_unknown_quantity_or_checksum_is_refused() {
         &is(Quantity::Offset(a())),
     );
     let sum = |algorithm| with_relation(checksum(algorithm, Region::field("a")));
-    unknown_tag("a checksum", &sum(Algorithm::Crc32), &sum(Algorithm::Sum));
+    let (last, _) = Algorithm::ALL[Algorithm::ALL.len() - 1];
+    unknown_tag("a checksum", &sum(Algorithm::Crc32), &sum(last));
+    let what = "what a checksum takes for its field";
+    unknown_tag(what, &own(Own::Byte(0)), &own(Own::LeftOut));
 }
 
+/// What a relation says is looked at once a file is read.
 #[test]
-fn the_lowering_refuses_a_relation_by_name() {
-    let relation = with_relation(Relation::is(Quantity::Len(Region::field("n"))));
-    assert_eq!(refused(&relation), ["t/n: enrich/relation"]);
-}
-
-#[test]
-fn the_lowering_refuses_a_checksum_by_name() {
-    let of = vec![
-        Quantity::Len(Region::field("n")),
-        Quantity::Checksum {
-            algorithm: Algorithm::Sum,
-            region: Region::field("n"),
-        },
-    ];
-    let value = expr("_[1] - _[0]");
-    let checksum = with_relation(following(of, value));
-    assert_eq!(refused(&checksum), ["t/n: enrich/checksum"]);
+fn a_relation_changes_nothing_of_the_plan() {
+    let plain = lower(&holding(vec![number()])).unwrap();
+    let len = Quantity::Len(Region::field("n"));
+    let sum = Quantity::checksum(Algorithm::Sum, Region::field("n"));
+    for relation in [
+        Relation::is(len.clone()),
+        Relation::is(sum.clone()),
+        Relation::worth(vec![len, sum], expr("_[1] - _[0]")),
+    ] {
+        assert_eq!(lower(&with_relation(relation)).unwrap(), plain);
+    }
 }
 
 /// The writing of what is hashed: it changes only on purpose.
@@ -133,15 +162,18 @@ fn a_field_with_a_relation_is_hashed_under_a_tag_of_its_own() {
         word(1),
         // What Kaitai cannot say: a relation.
         vec![2, 1],
-        // One quantity: a length, from `a` to `b`. The value: `_[0]`.
+        // One quantity: a length, from `a` to `b`, not decoded. The value:
+        // `_[0]`. No condition, no base.
         word(1),
         vec![0],
         name("a"),
         name("b"),
+        vec![0],
         vec![12],
         name("_"),
         vec![0],
         vec![0; 16],
+        vec![0; 2],
         // No layers.
         word(0),
         // The field: its id, a number, and nothing else said.

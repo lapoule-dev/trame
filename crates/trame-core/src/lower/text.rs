@@ -573,9 +573,9 @@ impl<'a> Lowerer<'a> {
         if alternative.parent.is_some() {
             self.refuse(scope, "attr/parent");
         }
-        if let Some(relation) = &alternative.relation {
-            let sum = usize::from(relation.is_checksum());
-            self.refuse(scope, ["enrich/relation", "enrich/checksum"][sum]);
+        // It is no field of a type: nothing would look at it.
+        if alternative.relation.is_some() {
+            self.refuse(scope, "text/alternative that has a relation");
         }
         if !alternative.layers.is_empty() {
             self.refuse(scope, "enrich/layer");
