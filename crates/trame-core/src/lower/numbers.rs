@@ -381,7 +381,9 @@ impl Lowerer<'_> {
             return self.num(scope, &either);
         }
         if let Expr::Name(of) = base
-            && let Some(read) = self.read_from_case(scope, of, name)
+            && let Some(read) = self
+                .read_from_case(scope, of, name)
+                .or_else(|| self.starts_of(scope, of, name))
         {
             return read;
         }

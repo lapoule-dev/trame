@@ -12,7 +12,7 @@ use super::does::Does;
 use super::leaf::{kind_of, named, worth};
 use super::{Column, Event, Kind};
 use crate::computed::Known;
-use crate::lower::{Field, Lowered, Reading, Worth};
+use crate::lower::{Field, Lowered, Reading, Worth, is_added};
 use crate::plan::{MAX_DEPTH, Parsed};
 
 /// What a pass does with each field of a plan. It is made once for all the
@@ -69,6 +69,10 @@ impl Pass {
             Some(known) => Some(known.computed(known.holder(field)?)),
             None => Some(&[][..]),
         };
+        // What is in no data is passed over there.
+        if lowered.fields.iter().any(|field| is_added(&field.name)) {
+            return None;
+        }
         let of_type = |index: usize| {
             let path = lowered.plan.fields.get(index)?;
             path.rsplit_once('/').map(|(ty, _)| ty)
