@@ -209,6 +209,14 @@ impl<'a> Values<'a, Spans<'a>> {
     /// How each field of the run was read, in their order: nothing for what
     /// no type of the description holds, as the pieces of a text.
     pub(crate) fn all_read(&self) -> Vec<Option<Read<'a>>> {
+        self.all_known().0
+    }
+
+    /// The same, with the first structure that there was no step left to
+    /// know the type of, where there is one: it is not known for what it is,
+    /// and neither may be those after it.
+    pub(crate) fn all_known(&self) -> (Vec<Option<Read<'a>>>, Option<usize>) {
+        let mut lost = None;
         let spans = self.source();
         let count = spans.recorded().spans.len();
         let mut reads: Vec<Option<Read<'a>>> = vec![None; count];
@@ -257,12 +265,16 @@ impl<'a> Values<'a, Spans<'a>> {
             };
             let array = held.attr.repeat.is_some() && held.index.is_none();
             if let (false, Some(Held::Structure(ty))) = (array, spans.held(at)) {
-                // One whose type is not known holds fields of none.
+                // One whose type is not known holds fields of none. Who has
+                // to know them all asks for the one that took the last step.
                 let _ = self.settle(|| self.open(at, held, ty));
+                if lost.is_none() && self.gave_up() {
+                    lost = Some(index);
+                }
             }
             reads[index] = Some(Read { held, array });
         }
-        reads
+        (reads, lost)
     }
 
     /// The place in its type of the field that is at `at`.

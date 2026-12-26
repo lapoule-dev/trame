@@ -521,6 +521,22 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
             "",
             "",
         ),
+        // Structures that hold nothing and of which nothing is said: what
+        // they are takes steps, which who writes a field does not ask for.
+        "bare" | "few bare" => {
+            let (count, long) = if which == "bare" {
+                (1200, 5000)
+            } else {
+                (4, 8)
+            };
+            costly_of(
+                count,
+                long,
+                "{id: u, type: u1}, {id: v, type: {switch-on: '\"{text}\".length', cases: {0: g, _: h}}}",
+                ", types: {g: {seq: []}, h: {seq: []}}",
+                "",
+            )
+        }
         // One that lacks a field, by itself more than a file has steps.
         "alone" | "few alone" => {
             let long = if which == "alone" { 4_300_000 } else { 8 };
@@ -604,6 +620,13 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
         alone => r: 01 => x: NOT
         alone => n: 77 => x: NOT
         alone => +x.y 9 => x: NOT
+        ## A field that comes or goes is looked for among all the structures
+        ## of the file, each known for what it is.
+        few bare => +a[3].v.x 9 => a[3].v.x: the description has no such field
+        few bare => -a[3] => a would have 3 elements, and its number of elements is 4: no field of the file says it
+        bare => r: 01 => 0261620500010201 | w: its size is said to be 5, and is 2
+        bare => +a[1199].v.x 9 => a[_].v: NOT
+        bare => -a[1199] => a[_].v: NOT
         ## A relation that did not hold is left as it is, where it is known
         ## that it did not.
         two => -a[0] => 0109
