@@ -1,11 +1,12 @@
-//! The instances that a file is without: read from the marks that the plan
-//! left among the fields it found.
+//! What is told of a file beside its data: the instances that it is without,
+//! read from the marks that the plan left among the fields it found, and the
+//! bytes that the description says nothing explains.
 
 use std::fmt;
 
-use crate::plan::Parsed;
+use crate::plan::{Parsed, Span};
 
-use super::{Lowered, Missing, Reading};
+use super::{Field, Lowered, Missing, Reading};
 
 /// An instance read at a position that is not in the data of a file: it
 /// could not be read there, and nothing that the file needs asked for it.
@@ -40,6 +41,25 @@ impl fmt::Display for LeftOut {
     }
 }
 
+/// Bytes of a file that its description says nothing explains
+/// ([`What::Opaque`](crate::model::What::Opaque)): they are in the data as
+/// any bytes are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unexplained {
+    /// The field that they are, as [`LeftOut::path`] says it.
+    pub path: String,
+    /// How many they are. Of bytes that are decoded first, it is how many
+    /// they decode to.
+    pub bytes: u64,
+}
+
+impl fmt::Display for Unexplained {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = if self.bytes == 1 { "" } else { "s" };
+        write!(f, "{}: {} byte{s}", self.path, self.bytes)
+    }
+}
+
 /// A field that holds others, while they are walked.
 struct Open {
     /// The place after its last field.
@@ -56,7 +76,49 @@ impl Lowered {
     /// the order of the fields. Fields that are not those of the plan say
     /// nothing.
     pub fn left_out(&self, parsed: &Parsed) -> Vec<LeftOut> {
-        let mut left = Vec::new();
+        let is = |field: &Field| matches!(field.reading, Reading::LeftOut(_));
+        self.told(parsed, is, |path, span, field| {
+            let Reading::LeftOut(why) = field.reading else {
+                unreachable!("a field that is the mark of an instance");
+            };
+            let name = self.plan.fields.get(span.field as usize);
+            LeftOut {
+                path,
+                name: name.cloned().unwrap_or_default(),
+                why,
+            }
+        })
+    }
+
+    /// What nothing explains of a file, by what an engine found with the
+    /// plan, in the order of the fields. A region of no byte is none.
+    pub fn unexplained(&self, parsed: &Parsed) -> Vec<Unexplained> {
+        if !self.leaves_unexplained() {
+            return Vec::new();
+        }
+        let is = |field: &Field| field.unexplained;
+        let mut all = self.told(parsed, is, |path, span, _| Unexplained {
+            path,
+            bytes: span.end - span.start,
+        });
+        all.retain(|one| one.bytes > 0);
+        all
+    }
+
+    /// Whether a file may have bytes that the description says nothing
+    /// explains.
+    pub fn leaves_unexplained(&self) -> bool {
+        self.fields.iter().any(|field| field.unexplained)
+    }
+
+    /// What is told of each field that is one of these, by its path.
+    fn told<T>(
+        &self,
+        parsed: &Parsed,
+        is: impl Fn(&Field) -> bool,
+        one: impl Fn(String, &Span, &Field) -> T,
+    ) -> Vec<T> {
+        let mut told = Vec::new();
         let mut open: Vec<Open> = Vec::new();
         // What was found outside every field.
         let mut first = 0;
@@ -74,19 +136,10 @@ impl Lowered {
                 false => field.name.clone(),
             };
             *nth += 1;
-            if let Reading::LeftOut(why) = field.reading {
+            if is(field) {
                 let held = open.iter().map(|holder| holder.name.as_str());
                 let path: Vec<&str> = held.chain([name.as_str()]).collect();
-                left.push(LeftOut {
-                    path: path.join("/"),
-                    name: self
-                        .plan
-                        .fields
-                        .get(span.field as usize)
-                        .cloned()
-                        .unwrap_or_default(),
-                    why,
-                });
+                told.push(one(path.join("/"), span, field));
             } else if span.inside != 0 {
                 open.push(Open {
                     end: (index + 1).saturating_add(span.inside as usize),
@@ -96,6 +149,6 @@ impl Lowered {
                 });
             }
         }
-        left
+        told
     }
 }

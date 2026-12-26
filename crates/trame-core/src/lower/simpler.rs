@@ -287,7 +287,7 @@ impl Lowerer<'_> {
             return false;
         }
         match &attr.what {
-            What::Bytes | What::Magic(_) => one == "bytes",
+            What::Bytes | What::Opaque | What::Magic(_) => one == "bytes",
             What::Str { .. } => one == "str",
             What::Number(number) => is_a(&ValueType::Number(*number), one),
             what => {

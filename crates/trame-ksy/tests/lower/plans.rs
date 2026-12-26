@@ -645,6 +645,7 @@ types:
         reading: Reading::Structure,
         names: None,
         instance: None,
+        unexplained: false,
     };
     assert_eq!(found.fields[1], rest);
 }
