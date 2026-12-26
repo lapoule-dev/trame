@@ -138,6 +138,7 @@ impl<'a, S: Source> Values<'a, S> {
             within: held.by,
             field: None,
             index: None,
+            added: false,
             when: When::Unknown,
         };
         self.work_out(io, from)
@@ -553,6 +554,7 @@ impl<'a, S: Source> Values<'a, S> {
             within: at,
             field: None,
             index,
+            added: false,
             when: When::Read(stand),
         };
         let may_ask = |exprs: &[&'a Expr]| {
@@ -609,7 +611,13 @@ impl<'a, S: Source> Values<'a, S> {
             for nth_of_all in first..count.unwrap_or(1) {
                 self.spend(1)?;
                 let index = count.map(|_| nth_of_all);
-                if self.any_asks(&each, look, place(index, stand))? {
+                // From an element, the array has those before it.
+                let place = |added: bool, stand| Place {
+                    field: Some(nth),
+                    added,
+                    ..place(index, stand)
+                };
+                if self.any_asks(&each, look, place(false, stand))? {
                     if chosen_with && nth_of_all > 0 {
                         return Err(asked_when("pos"));
                     }
@@ -634,7 +642,7 @@ impl<'a, S: Source> Values<'a, S> {
                 let reading = spans.field(element).map(|field| &field.reading);
                 let number = reading.is_some_and(is_number);
                 let decodes = !reading.is_some_and(is_undecoded);
-                if !number && self.any_asks(&size, look, place(index, stand))? {
+                if !number && self.any_asks(&size, look, place(false, stand))? {
                     return Ok(Walked::Asked(stand));
                 }
                 // Every field starts where the one before it ended, or where
@@ -654,10 +662,10 @@ impl<'a, S: Source> Values<'a, S> {
                     true => self.last_read(spans, element)?,
                     false => self.past(spans, element, held)?,
                 };
-                if decodes && self.any_asks(&keys, look, place(index, stand))? {
+                if decodes && self.any_asks(&keys, look, place(false, stand))? {
                     return Ok(Walked::Asked(stand));
                 }
-                if self.any_asks(&passed, look, place(index, stand))? {
+                if self.any_asks(&passed, look, place(false, stand))? {
                     return Ok(Walked::Asked(stand));
                 }
                 if inside {
@@ -673,7 +681,7 @@ impl<'a, S: Source> Values<'a, S> {
                         (Walked::Read(_), false) => {}
                     }
                 }
-                if self.any_asks(&read, look, place(index, stand))? {
+                if self.any_asks(&read, look, place(true, stand))? {
                     // Of one that is given bytes, both are asked past them.
                     if chosen_with && attr.extent.is_none() {
                         return Err(asked_when("pos"));

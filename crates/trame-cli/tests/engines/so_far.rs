@@ -51,6 +51,23 @@ fn an_instance_that_a_key_asks_for_is_what_it_was_then() {
     );
 }
 
+/// Where a stream stood when an instance was first asked for, the data finds
+/// by asking what the run asked: a key of an element sees the elements before
+/// it, and that one once it is read.
+#[test]
+fn who_asked_first_is_found_in_the_array_as_it_was() {
+    engines::reads(
+        r#"
+        seq: [{id: n, type: u1}, {id: x, type: p, repeat: until, repeat-until: '_index == 3 or x.size > 1 and j != 3'}, {id: z, type: u1, if: j == 5}], instances: {j: {value: _io.pos}}, types: {p: {seq: [{id: a, type: u1}, {id: b, type: u1}]}}
+            => 00 02 03 03 04 00 => {"n":0,"x":[{"a":2,"b":3},{"a":3,"b":4}],"z":0,"j":5}
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: 3, valid: {expr: 'x.size < 2 or j != 1'}}], instances: {j: {value: _io.pos}}
+            => 00 02 03 03 => {"n":0,"x":[2,3,3],"j":3}
+        seq: [{id: n, type: u1}, {id: x, size: 'x.size < 2 ? 1 : j', repeat: expr, repeat-expr: 3}], instances: {j: {value: _io.pos}}
+            => 00 02 03 04 05 06 07 => {"n":0,"x":["02","03","040506"],"j":3}
+        "#,
+    );
+}
+
 /// The same where a run would work it out again: what follows it here is
 /// what Kaitai gives.
 #[test]

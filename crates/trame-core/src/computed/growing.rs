@@ -42,7 +42,10 @@ impl<'a, S: Source> Values<'a, S> {
                 let after = self.ty(self.structure(at).ty).seq.len();
                 Some((after + index, None))
             }
-            _ => from.field.map(|place| (place, from.index)),
+            _ => from.field.map(|place| {
+                let before = |index: usize| index + usize::from(from.added);
+                (place, from.index.map(before))
+            }),
         };
         let mut unsure = false;
         loop {

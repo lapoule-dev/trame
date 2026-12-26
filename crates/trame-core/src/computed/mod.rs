@@ -283,6 +283,8 @@ struct Place {
     /// how an element is read.
     field: Option<usize>,
     index: Option<usize>,
+    /// Whether that element was read by then: its array has it.
+    added: bool,
     when: When,
 }
 
@@ -465,6 +467,7 @@ impl<'a, S: Source> Values<'a, S> {
                 within: FIRST,
                 field: None,
                 index: None,
+                added: false,
                 when: When::Unknown,
             };
             let value = expr::eval(expr, &names::Scope::said(self, at))?;
@@ -777,6 +780,7 @@ impl<'a, S: Source> Values<'a, S> {
                 within: held.by,
                 field: Some(held.place),
                 index: held.index,
+                added: false,
                 when: self.when_called(at, held),
             };
             let value = self.work_out(arg, from)?;
@@ -842,6 +846,7 @@ impl<'a, S: Source> Values<'a, S> {
             within: at,
             field: None,
             index: None,
+            added: false,
             when: When::Asked(index),
         };
         let id = &self.ty(ty).instances[index].id;
@@ -876,6 +881,7 @@ impl<'a, S: Source> Values<'a, S> {
                     within: held.by,
                     field: Some(held.place),
                     index: held.index,
+                    added: false,
                     when: When::Unknown,
                 };
                 self.work_out(parent, from)
@@ -1082,6 +1088,7 @@ impl<'a, S: Source> Values<'a, S> {
                 within: held.by,
                 field: Some(held.place),
                 index: held.index,
+                added: false,
                 when: self.when_chosen(at, held),
             };
             let taken = self.taken(choice, from)?;
