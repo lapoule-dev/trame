@@ -20,7 +20,7 @@ use super::emit::{
 use super::{Asked, Program};
 
 /// How many bytes of a window are looked at at once, to know that no value
-/// says them.
+/// says them, and the most that one is given at first.
 const LOOKED_AT: usize = 1 << 12;
 
 /// How many words of records are made at once, at least.
@@ -538,14 +538,18 @@ impl State<'_> {
                 Some(past) => at + past,
                 None if near < long => near,
                 None => {
-                    // A part of what there is each time, and no more than a
-                    // window has that is told how long it is.
-                    let more = (long / 4).max(ROOM);
-                    let left = page.long.map_or(more, |all| all.saturating_sub(long));
-                    let more = more.min(left);
+                    // As much as there is each time. A window that is told how
+                    // long it is has all of it at once when that is little, and
+                    // nothing after it. A file is told how long it was found
+                    // to be before, and may be longer.
+                    let left = page.long.and_then(|all| all.checked_sub(long));
+                    let more = match left {
+                        Some(left) => long.max(LOOKED_AT).min(left),
+                        None => long.max(ROOM),
+                    };
                     for one in [&mut *page.bytes, &mut *page.said] {
                         if one.capacity() - long < more.min(ROOM) {
-                            one.reserve_exact(more);
+                            one.reserve(more);
                         }
                     }
                     page.bytes.capacity().min(page.said.capacity())
