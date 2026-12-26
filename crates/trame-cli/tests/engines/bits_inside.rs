@@ -356,3 +356,18 @@ fn a_byte_is_forgotten_once_and_where_an_instance_is_first_asked_for() {
         );
     });
 }
+
+#[test]
+fn an_element_is_not_where_those_before_it_end_once_a_byte_was_forgotten() {
+    reads(
+        "{meta: {id: t, bit-endian: be}, $}",
+        r#"
+        seq: [{id: n, type: u1}, {id: x, type: b4, repeat: until, repeat-until: '_index == 4 or o > 9'}, {id: z, type: u1, if: 'x[3] == 1'}],
+            instances: {k: {value: 'x[4]'}, o: {pos: 1, type: u1}}
+            => 02 03 04 15 06 07 08 => {"n":2,"x":[0,0,4,1,5],"z":6,"k":5,"o":3}
+        seq: [{id: x, type: b3, repeat: expr, repeat-expr: 5, valid: {expr: '_ != o'}}, {id: z, size: 'x[n]'}],
+            instances: {n: {value: 'x[0] + 1'}, o: {pos: 0, type: u1}}
+            => 20 48 91 24 05 => {"x":[1,2,2,1,1],"z":"2405","n":2,"o":32}
+        "#,
+    );
+}

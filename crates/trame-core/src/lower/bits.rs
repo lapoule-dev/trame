@@ -1397,6 +1397,7 @@ impl<'a> Lowerer<'a> {
         let first = match stands.get(array.field) {
             // Where its structure starts in a byte is not kept.
             Some(_) if self.bits.entered.contains(&array.owner) => None,
+            _ if self.forgets.broken.contains(&(array.owner, array.field)) => None,
             Some(bits) => bits.before.known(),
             None => Some(0),
         };
