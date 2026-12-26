@@ -331,7 +331,7 @@ impl<'a> Lowerer<'a> {
         let straight =
             |attr: &&Attr| matches!(attr.what, What::User { .. }) && of(holder, &attr.what);
         let fields: Vec<&Attr> = seq.filter(straight).collect();
-        let whole = |attr: &&Attr| attr.extent.is_none() && attr.process.is_none();
+        let whole = |attr: &&Attr| attr.extent.is_none() && !attr.is_decoded();
         (all.sum::<usize>() == fields.len()).then(|| fields.iter().all(whole))
     }
 

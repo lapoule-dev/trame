@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::Meaning;
-use trame_core::plan::{ByteSet, Reason, Step, Stopped, Try, Undecoded, Unhanded, Unmade};
+use trame_core::plan::{ByteSet, NO_CASE, Reason, Step, Stopped, Try, Undecoded, Unhanded, Unmade};
 
 /// The most bytes of a constant that are written out.
 const SHOWN: usize = 16;
@@ -330,6 +330,10 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         // The codec says where, from the first byte it was given.
         Reason::Undecoded(Undecoded::Codec(error)) => {
             format!("what follows cannot be decoded: {error} of it")
+        }
+        Reason::Undecoded(Undecoded::NoCodec(NO_CASE)) => {
+            "nothing says which codec what follows is in: no case has the value that chooses it"
+                .to_string()
         }
         Reason::Undecoded(Undecoded::NoCodec(number)) => {
             format!("what follows is in no codec that is known: its number is {number}")

@@ -77,9 +77,9 @@ use super::deps::{Deps, Missing, Place, Target, Via};
 use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
-    Algorithm, Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Knob,
-    Layer, Level, Number, Process, Quantity, Region, Relation, Repeat, Size, Switch, Text, Type,
-    What,
+    Algorithm, Alphabet, Attr, Codec, Coding, Endian, Evidence, Extent, Instance, InstanceBody,
+    Knob, Layer, Level, Number, Process, Quantity, Region, Relation, Repeat, Size, Switch, Text,
+    Type, What,
 };
 use crate::expr::{Env, EvalError, Expr, MAX_DEPTH, Value, eval};
 use crate::hash::Hash;
@@ -204,6 +204,9 @@ pub enum Wrong {
     /// Bytes read where a syntax gives a tree: by what the field holds, by
     /// the type it reads there, or by a layer over the tree.
     BytesOfTree,
+    /// A syntax among the codecs that a value chooses from: what is read
+    /// there would be a tree, or bytes.
+    ChosenTree,
 
     /// No description of the library has this hash.
     UnknownComposite(Hash),
@@ -362,9 +365,10 @@ impl Values {
     }
 }
 
-/// Whether a codec gives a tree, and not bytes.
-fn is_syntax(codec: Codec) -> bool {
-    matches!(codec, Codec::Json | Codec::Yaml)
+/// Whether a layer gives a tree, and not bytes: a syntax does, and none of
+/// those that a value chooses from may be one.
+fn is_syntax(layer: &Layer) -> bool {
+    matches!(layer.codec, Coding::Fixed(codec) if codec.of_bytes().is_none())
 }
 
 // What a type says, place by place.
@@ -411,7 +415,7 @@ impl<'a> Piece<'a> {
             attr: Some(attr),
             before: &[],
             bounded: attr.extent.is_some() || !attr.layers.is_empty(),
-            of_tree: attr.layers.last().is_some_and(|one| is_syntax(one.codec)),
+            of_tree: attr.layers.last().is_some_and(is_syntax),
             parent_set: attr.parent.is_some(),
             repeated: attr.repeat.is_some(),
             given: None,
@@ -562,11 +566,7 @@ fn around<'a>(attr: &'a Attr, found: &mut Vec<&'a Expr>) {
         found.push(&relation.value);
         found.extend(&relation.cond);
     }
-    for layer in &attr.layers {
-        if let Level::Exact(settings) = &layer.level {
-            found.extend(settings.iter().filter_map(|setting| setting.value.as_ref()));
-        }
-    }
+    found.extend(attr.layers.iter().flat_map(Layer::exprs));
 }
 
 /// A field and all it holds. Text holds text, and composites are given
@@ -1378,7 +1378,7 @@ impl<'r, 'a> Checker<'r, 'a> {
         }
         for (index, layer) in attr.layers.iter().enumerate() {
             let inside = piece.step(Step::Layer(index));
-            if index > 0 && is_syntax(attr.layers[index - 1].codec) {
+            if index > 0 && is_syntax(&attr.layers[index - 1]) {
                 self.add(Some(place), inside.clone(), Wrong::BytesOfTree);
             }
             self.layer(here, inside, layer);
@@ -1460,9 +1460,13 @@ impl<'r, 'a> Checker<'r, 'a> {
 
     fn layer(&mut self, here: Here<'a>, inside: Vec<Step>, layer: &'a Layer) {
         let place = Some(here.place);
+        let mut codecs = layer.codec.codecs();
+        if layer.codec.choice().is_some() && codecs.any(|codec| codec.of_bytes().is_none()) {
+            self.add(place, inside.clone(), Wrong::ChosenTree);
+        }
         let settings = match &layer.level {
             Level::Exact(settings) => settings.as_slice(),
-            Level::Tree if !is_syntax(layer.codec) => {
+            Level::Tree if !is_syntax(layer) => {
                 self.add(place, inside.clone(), Wrong::NoTree);
                 &[]
             }
@@ -1471,8 +1475,9 @@ impl<'r, 'a> Checker<'r, 'a> {
         for (index, setting) in settings.iter().enumerate() {
             let knob = setting.knob;
             let mut wrong = Vec::new();
-            let values = values(layer.codec, knob);
-            if values.is_none() {
+            // Those of a codec that is chosen are for the ones that take them.
+            let values = || layer.codec.codecs().filter_map(|codec| values(codec, knob));
+            if values().next().is_none() {
                 wrong.push(Wrong::ForeignSetting(knob));
             }
             if settings[..index].iter().any(|before| before.knob == knob) {
@@ -1480,8 +1485,8 @@ impl<'r, 'a> Checker<'r, 'a> {
             }
             if let Some(value) = &setting.value {
                 wrong.extend(self.expression(here, value, None).err());
-                let written = values.zip(constant(value));
-                if written.is_some_and(|(values, value)| !values.has(&value)) {
+                let written = constant(value);
+                if written.is_some_and(|value| values().any(|values| !values.has(&value))) {
                     wrong.push(Wrong::SettingValue(knob));
                 }
             }
@@ -1702,7 +1707,10 @@ impl<'r, 'a> Checker<'r, 'a> {
 
     /// `apart` when the region may not hold the field itself.
     fn region(&self, here: Here<'a>, region: &'a Region, apart: bool) -> Result<(), Wrong> {
-        if region.decoded.is_some_and(is_syntax) {
+        if region
+            .decoded
+            .is_some_and(|codec| codec.of_bytes().is_none())
+        {
             return Err(Wrong::BytesOfTree);
         }
         let ends = [&region.first, &region.last].map(|end| (is_stream(end), end));

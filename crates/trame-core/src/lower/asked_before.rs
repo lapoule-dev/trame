@@ -45,7 +45,6 @@ use crate::plan::{Num, Op};
 use super::casts::seen;
 use super::forgets::{BEFORE, elsewhere};
 use super::paths::chain;
-use super::process::decodes;
 use super::scope::Scope;
 use super::text::{held, read};
 use super::unplaced::{Said, said};
@@ -436,7 +435,7 @@ impl<'a> Lowerer<'a> {
             }
             for (reader, place) in self.readers_of(ty, true) {
                 let attr = self.attr_at(reader, place);
-                if attr.extent.is_some() || decodes(attr) {
+                if attr.extent.is_some() || attr.is_decoded() {
                     return false;
                 }
                 left.push(reader);

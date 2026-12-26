@@ -13,7 +13,6 @@ use super::constants::Fixed;
 use super::fields::{is_counted, sort};
 use super::floats::float_of_case;
 use super::paths::anchor;
-use super::process::decodes;
 use super::scope::Scope;
 
 impl<'a> Lowerer<'a> {
@@ -58,7 +57,7 @@ impl<'a> Lowerer<'a> {
         let sort = sort(&attr.what);
         let mut ops = self.on_a_byte(scope, attr, what);
         // An element was looked at when it was first read.
-        if text(sort).is_some() && !decodes(attr) && scope.again.is_none() {
+        if text(sort).is_some() && !attr.is_decoded() && scope.again.is_none() {
             ops.extend(self.recognised(scope, attr, what));
         }
         ops.extend(self.read_as(scope, attr, what, value));

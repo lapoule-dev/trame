@@ -12,7 +12,8 @@ use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one};
 use crate::model::tree::Tree;
 use crate::model::{
-    Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Type, What,
+    Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Switch,
+    Type, What,
 };
 use crate::prim::{Kind, Prim, bits_named};
 use crate::typing::{self, Typing};
@@ -313,7 +314,7 @@ fn read_apart(tree: &Tree) -> HashSet<usize> {
             InstanceBody::Value { .. } => None,
         });
         for (attr, elsewhere) in fields.chain(placed) {
-            if elsewhere || attr.extent.is_some() || attr.process.is_some() {
+            if elsewhere || attr.extent.is_some() || attr.is_decoded() {
                 apart.extend(read_by(tree, ty, attr));
             }
         }
@@ -478,6 +479,9 @@ pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
         Some(Process::Custom { args, .. }) => asked.keys.extend(args),
         Some(Process::Zlib) | None => {}
     }
+    asked
+        .keys
+        .extend(attr.codec_choices().flat_map(Switch::exprs));
     if let Some(valid) = &attr.valid {
         let one = [&valid.eq, &valid.min, &valid.max, &valid.expr];
         asked.read.extend(one.into_iter().flatten());

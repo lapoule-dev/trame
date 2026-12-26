@@ -44,7 +44,7 @@ use crate::expr::{self, Expr};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Endian, Extent, Instance, InstanceBody, Library, Number, Param, Process, Repeat, Size,
-    Type, ValueType, What,
+    Switch, Type, ValueType, What,
 };
 use crate::prim::Kind;
 
@@ -437,9 +437,10 @@ fn held(constant: &Expr) -> expr::Value {
 }
 
 /// Goes through the expressions that a type itself writes, those that
-/// Kaitai's grammar has: not those of the types inside it. An expression
-/// of text, of a layer, of a relation or of a composite is left as it is,
-/// and finds the computed instance.
+/// Kaitai's grammar has, and what chooses the codec of a layer: not those
+/// of the types inside it. An expression of text, of a setting, of a
+/// relation or of a composite is left as it is, and finds the computed
+/// instance.
 pub(super) fn each(ty: &mut Type, on: &mut dyn FnMut(&mut Expr)) {
     each_placed(ty, &mut |_, expr| on(expr));
 }
@@ -512,7 +513,13 @@ fn each_of(attr: &mut Attr, on: &mut dyn FnMut(&mut Expr)) {
     if let Some(Repeat::Times(by) | Repeat::Until(by)) = &mut attr.repeat {
         on(by);
     }
-    attr.cond.iter_mut().chain(&mut attr.parent).for_each(on);
+    attr.cond
+        .iter_mut()
+        .chain(&mut attr.parent)
+        .for_each(&mut *on);
+    attr.codec_choices_mut()
+        .flat_map(Switch::exprs_mut)
+        .for_each(on);
 }
 
 /// What a parameter takes from outside.

@@ -18,7 +18,6 @@ use super::later::FOR_VALUES;
 use super::lists_handed::TREE;
 use super::numbers::reads_here;
 use super::paths::{START, THERE, anchor, members, of_io, past_its_stream, strip, there};
-use super::process::decodes;
 use super::refusals::NEVER;
 use super::scope::{Handed, It, Scope};
 use super::values::Sort;
@@ -69,7 +68,7 @@ impl Lowerer<'_> {
         // The call runs in the view of the field when the field has one: the
         // structure starts at a whole byte there, and nothing goes on after
         // it.
-        if attr.extent.is_some() || decodes(attr) {
+        if attr.extent.is_some() || attr.is_decoded() {
             let key = self.key(callee, scope.order, None);
             return self.around_a_call(scope, attr, (key, args), |own, scope, before, call| {
                 let mut ops = own.fitted(scope, attr, id, before, call);
