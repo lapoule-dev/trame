@@ -52,8 +52,8 @@ use std::collections::HashMap;
 use super::names::{asked_by, each_name, name_of};
 use super::spans::Spans;
 use super::{
-    At, DEPTH, Evaluated, Handle, Held, Holding, Item, NOTHING, Place, STREAM, Source, Stop,
-    Values, When, handle, unsupported,
+    At, DEPTH, Evaluated, Handle, Held, Holding, Item, NONE, Place, STREAM, Source, Stop, Values,
+    When, handle, unsupported,
 };
 use crate::contents::kept;
 use crate::encoding::Charset;
@@ -475,7 +475,7 @@ impl<'a, S: Source> Values<'a, S> {
     pub(super) fn left_out(&self, at: At, index: usize, cond: &Expr) -> Evaluated {
         match says_where(cond) && matches!(self.until_asked(at, index)?, Walked::Asked(_)) {
             true => unknown("pos"),
-            false => Ok(Value::Obj(NOTHING)),
+            false => Ok(Value::Obj(NONE)),
         }
     }
 

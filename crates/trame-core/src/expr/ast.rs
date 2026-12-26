@@ -52,6 +52,11 @@ impl BinOp {
             BinOp::Or => "or",
         }
     }
+
+    /// Whether it says that two values are the same, or that they are not.
+    pub fn is_equality(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne)
+    }
 }
 
 /// An expression. Names such as `_root`, `_parent`, `_io`, `_index` and `_`

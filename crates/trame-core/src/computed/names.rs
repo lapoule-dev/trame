@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use super::quick::Numbers;
-use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
+use super::{Evaluated, Handle, NONE, NOTHING, Place, Source, Values, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
 use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one};
 use crate::model::tree::Tree;
@@ -945,6 +945,10 @@ impl<S: Source> Env for Scope<'_, '_, S> {
 
     fn whole(&self, value: Value) -> Evaluated {
         self.values.whole(value)
+    }
+
+    fn is_none(&self, value: &Value) -> bool {
+        *value == Value::Obj(NONE)
     }
 
     /// What was not read may stand in a list, which has it as nothing.

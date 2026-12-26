@@ -129,3 +129,34 @@ fn one_that_said_no_is_asked_for_again() {
         "#,
     );
 }
+
+/// The data does as the run where something is made of one, and leaves out
+/// what is made of an instance that could not be read, and of a field that
+/// was not.
+#[test]
+fn the_data_has_what_is_made_of_one() {
+    reads(
+        r#"
+        seq: [{id: n, type: u1}, {id: y, size: 2}], instances: {l: {value: '[1, 2]', if: n == 1}, v: {value: 'l == [1, 2]'}, w: {value: 'l != y'}, e: {value: 'l == l'}, f: {value: '[1, 2] == l'}, r: {pos: 1, size: 2, if: n == 1}, g: {value: 'r == l'}, h: {value: 'r == y'}}
+            => 01 01 02 => {"n":1,"y":"0102","l":"0102","v":true,"w":false,"e":true,"f":true,"r":"0102","g":true,"h":true}
+        => 02 01 02 => {"n":2,"y":"0102","v":false,"w":true,"e":true,"f":false,"g":true,"h":false}
+        seq: [{id: n, type: u1}], instances: {j: {value: 5, if: n == 1}, s: {value: '"a"', if: n == 1}, v: {value: 'j == 5'}, w: {value: 'j != 5'}, e: {value: 's == "a"'}, f: {value: '"b" != s'}, g: {value: 'v == w'}, h: {value: 'j + 1'}, i: {value: 'j < 6'}}
+            => 01 => {"n":1,"j":5,"s":"a","v":true,"w":false,"e":true,"f":true,"g":false,"h":6,"i":true}
+        => 02 => {"n":2,"v":false,"w":true,"e":false,"f":true,"g":false}
+        seq: [{id: n, type: u1}], instances: {b: {value: 'n == 1', if: n < 3}, v: {value: 'not b'}, w: {value: 'b and n == 3'}, e: {value: 'b or n == 3'}, f: {value: 'n == 3 or b'}, g: {value: 'b ? 1 : 2'}, h: {value: '(n > 0 and b) == false'}, i: {value: '6', if: b}, k: {value: 'n == 4 or b'}}
+            => 01 => {"n":1,"b":true,"v":false,"w":false,"e":true,"f":true,"g":1,"h":false,"i":6,"k":true}
+        => 02 => {"n":2,"b":false,"v":true,"w":false,"e":false,"f":false,"g":2,"h":true,"k":false}
+        => 03 => {"n":3,"v":true,"e":true,"f":true,"g":2,"h":false}
+        seq: [{id: n, type: u1}], instances: {r: {pos: 50, type: u1, if: n == 1}, v: {value: 'r == 5'}, w: {value: 'r != 5'}, c: {value: 'n == 1 ? r : 5'}, e: {value: 'c == 5'}}
+            => 01 => {"n":1}
+        => 02 => {"n":2,"v":false,"w":true,"c":5,"e":true}
+        seq: [{id: n, type: u1}, {id: x, type: u1, if: n == 1}], instances: {j: {value: 5, if: n == 1}, v: {value: 'x == 5'}, w: {value: 'x == j'}, e: {value: 'j == x'}}
+            => 01 05 => {"n":1,"x":5,"j":5,"v":true,"w":true,"e":true}
+        => 02 => {"n":2}
+        seq: [{id: n, type: u1}], instances: {b: {value: 'n == 1', if: n < 3}, i: {value: '6', if: b}, v: {value: 'i == 6'}}
+            => 01 => {"n":1,"b":true,"i":6,"v":true}
+        => 02 => {"n":2,"b":false,"v":false}
+        => 05 => {"n":5,"v":false}
+        "#,
+    );
+}

@@ -25,7 +25,9 @@
 //!
 //! An instance whose `if` does not hold is nothing ([`Values::is_nothing`]),
 //! as is one that names a field that was not read. What needs the value of
-//! such a field cannot be worked out.
+//! such a field cannot be worked out. Of the instance, Kaitai knows that it
+//! is nothing: it is equal to another that is and to no value, and it is a
+//! condition that does not hold.
 //!
 //! An integer is a float where Kaitai has the type of one: when the other
 //! side of its `?:` is a float, in a parameter that is one, and in a field
@@ -195,6 +197,10 @@ pub trait Source {
 /// The handle of what was not read: a field whose `if` did not hold, a
 /// choice that took no case.
 const NOTHING: u64 = u64::MAX;
+
+/// The handle of an instance whose `if` did not hold, or whose choice took no
+/// case. That is a value in Kaitai, which can be compared.
+const NONE: u64 = NOTHING - 1;
 
 /// What a handle is of, in its high half. The low one is a place.
 const STRUCTURE: u64 = 0;
@@ -493,7 +499,7 @@ impl<'a, S: Source> Values<'a, S> {
 
     /// Whether a value is that of what was not read.
     pub fn is_nothing(value: &Value) -> bool {
-        *value == Value::Obj(NOTHING)
+        matches!(value, Value::Obj(NOTHING | NONE))
     }
 
     /// Takes steps, or says that none is left.
@@ -692,7 +698,11 @@ impl<'a, S: Source> Values<'a, S> {
     }
 
     fn holds(&self, cond: &'a Expr, at: Place) -> Result<bool, EvalError> {
-        match self.whole(self.work_out(cond, at)?)? {
+        let value = self.work_out(cond, at)?;
+        if value == Value::Obj(NONE) {
+            return Ok(false);
+        }
+        match self.whole(value)? {
             Value::Bool(holds) => Ok(holds),
             other => unsupported(format!("a condition that is {}", other.kind())),
         }
@@ -908,7 +918,8 @@ impl<'a, S: Source> Values<'a, S> {
             return Err(EvalError::TooDeep);
         }
         let Some(found) = self.source.member(at, &name, instance)? else {
-            return Ok(Value::Obj(NOTHING));
+            // An instance that could not be read is an error.
+            return Ok(Value::Obj(instance.map_or(NOTHING, |_| NONE)));
         };
         let held = Holding {
             by: at,
@@ -1214,7 +1225,7 @@ impl<'a, S: Source> Values<'a, S> {
     /// read has none.
     fn whole(&self, value: Value) -> Evaluated {
         match value {
-            Value::Obj(NOTHING) => invalid("value of what was not read"),
+            Value::Obj(NOTHING | NONE) => invalid("value of what was not read"),
             value => self.given(value),
         }
     }
