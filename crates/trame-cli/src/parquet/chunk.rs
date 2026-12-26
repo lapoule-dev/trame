@@ -9,7 +9,7 @@ use super::values::{Delta, Values, hybrid, short};
 use super::{Error, List, MOST_VALUES};
 
 /// The most bytes a page may hold once decompressed.
-const MOST_PAGE: usize = 1 << 28;
+pub const MOST_PAGE: usize = 1 << 28;
 
 /// How pages are compressed.
 #[derive(Clone, Copy, Debug)]
@@ -57,8 +57,8 @@ fn count(number: i64, most: usize) -> Result<usize, Error> {
 }
 
 /// What a chunk holds: the lists of its rows, which of its values are there,
-/// and those.
-pub type Read = (Vec<List>, Option<Vec<bool>>, Values);
+/// those, and the levels of [`Column::reached`](super::Column::reached).
+pub type Read = (Vec<List>, Option<Vec<bool>>, Values, Vec<Vec<u8>>);
 
 /// The chunk of a column, which holds `rows` rows: its metadata are
 /// `column`, and its pages are read from the file, no other byte is.
@@ -95,14 +95,7 @@ pub fn read(
         lists => count(meta.integer(5)?, MOST_VALUES / lists)
             .map_err(|_| bad("refused: a chunk of too many values"))?,
     };
-    // The dictionary comes first. Some writers say it is at 0 when there is
-    // none.
-    let data = meta.integer(9)?;
-    let dictionary = meta.number(11)?.unwrap_or(0);
-    let start = match dictionary > 0 && dictionary < data {
-        true => dictionary,
-        false => data,
-    };
+    let start = first(meta.integer(9)?, meta.number(11)?);
     let pages = file.at(start, meta.integer(7)?)?;
     let mut chunk = Chunk {
         leaf,
@@ -113,6 +106,8 @@ pub fn read(
         open: 0,
         present: (leaf.defined > leaf.lists.last().copied().unwrap_or(0)).then(Vec::new),
         values: Values::none(leaf.physical)?,
+        unsure: unsure(leaf),
+        reached: vec![Vec::new(); leaf.lists.len() + 1],
         repeats: Vec::new(),
         levels: Vec::new(),
         places: Vec::new(),
@@ -132,6 +127,20 @@ pub fn read(
     chunk.finish(rows)
 }
 
+/// Whether what is missing may be so at several levels, for each list that
+/// holds the values, then for the values.
+fn unsure(leaf: &Leaf) -> Vec<bool> {
+    leaf.depths().map(|(from, to)| to > from + 1).collect()
+}
+
+/// Where the pages of a chunk start, from where its first page of data and its
+/// dictionary are. The dictionary comes first. Some writers say it is at 0
+/// when there is none.
+pub fn first(data: i64, dictionary: Option<i64>) -> i64 {
+    let dictionary = dictionary.filter(|at| *at > 0 && *at < data);
+    dictionary.unwrap_or(data)
+}
+
 /// What the pages read so far hold.
 struct Chunk<'a> {
     leaf: &'a Leaf,
@@ -145,6 +154,9 @@ struct Chunk<'a> {
     open: usize,
     present: Option<Vec<bool>>,
     values: Values,
+    unsure: Vec<bool>,
+    /// The levels of the depths that are not sure.
+    reached: Vec<Vec<u8>>,
     /// Room that one page leaves to the next.
     repeats: Vec<u32>,
     levels: Vec<u32>,
@@ -249,6 +261,9 @@ impl Chunk<'_> {
             while let Some(start) = starts.get(depth) {
                 let list = &mut self.lists[depth];
                 list.present.push(level + 1 >= *start);
+                if self.unsure[depth] {
+                    self.reached[depth].push(level.min(start - 1) as u8);
+                }
                 list.ends.push(list.ends.last().copied().unwrap_or(0));
                 if level < *start {
                     break;
@@ -264,6 +279,9 @@ impl Chunk<'_> {
                 there += usize::from(level == defined);
                 if let Some(present) = &mut self.present {
                     present.push(level == defined);
+                }
+                if self.unsure[depth] {
+                    self.reached[depth].push(level as u8);
                 }
             }
         }
@@ -286,16 +304,19 @@ impl Chunk<'_> {
             let from = present.len();
             let defined = self.leaf.defined;
             let mut most = 0;
-            hybrid(
-                levels,
-                32 - defined.leading_zeros(),
-                count,
-                present,
-                |level| {
+            let width = 32 - defined.leading_zeros();
+            if self.unsure[0] {
+                self.levels.clear();
+                hybrid(levels, width, count, &mut self.levels, |level| level)?;
+                most = self.levels.iter().copied().max().unwrap_or(0);
+                present.extend(self.levels.iter().map(|level| *level == defined));
+                self.reached[0].extend(self.levels.iter().map(|level| *level as u8));
+            } else {
+                hybrid(levels, width, count, present, |level| {
                     most = most.max(level);
                     level == defined
-                },
-            )?;
+                })?;
+            }
             if most > defined {
                 return Err(bad("a level above that of the column"));
             }
@@ -347,7 +368,11 @@ impl Chunk<'_> {
             true => self.values.into_text()?,
             false => self.values,
         };
-        Ok((self.lists, self.present, values))
+        let reached = match self.reached.iter().all(Vec::is_empty) {
+            true => Vec::new(),
+            false => self.reached,
+        };
+        Ok((self.lists, self.present, values, reached))
     }
 }
 
@@ -411,20 +436,23 @@ fn hadoop(mut packed: &[u8], size: usize, out: &mut Vec<u8>) -> Option<()> {
         Some(u32::from_be_bytes(*length) as usize)
     }
     let mut part = Vec::new();
-    while out.len() < size {
+    // Of no data there is a block all the same, unless there is nothing.
+    let mut is_none = size == 0 && !packed.is_empty();
+    while out.len() < size || is_none {
         let end = out.len() + length(&mut packed)?;
         if end > size {
             return None;
         }
-        while out.len() < end {
+        while out.len() < end || is_none {
             let long = length(&mut packed)?;
             let (block, rest) = packed.split_at_checked(long)?;
             packed = rest;
             decode(Codec::Lz4Block, block, end - out.len(), &mut part).ok()?;
-            if part.is_empty() {
+            if part.is_empty() && !is_none {
                 return None;
             }
             out.extend_from_slice(&part);
+            is_none = false;
         }
     }
     packed.is_empty().then_some(())
@@ -442,6 +470,7 @@ mod tests {
             defined,
             lists: lists.to_vec(),
             text: false,
+            said: Default::default(),
         }
     }
 
@@ -455,6 +484,8 @@ mod tests {
             open: 0,
             present: Some(Vec::new()),
             values: Values::Int32(Vec::new()),
+            unsure: unsure(leaf),
+            reached: vec![Vec::new(); leaf.lists.len() + 1],
             repeats: Vec::new(),
             levels: Vec::new(),
             places: Vec::new(),
@@ -497,7 +528,7 @@ mod tests {
             let rows = levels.iter().filter(|one| one.0 == 0).count();
             chunk
                 .finish(rows)
-                .map(|(lists, present, _)| (lists, present))
+                .map(|(lists, present, ..)| (lists, present))
         };
         let list = |present: &[u8], ends: &[usize]| List {
             present: present.iter().map(|there| *there == 1).collect(),
@@ -543,6 +574,7 @@ mod tests {
         assert_eq!(unpacked(&[&size(9), &warp, &weft], 9), whole);
         assert_eq!(unpacked(&[&size(5), &warp, &size(4), &weft], 9), whole);
         assert_eq!(unpacked(&[&[]], 0), Ok(Vec::new()));
+        assert_eq!(unpacked(&[&size(0), &block(b"")], 0), Ok(Vec::new()));
         // What others wrote under the same name: a block alone, and a frame.
         assert_eq!(unpacked(&[&weft[4..]], 4), Ok(b"weft".to_vec()));
         let mut frame = Vec::new();

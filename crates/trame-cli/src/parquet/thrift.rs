@@ -11,7 +11,7 @@ pub fn bad(why: impl Into<String>) -> Error {
     Error(why.into())
 }
 
-fn missing() -> Error {
+pub fn missing() -> Error {
     bad("metadata of another shape than the format says")
 }
 
@@ -86,6 +86,12 @@ impl<'c> Fields<'c> {
             all.push((id, header & 15, field.get("value")));
         }
         Ok(Fields(all))
+    }
+
+    /// The number of each field, its type and its value: a boolean has none
+    /// but its type.
+    pub fn all(&self) -> impl Iterator<Item = (i64, u8, Option<Item<'c>>)> {
+        self.0.iter().copied()
     }
 
     pub fn has(&self, id: i64) -> bool {

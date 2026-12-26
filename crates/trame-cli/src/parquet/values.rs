@@ -1,6 +1,9 @@
 //! The values of a column, as they stand in memory.
 
+use std::ops::Range;
+
 use super::Error;
+use super::encode::start;
 use super::thrift::bad;
 
 /// The most bytes that the values of a chunk may be, all together: a few
@@ -55,6 +58,40 @@ fn place(ends: &[usize], at: usize) -> Option<std::ops::Range<usize>> {
 }
 
 impl Values {
+    /// Texts, one after the other.
+    pub fn text<T: AsRef<str>>(texts: impl IntoIterator<Item = T>) -> Values {
+        let (mut ends, mut all) = (Vec::new(), String::new());
+        for text in texts {
+            all.push_str(text.as_ref());
+            ends.push(all.len());
+        }
+        Values::Text { ends, all }
+    }
+
+    /// Bytes, one value after the other.
+    pub fn bytes<T: AsRef<[u8]>>(values: impl IntoIterator<Item = T>) -> Values {
+        let (mut ends, mut all) = (Vec::new(), Vec::new());
+        for value in values {
+            all.extend_from_slice(value.as_ref());
+            ends.push(all.len());
+        }
+        Values::Bytes { ends, all }
+    }
+
+    /// The name of their type.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Values::Boolean(_) => "BOOLEAN",
+            Values::Int32(_) => "INT32",
+            Values::Int64(_) => "INT64",
+            Values::Int96(_) => "INT96",
+            Values::Float(_) => "FLOAT",
+            Values::Double(_) => "DOUBLE",
+            Values::Bytes { .. } => "bytes",
+            Values::Text { .. } => "text",
+        }
+    }
+
     /// No value yet, of this physical type.
     pub fn none(physical: i64) -> Result<Values, Error> {
         Ok(match physical {
@@ -270,6 +307,59 @@ impl Values {
             _ => return Err(bad("a dictionary of another type than its column")),
         }
         Ok(())
+    }
+
+    /// Adds these values of others of the same type.
+    pub fn copy(&mut self, from: &Values, range: Range<usize>) {
+        fn end_to_end(
+            ends: &mut Vec<usize>,
+            held: usize,
+            from: &[usize],
+            range: Range<usize>,
+        ) -> Range<usize> {
+            let bytes = start(from, range.start)..start(from, range.end);
+            ends.extend(from[range].iter().map(|end| end - bytes.start + held));
+            bytes
+        }
+        match (self, from) {
+            (Values::Boolean(all), Values::Boolean(from)) => all.extend_from_slice(&from[range]),
+            (Values::Int32(all), Values::Int32(from)) => all.extend_from_slice(&from[range]),
+            (Values::Int64(all), Values::Int64(from)) => all.extend_from_slice(&from[range]),
+            (Values::Int96(all), Values::Int96(from)) => all.extend_from_slice(&from[range]),
+            (Values::Float(all), Values::Float(from)) => all.extend_from_slice(&from[range]),
+            (Values::Double(all), Values::Double(from)) => all.extend_from_slice(&from[range]),
+            (Values::Bytes { ends, all }, Values::Bytes { ends: e, all: from }) => {
+                let bytes = end_to_end(ends, all.len(), e, range);
+                all.extend_from_slice(&from[bytes]);
+            }
+            (Values::Text { ends, all }, Values::Text { ends: e, all: from }) => {
+                let bytes = end_to_end(ends, all.len(), e, range);
+                all.push_str(&from[bytes]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether these are the same values, to the bit: what is no number is
+    /// the same as itself.
+    pub fn same(&self, other: &Values) -> bool {
+        match (self, other) {
+            (Values::Float(one), Values::Float(other)) => {
+                one.len() == other.len()
+                    && one
+                        .iter()
+                        .zip(other)
+                        .all(|(one, other)| one.to_bits() == other.to_bits())
+            }
+            (Values::Double(one), Values::Double(other)) => {
+                one.len() == other.len()
+                    && one
+                        .iter()
+                        .zip(other)
+                        .all(|(one, other)| one.to_bits() == other.to_bits())
+            }
+            (one, other) => one == other,
+        }
     }
 
     /// The same bytes, as text.

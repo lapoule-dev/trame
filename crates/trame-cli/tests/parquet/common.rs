@@ -123,6 +123,11 @@ impl Kind {
         self.path.iter().filter(more).count() as i16
     }
 
+    /// Whether its values are bytes of a length that the schema gives.
+    pub fn is_fixed(&self) -> bool {
+        self.physical == Physical::FIXED_LEN_BYTE_ARRAY
+    }
+
     pub fn repeats(&self) -> bool {
         self.path.contains(&Repetition::REPEATED)
     }
