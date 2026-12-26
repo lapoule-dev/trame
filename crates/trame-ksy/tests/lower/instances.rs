@@ -368,11 +368,31 @@ types:
         &map.replace('$', ""),
         r#"0902010c0d0e0f10 => {"lead":9,"map":{"n":2,"list":{"at":1,"name":"0f10","again":"0e0f"},"names":{"data":"0e0f10"}}}"#,
     );
-    // Two instances read the type: which map is named is not known, and the
-    // first type is asked, while it reads the map.
-    let twice = unread(&lowered(&map.replace('$', ", other: {pos: 1, type: map}")));
-    let expected = "t::list/name <- t/map: instance/asked for by what is read in it";
-    assert!(twice.iter().any(|one| one == expected), "{twice:?}");
+    // Two instances read the type: what the first type gives is asked for
+    // once both are read.
+    reads(
+        &map.replace('$', ", other: {pos: 1, type: map}"),
+        r#"0902010c0d0e0f10 => {"lead":9,"map":{"n":2,"list":{"at":1,"name":"0f10","again":"0e0f"},"names":{"data":"0e0f10"}},"other":{"n":2,"list":{"at":1,"name":"0f10","again":"0e0f"},"names":{"data":"0e0f10"}}}"#,
+    );
+}
+
+#[test]
+fn a_size_that_the_description_says_makes_nothing_wait() {
+    // What `at` names of the instance that is placed by it is a number.
+    let source = described(
+        "
+seq: [{id: lead, type: u1}]
+instances: {foot: {pos: at, type: foot}, at: {value: _io.size - $ - 3}}
+types:
+  foot: {seq: [{id: op, type: u1}, {id: list, type: list}]}
+  list: {seq: [{id: h, type: u1}], instances: {name: {pos: _root.at - 1, type: u1}}}
+",
+    );
+    let [named, written] = ["foot.op._sizeof", "1"].map(|size| {
+        let plan = lowered(&source.replace('$', size)).plan;
+        format!("{plan:?}")
+    });
+    assert_eq!(named, written);
 }
 
 #[test]
