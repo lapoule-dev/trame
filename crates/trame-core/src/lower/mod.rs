@@ -446,7 +446,7 @@ use refusals::{NOT_YET, OF_A_PARAMETER, SO_FAR};
 use simpler::simpler;
 use work::out_of_work;
 
-pub use left_out::LeftOut;
+pub use left_out::{LeftOut, Unexplained};
 
 /// How many times everything is written again before giving up. Each time
 /// brings at least one more value to keep or to pass on.
@@ -493,6 +493,9 @@ pub struct Field {
     /// that is read at a position may be anywhere in the input: they need
     /// not be among those of the structure that holds it.
     pub instance: Option<usize>,
+    /// Whether its bytes are said to be explained by nothing
+    /// ([`What::Opaque`]): see [`Lowered::unexplained`].
+    pub unexplained: bool,
 }
 
 /// How the bytes of a field are read.

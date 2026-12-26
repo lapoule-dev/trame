@@ -236,8 +236,8 @@ impl<'a> Lowerer<'a> {
                 types = below;
                 bits
             }
-            (None, What::Bytes | What::Str { .. } | What::Switch(_)) => return None,
-            (None, What::Opaque | What::Text(_) | What::Composite { .. }) => return None,
+            (None, What::Bytes | What::Opaque | What::Str { .. } | What::Switch(_)) => return None,
+            (None, What::Text(_) | What::Composite { .. }) => return None,
             (None, What::TypeParam(_)) => return None,
         };
         // Structures that end inside a byte do not all take as much.

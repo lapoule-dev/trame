@@ -185,6 +185,7 @@ mod tests {
                     reading: reading.clone(),
                     names: *names,
                     instance: None,
+                    unexplained: false,
                 })
                 .collect(),
             enums: enums.iter().map(named).collect(),
