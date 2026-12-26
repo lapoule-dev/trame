@@ -786,6 +786,14 @@ impl<'a, S: Source> Values<'a, S> {
             let Some(arg) = self.args(at, one.ty, held)?.get(index) else {
                 return unsupported(none);
             };
+            let by = self.ty(self.structure(held.by).ty);
+            let instance = held.place.checked_sub(by.seq.len());
+            let instance = instance.map(|index| by.instances[index].id.as_str());
+            if self.known.is_later(instance, arg) {
+                return unsupported(
+                    "parameter made of an instance that may not have been there yet",
+                );
+            }
             let from = Place {
                 within: held.by,
                 field: Some(held.place),
@@ -861,7 +869,7 @@ impl<'a, S: Source> Values<'a, S> {
         };
         let id = &self.ty(ty).instances[index].id;
         let mut parts = [Some(value), cond.as_ref()].into_iter().flatten();
-        if parts.any(|part| self.known.is_later(id, part)) {
+        if parts.any(|part| self.known.is_later(Some(id), part)) {
             return unsupported("instance made of one that may not have been there yet");
         }
         if let Some(cond) = cond

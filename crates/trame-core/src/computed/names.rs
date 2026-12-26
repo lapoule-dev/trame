@@ -241,9 +241,12 @@ impl Known {
     }
 
     /// Whether an expression names an instance that is there by the end,
-    /// and may not have been when the sequence asked for this.
-    pub(super) fn is_later(&self, id: &str, expr: &Expr) -> bool {
-        !self.later.is_empty() && self.asked(id).is_some() && names_one(expr, &self.later)
+    /// and may not have been when the sequence asked for this instance, or
+    /// for what a field of it hands.
+    pub(super) fn is_later(&self, id: Option<&str>, expr: &Expr) -> bool {
+        !self.later.is_empty()
+            && id.is_none_or(|id| self.asked(id).is_some())
+            && names_one(expr, &self.later)
     }
 
     /// Whether something may ask for this while a stream is not at rest,
