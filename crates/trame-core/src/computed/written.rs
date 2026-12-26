@@ -35,6 +35,7 @@ impl<'a> Slot<'a> {
             within: self.0.by,
             field: Some(self.0.place),
             index: self.0.index,
+            added: false,
             when: When::Unknown,
         }
     }
@@ -156,6 +157,7 @@ impl<'a, S: Source> Values<'a, S> {
             within: at,
             field: None,
             index: None,
+            added: false,
             when: When::Unknown,
         };
         let is = |expr: &'a Expr| self.settle(|| self.work_out(expr, from)).ok();

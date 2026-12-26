@@ -170,6 +170,7 @@ impl<'a> Values<'a, Spans<'a>> {
             within: read.held.by,
             field: Some(read.held.place),
             index: read.held.index,
+            added: false,
             when: begins.map_or(When::Unknown, When::Read),
         }
     }
@@ -191,6 +192,7 @@ impl<'a> Values<'a, Spans<'a>> {
             within: read.held.by,
             field: None,
             index: None,
+            added: false,
             when: When::Unknown,
         };
         let stream = self.settle(|| match io {
@@ -428,6 +430,7 @@ impl<'a> Values<'a, Spans<'a>> {
             within,
             field: held.map(|held| held.place),
             index: held.and_then(|held| held.index),
+            added: false,
             when: When::Unknown,
         };
         match self.table(one.ty).get(name) {

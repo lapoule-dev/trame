@@ -122,6 +122,7 @@ impl<'a> Values<'a, Spans<'a>> {
                     within: read.held().by,
                     field: None,
                     index: read.held().index.or_else(holder),
+                    added: false,
                     when: When::Unknown,
                 },
             };
@@ -411,6 +412,7 @@ impl<'a> Values<'a, Spans<'a>> {
             within: by,
             field: None,
             index: None,
+            added: false,
             when: When::Unknown,
         };
         let stream = self.settle(|| match self.elsewhere(field.held) {
