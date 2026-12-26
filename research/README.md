@@ -85,7 +85,7 @@ in the order to test them.
 | `02-boundaries` | Do the statistics of neighbouring bytes find the fields? (rank 22) | No, as predicted: median F1 of 0.22 and 0.19 at the exact place, under the blind rule "a cut every 2 bytes" (0.36). |
 | `03-description-against-compressors` | Does the true description shorten the file, with the files there are? (rank 7) | Not settled: the measure paid bytes several times. Asked again in `04`. |
 | `04-each-byte-once` | The same, with each byte paid once and a code that may ignore the description | As predicted, after `03` was read: the data of 47 files of 220 is shorter, by 1.9 % at the median; with its own cost the description beats the null for 3 types of 101. |
-| `05-what-follows` | What is it worth in bits that a value which follows from others need not be sent, with the writer as decoder? (ranks 1 and 7) | |
+| `05-what-follows` | What is it worth in bits that a value which follows from others need not be sent, with the writer as decoder? (ranks 1 and 7) | As predicted: the writer makes again 186 files of 186; a value follows in 185; the data of 116 files is shorter, against 41; with its own cost the description still beats the null for 2 types of 91. The claim pays, not the description. |
 
 ## The instrument
 
@@ -179,10 +179,10 @@ be measured. They are ranks 11, 12 and 19 of the review.
 ## Order
 
 Done first, since they need the files and the true descriptions only:
-notebooks 00 to 04. Next: a code whose decoder is the writer, which sends
-neither the values that a description fixes nor the numbers that follow
-from others, against the null (ranks 1 and 7, and what notebook 04 leaves
-open); the null inputs, with the choice of the structure paid for (rank 2);
+notebooks 00 to 05. Next: evidence counted claim by claim, a relation
+against the chance that it holds by accident, on true relations and on
+relations drawn at random (rank 9, and what notebook 05 leaves open); the
+null inputs, with the choice of the structure paid for (rank 2);
 the census of constructs over the gallery and of the occurrences of each
 rule (ranks 3 and 4); then what needs false structures made from true ones
 (ranks 6 to 12). The questions of
