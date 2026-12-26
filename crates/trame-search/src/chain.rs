@@ -9,6 +9,12 @@
 //! record whose tag is the same value in every view, for the first time in
 //! each: the records then go on until that tag, and what follows is a leaf
 //! to the end.
+//!
+//! A relation needs something that varies: a shape is proposed only when
+//! the length of the records that it reads takes two values at least, all
+//! views together. A length that is worth the same in every record seen is
+//! not shown to be a length: bytes that are always the same would walk as
+//! well, and a file where they differ would be refused.
 
 use std::collections::BTreeMap;
 
@@ -110,6 +116,28 @@ fn walks(views: &[View], from: usize, chain: &Chain, reached: &mut Reached) -> O
     Some(all)
 }
 
+/// The records of a walk that a chain reads: all of them, or those up to
+/// the first whose tag is its last.
+fn read<'a>(records: &'a [Record], chain: &Chain) -> &'a [Record] {
+    let last = match chain.until {
+        Some(tag) => records.iter().position(|record| record.tag == tag),
+        None => records.len().checked_sub(1),
+    };
+    last.map_or(&records[..0], |last| &records[..=last])
+}
+
+/// Whether the length of the records that a chain reads takes two values at
+/// least, all views together.
+fn varies(walks: &Walks, chain: &Chain) -> bool {
+    let read = walks
+        .records
+        .iter()
+        .flat_map(|records| read(records, chain));
+    let mut lengths = read.map(|record| record.length);
+    let first = lengths.next();
+    lengths.any(|length| Some(length) != first)
+}
+
 /// What the bytes of the leaf would take as this chain: what comes before
 /// the records, their tags, their lengths, their bodies, and what comes
 /// after the last when they stop at a tag.
@@ -120,11 +148,7 @@ fn after(seen: &Seen, from: usize, chain: &Chain, walks: &Walks) -> f64 {
     let (mut before, mut bodies) = (Counts::default(), Counts::default());
     let mut rests = Counts::default();
     for (view, records) in seen.leaf.views.iter().zip(&walks.records) {
-        let last = match chain.until {
-            Some(tag) => records.iter().position(|record| record.tag == tag),
-            None => records.len().checked_sub(1),
-        };
-        let read = last.map_or(&records[..0], |last| &records[..=last]);
+        let read = read(records, chain);
         let end = read.last().map_or(from, |record| record.body.1);
         before.add_bytes(&view.bytes[..from]);
         // The bodies are what the records hold that is no tag and no
@@ -212,6 +236,11 @@ pub(crate) fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Dra
             let stops = stops.into_iter().take(STOPS).map(|(tag, _)| Some(tag));
             for until in walks.lands.then_some(None).into_iter().chain(stops) {
                 chain.until = until;
+                // Nothing shows that a number which never varies is a
+                // length.
+                if !varies(&walks, &chain) {
+                    continue;
+                }
                 drafts.push(Draft {
                     kind: Kind::Chain,
                     words: words(from, &chain),

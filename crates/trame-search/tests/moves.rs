@@ -156,7 +156,11 @@ fn a_chain_stops_at_the_first_record_of_its_last_tag() {
     let mut random = Random::new(18);
     let file = |random: &mut Random| {
         let tags = [0xa0, 0xa1, 0xee, 0xa0, 0xa1, 0xee, 0xa1];
-        let records = tags.map(|tag| record(tag, &random.among(b"abc", 12)));
+        let body = |random: &mut Random| {
+            let len = 10 + random.below(5);
+            random.among(b"abc", len)
+        };
+        let records = tags.map(|tag| record(tag, &body(random)));
         records.concat()
     };
     let files: Vec<Vec<u8>> = (0..6).map(|_| file(&mut random)).collect();
@@ -208,7 +212,11 @@ fn the_tag_of_a_body_is_that_of_the_record_around_it() {
     // Records whose bodies are bytes, or records themselves.
     let mut random = Random::new(20);
     let inner = |random: &mut Random| {
-        let records = [1, 2, 3, 2].map(|tag| record(tag, &random.among(b"xyz", 10)));
+        let body = |random: &mut Random| {
+            let len = 8 + random.below(5);
+            random.among(b"xyz", len)
+        };
+        let records = [1, 2, 3, 2].map(|tag| record(tag, &body(random)));
         records.concat()
     };
     let file = |random: &mut Random| {
@@ -324,7 +332,10 @@ fn a_leaf_whose_size_is_worked_out_keeps_its_place() {
     let mut random = Random::new(22);
     let file = |random: &mut Random| {
         let tags = [0xa0, 0xa1, 0xa0, 0xa2];
-        let body = |random: &mut Random| [&b"ID"[..], &random.bytes(12)].concat();
+        let body = |random: &mut Random| {
+            let len = 12 + random.below(4);
+            [&b"ID"[..], &random.bytes(len)].concat()
+        };
         let records = tags.map(|tag| record(tag, &body(random)));
         records.concat()
     };

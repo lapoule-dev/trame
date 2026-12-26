@@ -19,6 +19,10 @@
 //! | case | the bodies of one tag value, as a type of their own |
 //! | cut | its first bytes, and the rest |
 //! | number | a `u1`, a `u2` or a `u4` |
+//!
+//! A move claims only what the views show. A chain is proposed only when
+//! the length of its records takes two values at least, all views
+//! together: nothing shows that a number which never varies is a length.
 
 use std::collections::BTreeMap;
 use std::num::NonZero;
