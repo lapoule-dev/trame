@@ -187,6 +187,7 @@ mod function;
 pub mod known;
 mod make;
 mod moves;
+pub mod nodes;
 mod parts;
 mod reader;
 mod run;

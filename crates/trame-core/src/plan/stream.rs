@@ -9,6 +9,7 @@ use super::function::{
     Broken, Functions, Given, Handed, Not, RECORD, SoFar, Unhanded, handed, numbers,
 };
 use super::make::{DIGITS, Part, Turn, Unmade, decimal};
+use super::nodes::{self, Answer, Unanswered};
 use super::reader::{Left, Made, NotRead};
 use super::run::{Recorded, Span};
 use super::{Num, RUN_STEP};
@@ -408,6 +409,22 @@ impl Streams {
                     levels,
                     called_for,
                 };
+                if nodes::is_own(name) {
+                    let asked = nodes::asked(run, functions.trees(), name, args, left);
+                    let Answer { bytes, from } = match asked {
+                        Ok(answer) => answer,
+                        Err(Unanswered::Steps) => return Err(no_step(left)),
+                        Err(Unanswered::Told) => {
+                            return Err(Over::Function(Broken::NotTold(name.into())));
+                        }
+                        Err(Unanswered::Not(why)) => {
+                            let name = name.into();
+                            return Ok(Err(Undecoded::Function { name, why }));
+                        }
+                    };
+                    self.fits(bytes.len(), left)?;
+                    return Ok(Ok(self.keep(bytes, from, left)));
+                }
                 let args = match handed(run, functions, args, left) {
                     Ok(args) => args,
                     Err(not) => return not_handed(not, name, left),

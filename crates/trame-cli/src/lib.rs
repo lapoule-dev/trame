@@ -959,7 +959,11 @@ impl Parser {
     /// `fields` holds.
     pub fn values<'a>(&'a self, input: &'a [u8], fields: &'a Parsed) -> Result<Values<'a>, Failed> {
         let filled = match self.computed() {
-            Some(known) => with_computed((&self.library, known), &self.lowered, fields, input),
+            Some(known) => {
+                // The library as the fields of the plan were read from it.
+                let described = (self.shown.library(), known);
+                with_computed(described, &self.lowered, fields, input)
+            }
             None => contents(&self.lowered, fields, input).map(|contents| Filled {
                 contents,
                 uncomputed: Vec::new(),

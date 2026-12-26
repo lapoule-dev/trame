@@ -19,6 +19,7 @@ mod lower_nav_model;
 mod lower_process;
 mod lower_text;
 mod nesting;
+mod syntax_layers;
 mod syntax_values;
 mod tree_index;
 mod types_of_values;

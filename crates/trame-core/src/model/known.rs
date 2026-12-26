@@ -1,9 +1,9 @@
 //! Structures written by hand in the model, each with something that a
 //! Kaitai description cannot say ([`super::enrich`]).
 //!
-//! They show what each enrichment is for, and every engine reads and writes
-//! them, but for [`record_in_json`]: a layer that is a syntax is refused by
-//! name. [`json`], [`yaml`] and [`lines`] read what the plans of the same
+//! They show what each enrichment is for, and every engine reads them, and
+//! writes them but for [`record_in_json`]: what stands under a layer that is
+//! a syntax is read, and not written yet. [`json`], [`yaml`] and [`lines`] read what the plans of the same
 //! syntaxes in [`crate::plan::known`] read; the first two say what each piece
 //! is worth too, so that a file is the data it writes.
 

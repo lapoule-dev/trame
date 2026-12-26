@@ -437,16 +437,19 @@ fn an_unknown_codec_level_or_setting_is_refused() {
 
 #[test]
 fn the_lowering_refuses_by_name_the_layers_that_a_plan_cannot_say() {
-    let is = |library: Library, said: &str| {
-        assert_eq!(refused(&library), [format!("t/_unnamed0: enrich/{said}")]);
+    let says = |library: Library, said: &str| {
+        assert_eq!(refused(&library), [format!("t/_unnamed0: {said}")]);
     };
-    // A syntax gives a tree, wherever it is among the layers.
-    is(under(vec![frozen(Codec::Json)]), "layer that is json");
-    is(under(vec![frozen(Codec::Yaml)]), "layer that is yaml");
+    let is = |library: Library, said: &str| says(library, &format!("enrich/{said}"));
+    // A syntax gives a tree, wherever it is among the layers: bytes are not
+    // read there, and no value chooses it.
+    let bytes = "tree/bytes read where a syntax gives a tree";
+    says(under(vec![frozen(Codec::Json)]), bytes);
+    says(under(vec![frozen(Codec::Yaml)]), bytes);
     let both = vec![frozen(Codec::Gzip), frozen(Codec::Json)];
-    is(under(both), "layer that is json");
+    says(under(both), bytes);
     let cases = [(Some("1"), Some(Codec::Hex)), (None, Some(Codec::Json))];
-    is(chosen("1", &cases), "layer that is json");
+    says(chosen("1", &cases), "tree/syntax that a value chooses");
     // Nothing says where its bytes end, and bits are no bytes.
     let over = |attr| {
         holding(vec![Attr {

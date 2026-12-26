@@ -320,6 +320,41 @@ pub(crate) fn within<'a>(
     Ok(given?.0)
 }
 
+/// What the piece of a text at a place of a run is worth by itself, as
+/// [`within`] gives it among the others: a text with what stands for
+/// something else undone, a number, or what the piece is said to be. One
+/// that holds values, a list or a map, is not worth one.
+pub(crate) fn worth_alone<'a>(
+    lowered: &'a Lowered,
+    run: Recorded<'a>,
+    index: usize,
+    input: &'a [u8],
+) -> Result<Contents<'a>, Unwritten> {
+    let malformed = |what| Wrong::Malformed(what).of(index);
+    let span = run.spans.get(index);
+    let span = span.ok_or_else(|| malformed("not a field of the run"))?;
+    let field = lowered.fields.get(span.field as usize);
+    let field = field.ok_or_else(|| malformed("not a field of the plan"))?;
+    let bytes = run.bytes(input, span);
+    let bytes = bytes.ok_or_else(|| malformed("not bytes of the input"))?;
+    let mut to = Builder::with_room(1);
+    match &field.reading {
+        Reading::Means(Meaning::Text | Meaning::Char) if span.inside != 0 => {
+            let texts = Texts::new(lowered, One(run, FIRST, None), input);
+            texts.of_pieces(&mut to, index)?;
+        }
+        Reading::Means(Meaning::Text) => {
+            let text = utf8(bytes).ok_or(NOT_UTF8);
+            to.str(text.map_err(|wrong| wrong.of(index))?);
+        }
+        Reading::Means(Meaning::Number { .. } | Meaning::Is(_)) if span.inside == 0 => {
+            value_of(&mut to, lowered, field, bytes).map_err(|wrong| wrong.of(index))?;
+        }
+        _ => return Err(malformed("not a piece of a text that is worth one value")),
+    }
+    Ok(to.finish())
+}
+
 /// What a structure computes that is not known while the file is read.
 pub(crate) struct NotYet {
     pub(crate) what: Uncomputed,
