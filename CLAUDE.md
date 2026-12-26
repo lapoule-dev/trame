@@ -379,8 +379,10 @@ crates/
   trame-testing what the tests share: a description, its plan or what is
                 refused of it, its data by every engine, the samples
   trame-lab     the instrument of the research: `trame-lab spans`, where
-                each field of a file is and the bytes that were decoded,
-                for the notebooks of `research/`; it judges nothing
+                each field of a file is and the bytes that were decoded;
+                `trame-lab follows`, which values of a file the writer
+                works out again from the rest; for the notebooks of
+                `research/`; it judges nothing
   xtask         the commands of the repository: `cargo xtask`, checks and
                 the pack of known formats: `cargo xtask formats
                 kaitai/formats formats FILE`, then `TRAME_FORMATS=FILE` for
