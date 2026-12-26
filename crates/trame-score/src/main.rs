@@ -13,7 +13,10 @@
 //! where an import that starts with `/` is looked for, before the directory
 //! of the description.
 //!
-//! It prints one JSON document to standard output, and ends with 0. What is
+//! It prints one JSON document to standard output, and ends with 0. With
+//! the score comes what paid the bytes of the first file seen that the
+//! description reads ([`trame_score::leaves`]): where each leaf is, its
+//! field, what it is and its bits, and no byte of the file. What is
 //! wrong with its arguments goes to standard error, and it ends with 2.
 
 #![forbid(unsafe_code)]
@@ -27,7 +30,7 @@ use serde::Serialize;
 use trame_cli::corpus::args::given;
 use trame_cli::{Engine, Parser};
 use trame_score::set::Set;
-use trame_score::{Files, Partial, Score};
+use trame_score::{Files, Leaf, Partial, Score};
 
 const USAGE: &str =
     "usage: trame-score [-I DIRECTORY]... DESCRIPTION.ksy SEEN.tsv COUNT HELD.tsv STORE
@@ -59,6 +62,13 @@ struct Report {
     held: Size,
     score: Score,
     not_read: Vec<NotRead>,
+    /// The place, among the files seen, of the first that the description
+    /// reads: nothing when it reads none.
+    spans_of: Option<usize>,
+    /// What paid the bytes of that file: `[start, end, path, what, bits]`
+    /// for each leaf, in the order of the walk, then for each run of bytes
+    /// that no leaf paid.
+    spans: Vec<(u64, u64, String, String, f64)>,
     seconds: f64,
 }
 
@@ -77,8 +87,9 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
     };
     let begun = Instant::now();
     let is_null = description == "--null";
-    let Partial { score, not_read } = match is_null {
-        true => trame_score::score_where_read(&trame_score::null(), &files),
+    let null = trame_score::null();
+    let parser = match is_null {
+        true => None,
         false => {
             let description = Path::new(description);
             let mut dirs = dirs;
@@ -87,10 +98,23 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
                 _ => PathBuf::from("."),
             });
             let parser = Parser::load_from(description, &dirs, Engine::Reference);
-            let parser = parser.map_err(|error| format!("{}: {error}", description.display()))?;
-            trame_score::score_parser(&parser, &files)
+            Some(parser.map_err(|error| format!("{}: {error}", description.display()))?)
         }
     };
+    let Partial { score, not_read } = match &parser {
+        None => trame_score::score_where_read(&null, &files),
+        Some(parser) => trame_score::score_parser(parser, &files),
+    };
+    // The first file seen that is read, with what paid its bytes.
+    let leaves = |file: usize| match &parser {
+        None => trame_score::leaves(&null, seen_bytes[file]),
+        Some(parser) => trame_score::leaves_parser(parser, seen_bytes[file]),
+    };
+    let first = (0..seen_bytes.len()).find_map(|file| Some((file, leaves(file).ok()?)));
+    let (spans_of, spans) = first.unzip();
+    let span = |leaf: Leaf| (leaf.start, leaf.end, leaf.path, leaf.what, leaf.bits);
+    let spans: Vec<Leaf> = spans.unwrap_or_default();
+    let spans = spans.into_iter().map(span).collect();
     let not_read = not_read.into_iter().map(|one| NotRead {
         file: one.file,
         name: one.file.and_then(|file| seen.names.get(file).cloned()),
@@ -108,6 +132,8 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
         },
         score,
         not_read: not_read.collect(),
+        spans_of,
+        spans,
         seconds: begun.elapsed().as_secs_f64(),
     })
 }

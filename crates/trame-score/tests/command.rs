@@ -40,6 +40,12 @@ fn printed(test: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let description = "meta: {id: marked}\nseq:\n  - {id: magic, contents: AB}\n  \
                        - {id: n, type: u1}\n  - {id: rest, size-eos: true}\n";
     files.push(("marked.ksy".into(), description.as_bytes().to_vec()));
+    // One that reads the second file alone, and one that reads none.
+    for (name, contents) in [("second", "other"), ("none", "zzz")] {
+        let description =
+            format!("meta: {{id: {name}}}\nseq:\n  - {{id: magic, contents: {contents}}}\n");
+        files.push((format!("{name}.ksy"), description.into_bytes()));
+    }
     let files: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(name, bytes)| (&**name, &**bytes))
@@ -64,6 +70,49 @@ fn the_null_is_scored_on_the_first_files_of_a_manifest() {
     assert_eq!(score["data_bits"], score["null_bits"]);
     assert_eq!(score["held"]["possible"], 2);
     assert_eq!(report["not_read"], serde_json::json!([]));
+    // What paid the bytes of the first file: all of them, as bytes.
+    assert_eq!(report["spans_of"], 0);
+    let spans = report["spans"].as_array().unwrap();
+    assert_eq!(spans.len(), 1, "{out}");
+    assert_eq!(
+        spans[0].as_array().unwrap()[..4],
+        serde_json::json!([0, 4, "null/bytes", "bytes"])
+            .as_array()
+            .unwrap()[..]
+    );
+}
+
+#[test]
+fn the_leaves_of_the_first_file_that_is_read_are_printed() {
+    let args = ["marked.ksy", "files.tsv", "3", "held.tsv", "store"];
+    let (_, out, _) = printed("leaves", &args);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["spans_of"], 0, "{out}");
+    let expected = serde_json::json!([
+        [0, 2, "marked/magic", "constant", 0.0],
+        [2, 3, "marked/n", "u1", 8.0],
+        [3, 4, "marked/rest", "bytes", 8.0]
+    ]);
+    assert_eq!(report["spans"], expected, "{out}");
+    // The first file seen is not read: the leaves are those of the second.
+    let args = ["second.ksy", "files.tsv", "3", "held.tsv", "store"];
+    let (_, out, _) = printed("leaves-second", &args);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["score"]["files"], 1, "{out}");
+    assert_eq!(report["spans_of"], 1, "{out}");
+    let expected = serde_json::json!([[0, 5, "second/magic", "constant", 0.0]]);
+    assert_eq!(report["spans"], expected, "{out}");
+    // No file is read: there are no leaves, and no file that they are of.
+    let args = ["none.ksy", "files.tsv", "3", "held.tsv", "store"];
+    let (code, out, _) = printed("leaves-none", &args);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (code, &report["score"]["files"]),
+        (Some(0), &0.into()),
+        "{out}"
+    );
+    assert_eq!(report["spans_of"], Value::Null);
+    assert_eq!(report["spans"], serde_json::json!([]));
 }
 
 #[test]

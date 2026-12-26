@@ -324,8 +324,23 @@ pub fn score_on(
 /// takes when the file is the first to be coded, as the first file seen is.
 /// The length of the file is not among them.
 pub fn leaves(library: &Library, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
-    let parser = parser(library)?;
-    let parsed = possible(&parser, file).map_err(|why| Impossible { file: Some(0), why })?;
+    told(&parser(library)?, library, file)
+}
+
+/// [`leaves`], for a description that a parser was made of already, as one
+/// that was read from a file is.
+pub fn leaves_parser(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
+    match parser.library() {
+        Some(library) => told(parser, library, file),
+        None => {
+            let why = Why::NoParser("the description of the parser cannot be read".into());
+            Err(Impossible { file: None, why })
+        }
+    }
+}
+
+fn told(parser: &Parser, library: &Library, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
+    let parsed = possible(parser, file).map_err(|why| Impossible { file: Some(0), why })?;
     let lowered = parser.lowered();
     let mut coding = Coding::new(lowered, library);
     coding.told = Some(Vec::new());
