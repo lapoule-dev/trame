@@ -100,6 +100,36 @@ fn the_kind_of_a_field_is_what_the_truth_says_it_is() {
 }
 
 #[test]
+fn a_field_of_which_nothing_is_said_is_a_magic_padding_or_a_payload() {
+    let format = families::format(Family::Sized, 1, 0x131).unwrap();
+    // Nothing was said of these fields: what they are tells what they are
+    // for.
+    assert_eq!(
+        format.role(&leaf(0, 2, "other/field", "constant")),
+        Role::Magic
+    );
+    assert_eq!(format.role(&leaf(0, 2, "", "gap")), Role::Padding);
+    assert_eq!(
+        format.role(&leaf(0, 2, "other/field", "u2le")),
+        Role::Payload
+    );
+    assert_eq!(
+        format.role(&leaf(0, 2, "other/field", "bytes")),
+        Role::Payload
+    );
+    // What was said of a field holds whatever it is.
+    let (path, role) = format.roles.iter().next().unwrap();
+    assert_eq!(format.role(&leaf(0, 2, path, "constant")), *role);
+    assert_eq!(format.role(&leaf(0, 2, path, "bytes")), *role);
+    // A file has no bytes that no field reads here, and labels say so of
+    // bytes that no leaf covers.
+    let labels = format.labels(4, &[leaf(1, 3, "other/field", "u2le")]);
+    let roles: Vec<Role> = labels.iter().map(|label| label.role).collect();
+    assert_eq!(roles, [Role::Padding, Role::Payload, Role::Padding]);
+    assert_eq!(labels[0].field, "");
+}
+
+#[test]
 fn the_types_that_a_composite_is_given_are_no_part_of_the_path_of_a_field() {
     assert_eq!(plain_path("list<a::b>/count"), "list/count");
     assert_eq!(plain_path("list<pair<u1>>/count"), "list/count");
