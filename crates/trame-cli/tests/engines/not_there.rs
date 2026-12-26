@@ -75,6 +75,22 @@ fn what_is_not_reached_asks_nothing() {
     );
 }
 
+/// What a field is read under may ask it of itself, or of one that asks it
+/// back: that is followed once.
+#[test]
+fn conditions_that_ask_one_another_in_a_circle_end() {
+    held(
+        r#"
+        seq: [$a, {id: f, type: s, if: a == 9 or f.q == 1}, $e], types: {$s} => 01 => no match
+        => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"e":4}
+        seq: [$a, {id: f, type: s, if: a == 9 or g.q == 1}, {id: g, type: s, if: a == 9 or f.q == 1}, {id: b, type: u1, if: g.q == 4 and f.q == 3}], types: {$s} => 01 => no match
+        => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"g":{"q":4,"h":{"r":6},"l":[7],"c":5,"v":3},"b":8}
+        seq: [$a, {id: f, type: s, if: k}, {id: b, type: u1, if: k and f.q == 3}, $e], instances: {k: {value: a == 9 or f.l.size == 1}}, types: {$s} => 01 => no match
+        => 09 => {"a":9,"f":{"q":3,"h":{"r":2},"l":[5],"c":4,"v":3},"b":4,"e":6,"k":true}
+        "#,
+    );
+}
+
 #[test]
 fn each_part_of_a_field_asks() {
     held(
