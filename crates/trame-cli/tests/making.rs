@@ -363,6 +363,9 @@ fn an_instance_stands_where_its_position_says() {
         seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 2, type: u2}} => {a: 1, b: 2} => 010002
         seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 4, type: u2}, c: {pos: 3, type: u1}} => {a: 1, b: 2, c: 3} => 0100020300 (1 unsaid from 4)
         seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0001020009 (2 unsaid from 0 of a)
+        # What stands around it may say its bytes as well as what is in it.
+        seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0001020009 (2 unsaid from 0 of a)
+        seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {pos: 0, type: u4}} => {a: {}, b: 9, c: 16909060} => 0102030409
         seq: [{id: n, type: u1}, {id: a, type: s, size: n}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0300010209 (1 unsaid from 0 of a)
         => {n: 2, a: {}, b: 9, c: 258} => n: 2 is given, and 3 follows from the rest / 0300010209 (1 unsaid from 0 of a) n: 3, not 2
         => {n: 4, a: {}, b: 9, c: 258} => 040001020009 (2 unsaid from 0 of a)

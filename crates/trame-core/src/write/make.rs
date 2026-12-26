@@ -1863,11 +1863,26 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// window that is decoded is a stream, after those that hold it.
     fn laid_out(mut self, end: usize) -> Made {
         let mut unsaid: Option<Unsaid> = None;
-        for one in self.windows.iter().filter(|one| !one.is_filled) {
-            let (gaps, end) = gaps(&one.said, &one.held);
+        for (window, one) in self.windows.iter().enumerate() {
+            if one.is_filled {
+                continue;
+            }
+            // What holds one may be written where it stands once it is over:
+            // it has all that is said there, but when there is no room for
+            // the window in it, and the file is made again.
+            let (mut around, mut base) = (window, 0);
+            while let Some((into, at)) = self.windows[around].stands
+                && self.windows[around].undo.is_none()
+                && !self.more.contains_key(&around)
+            {
+                (around, base) = (into, base + at);
+            }
+            let long = one.said.len();
+            let said = &self.windows[around].said[base..base + long];
+            let (gaps, end) = gaps(said, &one.held);
             let mut gaps = gaps
                 .into_iter()
-                .chain(Some(end..one.said.len()).filter(|after| !after.is_empty()))
+                .chain(Some(end..long).filter(|after| !after.is_empty()))
                 .peekable();
             let Some(first) = gaps.peek().map(|first| first.start) else {
                 continue;
