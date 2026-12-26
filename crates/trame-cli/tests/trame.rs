@@ -319,7 +319,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 36] = [
+    let cases: [(&[&str], &str); 40] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -364,7 +364,7 @@ fn arguments_that_make_no_command_are_refused() {
         ),
         (
             &["write", &format, &png],
-            "write: nothing to change, --set says what",
+            "write: nothing to change, --set, --add or --remove says what",
         ),
         (&["write", &format, &png, "--set"], "--set: no name"),
         (
@@ -377,8 +377,18 @@ fn arguments_that_make_no_command_are_refused() {
         ),
         (
             &["parse", "--set", "a=1", &format, &png],
-            "--set is for write",
+            "--set, --add and --remove are for write",
         ),
+        (
+            &["check", "--remove", "a", &format, &png],
+            "--set, --add and --remove are for write",
+        ),
+        (
+            &["write", "--add", "a[]=1", &format, &png],
+            "--add: it takes JSON, as PATH:=JSON",
+        ),
+        (&["write", &format, &png, "--add"], "--add: no name"),
+        (&["write", &format, &png, "--remove"], "--remove: no path"),
         (
             &[
                 "write", "--format", "parquet", "--set", "a=1", "--column", "a", &png,
@@ -392,7 +402,7 @@ fn arguments_that_make_no_command_are_refused() {
         ),
         (
             &["write", "--from", "-", "--set", "a=1", &format],
-            "--from: it takes no --set",
+            "--from: it takes no --set, --add nor --remove",
         ),
         (&["write", &format, "--from"], "--from: no file"),
         (
@@ -760,6 +770,73 @@ fn write_prints_a_file_with_other_values() {
         told.ends_with(": not what the description says\n"),
         "{told}"
     );
+}
+
+/// Elements come and go, in any mix: what measures them follows, and what no
+/// value says of them is told.
+/// What nothing says of an element that comes is zeros, and it is told.
+#[test]
+fn write_tells_what_no_value_says_of_an_element() {
+    let source = "{meta: {id: t}, seq: [{id: a, type: a, size: 3, repeat: eos}], \
+                  types: {a: {seq: [{id: b, type: u1}]}}}";
+    let files = [("t.ksy", source.into()), ("f.bin", vec![1, 8, 9])];
+    let dir = command::directory("write-unsaid", &files);
+    let args = ["write", "--add", "a[]:={b: 2}", "t.ksy", "f.bin"];
+    let (code, bytes, told) = command::run_bytes(TRAME, &dir, &args);
+    let said = "trame: f.bin: 2 bytes are said by no value, and zero: from byte 1 of a[1] on\n";
+    assert_eq!((code, &told[..]), (Some(0), said));
+    assert_eq!(bytes, [1, 8, 9, 2, 0, 0]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn write_adds_and_removes_elements() {
+    let (riff, wav) = (description("riff.ksy"), sample("tiny.wav"));
+    let write = |args: &[&str]| {
+        let args = [&["write"], args, &[&riff[..], &wav]].concat();
+        command::run_bytes(TRAME, Path::new("."), &args)
+    };
+    let new = r#"body.chunks[1]:={"id":"note","data":"0102ff","pad":"00"}"#;
+    let set = r#"body.chunks[0].data:="00""#;
+    let (code, bytes, told) = write(&["--add", new, "--remove", "body.chunks[1]", "--set", set]);
+    assert_eq!(code, Some(0), "{told}");
+    let expected = b"RIFF\x1a\0\0\0WAVEfmt \x01\0\0\0\0\0note\x03\0\0\0\x01\x02\xff\0";
+    assert_eq!(bytes, expected);
+    let changed = ["size", "chunks[0].size", "chunks[0].pad", "chunks[1].size"];
+    let changed = changed.map(|path| match path {
+        "size" => format!("trame: {wav}: changed too: {path}\n"),
+        path => format!("trame: {wav}: changed too: body.{path}\n"),
+    });
+    assert_eq!(told, changed.concat());
+    for (args, why) in [
+        (
+            ["--add", "body.chunks[]:={\"id\":"],
+            "body.chunks[]: not JSON: while parsing a node, did not find expected node content at line 2",
+        ),
+        (
+            ["--add", "body.chunks[]:=null"],
+            "body.chunks[]: a value is asked for, and null is none",
+        ),
+        (
+            ["--add", "body.chunks[9]:={}"],
+            "body.chunks[9]: the list has 2 elements",
+        ),
+        (
+            ["--remove", "body.chunks"],
+            "body.chunks: it has no condition: it is always there",
+        ),
+        (
+            [
+                "--set",
+                "body.chunks[0]:={\"id\":\"toolong\",\"data\":\"00\",\"pad\":\"00\"}",
+            ],
+            "body.chunks[0].id would take 7 bytes, and its size is 4: no field of the file says it",
+        ),
+    ] {
+        let (code, out, told) = write(&args);
+        assert_eq!((code, &out[..]), (Some(1), &b""[..]), "{told}");
+        assert_eq!(told, format!("trame: {wav}: {why}\n"));
+    }
 }
 
 /// What is printed of a file makes it again. Told alone, the values say what

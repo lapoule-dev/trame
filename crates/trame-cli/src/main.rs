@@ -6,11 +6,13 @@
 //! trame check [--engine NAME] [-I DIR]... [--root DIR] [--param NAME=VALUE]...
 //!             [--jobs COUNT] [--warnings] DESCRIPTION FILE...
 //! trame parse|check --format NAME [--engine NAME] [--jobs COUNT] FILE...
-//! trame write [the same options] --set PATH=VALUE... DESCRIPTION FILE
+//! trame write [the same options] --set PATH=VALUE... --set PATH:=JSON...
+//!             --add PATH:=JSON... --remove PATH... DESCRIPTION FILE
 //! trame parse --whole [the same options] DESCRIPTION FILE...
 //! trame parse --each FIELD [the same options] DESCRIPTION FILE
 //! trame write [the same options] --from VALUES [--adjust] DESCRIPTION
-//! trame write --format parquet --set PATH=VALUE... FILE
+//! trame write --format parquet --set PATH=VALUE... --add [N]:=JSON...
+//!             --remove [N]... FILE
 //! trame write --format parquet --from VALUES FILE
 //! trame formats
 //! ```
@@ -87,6 +89,19 @@
 //! that it is of are the same, and worked out again when they are not. The
 //! bytes are printed once they were read again and gave the same fields with
 //! these values: nothing is printed otherwise, and standard error says why.
+//!
+//! With a colon before the `=`, the value is JSON, as `parse` prints it, and a
+//! list or a structure may be another one so. `--add` puts an element before
+//! the one at a place of a list (`chunks[2]`), or after the last (`chunks[]`),
+//! or a field that is not there, by its name; `--remove` takes one out. They
+//! may be given in any mix: the places are those of the file that is read,
+//! whatever else comes or goes, and several elements that come at one place
+//! are in the order given. What says how many there are, how long they are,
+//! where the others stand or that a field is there follows, and is told. What
+//! is not given of what comes is worked out as with `--from`, and told with
+//! it; what no value says of it, which `parse --whole` prints under `_rest`,
+//! may be given with it. What cannot come or go alone is refused, with why:
+//! what shares its bytes with others, or stands at a position.
 //!
 //! With `--from`, `write` prints a file that is made from its values: those
 //! of a file of JSON or of YAML, or of the standard input for `-`, as `parse`
@@ -182,7 +197,9 @@ use std::process::ExitCode;
 
 use trame_cli::formats::{Format, Formats};
 use trame_cli::parquet::{self, Selection};
-use trame_cli::{Engine, Error, LeftOut, Making, Other, Parser, Rest, Unsaid, Value, batch, given};
+use trame_cli::{
+    Comes, Edit, Engine, Error, LeftOut, Making, Other, Parser, Rest, Unsaid, Value, batch, given,
+};
 
 const USAGE: &str = "\
 usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
@@ -197,10 +214,12 @@ usage: trame parse [--engine NAME] [-I DIR]... [--root DIR]
                    [--column-index N] [--row-group N] [--jobs COUNT]
                    FILE...
        trame parse --each FIELD [the options of parse] DESCRIPTION FILE
-       trame write [the options of parse] --set PATH=VALUE...
-                   DESCRIPTION FILE
+       trame write [the options of parse] [--set PATH=VALUE]...
+                   [--set PATH:=JSON]... [--add PATH:=JSON]...
+                   [--remove PATH]... DESCRIPTION FILE
        trame write [the options of parse] [--adjust] --from VALUES DESCRIPTION
-       trame write --format parquet --set PATH=VALUE... FILE
+       trame write --format parquet [--set PATH=VALUE]...
+                   [--add [N]:=JSON]... [--remove [N]]... FILE
        trame write --format parquet --from VALUES FILE
        trame formats [--licences]
 
@@ -218,8 +237,19 @@ formats lists the formats that need no description: the name, the licence
 --set PATH=VALUE
                 of write: the new value of a field, once for each, as
                 chunks[2].body.width=640; written as for --param.
+                After a colon it is JSON, as parse prints it, and a list or
+                a structure may be another one: chunks[2]:={...}
                 Of Parquet, that of a column in a row, as [3].price=12.5,
                 or JSON after a colon, as [3].price:=null
+--add PATH:=JSON
+                of write: an element that comes before the one at this place,
+                as chunks[2], or after the last, chunks[]; or a field that is
+                not there. What follows from the rest may be left out of it.
+                Of Parquet, a row: [3]:={\"price\":12.5,\"name\":null}
+--remove PATH   of write: an element of a list that goes, or a field that is
+                there at times. Of Parquet, a row: [3]
+                The places of --set, --add and --remove are those of the file
+                that is read, whatever comes and goes
 --from VALUES   of write: the values that the file is made from, in a file of
                 JSON or YAML as parse prints them (- for standard input); a
                 size, a count, a position or a checksum may be left out, and
@@ -263,6 +293,14 @@ enum By {
     Parquet(Selection),
 }
 
+/// What is done to a file that is printed again: the path, and the value.
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    Set(String, String),
+    Add(String, String),
+    Remove(String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     Parse,
@@ -272,8 +310,8 @@ enum Command {
 
 struct Args {
     command: Command,
-    /// The path and the new value of each field that is to change.
-    set: Vec<(String, String)>,
+    /// What changes in the file, in the order given.
+    changes: Vec<Change>,
     /// The file of the values that a file is made from.
     from: Option<PathBuf>,
     /// Whether what is given and is not so is worked out again.
@@ -336,7 +374,7 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
     };
     let (mut engine, mut root, mut paths) = (None, None, Vec::new());
     let (mut dirs, mut params, mut warnings) = (Vec::new(), Vec::new(), false);
-    let (mut set, mut from) = (Vec::new(), None);
+    let (mut changes, mut from) = (Vec::new(), None);
     let (mut adjust, mut whole) = (false, false);
     let mut each = None;
     let (mut jobs, mut format, mut selection) = (None, None, Selection::default());
@@ -382,7 +420,21 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 let field = given.next().ok_or("--each: no field")?;
                 each = Some(field.to_str().ok_or("--each: not a field")?.to_owned());
             }
-            Some("--set") => set.push(named("--set", given.next())?),
+            Some("--set") => {
+                let (path, to) = named("--set", given.next())?;
+                changes.push(Change::Set(path, to));
+            }
+            Some("--add") => {
+                let (path, to) = named("--add", given.next())?;
+                let path = path.strip_suffix(':');
+                let path = path.ok_or("--add: it takes JSON, as PATH:=JSON")?;
+                changes.push(Change::Add(path.into(), to));
+            }
+            Some("--remove") => {
+                let path = given.next().ok_or("--remove: no path")?;
+                let path = path.to_str().ok_or("--remove: not a path")?;
+                changes.push(Change::Remove(path.into()));
+            }
             // A file whose name starts with a dash is given as `./-name`.
             Some(option) if option.starts_with('-') && option != STDIN => {
                 return Err(format!("unknown option: {option}"));
@@ -416,8 +468,8 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
         if command != Command::Write {
             return Err("--from is for write".into());
         }
-        if !set.is_empty() {
-            return Err("--from: it takes no --set".into());
+        if !changes.is_empty() {
+            return Err("--from: it takes no --set, --add nor --remove".into());
         }
         match (&by, files.len()) {
             (By::Parquet(_), 1) => {}
@@ -451,9 +503,9 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             return Err("--each: one file at a time".into());
         }
     }
-    match (command, set.is_empty()) {
+    match (command, changes.is_empty()) {
         (Command::Write, true) if from.is_none() => {
-            return Err("write: nothing to change, --set says what".into());
+            return Err("write: nothing to change, --set, --add or --remove says what".into());
         }
         (Command::Write, false) if files.len() > 1 => {
             return Err("write: one file at a time".into());
@@ -462,12 +514,14 @@ fn args(mut given: impl Iterator<Item = OsString>) -> Result<Args, String> {
             let options = "--column, --column-index and --row-group";
             return Err(format!("write: {options} are for parse and check"));
         }
-        (Command::Parse | Command::Check, false) => return Err("--set is for write".into()),
+        (Command::Parse | Command::Check, false) => {
+            return Err("--set, --add and --remove are for write".into());
+        }
         _ => {}
     }
     Ok(Args {
         command,
-        set,
+        changes,
         from,
         adjust,
         whole,
@@ -765,9 +819,9 @@ fn main() -> ExitCode {
         By::Description(description) => described(&args, description),
         By::Format(name) => Parser::known_with(name, args.engine.unwrap_or(Engine::Compiled)),
         By::Parquet(_) if args.command == Command::Write => {
-            return written(&args, |input, set| match &args.from {
+            return written(&args, |input| match &args.from {
                 Some(from) => with_rows(input, from),
-                None => rewritten(input, set),
+                None => rewritten(input, &args.changes),
             });
         }
         By::Parquet(selection) => {
@@ -789,7 +843,7 @@ fn main() -> ExitCode {
     told_first(&args, &parser);
     match (args.command, &args.each, &args.from) {
         (Command::Write, _, Some(from)) => made(from, args.adjust, &parser),
-        (Command::Write, ..) => written(&args, |input, set| followed(&parser, input, set)),
+        (Command::Write, ..) => written(&args, |input| followed(&parser, input, &args.changes)),
         (_, Some(field), _) => elements(field, &parser, &args.files[0]),
         _ => print(&args, |file| line(&args, &parser, file)),
     }
@@ -810,16 +864,28 @@ fn told_first(args: &Args, parser: &Parser) {
     parser.expect(args.files.iter().map(size).sum());
 }
 
-/// The path and the new value of each field that is to change.
-type Set<'a> = [(&'a str, &'a str)];
-
 /// A file with other values, and what is said of it on standard error.
 type Written = Result<(Vec<u8>, Vec<String>), String>;
 
 /// A file with other values, and what is told of it: what does not hold in
 /// it, or did not before, and the fields that changed too.
-fn followed(parser: &Parser, input: &[u8], set: &Set) -> Written {
-    let written = parser.write(input, set);
+fn followed(parser: &Parser, input: &[u8], changes: &[Change]) -> Written {
+    let json = |path: &str, text: &str| given::comes(text).map_err(|why| format!("{path}: {why}"));
+    let comes = changes.iter().map(|one| match one {
+        Change::Set(path, to) => path.strip_suffix(':').map(|path| json(path, to)),
+        Change::Add(path, to) => Some(json(path, to)),
+        Change::Remove(_) => None,
+    });
+    let comes: Vec<Option<Comes>> = comes
+        .map(Option::transpose)
+        .collect::<Result<_, String>>()?;
+    let edits = changes.iter().zip(&comes).map(|one| match one {
+        (Change::Add(path, _), Some(comes)) => Edit::Add(path, comes),
+        (Change::Set(path, _), Some(comes)) => Edit::Put(&path[..path.len() - 1], comes),
+        (Change::Set(path, to) | Change::Add(path, to), None) => Edit::Set(path, to),
+        (Change::Remove(path), _) => Edit::Remove(path),
+    });
+    let written = parser.edit(input, &edits.collect::<Vec<_>>());
     let written = written.map_err(|error| error.to_string())?;
     let mut told = Vec::new();
     let mut tell = |what: &str, one: &dyn Display| told.push(format!("{what}: {one}"));
@@ -838,15 +904,33 @@ fn followed(parser: &Parser, input: &[u8], set: &Set) -> Written {
     for one in &written.chosen {
         tell("chosen", one);
     }
+    told.extend(written.unsaid.iter().map(zeros));
     Ok((written.bytes, told))
 }
 
+/// What is told of bytes that no value says, and that were not given.
+fn zeros(Unsaid { count, path, at }: &Unsaid) -> String {
+    let are = match count {
+        1 => "1 byte is",
+        count => &format!("{count} bytes are"),
+    };
+    let of = match path.is_empty() {
+        true => String::new(),
+        false => format!(" of {path}"),
+    };
+    format!("{are} said by no value, and zero: from byte {at}{of} on")
+}
+
 /// The same for a file of Parquet, and what it lost.
-fn rewritten(input: &[u8], set: &Set) -> Written {
+fn rewritten(input: &[u8], changes: &[Change]) -> Written {
     let made = || {
         let mut edits = parquet::Edits::new(input)?;
-        for (path, to) in set {
-            edits.set(path, to)?;
+        for change in changes {
+            match change {
+                Change::Set(path, to) => edits.set(path, to)?,
+                Change::Add(path, row) => edits.add_at(path, row)?,
+                Change::Remove(path) => edits.remove_at(path)?,
+            }
         }
         edits.write()
     };
@@ -864,12 +948,10 @@ fn with_rows(input: &[u8], from: &Path) -> Written {
 }
 
 /// Prints the one file again, with the values that are given.
-fn written(args: &Args, write: impl Fn(&[u8], &Set) -> Written) -> ExitCode {
+fn written(args: &Args, write: impl Fn(&[u8]) -> Written) -> ExitCode {
     let file = &args.files[0];
-    let set = args.set.iter();
-    let set: Vec<(&str, &str)> = set.map(|(path, to)| (&path[..], &to[..])).collect();
     let read = read(file).map_err(|error| error.to_string());
-    let (bytes, told) = match read.and_then(|input| write(&input, &set)) {
+    let (bytes, told) = match read.and_then(|input| write(&input)) {
         Ok(written) => written,
         Err(why) => {
             eprintln!("trame: {}: {why}", file.display());
@@ -924,19 +1006,8 @@ fn made(from: &Path, adjust: bool, parser: &Parser) -> ExitCode {
     for one in made.chosen {
         eprintln!("trame: {}: chosen: {one}", from.display());
     }
-    if let Some(Unsaid { count, path, at }) = made.unsaid {
-        let are = match count {
-            1 => "1 byte is",
-            count => &format!("{count} bytes are"),
-        };
-        let of = match path.is_empty() {
-            true => String::new(),
-            false => format!(" of {path}"),
-        };
-        eprintln!(
-            "trame: {}: {are} said by no value, and zero: from byte {at}{of} on",
-            from.display()
-        );
+    if let Some(unsaid) = &made.unsaid {
+        eprintln!("trame: {}: {}", from.display(), zeros(unsaid));
     }
     // The file is right, and compiled code is not: that is worth telling.
     for why in parser.wrote().gave_up.keys() {
