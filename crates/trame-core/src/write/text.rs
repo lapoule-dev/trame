@@ -769,12 +769,18 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         }
     }
 
+    /// Counts what is written, which nothing else may bound.
+    fn work_on(&mut self) -> Done {
+        match self.work.checked_sub(1) {
+            Some(work) => self.work = work,
+            None => return Err(Fail::Never("there are too many ways to write it")),
+        }
+        Ok(())
+    }
+
     /// Writes a field of a sequence, or an alternative.
     fn attr(&mut self, attr: &'a Attr, frame: &mut Rc<Frame<'a>>) -> Done {
-        self.work = match self.work.checked_sub(1) {
-            Some(work) => work,
-            None => return Err(Fail::Never("there are too many ways to write it")),
-        };
+        self.work_on()?;
         match frame.holds(attr) {
             Some(true) => {}
             Some(false) => return Ok(()),
@@ -943,6 +949,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                     return Err(Fail::Never("its number of elements is not known"));
                 };
                 for _ in 0..times {
+                    self.work_on()?;
                     self.once(attr, frame)?;
                 }
                 return Ok(());
@@ -961,6 +968,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             if is_enough && self.top().is_whole() {
                 break;
             }
+            self.work_on()?;
             starts.truncate(count);
             starts.push(self.save());
             let done = self.top().done;
