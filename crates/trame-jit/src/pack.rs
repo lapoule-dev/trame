@@ -19,7 +19,7 @@
 //! features that are damaged give other names.
 
 use crate::store::{Found, Loose, Maker, chunk, entry_name, take, take_chunk};
-use crate::{CompileError, emit, generate, generator, units};
+use crate::{CompileError, Part, Reads, generate, generator, units};
 use cranelift_codegen::Context as Compiler;
 use cranelift_codegen::isa::{self, OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::Configurable;
@@ -104,17 +104,23 @@ impl Packing {
     /// there, because their code names something outside itself: where the
     /// plan runs, they are compiled.
     pub fn add(&self, plan: &Plan) -> Result<usize, CompileError> {
+        let units = units(plan)?;
+        let all = plan.rules.iter().zip(&units);
+        self.add_parts(all.map(|(rule, unit)| Reads { rule, unit }))
+    }
+
+    fn add_parts(&self, parts: impl IntoIterator<Item = impl Part>) -> Result<usize, CompileError> {
         let mut left = 0;
-        for (rule, unit) in plan.rules.iter().zip(&units(plan)?) {
-            let name = entry_name(&self.maker, &unit.key);
+        for part in parts {
+            let name = entry_name(&self.maker, &part.key());
             if self.entries().contains_key(&name) {
                 continue;
             }
             // Made outside the lock: other threads go on meanwhile.
             let machine = self.machine.as_ref();
-            let (function, tables) = emit::function(rule, unit, machine);
+            let (function, tables) = part.function(machine);
             let mut compiler = Compiler::for_function(function);
-            let (loose, outside) = generate(machine, &mut compiler, tables.bytes())?;
+            let (loose, outside) = generate(machine, &mut compiler, tables)?;
             match outside.is_empty() {
                 true => _ = self.entries().insert(name, loose.write(&name)),
                 false => left += 1,

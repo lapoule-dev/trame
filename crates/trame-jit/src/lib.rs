@@ -34,6 +34,10 @@
 //! ([`Program::with_functions`]): no code that is kept or that travels holds
 //! their addresses.
 //!
+//! What makes files from their values is compiled in the same way ([`mod@write`]):
+//! a unit for each type of the description, kept, stored and packed as those of
+//! a plan are.
+//!
 //! This is the only crate of the workspace that generates code and calls
 //! it, and so the only one with `unsafe`. Each use says why it is sound.
 
@@ -45,13 +49,14 @@ mod store;
 #[cfg(test)]
 mod tests;
 pub mod tier;
+pub mod write;
 
 pub use tier::Tiered;
 
 use cranelift_codegen::Context as Compiler;
 use cranelift_codegen::MachReloc;
 use cranelift_codegen::ir::{Function, Signature};
-use cranelift_codegen::isa::{self, OwnedTargetIsa, TargetIsa};
+use cranelift_codegen::isa::{self, CallConv, OwnedTargetIsa, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module, ModuleReloc, default_libcall_names};
@@ -178,6 +183,60 @@ pub fn ir(plan: &Plan) -> Result<Vec<(Hash, String)>, CompileError> {
         }
     }
     Ok(texts)
+}
+
+/// A unit that code is made for, and kept by its key: it reads, or it writes.
+trait Part: Sync {
+    /// Two units with the same key run the same code.
+    fn key(&self) -> Hash;
+    /// How much there is to compile.
+    fn size(&self) -> usize;
+    fn signature(&self, conv: CallConv) -> Signature;
+    /// Its code, and the constants that this reads.
+    fn function(&self, machine: &dyn TargetIsa) -> (Function, Vec<u8>);
+}
+
+impl<P: Part + ?Sized> Part for &P {
+    fn key(&self) -> Hash {
+        (**self).key()
+    }
+
+    fn size(&self) -> usize {
+        (**self).size()
+    }
+
+    fn signature(&self, conv: CallConv) -> Signature {
+        (**self).signature(conv)
+    }
+
+    fn function(&self, machine: &dyn TargetIsa) -> (Function, Vec<u8>) {
+        (**self).function(machine)
+    }
+}
+
+/// A rule of a plan.
+struct Reads<'p> {
+    rule: &'p Rule,
+    unit: &'p Unit,
+}
+
+impl Part for Reads<'_> {
+    fn key(&self) -> Hash {
+        self.unit.key
+    }
+
+    fn size(&self) -> usize {
+        self.unit.size
+    }
+
+    fn signature(&self, conv: CallConv) -> Signature {
+        emit::signature(conv, self.rule.params)
+    }
+
+    fn function(&self, machine: &dyn TargetIsa) -> (Function, Vec<u8>) {
+        let (function, tables) = emit::function(self.rule, self.unit, machine);
+        (function, tables.bytes())
+    }
 }
 
 /// The machine code of one unit.
@@ -424,14 +483,15 @@ impl Units {
 
     /// The code of a unit that is not kept yet: from the pack or from the
     /// store if it is there, compiled and stored if not.
-    fn make(&self, rule: &Rule, unit: &Unit) -> Result<Code, CompileError> {
+    fn make(&self, part: &dyn Part) -> Result<Code, CompileError> {
+        let key = part.key();
         let machine = machine()?;
-        let packed = self.pack.as_ref().map(|pack| pack.get(&unit.key));
-        let stored = || self.store.as_ref().map(|store| store.get(&unit.key));
+        let packed = self.pack.as_ref().map(|pack| pack.get(&key));
+        let stored = || self.store.as_ref().map(|store| store.get(&key));
         for found in packed.into_iter().chain(iter::once_with(stored).flatten()) {
             match found {
                 Found::Code(loose) => {
-                    let signature = emit::signature(machine.default_call_conv(), rule.params);
+                    let signature = part.signature(machine.default_call_conv());
                     let code = Code::place(&loose, &signature)?;
                     add_one(&self.taken);
                     return Ok(code);
@@ -440,12 +500,12 @@ impl Units {
                 Found::Nothing => {}
             }
         }
-        let (function, tables) = emit::function(rule, unit, machine.as_ref());
-        let (code, loose) = Code::build(function, tables.bytes())?;
+        let (function, tables) = part.function(machine.as_ref());
+        let (code, loose) = Code::build(function, tables)?;
         add_one(&self.compiled);
         if let Some(store) = &self.store {
             // A store that takes nothing more costs time, not the program.
-            let saved = loose.is_some_and(|loose| store.put(&unit.key, &loose).is_ok());
+            let saved = loose.is_some_and(|loose| store.put(&key, &loose).is_ok());
             if !saved {
                 add_one(&self.unsaved);
             }
@@ -457,34 +517,45 @@ impl Units {
     /// store are compiled, the others reuse the code there is.
     pub fn compile(&self, plan: &Plan) -> Result<Program, CompileError> {
         let units = units(plan)?;
-        let kept = |unit: &Unit| self.known().get(&unit.key).cloned();
-        let all = units.iter();
-        let mut codes: HashMap<Hash, Arc<Code>> = all
-            .filter_map(|unit| Some((unit.key, kept(unit)?)))
+        let reads: Vec<Reads> = (plan.rules.iter().zip(&units))
+            .map(|(rule, unit)| Reads { rule, unit })
             .collect();
+        let parts: Vec<&dyn Part> = reads.iter().map(|one| one as &dyn Part).collect();
+        let codes = self.compile_parts(&parts)?;
+        let codes = units.iter().map(|unit| codes[&unit.key].clone()).collect();
+        Ok(Program::link(plan, &units, codes))
+    }
+
+    /// The code of each of these units, by its key.
+    fn compile_parts(&self, parts: &[&dyn Part]) -> Result<HashMap<Hash, Arc<Code>>, CompileError> {
+        let kept = |key: &Hash| self.known().get(key).cloned();
+        let all = parts.iter().map(|part| part.key());
+        let mut codes: HashMap<Hash, Arc<Code>> =
+            all.filter_map(|key| Some((key, kept(&key)?))).collect();
         // Each unit once, the longest first: threads that take the next one
         // when they are done then end about together.
-        let mut left: Vec<_> = (plan.rules.iter().zip(&units))
-            .filter(|(_, unit)| !codes.contains_key(&unit.key))
+        let mut left: Vec<&dyn Part> = (parts.iter().copied())
+            .filter(|part| !codes.contains_key(&part.key()))
             .collect();
-        left.sort_by_key(|(_, unit)| (Reverse(unit.size), unit.key));
-        left.dedup_by_key(|(_, unit)| unit.key);
+        left.sort_by_key(|part| (Reverse(part.size()), part.key()));
+        left.dedup_by_key(|part| part.key());
         let next = AtomicUsize::new(0);
         let work = || {
             let mut made = Vec::new();
-            while let Some((rule, unit)) = left.get(next.fetch_add(1, Ordering::Relaxed)) {
+            while let Some(part) = left.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let key = part.key();
                 // Made outside the lock: other threads go on meanwhile.
-                let code = match kept(unit) {
+                let code = match kept(&key) {
                     Some(code) => code,
-                    None => self.keep(unit.key, self.make(rule, unit)?),
+                    None => self.keep(key, self.make(*part)?),
                 };
-                made.push((unit.key, code));
+                made.push((key, code));
             }
             Ok(made)
         };
         // Taking a unit from the pack ends before a thread has started.
-        let packed = |unit: &Unit| self.pack.as_ref().is_some_and(|pack| pack.has(&unit.key));
-        let others = left.iter().filter(|(_, unit)| !packed(unit)).count();
+        let packed = |part: &dyn Part| self.pack.as_ref().is_some_and(|pack| pack.has(&part.key()));
+        let others = left.iter().filter(|part| !packed(**part)).count();
         let threads = self.threads.map_or(1, NonZero::get).min(others);
         thread::scope(|scope| {
             // Where the system gives no thread, the others do its work.
@@ -496,8 +567,7 @@ impl Units {
             }
             Ok(())
         })?;
-        let codes = units.iter().map(|unit| codes[&unit.key].clone()).collect();
-        Ok(Program::link(plan, &units, codes))
+        Ok(codes)
     }
 
     /// How long compiling this plan is expected to take: nothing for the

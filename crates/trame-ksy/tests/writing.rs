@@ -54,6 +54,8 @@ fn what_is_left_to_the_reference_is_little() {
         seq: [{id: k, type: strz}, {id: a, type: {switch-on: k, cases: {'"a"': u1, '"b"': u2, _: u4}}}] => nothing
         seq: [{id: k, size: 1}, {id: a, type: {switch-on: "k.to_s('ASCII')", cases: {'"a"': u1, _: u4}}}] => nothing
         seq: [{id: k, type: u1}, {id: a, type: {switch-on: k, cases: {1: u1, k: u2}}}] => t/a
+        ## Bytes of ASCII are never a text that has another character.
+        seq: [{id: k, size: 2}, {id: a, type: {switch-on: "k.to_s('ASCII')", cases: {'"é"': u1, _: u4}}}] => t/a
         ## A condition, a size or a count.
         seq: [{id: k, type: u1}, {id: a, type: u1, if: k * 2 + 1 > 5 and not (k == 9)}] => nothing
         seq: [{id: k, type: str, size: 2}, {id: a, type: u1, if: k.to_i > 5 or k == "ab"}] => nothing
@@ -131,6 +133,18 @@ fn structures_are_written_as_deep_as_values_nest() {
         let data = (1..deep).fold(last, |held, _| map(&[("n", &Put::Int(1)), ("a", &held)]));
         assert_eq!(makes(source, &data), long, "{deep}");
     }
+    // Forty types, each with a field of the next, and nothing given for them.
+    let types = (0..40).map(|at| {
+        let next = if at == 39 {
+            String::new()
+        } else {
+            format!(", {{id: a, type: a{}}}", at + 1)
+        };
+        format!("a{at}: {{seq: [{{id: n, contents: x}}{next}]}}")
+    });
+    let types = types.collect::<Vec<_>>().join(", ");
+    let source_of = format!("{{meta: {{id: t}}, seq: [{{id: a, type: a0}}], types: {{{types}}}}}");
+    assert_eq!(makes(&source_of, &map(&[])), Some(40));
     // One that always holds another, which no value says.
     let endless = "{meta: {id: t}, seq: [{id: n, type: u1}, {id: a, type: t}]}";
     assert_eq!(makes(endless, &map(&[("n", &Put::Int(1))])), None);
