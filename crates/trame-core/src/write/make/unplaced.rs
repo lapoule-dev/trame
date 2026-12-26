@@ -89,7 +89,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         &mut self,
         cursor: &mut Cursor,
         deep: usize,
-        ask: impl FnOnce(&Values<'a, Given<'m>>),
+        ask: impl FnOnce(&Values<'m, Given<'m>>),
     ) -> Result<(), Refused> {
         if !self.values.source().has_waiting() {
             return Ok(());
@@ -120,7 +120,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         &mut self,
         by: At,
         deep: usize,
-        ask: impl FnOnce(&Values<'a, Given<'m>>),
+        ask: impl FnOnce(&Values<'m, Given<'m>>),
     ) -> Result<(), Refused> {
         let Some(window) = self.values.source().stream_of(by) else {
             return Ok(());
@@ -137,8 +137,8 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// stream goes back to where it stood when that was asked for.
     pub(super) fn first_asked(
         &mut self,
-        slot: Slot<'a>,
-        pos: Option<&'a Expr>,
+        slot: Slot<'m>,
+        pos: Option<&'m Expr>,
         deep: usize,
     ) -> Result<(), Refused> {
         if let Some(cond) = &slot.attr().cond {

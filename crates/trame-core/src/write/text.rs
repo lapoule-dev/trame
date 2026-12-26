@@ -18,6 +18,11 @@
 //! led there takes another alternative, and what came after it is written
 //! again.
 //!
+//! That is what the [`Printer`] does, which writes any description that has a
+//! way, or says which value has none. Most texts ask for less: they are
+//! written straight on first ([`straight`]), and the printer writes those
+//! that are not.
+//!
 //! Nothing here is about one syntax: JSON, YAML and lines are descriptions
 //! among others ([`crate::model::known`]).
 
@@ -35,6 +40,7 @@ use crate::model::{Attr, Constant, InstanceBody, Library, Meaning, Repeat, Text,
 use crate::plan::ByteSet;
 
 mod ahead;
+mod straight;
 mod types;
 mod worth;
 
@@ -47,6 +53,10 @@ pub(super) use types::{Given, Types};
 /// them.
 const TYPES: usize = 8 * DEEPEST;
 
+/// How many types and choices may be, one inside the other: a type may have
+/// choices in its choices.
+const LEVELS: usize = 4 * TYPES;
+
 /// The room for that, on a stack of its own.
 const STACK: usize = 128 << 20;
 
@@ -54,12 +64,12 @@ const STACK: usize = 128 << 20;
 /// a text that has none.
 const WORK: (u64, u64) = (2_000, 200_000);
 
-/// Whether a file of a library is text and nothing else, so that it can be
-/// written here.
-pub(super) fn is_text(library: &Library) -> bool {
+/// The types of a library of which a file is text and nothing else, so that
+/// it can be written here.
+pub(super) fn of_text(library: &Library) -> Option<Types<'_>> {
     let types = Types::new(library);
-    let root = types.tree.roots().first();
-    root.is_some_and(|root| types.is_text(Frame::new(*root)))
+    let root = *types.tree.roots().first()?;
+    types.is_text(Frame::new(root)).then_some(types)
 }
 
 /// Whether something in a library is text.
@@ -86,7 +96,7 @@ pub(super) fn has_text(library: &Library) -> bool {
 /// that is given others.
 pub(super) fn not_by_structure(library: &Library, tree: &Tree<'_>) -> Vec<bool> {
     let types = Types::new(library);
-    let (is_text, has_text) = (is_text(library), has_text(library));
+    let (is_text, has_text) = (of_text(library).is_some(), has_text(library));
     let all = 0..tree.nodes().len();
     all.map(|ty| {
         let alone = || has_text && types.is_text(Frame::new(ty));
@@ -104,10 +114,9 @@ pub(super) enum Of<'a> {
 }
 
 /// The text of a file that is worth this.
-pub(super) fn write(library: &Library, data: &Put) -> Result<Vec<u8>, Refused> {
-    let types = Types::new(library);
+pub(super) fn write(types: &Types, data: &Put) -> Result<Vec<u8>, Refused> {
     let root = types.tree.roots()[0];
-    text(&types, Of::Type(Frame::new(root)), Some(data))
+    text(types, Of::Type(Frame::new(root)), Some(data))
 }
 
 /// A text that is worth this, or the shortest one when nothing says what it
@@ -117,7 +126,11 @@ pub(super) fn text<'a>(
     of: Of<'a>,
     data: Option<&Put>,
 ) -> Result<Vec<u8>, Refused> {
-    let write = || Printer::new(types, data).whole(of, data);
+    let write = || {
+        let straight = types.straight(&of, data.is_some());
+        let written = straight.and_then(|straight| straight.write(types, &of, data));
+        written.map_or_else(|| Printer::new(types, data).whole(of, data), Ok)
+    };
     std::thread::scope(|scope| {
         let thread = std::thread::Builder::new().stack_size(STACK);
         match thread.spawn_scoped(scope, write) {
@@ -160,7 +173,23 @@ enum Holds<'v> {
     /// The bytes of a text.
     Bytes(Rc<[u8]>),
     /// The fields of a structure, by their names.
-    Names(Rc<[(&'v str, Vec<Is<'v>>)]>),
+    Names(Rc<Named<'v>>),
+}
+
+/// Names, each with its values.
+type Named<'v> = [(&'v str, Vec<Is<'v>>)];
+
+/// The names of a structure, each with its values: those of a list one by
+/// one.
+fn names<'v>(is: &Is<'v>) -> Option<Rc<Named<'v>>> {
+    let Is::Map(_, items) = is else {
+        return None;
+    };
+    let all = items.iter().map(|(name, value)| {
+        let values = (0..).map_while(|done| worth::next_of(value, done));
+        (&name[..], values.map(Is::of).collect())
+    });
+    Some(all.collect())
 }
 
 impl<'v> Level<'v> {
@@ -397,6 +426,8 @@ enum Fail {
 
 type Done = Result<(), Fail>;
 
+const TOO_DEEP: &str = "its types nest too deep to be written";
+
 /// The alternative that was the best until now: how good it is, what it
 /// wrote, and what was left then.
 type Best<'a, 'v> = (Rank, Vec<u8>, (Level<'v>, Vec<Wait<'a>>, usize));
@@ -432,6 +463,8 @@ struct Printer<'t, 'a, 'v> {
     made: u64,
     /// How many types are being written, one inside the other.
     nested: usize,
+    /// The same with the choices.
+    deep: usize,
     /// How many numbers were written in a base other than ten.
     based: usize,
     work: u64,
@@ -452,6 +485,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             taken: Vec::new(),
             made: 0,
             nested: 0,
+            deep: 0,
             based: 0,
             work: WORK
                 .1
@@ -463,15 +497,15 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     fn whole(mut self, of: Of<'a>, data: Option<&'v Put>) -> Result<Vec<u8>, Refused> {
         let holds = match (&of, data) {
             (_, None) => Holds::Nothing,
-            (Of::Field(..), Some(data)) => Holds::Names(Rc::new([("", vec![Is::Value(data)])])),
+            (Of::Field(..), Some(data)) => Holds::Names(Rc::new([("", vec![Is::of(data)])])),
             (Of::Type(frame), Some(data)) => match self.types.sort(frame.clone()) {
-                Sort::Value => Holds::One(Is::Value(data)),
-                Sort::Names => match worth::names(data) {
+                Sort::Value => Holds::One(Is::of(data)),
+                Sort::Names => match names(&Is::of(data)) {
                     Some(names) => Holds::Names(names),
                     None => return refused("", "its fields are given by their names"),
                 },
-                Sort::Bytes => match worth::text(&Is::Value(data)) {
-                    Some(bytes) => Holds::Bytes(bytes.into()),
+                Sort::Bytes => match Is::of(data).text() {
+                    Some(bytes) => Holds::Bytes(bytes[..].into()),
                     None => return refused("", "a text is asked for"),
                 },
             },
@@ -484,7 +518,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                 (Of::Field(frame, attr), None) => self.once(attr, &mut Rc::new(frame.clone())),
                 (Of::Field(frame, attr), Some(data)) => {
                     let mut frame = Rc::new(frame.clone());
-                    self.of_name(attr, 0, Is::Value(data), &mut frame)
+                    self.of_name(attr, 0, Is::of(data), &mut frame)
                 }
             };
             let written = written.and_then(|()| {
@@ -647,11 +681,22 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     /// The fields of a type, in their order.
     fn fields(&mut self, frame: Frame<'a>) -> Done {
         if self.nested == TYPES {
-            return Err(Fail::Never("its types nest too deep to be written"));
+            return Err(Fail::Never(TOO_DEEP));
         }
         self.nested += 1;
-        let written = self.sequence(frame);
+        let written = self.deeper(|printer| printer.sequence(frame));
         self.nested -= 1;
+        written
+    }
+
+    /// Writes a type or a choice, which may hold others.
+    fn deeper(&mut self, write: impl FnOnce(&mut Self) -> Done) -> Done {
+        if self.deep == LEVELS {
+            return Err(Fail::Never(TOO_DEEP));
+        }
+        self.deep += 1;
+        let written = write(self);
+        self.deep -= 1;
         written
     }
 
@@ -720,7 +765,8 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         guess: usize,
     ) -> Done {
         let most = frame.params.iter().map(|(_, value)| *value).max();
-        let most = usize::try_from(most.unwrap_or(0)).unwrap_or(0) + 2;
+        let most = usize::try_from(most.unwrap_or(0)).unwrap_or(0);
+        let most = most.saturating_add(2);
         let even = most / 2 + 1;
         let long = match guess < even {
             true => 2 * guess,
@@ -801,7 +847,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     fn named(
         &mut self,
         attr: &'a Attr,
-        all: &Rc<[(&'v str, Vec<Is<'v>>)]>,
+        all: &Rc<Named<'v>>,
         id: &str,
         frame: &mut Rc<Frame<'a>>,
     ) -> Done {
@@ -809,7 +855,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         let left = |printer: &Self| {
             let place = place?;
             let is = all[place].1.get(printer.top().each[place])?;
-            Some((place, is.clone()))
+            Some((place, *is))
         };
         let Some(repeat) = &attr.repeat else {
             let Some((place, is)) = left(self) else {
@@ -856,11 +902,8 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         };
         let holds = match sort {
             Sort::Value => Some(Holds::One(is)),
-            Sort::Names => match is {
-                Is::Value(value) => worth::names(value).map(Holds::Names),
-                _ => None,
-            },
-            Sort::Bytes => worth::text(&is).map(|bytes| Holds::Bytes(bytes.into())),
+            Sort::Names => names(&is).map(Holds::Names),
+            Sort::Bytes => is.text().map(|bytes| Holds::Bytes(bytes[..].into())),
         };
         let Some(holds) = holds else {
             return self.no();
@@ -898,7 +941,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                     }
                 }
                 Meaning::Char => match worth::first(left) {
-                    Some(first) => (first.len_utf8(), Holds::One(Is::Number(first.into()))),
+                    Some(first) => (first.len_utf8(), Holds::One(Is::Char(first.into()))),
                     None => return self.no(),
                 },
                 _ => return self.no(),
@@ -906,25 +949,38 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             self.top_mut().done += long;
             return self.with(holds, |printer| write(printer, attr, frame));
         }
-        let Some(is) = self.top().next().cloned() else {
+        let Some(is) = self.top().next().copied() else {
             return self.no();
         };
         self.top_mut().done += 1;
         let holds = match means {
-            Meaning::Is(constant) => worth::is(&is, constant).then_some(Holds::Nothing),
-            Meaning::Text => worth::text(&is).map(|bytes| Holds::Bytes(bytes.into())),
-            Meaning::Char => worth::text(&is).and_then(|bytes| {
+            Meaning::Is(constant) => is.is(constant).then_some(Holds::Nothing),
+            Meaning::Text => is.text().map(|bytes| Holds::Bytes(bytes[..].into())),
+            Meaning::Char => is.text().and_then(|bytes| {
                 let first = worth::first(&bytes)?;
                 let is_all = first.len_utf8() == bytes.len();
-                is_all.then_some(Holds::One(Is::Number(first.into())))
+                is_all.then_some(Holds::One(Is::Char(first.into())))
             }),
-            Meaning::List => worth::items(&is).map(Holds::List),
-            Meaning::Map => worth::pairs(&is).map(Holds::Map),
+            Meaning::List => match is {
+                Is::List(items) => Some(Holds::List(items.iter().map(Is::of).collect())),
+                _ => None,
+            },
+            Meaning::Map => match is {
+                Is::Map(_, items) => {
+                    let pair = |(name, value): &'v (String, Put)| [Is::Name(name), Is::of(value)];
+                    Some(Holds::Map(items.iter().flat_map(pair).collect()))
+                }
+                _ => None,
+            },
             Meaning::Number { base } => {
-                let is_value = !matches!(is, Is::Number(_));
+                let is_value = !matches!(is, Is::Char(_));
                 self.based += usize::from(*base != 10 && is_value);
                 let start = self.save();
-                for digits in worth::digits(&is, *base) {
+                for rank in 0.. {
+                    let mut digits = Vec::new();
+                    if !worth::digits(&mut digits, &is, *base, rank) {
+                        break;
+                    }
                     let holds = Holds::Bytes(digits.into());
                     match self.with(holds, |printer| write(printer, attr, frame)) {
                         Err(Fail::No) => self.back_to(&start),
@@ -1007,7 +1063,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                 self.name(attr, frame, Found::Run(long));
                 Ok(())
             }
-            What::Text(Text::Choice(all)) => self.choice(all, frame),
+            What::Text(Text::Choice(all)) => self.deeper(|printer| printer.choice(all, frame)),
             What::Text(Text::Ahead(what)) => {
                 self.wait(Has::Read(what), &Rc::clone(frame), self.out.len(), true)
             }

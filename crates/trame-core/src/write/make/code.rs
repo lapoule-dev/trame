@@ -295,7 +295,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// The field at a place of a structure, or an element of it.
-    fn slot(&self, by: At, place: usize, index: Option<usize>) -> Slot<'a> {
+    fn slot(&self, by: At, place: usize, index: Option<usize>) -> Slot<'m> {
         let slot = self.values.slot(by, place).expect("a field that is read");
         index.map_or(slot, |index| slot.element(index))
     }

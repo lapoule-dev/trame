@@ -712,7 +712,7 @@ impl Writer<'_> {
         (nth, swap): (usize, &'d Swap),
     ) -> Result<(File, Moved), Refused> {
         let asked = path_of(&self.asked(parsed, swap));
-        if self.is_text {
+        if self.is_text() {
             return no(&asked, "the file is a text, which is given whole");
         }
         if let Some(text) = self.text_around(parsed, now.read, &asked) {

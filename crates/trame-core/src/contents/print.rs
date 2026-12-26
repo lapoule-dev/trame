@@ -192,7 +192,7 @@ pub(crate) fn name_of(value: f64) -> Option<&'static str> {
     }
 }
 
-fn int(out: &mut impl Write, value: i128) -> Result {
+pub(crate) fn int(out: &mut impl Write, value: i128) -> Result {
     let mut digits = itoa::Buffer::new();
     // Most are written many times faster as what they fit in.
     out.write_str(match i64::try_from(value) {
@@ -202,7 +202,7 @@ fn int(out: &mut impl Write, value: i128) -> Result {
 }
 
 /// A float that is finite, with the digits that give it back and no more.
-fn float(out: &mut impl Write, value: impl zmij::Float + Display) -> Result {
+pub(crate) fn float(out: &mut impl Write, value: impl zmij::Float + Display) -> Result {
     let mut digits = zmij::Buffer::new();
     let text = digits.format_finite(value);
     match text.contains('e') {

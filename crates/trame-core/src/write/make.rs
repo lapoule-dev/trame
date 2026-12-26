@@ -183,14 +183,14 @@ struct Maker<'m, 'a> {
     writer: &'m Writer<'a>,
     /// What writes the structures, when it is code.
     run: Option<Rc<dyn code::Run + 'm>>,
-    values: Values<'a, Given<'m>>,
+    values: Values<'m, Given<'m>>,
     fields: Arc<Fields>,
     /// The types of the composites that are given others, by the name that
     /// the plan has for each, and those that structures are of.
     uses: Arc<HashMap<String, usize>>,
     used: RefCell<HashMap<At, usize>>,
     /// The types, when something in them is text, and which are nothing else.
-    texts: Option<Types<'a>>,
+    texts: Option<Types<'m>>,
     are_text: HashMap<usize, bool>,
     windows: Windows,
     nodes: Vec<Node>,
@@ -489,11 +489,11 @@ fn once_here(
 
 impl<'m, 'a> Maker<'m, 'a> {
     fn new(
-        writer: &'m Writer<'m>,
+        writer: &'m Writer<'a>,
         data: &'m Put,
         with: With<'m>,
         more: &'m mut Rooms,
-    ) -> Result<Maker<'m, 'm>, Refused> {
+    ) -> Result<Maker<'m, 'a>, Refused> {
         let given = Given::new(data).ok_or(Refused::Given {
             path: String::new(),
             why: format!("values nest deeper than {DEEPEST}"),
@@ -513,7 +513,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             fields: writer.kept.fields(library, writer.lowered),
             uses: writer.kept.uses(library, writer.lowered),
             used: RefCell::default(),
-            texts: (writer.kept.has_text(library)).then(|| Types::new(library)),
+            texts: (writer.kept.has_text(library)).then(|| writer.types(library)),
             are_text: HashMap::new(),
             windows: Windows::default(),
             nodes: Vec::new(),
@@ -558,7 +558,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// Refuses a field, by the names that lead to it.
-    fn no<T>(&self, holder: usize, slot: Slot<'a>, why: impl Into<String>) -> Result<T, Refused> {
+    fn no<T>(&self, holder: usize, slot: Slot<'m>, why: impl Into<String>) -> Result<T, Refused> {
         if let (NONE, Some(_)) = (holder, &self.here) {
             return self.at(holder, "", why);
         }
@@ -938,7 +938,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// The field of the plan that this is, when `is` says so of one.
-    fn field(&self, slot: Slot<'a>, is: impl Fn(&Reading) -> bool) -> Option<u32> {
+    fn field(&self, slot: Slot<'m>, is: impl Fn(&Reading) -> bool) -> Option<u32> {
         let all = self.fields.get(&(self.key(slot.by()), slot.place()))?;
         let fields = &self.writer.lowered.fields;
         all.iter()
@@ -1165,7 +1165,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// The whole number that an expression is, when what it needs is given.
-    fn number(&self, slot: Slot<'a>, expr: &'a Expr) -> Option<i128> {
+    fn number(&self, slot: Slot<'m>, expr: &'m Expr) -> Option<i128> {
         match self.values.said(slot, expr).ok()? {
             Value::Int(number) | Value::Enum { value: number, .. } => Some(number),
             _ => None,
@@ -1174,7 +1174,7 @@ impl<'m, 'a> Maker<'m, 'a> {
 
     fn attr(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         value: Option<At>,
         holder: usize,
         cursor: &mut Cursor,
@@ -1205,7 +1205,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// Writes a field that is there, with all its elements.
     fn all(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         value: Option<At>,
         holder: usize,
         cursor: &mut Cursor,
@@ -1338,7 +1338,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// Writes a field that is not repeated, or an element.
     fn one(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         value: Option<At>,
         holder: usize,
         cursor: &mut Cursor,
@@ -1376,12 +1376,12 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// The order of the bits of a field that says none.
-    fn bit_order(&self, slot: Slot<'a>) -> Option<Order> {
+    fn bit_order(&self, slot: Slot<'m>) -> Option<Order> {
         self.values.bit_order_at(slot.by())
     }
 
     /// How many bytes a field takes, when that is said by what is given.
-    fn size(&self, slot: Slot<'a>) -> Option<usize> {
+    fn size(&self, slot: Slot<'m>) -> Option<usize> {
         match &slot.attr().extent {
             Some(Extent::Sized {
                 size: Size::Bytes(size),
@@ -1392,11 +1392,11 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// What undoes the decoding of a field.
-    fn undo(&self, slot: Slot<'a>, holder: usize) -> Result<Option<Undo>, Refused> {
+    fn undo(&self, slot: Slot<'m>, holder: usize) -> Result<Option<Undo>, Refused> {
         let Some(process) = &slot.attr().process else {
             return Ok(None);
         };
-        let key = |key: &'a Expr| match self.values.said(slot, key) {
+        let key = |key: &'m Expr| match self.values.said(slot, key) {
             Ok(Value::Int(number)) => Ok(vec![number as u8]),
             Ok(Value::Bytes(bytes)) if !bytes.is_empty() => Ok(bytes),
             Ok(Value::Array(all)) if !all.is_empty() => {
@@ -1426,9 +1426,9 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// The text that a field is worth: nothing when it is no text.
     fn text(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         (at, value): (At, Option<At>),
-        what: &'a What,
+        what: &'m What,
         holder: usize,
     ) -> Result<Option<Vec<u8>>, Refused> {
         let Some(types) = &self.texts else {
@@ -1475,7 +1475,7 @@ impl<'m, 'a> Maker<'m, 'a> {
 
     /// The type of a structure for a text, with what it is handed as far as
     /// that is numbers, and what its composite is given.
-    fn frame(&self, types: &Types<'a>, at: At) -> Option<Frame<'a>> {
+    fn frame(&self, types: &Types<'m>, at: At) -> Option<Frame<'m>> {
         let ty = self.values.type_at(at).0;
         let given = match types.is_given(ty) {
             false => Vec::new(),
@@ -1515,9 +1515,9 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// Writes a field that is a structure, or a text.
     fn held(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         (at, value): (At, Option<At>),
-        what: &'a What,
+        what: &'m What,
         holder: usize,
         cursor: &mut Cursor,
         deep: usize,
@@ -1686,7 +1686,7 @@ impl<'m, 'a> Maker<'m, 'a> {
 
     /// The value of a field that is not given: nothing when only a file says
     /// it. The second says that it is to be worked out.
-    fn missing(&self, slot: Slot<'a>, what: &What) -> Option<(Put, bool)> {
+    fn missing(&self, slot: Slot<'m>, what: &What) -> Option<(Put, bool)> {
         if let What::Magic(bytes) = what {
             return Some((Put::Bytes(bytes.clone()), false));
         }
@@ -1742,7 +1742,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// worked out.
     fn worth(
         &self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         value: Option<At>,
         what: &What,
         holder: usize,
@@ -1760,7 +1760,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// others.
     fn bits(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         value: Option<At>,
         (width, order): (u8, Order),
         holder: usize,
@@ -1832,9 +1832,9 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// Writes a field that holds no other, on whole bytes.
     fn leaf(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         value: Option<At>,
-        (by, what): (At, &'a What),
+        (by, what): (At, &'m What),
         holder: usize,
         cursor: &mut Cursor,
     ) -> Result<(), Refused> {
