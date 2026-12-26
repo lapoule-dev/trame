@@ -56,6 +56,8 @@ pub(crate) struct Maker {
     pub layout: u32,
     /// The version of the code generated for a unit.
     pub code: u32,
+    /// The same of a unit that writes, with what it reads.
+    pub writing: u32,
 }
 
 impl Maker {
@@ -71,6 +73,7 @@ impl Maker {
             settings: machine.flags().to_string(),
             layout: emit::LAYOUT,
             code: emit::CODE,
+            writing: crate::write::CODE,
         }
     }
 
@@ -87,6 +90,7 @@ impl Maker {
         }
         writing.extend_from_slice(&self.layout.to_le_bytes());
         writing.extend_from_slice(&self.code.to_le_bytes());
+        writing.extend_from_slice(&self.writing.to_le_bytes());
         Hash::of(&writing)
     }
 }

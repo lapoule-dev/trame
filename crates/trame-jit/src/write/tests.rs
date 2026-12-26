@@ -1,0 +1,319 @@
+//! The writer compiled to machine code, held to the reference: the same file
+//! from the same values, or the same refusal.
+
+use std::cell::Cell;
+
+use trame_core::computed::Known;
+use trame_core::contents;
+use trame_core::lower::Lowered;
+use trame_core::model::Library;
+use trame_core::plan::{self, Parsed};
+use trame_core::write::{DEEPEST, Made, Put, Rest, Unmade, Writer};
+use trame_testing::descriptions;
+use trame_testing::drawn::{Choices, drawn};
+use trame_testing::lowering::{library, made};
+use trame_testing::tag;
+
+use super::*;
+
+/// The writer of a description, and its code.
+struct Both {
+    library: Library,
+    lowered: Lowered,
+    program: Program,
+}
+
+impl Both {
+    fn of(library: Library, lowered: Lowered) -> Both {
+        let writing = Arc::new(Writing::of(&library, &lowered));
+        let program = Units::new().compile_writing(writing).unwrap();
+        Both {
+            library,
+            lowered,
+            program,
+        }
+    }
+
+    fn new(source: &str) -> Both {
+        let library = library(source);
+        let lowered = made(&library).unwrap_or_else(|why| panic!("{why:?}\n{source}"));
+        Both::of(library, lowered)
+    }
+
+    /// The values of a file, those that the description works out included.
+    fn data(&self, parsed: &Parsed, input: &[u8]) -> Put {
+        let Some(known) = Known::of(&self.library, &self.lowered) else {
+            let read = contents::contents(&self.lowered, parsed, input).unwrap();
+            return Put::from(read.root());
+        };
+        let described = (&self.library, &Arc::new(known));
+        let read = contents::with_computed(described, &self.lowered, parsed, input);
+        Put::from(read.unwrap().contents.root())
+    }
+
+    fn writer(&self) -> Writer<'_> {
+        Writer::new(&self.library, &self.lowered, Vec::new())
+    }
+
+    /// What the reference makes, which is what the code makes. Why there is no
+    /// file is for the reference to say.
+    #[track_caller]
+    fn made(&self, data: &Put, rest: Option<&Rest>) -> Result<Made, Box<Unmade>> {
+        let reference = self.writer().make(data, rest);
+        let by_code = self.writer().with_code(&self.program).make(data, rest);
+        assert_eq!(
+            by_code.as_ref().ok(),
+            reference.as_ref().ok(),
+            "{data:?}\n{by_code:?}"
+        );
+        reference
+    }
+
+    /// How many fields the code left to the reference, by their names.
+    fn asked(&self) -> Vec<(String, u64)> {
+        let name = |(ty, place)| self.program.writing.name(ty, place);
+        let asked = self.program.asked().into_iter();
+        asked.map(|(at, times)| (name(at), times)).collect()
+    }
+}
+
+fn map(items: &[(&str, Put)]) -> Put {
+    let items = items
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.clone()));
+    Put::Map(items.collect())
+}
+
+/// A number, or a text of its digits as JSON gives it.
+fn number(c: &mut Choices, number: i128) -> Put {
+    match c.below(3) {
+        0 => Put::Int(number),
+        1 => Put::Word(number.to_string()),
+        _ if number >= 0 => Put::Word(format!("{number:#x}")),
+        _ => Put::Said(number.to_string()),
+    }
+}
+
+/// Another value in the place of one: the same told in another way, or one
+/// that the field may not take.
+fn turned(c: &mut Choices, value: &mut Put) {
+    let other = [0, 1, -1, 2, 127, 128, 255, 256, 65_536, 1 << 40, i128::MAX];
+    *value = match (c.below(6), &*value) {
+        (0 | 1, Put::Int(is)) => number(c, *is),
+        (2, Put::Int(is)) => {
+            let by = c.pick(&[1, -1]);
+            number(c, is.wrapping_add(by))
+        }
+        (0..=2, Put::Bytes(is)) => {
+            let hex: String = is.iter().map(|byte| format!("{byte:02x}")).collect();
+            Put::Said(hex)
+        }
+        (0 | 1, Put::Str(is)) => Put::Said(is.clone()),
+        (2, Put::Str(is)) => Put::Str(format!("{is}a")),
+        (0, Put::Bool(is)) => Put::Word(is.to_string()),
+        (1, Put::Bool(is)) => Put::Bool(!is),
+        (0, Put::Float(is)) => Put::Word(is.to_string()),
+        (_, Put::List(items)) => {
+            let mut items = items.clone();
+            match (c.below(3), items.pop()) {
+                (0, _) | (_, None) => {}
+                (1, Some(last)) => items.extend([last.clone(), last]),
+                (_, Some(last)) => items.insert(0, last),
+            }
+            Put::List(items)
+        }
+        (_, Put::Map(items)) => {
+            let mut items = items.clone();
+            match c.below(4) {
+                _ if items.is_empty() => {}
+                // What is not given is worked out, or missed.
+                0 | 1 => _ = items.remove(c.below(items.len())),
+                2 => items.rotate_left(1),
+                _ => {
+                    let again = items[c.below(items.len())].clone();
+                    items.push(again);
+                }
+            }
+            Put::Map(items)
+        }
+        (3, _) => Put::Null,
+        (4, _) => {
+            let other = c.pick(&other);
+            number(c, other)
+        }
+        _ => Put::Bytes(c.bytes(3)),
+    };
+}
+
+/// All that a value holds, and itself.
+fn all(value: &mut Put, each: &mut impl FnMut(&mut Put)) {
+    match value {
+        Put::List(items) => items.iter_mut().for_each(|one| all(one, each)),
+        Put::Map(items) => items.iter_mut().for_each(|(_, one)| all(one, each)),
+        _ => {}
+    }
+    each(value);
+}
+
+/// The bytes that values make, by both.
+#[track_caller]
+fn bytes(both: &Both, data: &Put) -> Option<Vec<u8>> {
+    both.made(data, None).ok().map(|made| made.written.bytes)
+}
+
+fn list(items: impl IntoIterator<Item = i128>) -> Put {
+    Put::List(items.into_iter().map(Put::Int).collect())
+}
+
+#[test]
+fn structures_nest_as_deep_as_values_do_and_no_deeper() {
+    // One inside another in the code, then through the reference each time.
+    for (how, asked) in [("", false), (", parent: _parent", true)] {
+        let both = Both::new(&format!(
+            "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, {{id: a, type: t, if: n != 0{how}}}]}}"
+        ));
+        let nested = |deep: usize| {
+            let last = map(&[("n", Put::Int(0))]);
+            (1..deep).fold(last, |held, _| map(&[("n", Put::Int(1)), ("a", held)]))
+        };
+        for deep in [1, 2, DEEPEST - 2, DEEPEST - 1] {
+            let made = bytes(&both, &nested(deep)).expect("no deeper than values nest");
+            assert_eq!(made.len(), deep);
+        }
+        let asks = both.asked().iter().any(|(name, _)| name == "t/a");
+        assert_eq!(asks, asked, "{how:?}");
+        for deep in [DEEPEST, DEEPEST + 1, 4 * DEEPEST] {
+            assert_eq!(bytes(&both, &nested(deep)), None, "{deep}");
+        }
+    }
+}
+
+#[test]
+fn there_is_room_for_many_values() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be}, seq: [{id: a, type: a, repeat: eos}], \
+         types: {a: {seq: [{id: x, type: u2}, {id: s, size: 3}, {id: b, type: b, size: 1}]}, \
+         b: {seq: [{id: y, type: u1}]}}}",
+    );
+    for count in [0, 1, 100, 10_000] {
+        let each = |x: i128| {
+            map(&[
+                ("x", Put::Int(x)),
+                ("s", Put::Bytes(vec![1, 2, 3])),
+                ("b", map(&[("y", Put::Int(x & 0xff))])),
+            ])
+        };
+        let data = map(&[("a", Put::List((0..count).map(each).collect()))]);
+        let made = bytes(&both, &data).unwrap();
+        assert_eq!(made.len(), 6 * count as usize);
+        if let Some(last) = made.last_chunk::<6>() {
+            let [high, low] = (count as u16 - 1).to_be_bytes();
+            assert_eq!(*last, [high, low, 1, 2, 3, low]);
+        }
+    }
+    assert_eq!(both.asked(), []);
+}
+
+/// What a value is not is found, wherever it stands.
+#[test]
+fn a_value_of_another_kind_is_refused() {
+    let both = Both::new(
+        "{meta: {id: t, endian: le}, seq: [{id: n, type: u4}, {id: f, type: f4}, \
+         {id: b, type: b1}, {id: c, type: b7}, {id: s, type: strz, encoding: UTF-8}, \
+         {id: k, size: 2}, {id: l, type: u2, repeat: expr, repeat-expr: 2}, {id: a, type: a}], \
+         types: {a: {seq: [{id: x, type: u1}]}}}",
+    );
+    let right = [
+        ("n", Put::Int(1)),
+        ("f", Put::Float(1.5)),
+        ("b", Put::Bool(true)),
+        ("c", Put::Int(3)),
+        ("s", Put::Str("é".into())),
+        ("k", Put::Bytes(vec![1, 2])),
+        ("l", list([1, 2])),
+        ("a", map(&[("x", Put::Int(9))])),
+    ];
+    let made = bytes(&both, &map(&right)).unwrap();
+    assert_eq!(
+        made,
+        b"\x01\0\0\0\0\0\xc0\x3f\x83\xc3\xa9\0\x01\x02\x01\0\x02\0\x09"
+    );
+    assert_eq!(both.asked(), []);
+    // Each in the place of each other: what is made is what the reference
+    // makes, if it makes something.
+    let mut refused = 0;
+    for (at, _) in right.iter().enumerate() {
+        for (_, other) in &right {
+            let mut data = right.clone();
+            data[at].1 = other.clone();
+            refused += usize::from(bytes(&both, &map(&data)).is_none());
+        }
+        let mut data = right.to_vec();
+        let taken = data.remove(at);
+        let _ = bytes(&both, &map(&data));
+        data.extend([taken.clone(), taken]);
+        assert_eq!(bytes(&both, &map(&data)), None, "one is given twice");
+    }
+    assert!(refused > 40, "{refused}");
+}
+
+/// Files that are read, with what their values do not say and without it,
+/// then with some of their values changed.
+#[tag(drawn)]
+#[test]
+fn code_makes_the_file_of_the_reference() {
+    let (read, files, refused, changed) = Default::default();
+    let count = |of: &Cell<usize>| of.set(of.get() + 1);
+    let by_code = Cell::new(0);
+    drawn(600, 400, |c| {
+        let input = descriptions::file(c, 40);
+        let source = descriptions::description(c);
+        let library = library(&source);
+        let Ok(lowered) = made(&library) else {
+            return;
+        };
+        count(&read);
+        let both = Both::of(library, lowered);
+        let Ok(Some(parsed)) = plan::run(&both.lowered.plan, &input) else {
+            return;
+        };
+        let data = both.data(&parsed, &input);
+        let what = || format!("{source}\n{data:?}");
+        let rest = both.writer().rest(&input, &parsed, &data).ok();
+        let made = both.made(&data, rest.as_ref());
+        if let (Ok(made), Some(_)) = (&made, &rest) {
+            assert_eq!(made.written.bytes, input, "{}", what());
+        }
+        let _ = both.made(&data, None);
+        count(&files);
+        for _ in 0..4 {
+            let mut data = data.clone();
+            let mut nodes = 0;
+            all(&mut data, &mut |_| nodes += 1);
+            for _ in 0..=c.below(3) {
+                let mut at = c.below(nodes);
+                let mut done = false;
+                all(&mut data, &mut |one| {
+                    if at == 0 && !done {
+                        turned(c, one);
+                        done = true;
+                    }
+                    at = at.saturating_sub(1);
+                });
+            }
+            let rest = rest.as_ref().filter(|_| c.one_in(2));
+            match both.made(&data, rest) {
+                Ok(_) => count(&changed),
+                Err(_) => count(&refused),
+            }
+        }
+        by_code.set(by_code.get() + usize::from(both.asked().is_empty()));
+    });
+    // Enough of them are made, refused, and made by code alone.
+    let seen = [&read, &files, &changed, &refused, &by_code].map(Cell::get);
+    let least = [500, 150, 400, 100, 60];
+    assert!(
+        seen.iter().zip(least).all(|(n, least)| *n >= least),
+        "{seen:?}"
+    );
+}
