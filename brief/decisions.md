@@ -55,17 +55,24 @@ gives no other date.
 | No test rests on how fast the code runs: that depends on the machine (2026-12-24) | point 113 |
 | The known formats are in one graph under any array of bytes, computed from their descriptions (2026-12-24) | `brief/formats.md` |
 | A file that a format reads is read by all that is above it in the graph, and what a description checks at a position is followed (2026-12-24) | `brief/formats.md` |
-| Kaitai is finished first, with floats, when a plan is compiled, the README and the demonstration on Parquet; the rest waits for January 2027 (2026-12-25) | 11.3 |
+| Kaitai is finished first, with floats, when a plan is compiled, the README and the demonstration on Parquet (2026-12-25) | 11.3 |
 | A format that is known always runs compiled, and its compiled code is packaged in the app (2026-12-25) | 5.8 |
 | The texts of the licences go with the formats that a build carries (2026-12-25) | 5.8 |
 | The reader of Parquet is `trame parse` with the options of Parquet, and no command of its own (2026-12-25) | 11.2 |
 | The README shows what the command prints for known formats and for Parquet (2026-12-25) | `README.md` |
 | Lists, LZ4 and the encodings by differences of Parquet are read (2026-12-25) | 11.2 |
 | `trame parse` prints every row of a format unless it is told otherwise (2026-12-25) | 11.2 |
-| Writing files back is done now, and does not wait for January 2027 (2026-12-25) | 5.10 |
+| Writing files back is done now (2026-12-25) | 5.10 |
 | The core of writing is independent of JSON (2026-12-25) | 5.10 |
 | Writing is complete now: elements added and taken away, a file made from values, each field written from its value, JSON, YAML and Parquet written, the functions of `process` undone, checksums (2026-12-25) | 5.10 |
 | Two engines write, as two read: one of reference and one compiled, equivalent to the one that reads (2026-12-25) | 5.10 |
 | For every format, what is read can be made again, and that is checked (2026-12-25) | 5.10 |
 | Nothing is done in silence, and what is written can be relied on (2026-12-25) | 5.10 |
 | `trame parse` reads a file while it comes, as a capture of a network does, and the commands follow one another in a pipe (2026-12-25) | point 119 |
+| Writing JSON, YAML or WAV far behind the parsers made for them is not acceptable, given the goal (2026-12-26) | 13 |
+| What makes a format faster is general: a kernel may be for one shape of the grammar, and names no format (2026-12-26) | 13 |
+| A format is expressed in the DSL, and it is the execution of the DSL that is optimised (2026-12-26) | 13 |
+| Parquet goes through the DSL of trame, and so does the grammar of Thrift: no code specialised for a format (2026-12-26) | 13, 11.2, point 125 |
+| It is checked regularly that what was asked for is implemented, and that work that was done is used again (2026-12-26) | `CLAUDE.md`, 11.5 |
+| No work is put off to a later date any more: it goes on (2026-12-26) | 11.3 |
+| The commands on the corpus become `trame corpus` (2026-12-26) | 10 |

@@ -13,6 +13,11 @@ possible.
 
 What this asks of trame, and what is missing, is in point 83.
 
+Decision of the maintainer (2026-12-26): Parquet goes through the DSL of
+trame, and the grammar of Thrift too. Specialised code is out of the question.
+What points 83 and 121 describe was written in Rust for this format alone,
+but for the structures of Thrift: it is replaced (point 125).
+
 ## Point 83. The demonstration on Parquet (11.2)
 
 Readings of the decision of
@@ -122,3 +127,53 @@ drawn at random. Once, with the 110 files of `apache/parquet-testing` (commit
 dd09f35, not kept here): the 74 that are read were written in three ways,
 changed, and made again from what is printed of them, and pyarrow 27.0.0 read
 the same values wherever it reads the original right (see the pull request).
+
+## Point 125. Parquet described, and what the grammar lacks for it (11.2, 13)
+
+What stands today: `thrift_compact.ksy` reads the footer and the headers of
+pages, and `trame-codec` undoes their compression. All the rest is Rust for
+this format: which number of field means what, the encodings of values, nulls
+and lists, the selection of columns, and writing.
+
+The grammar lacks five things for it, none of which is only Parquet's:
+
+| What | In Parquet | Elsewhere |
+|---|---|---|
+| A number whose width in bits is read from the file | indices and levels, packed | FLAC, ORC, quantised tensors |
+| A list worked out element by element from other lists | dictionaries, differences, runs, the places of nulls | ORC, Arrow, palettes |
+| A layer whose codec is chosen by a value of the file | the compression of a column | Avro, ZIP, ORC, HDF5 |
+| The element of a list that has a given key | the field of a structure of Thrift by its number | Protobuf, TIFF, the metadata of Avro |
+| Reading only what is asked for | `--column`, `--row-group` | archives, databases, GGUF |
+
+Two of the enrichments of section 5.2 are in the model and refused by the
+lowering until now: layers, which the third line needs, and opaque regions.
+
+What was learnt in writing the reader by hand is worth as much for any
+description, and goes into the engines as the kernels of these constructs
+(decision of the maintainer, 2026-12-26: it can be replicated):
+
+| Learnt on Parquet | Becomes the kernel of |
+|---|---|
+| Unpacking numbers of 1 to 64 bits, by groups of eight, one function for each width | a list of numbers of one width in bits |
+| Runs and packed bits, one after the other, put in one array | a list whose elements are repeated, or come from several lists end to end |
+| Taking the values of a dictionary by their places, texts included | a list of the elements of another one |
+| Sums of differences in blocks, each with its least one | a list whose elements follow from the one before |
+| Bytes of numbers written apart (first bytes, then second bytes) | the same bytes seen as a list the other way round |
+| Texts of any length end to end, with where each ends | a list of texts, in place of one allocation for each |
+| Nulls and lists found from levels, for a whole column at a time | a list with places left empty |
+| Pages undone into room that is used again | a layer |
+| Different values found by a table, and when a dictionary is no longer worth it | writing: which of several ways is the shorter |
+
+How it is done, to confirm:
+
+- each is a construct of the model, with its reading by both engines, its
+  writing and its tests on descriptions that are not Parquet's, in a pull
+  request of its own;
+- each has the kernel that its shape asks for: numbers unpacked, runs
+  repeated, elements gathered from a dictionary, sums of differences;
+- the structures of Parquet's metadata are types of the description, with the
+  names of their fields, over the grammar of Thrift;
+- the options of the command become parameters of the description;
+- the Rust of today stays as a witness in the tests until the description
+  gives the same values, writes them and is as fast as the figures of the
+  README. Then it goes.

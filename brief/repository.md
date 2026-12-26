@@ -44,6 +44,24 @@ reports/            one dated Markdown report per milestone, with numbers
   leaks from hidden records and for structures that game the cost model.
   Keep a small suite of deliberate cheats that the judge must reject.
 
+**No code for one format.** Decisions of the maintainer (2026-12-26):
+
+- a format is expressed in the DSL, and it is the execution of the DSL that
+  is optimised. The DSL is there to be used again, not to have something
+  built beside it;
+- no code is specialised for a format. What cannot be described is a
+  construct that the grammar lacks: it is added there, and every format that
+  has it gains. Parquet and Thrift are described (point 125);
+- the same holds for speed. An optimisation may be for one shape, as a text
+  between quotes or a list of numbers of one type, when it is recognised in
+  the description: it never names JSON, YAML or another format;
+- writing far behind the parsers made for one format is not acceptable,
+  given the goal.
+
+A codec is no format in this sense (reading, to confirm): deflate or Snappy
+is a function that a layer names, and stays a proven crate where that is the
+faster (5.6).
+
 ## Point 113. The repository before what follows (11.3, 13)
 
 Decision of the maintainer (2026-12-24): the repository is refactored before
