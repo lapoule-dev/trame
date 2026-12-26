@@ -22,6 +22,7 @@
 //! among others ([`crate::model::known`]).
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -323,6 +324,30 @@ struct Taken {
 /// description it is, and how many types are around it.
 type Place = (usize, *const Attr, usize);
 
+/// The alternatives that turned out wrong. A long text has many, and each
+/// choice asks for its own.
+#[derive(Default)]
+struct Banned {
+    all: HashSet<(Place, usize)>,
+    /// The same, each one once, as they came.
+    order: Vec<(Place, usize)>,
+}
+
+impl Banned {
+    fn add(&mut self, one: (Place, usize)) {
+        if self.all.insert(one) {
+            self.order.push(one);
+        }
+    }
+
+    /// Forgets those that came after so many.
+    fn back_to(&mut self, long: usize) {
+        for one in self.order.drain(long..) {
+            self.all.remove(&one);
+        }
+    }
+}
+
 /// Something that rests on what follows a place.
 #[derive(Clone)]
 struct Wait<'a> {
@@ -400,7 +425,7 @@ struct Printer<'t, 'a, 'v> {
     levels: Vec<Level<'v>>,
     waits: Vec<Wait<'a>>,
     /// The alternatives that turned out wrong.
-    banned: Vec<(Place, usize)>,
+    banned: Banned,
     /// The choices that are being made, one inside the other.
     taken: Vec<Taken>,
     /// How many were made.
@@ -423,7 +448,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             ended: false,
             levels: Vec::new(),
             waits: Vec::new(),
-            banned: Vec::new(),
+            banned: Banned::default(),
             taken: Vec::new(),
             made: 0,
             nested: 0,
@@ -615,7 +640,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
 
     /// Has a choice that was made take another alternative.
     fn other_than(&mut self, taken: Taken) -> Fail {
-        self.banned.push((taken.at, taken.alternative));
+        self.banned.add((taken.at, taken.alternative));
         Fail::Again(taken.choice)
     }
 
@@ -1034,7 +1059,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     fn choice(&mut self, all: &'a [Attr], frame: &mut Rc<Frame<'a>>) -> Done {
         self.made += 1;
         let choice = self.made;
-        let (start, bans) = (self.save(), self.banned.len());
+        let (start, bans) = (self.save(), self.banned.order.len());
         let place = (start.out, all.as_ptr(), self.nested);
         let is_whole = self.top().is_whole();
         // What holds others would be written once more at each level.
@@ -1045,7 +1070,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         let mut best: Option<Best<'a, 'v>> = None;
         let mut against: Option<Taken> = None;
         for (alternative, attr) in all.iter().enumerate() {
-            if self.banned[..bans].contains(&(place, alternative)) {
+            if self.banned.all.contains(&(place, alternative)) {
                 continue;
             }
             let at = Taken {
@@ -1086,7 +1111,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                 Err(Fail::No | Fail::Again(_)) => {}
             }
             self.back_to(&start);
-            self.banned.truncate(bans);
+            self.banned.back_to(bans);
         }
         let Some((_, bytes, (top, waits, based))) = best else {
             return match against.filter(|one| one.choice < choice) {
