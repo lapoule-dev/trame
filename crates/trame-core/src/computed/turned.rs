@@ -284,7 +284,8 @@ impl<'a> Values<'a, Spans<'a>> {
         let InstanceBody::Read { pos, io, .. } = &one.body else {
             return None;
         };
-        if read.held.index.is_some() {
+        // One that joins is among other bytes, and in no stream of the file.
+        if read.held.index.is_some() || read.held.attr.joined.is_some() {
             return None;
         }
         let from = Place {

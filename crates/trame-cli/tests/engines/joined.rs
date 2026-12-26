@@ -407,3 +407,20 @@ fn an_instance_that_joins_is_not_written_and_says_so() {
         assert_eq!(parser.make(&values).unwrap().bytes, input);
     }
 }
+
+/// Its position is one among what it joins, and is held against no place of
+/// the file. One that is said past the end of the file still is.
+#[test]
+fn the_position_of_an_instance_that_joins_is_told_of_no_place_of_the_file() {
+    let source = "{meta: {id: t}, seq: [{id: at, type: u1}, {id: x, type: u1}, {id: raw, size: 1, repeat: eos}], \
+        instances: {all: {-join: raw, pos: 1, -layers: [hex]}, far: {pos: at, size: 0}}}";
+    for parser in parsers(source) {
+        let written = parser.write(b"\x09\x01xab", &[("x", "5")]).unwrap();
+        assert_eq!(written.bytes, b"\x09\x05xab");
+        let not_so = written.not_so.iter().map(ToString::to_string);
+        assert_eq!(
+            not_so.collect::<Vec<_>>(),
+            ["far: its position is said to be 9, and is 5"]
+        );
+    }
+}
