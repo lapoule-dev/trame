@@ -330,8 +330,8 @@ crates/
                 description: `types`; the known formats that a build
                 carries, compiled, with the texts of their licences:
                 `formats`; Parquet by column, its metadata by a description
-                and its values in Rust: `parquet`) and the `trame` command:
-                `parse`, `check`, `formats`
+                and its values in Rust, and its writing: `parquet`) and the
+                `trame` command: `parse`, `check`, `write`, `formats`
   trame-bench   the benchmark; for now the corpus: its manifest, and
                 the `corpus` command that fetches the files into a store,
                 checks it, and reads each file with both engines: where
