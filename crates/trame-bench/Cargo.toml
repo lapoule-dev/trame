@@ -49,6 +49,10 @@ name = "values"
 harness = false
 
 [[bench]]
+name = "writing"
+harness = false
+
+[[bench]]
 name = "batch"
 harness = false
 

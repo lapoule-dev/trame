@@ -6,6 +6,8 @@ use super::timer::{Call, Timer, call, pretty_time};
 pub struct Table<'a> {
     timer: &'a Timer,
     bytes: usize,
+    /// What the lines are, and what the first of them is.
+    names: [&'a str; 2],
     /// The name of each line and what its parser does.
     rows: Vec<(String, String)>,
     calls: Vec<Call<'a>>,
@@ -18,9 +20,17 @@ impl<'a> Table<'a> {
         Table {
             timer,
             bytes,
+            names: ["Parser", "compiled"],
             rows: Vec::new(),
             calls: Vec::new(),
         }
+    }
+
+    /// What its lines are, and what the first is, when these are not parsers
+    /// next to a compiled one.
+    #[allow(dead_code)]
+    pub fn named(self, names: [&'a str; 2]) -> Table<'a> {
+        Table { names, ..self }
     }
 
     /// A line. The first is what the others are compared with: it is timed
@@ -37,7 +47,8 @@ impl<'a> Table<'a> {
     pub fn print(mut self) {
         let times = self.timer.time(&mut self.calls);
         let ours = times[0];
-        println!("| Parser | What it does | Time | MiB/s | Against compiled |");
+        let [name, first] = self.names;
+        println!("| {name} | What it does | Time | MiB/s | Against {first} |");
         println!("|---|---|---:|---:|---:|");
         for ((name, does), nanos) in self.rows.into_iter().zip(times) {
             let rate = self.bytes as f64 / (1 << 20) as f64 / (nanos / 1e9);
