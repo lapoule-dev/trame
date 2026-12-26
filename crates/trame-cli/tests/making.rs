@@ -1,0 +1,266 @@
+//! A file made from its values: what is worked out, what is refused, and
+//! why.
+
+use trame_cli::{Making, Parser, Put, given};
+use trame_testing::engines::parsers;
+use trame_testing::tables::{bytes, table};
+
+/// The file that values make: its bytes, then how many of them no value
+/// says and the values that are not what was given, or why it is not made.
+fn made(parser: &Parser, values: &str, adjust: bool) -> String {
+    let values = match given::values(values) {
+        Ok(given) => given.values,
+        Err(why) => return why,
+    };
+    let how = Making { adjust, rest: None };
+    let made = match parser.make_with(&values, &how) {
+        Ok(made) => made,
+        Err(why) => return why.to_string(),
+    };
+    // Its own values make it again, and with what they do not say, to the
+    // last byte.
+    let read = parser.values(&made.bytes, &made.fields).unwrap();
+    let again = parser.make(&Put::from(read.contents.root())).unwrap();
+    assert_eq!((&again.bytes, again.others), (&made.bytes, vec![]));
+    let hex = made.bytes.iter().map(|byte| format!("{byte:02x}"));
+    let unsaid = made.unsaid;
+    let unsaid = unsaid.map(|(count, first)| format!("({count} unsaid from {first})"));
+    let others = made.others.iter();
+    let others = others.map(|other| format!("{}: {}, not {}", other.path, other.is, other.given));
+    let all = [hex.collect()].into_iter().chain(unsaid).chain(others);
+    all.collect::<Vec<String>>().join(" ")
+}
+
+/// Holds what is made: each line is a description without its `meta`, as
+/// the inside of one map, the values, and what [`made`] says with every
+/// engine, then what it says when values may be worked out again.
+#[track_caller]
+fn makes(lines: &str) {
+    table(lines, |cells| {
+        let [part, values] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let source = format!("{{meta: {{id: t, endian: be, encoding: ASCII}}, {part}}}");
+        let [first, others @ ..] = parsers(&source).map(|parser| {
+            let strict = made(&parser, values, false);
+            match made(&parser, values, true) {
+                same if same == strict => strict,
+                adjusted => format!("{strict} / {adjusted}"),
+            }
+        });
+        assert!(
+            others.iter().all(|other| *other == first),
+            "{part}: {others:?}"
+        );
+        first
+    });
+}
+
+#[test]
+fn a_value_gives_the_bytes_of_its_field() {
+    makes(
+        "
+        seq: [{id: n, type: s1}, {id: a, type: u1, repeat: expr, repeat-expr: n}] => {n: -3, a: []} => fd
+        => {n: -3, a: [1]} => n: -3 is given, and 1 follows from the rest / 0101 n: 1, not -3
+        seq: [{id: a, type: f4}] => {a: NaN} => 7fc00000
+        seq: [{id: a, type: u1}, {id: b, type: s2le}, {id: c, type: f4}] => {a: 1, b: -2, c: 1.5} => 01feff3fc00000
+        => {c: 1.5, b: 0x10, a: 255} => ff10003fc00000
+        => {a: 256, b: 0, c: 0} => a: 256 does not fit in u1
+        => {a: x, b: 0, c: 0} => a: a whole number is asked for
+        => {a: 1, b: 2} => c: it is not given
+        => {a: 1, b: 2, c: null} => c: it is not given
+        => {a: 1, b: 2, c: 1e300} => c: 1e300 does not fit in f4be
+        => {a: 1, b: 2, c: 1e-60} => c: 1e-60 does not fit in f4be
+        => {a: 1, b: 2, c: 0.1} => 0102003dcccccd
+        => {a: true, b: 2, c: 0} => a: a whole number is asked for
+        => {a: 1, a: 2, b: 2, c: 0} => a: it is given twice
+        => {a: 1, b: [2], c: 0} => b: a whole number is asked for
+        => {a: 1, b: 2, c: 0, d: 1} => d: the description has no such field
+        => [1, 2] => the values of a file are given by the names of its fields
+        seq: [{id: a, type: b3}, {id: b, type: b1}, {id: c, type: b12}] => {a: 1, b: true, c: 1} => 3001
+        seq: [{id: a, type: b3}, {id: b, type: u1}] => {a: 7, b: 1} => e001 (1 unsaid from 0)
+        seq: [{id: a, type: b3}, {id: b, type: b13}], meta: {id: t, bit-endian: le, encoding: ASCII} => {a: 5, b: 1} => 0d00
+        seq: [{id: a, type: b2, repeat: expr, repeat-expr: 3}, {id: b, type: b10}] => {a: [1, 2, 3], b: 1} => 6c01
+        seq: [{id: k, type: u1, enum: k}, {id: a, type: u1, if: k == k::one}], enums: {k: {1: one, 2: two}} => {k: one, a: 5} => 0105
+        => {k: {name: two, value: 2}} => 02
+        => {k: {name: two, value: 1}, a: 5} => k: two is 2, and its value is said to be 1
+        => {k: {name: six, value: 2}} => k: no value of it is named six
+        => {k: 7} => 07
+        => {k: 1, a: 5} => 0105
+        => {k: two, a: 5} => a: it is given, and its condition does not hold
+        => {k: three} => k: no value of it is named three
+        seq: [{id: a, size: 2}, {id: t, type: str, size: 2}] => {a: beef, t: ab} => beef6162
+        => {a: be, t: ab} => a would take 1 byte, and its size is 2: no field of the file says it
+        => {a: xy, t: ab} => a: bytes are written in hexadecimal
+        seq: [{id: a, type: a}], types: {a: {seq: [{id: b, type: u1}]}} => {a: {b: 7}} => 07
+        => {a: 7} => a: it holds others: they are asked for
+        seq: [{size: 1}, {id: a, type: u1}] => {_unnamed0: ff, a: 1} => ff01
+        ",
+    );
+}
+
+#[test]
+fn what_is_not_given_and_follows_is_worked_out() {
+    makes(
+        r#"
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n}] => {t: abc} => 03616263
+        => {n: null, t: abc} => 03616263
+        => {n: 3, t: abc} => 03616263
+        => {n: 7, t: abc} => n: 7 is given, and 3 follows from the rest / 03616263 n: 3, not 7
+        => {n: 3} => t: it is not given
+        => {n: 0} => 00
+        seq: [{id: n, type: u1}, {id: b, size: n * 2 + 1}] => {b: 010203} => 01010203
+        => {b: 0102} => b would take 2 bytes, and its size is 1: what says it cannot say that
+        seq: [{id: n, type: u1}, {id: a, type: u2, repeat: expr, repeat-expr: n}] => {a: [1, 2, 3]} => 03000100020003
+        => {a: []} => 00
+        => {n: 1} => a: it is not given
+        seq: [{id: m, contents: MZ}, {id: v, type: u1, valid: 5}, {id: w, type: u1, valid: {any-of: [1, 2]}}] => {w: 2} => 4d5a0502
+        => {w: 3} => with these values the file would not be what the description says: at byte 4, after w: a check does not hold
+        => {m: 4d5a, v: 5, w: 2} => 4d5a0502
+        => {m: 4d5b, w: 2} => with these values the file would not be what the description says: at byte 0, in m: expected the bytes 4d 5a ("MZ"), found 4d 5b ("M[")
+        => {v: 4, w: 2} => with these values the file would not be what the description says: at byte 3, after v: a check does not hold
+        seq: [{id: p, type: u1}, {id: n, type: u1}], instances: {b: {pos: p, size: n}} => {b: abcd} => 0202abcd
+        => {p: 4, b: abcd} => 04020000abcd (2 unsaid from 2)
+        => {p: 1, b: 02cd} => b: another value says 0x00 where it says 0x02, at 1
+        => {p: 1, b: 03cd} => b: another value says 0x00 where it says 0x03, at 1
+        seq: [{id: a, type: r, repeat: eos}], types: {r: {seq: [{id: n, type: u1}, {id: b, type: b, size: n}]}, b: {seq: [{id: t, type: strz}, {id: r, size-eos: true}]}} => {a: [{b: {t: a, r: 01}}, {b: {t: bc, r: ''}}]} => 0361000103626300
+        => {a: [{n: 5, b: {t: a, r: 01}}]} => a[0].b.r: 01 is given, and 010000 follows from the rest
+        seq: [{id: n, type: u1}, {id: a, size: n, type: a}], types: {a: {seq: [{id: b, type: u1}]}} => {n: 3, a: {b: 7}} => 03070000 (2 unsaid from 2)
+        => {a: {b: 7}} => 0107
+        seq: [{id: a, type: u1}], instances: {b: {value: a + 1}} => {a: 1, b: 2} => 01
+        => {a: 1, b: 3} => b: 3 is given, and 2 follows from the rest / 01 b: 2, not 3
+        "#,
+    );
+}
+
+#[test]
+fn an_instance_stands_where_its_position_says() {
+    makes(
+        "
+        seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 2, type: u2}} => {a: 1, b: 2} => 010002
+        seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 4, type: u2}, c: {pos: 3, type: u1}} => {a: 1, b: 2, c: 3} => 0100020300 (1 unsaid from 4)
+        seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0001020009 (2 unsaid from 0)
+        seq: [{id: n, type: u1}, {id: a, type: s, size: n}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0300010209 (1 unsaid from 1)
+        => {n: 2, a: {}, b: 9, c: 258} => n: 2 is given, and 3 follows from the rest / 0300010209 (1 unsaid from 1) n: 3, not 2
+        => {n: 4, a: {}, b: 9, c: 258} => 040001020009 (2 unsaid from 1)
+        seq: [{id: a, type: s, size: 4}], types: {s: {seq: [{id: x, type: u1}]}}, instances: {c: {io: a._io, type: u2}} => {a: {x: 1}, c: 258} => c: no file that is read gives it
+        seq: [{id: a, type: a}], types: {a: {instances: {b: {io: _root._io, pos: 1, type: u1}}}, r: {seq: [{id: x, type: u1}]}}, instances: {c: {pos: 0, type: r}} => {a: {b: 2}, c: {x: 1}} => 0102
+        seq: [{id: n, type: u1}], instances: {b: {pos: 1, size: n, type: b}}, types: {b: {seq: [{id: r, size-eos: true}]}} => {b: {r: 0102}} => 020102
+        seq: [{id: a, type: a, size: 6}], types: {a: {seq: [{id: s, size-eos: true, type: s}], instances: {l: {io: s._io, pos: 0, type: r, repeat: eos}}}, s: {}, r: {seq: [{id: d, size: 2, type: s}], instances: {x: {io: d._io, pos: 1, type: u1}}}} => {a: {s: {}, l: [{d: {}, x: 1}, {d: {}, x: 2}, {d: {}, x: 3}]}} => 000100020003 (3 unsaid from 0)
+        ",
+    );
+}
+
+#[test]
+fn an_end_and_a_room_are_filled() {
+    makes(
+        "
+        seq: [{id: a, type: strz}, {id: b, type: u1}] => {a: ab, b: 1} => 61620001
+        seq: [{id: a, type: strz, encoding: UTF-16LE}, {id: b, type: u1}] => {a: ab, b: 1} => 61006200000001
+        seq: [{id: a, type: str, terminator: 0x3b, include: true}, {id: b, type: u1}] => {a: ab;, b: 1} => 61623b01
+        seq: [{id: a, type: str, terminator: 0x3b, consume: false}, {id: b, type: u1}] => {a: ab, b: 0x3b} => 61623b
+        => {a: ab, b: 1} => with these values the file would not be what the description says: at byte 3, after a: the end comes too soon: 1 byte wanted, 0 left
+        seq: [{id: a, type: a, size: 4}], types: {a: {seq: [{id: b, type: strz, eos-error: false}]}} => {a: {b: abcd}} => 61626364
+        => {a: {b: abc}} => 61626300
+        => {a: {b: ab}} => 61620000 (1 unsaid from 3)
+        seq: [{id: a, type: str, size: 4, terminator: 0}] => {a: ab} => 61620000
+        => {a: abcd} => 61626364
+        => {a: abcde} => a would take 5 bytes, and its size is 4: no field of the file says it
+        seq: [{id: a, type: str, size: 4, pad-right: 0x20}] => {a: ab} => 61622020
+        => {a: 'ab '} => a: it would end before its end, at a terminator or as padding
+        seq: [{id: a, type: a, size: 4, pad-right: 0x2e}], types: {a: {seq: [{id: b, type: u1}]}} => {a: {b: 1}} => 012e2e2e
+        seq: [{id: a, type: str, encoding: UTF-8, size-eos: true}] => {a: é} => c3a9
+        seq: [{id: a, type: str, size-eos: true}] => {a: é} => a: ASCII does not write this text in one way
+        ",
+    );
+}
+
+#[test]
+fn what_is_chosen_is_written_as_its_case_says() {
+    makes(
+        "
+        seq: [{id: k, type: u1}, {id: n, type: u1}, {id: v, size: n, type: {switch-on: k, cases: {1: a, 2: u2}}}], types: {a: {seq: [{id: b, type: u1}]}} => {k: 1, v: {b: 7}} => 010107
+        => {k: 2, v: 258} => 02020102
+        => {k: 2, n: 5, v: 258} => 02050102
+        => {k: 3, v: 0102} => 03020102
+        => {v: 0102} => v: its type is not known: unknown name `k`
+        => {k: 1, v: 0102} => v: it holds others: they are asked for
+        seq: [{id: v, type: a(3)}], types: {a: {params: [{id: n, type: u1}], seq: [{id: b, size: n}]}} => {v: {b: 010203}} => 010203
+        => {v: {b: 0102}} => v.b would take 2 bytes, and its size is 3: no field of the file says it
+        seq: [{id: o, type: str, size: 2}, {id: a, type: a}], meta: {id: t, encoding: ASCII}, types: {a: {meta: {endian: {switch-on: _root.o, cases: {'\"II\"': le, _: be}}}, seq: [{id: b, type: u2}]}} => {o: II, a: {b: 1}} => 49490100
+        => {o: MM, a: {b: 1}} => 4d4d0001
+        ",
+    );
+}
+
+#[test]
+fn what_is_decoded_is_encoded() {
+    makes(
+        "
+        seq: [{id: n, type: u1}, {id: b, size: n, process: xor(0x0f)}] => {b: '0102'} => 020e0d
+        seq: [{id: k, size: 2}, {id: b, size: 3, type: b, process: xor(k)}], types: {b: {seq: [{id: t, type: str, size-eos: true}]}} => {k: ff00, b: {t: abc}} => ff009e629c
+        seq: [{id: b, size-eos: true, process: rol(3)}] => {b: '0102'} => 2040
+        seq: [{id: n, type: u2}, {id: b, size: n, process: zlib}] => {b: '00000000000000000000'} => 000b789c6360800100000a0001
+        ",
+    );
+}
+
+/// The values of a file and what they do not say of it, as text, make the
+/// file to the last byte: with every engine, and only with these values.
+#[test]
+fn what_no_value_says_makes_the_file_the_same() {
+    let source = "{meta: {id: t, endian: be, encoding: ASCII}, seq: [{id: n, type: u1}, \
+                  {id: z, size: n, process: zlib}, {id: s, size: 4, type: s}], \
+                  types: {s: {seq: [{id: b, type: u1}]}}, \
+                  instances: {e: {pos: _io.size - 1, type: u1}}}";
+    // Compressed in a way that no encoder of ours has: stored.
+    let input = bytes("0d 7801 01 0200fdff 6162 012600c4 05 060708 '...' 09");
+    for parser in parsers(source) {
+        let parsed = parser
+            .fields(&input)
+            .unwrap()
+            .expect("a file as it is said");
+        let data = parser.data(&input).unwrap().unwrap().json;
+        let rest = given::rest(&parser.rest(&input, &parsed).unwrap());
+        let with = |data: &str| {
+            let text = format!("{}, \"_rest\": {rest}}}", data.strip_suffix('}').unwrap());
+            let given = given::values(&text).unwrap();
+            let how = Making {
+                rest: given.rest.as_ref(),
+                adjust: false,
+            };
+            let made = parser.make_with(&given.values, &how);
+            made.map(|made| made.bytes).map_err(|why| why.to_string())
+        };
+        assert_eq!(with(&data).as_deref(), Ok(&input[..]), "{data} {rest}");
+        let other = with(&data.replace("\"b\":5", "\"b\":6"));
+        let why = "what no value says of the file (_rest) goes with other values: change one in \
+                   the file itself, or leave _rest out";
+        assert_eq!(other, Err(why.into()));
+        // Alone, they say less than the file has.
+        let alone = parser.make(&given::values(&data).unwrap().values);
+        let why = "n: 13 is given, and 10 follows from the rest";
+        assert_eq!(alone.unwrap_err().to_string(), why);
+    }
+}
+
+#[test]
+fn what_no_value_says_is_as_it_is_printed_or_refused() {
+    let hash = "00".repeat(32);
+    let one = |rest: &str| given::values(&format!("{{a: 1, _rest: {rest}}}"));
+    let good = format!("{{of: '{hash}', size: 3, encoded: [], bytes: [{{at: 1, bytes: ff}}]}}");
+    let rest = one(&good).unwrap().rest.unwrap();
+    assert_eq!((rest.long, &rest.bytes[..]), (3, &[(1, vec![0xff])][..]));
+    for (from, to) in [
+        ("size: 3, ", ""),
+        ("ff", "f"),
+        ("at: 1", "at: x"),
+        ("00", ""),
+        ("ff", "+f"),
+    ] {
+        let why = one(&good.replacen(from, to, 1)).unwrap_err();
+        assert_eq!(why, "_rest: not as parse prints it", "{from}");
+    }
+    let why = given::values("{[1]: 2}").unwrap_err();
+    assert_eq!(why, "a name is asked for, and not what holds others");
+}

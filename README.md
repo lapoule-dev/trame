@@ -528,6 +528,32 @@ trame: crates/trame-cli/tests/data/tone.wav: chunk.len is asked to be 44 by the 
 What the description does not say cannot follow: a checksum, as the one of
 each chunk of a PNG, is not worked out again.
 
+### Making a file from its values
+
+What `trame parse` prints makes the file again, as JSON or as YAML. Sizes,
+numbers of elements and positions may be left out: they are worked out. Here
+is the same sound without them, and with two samples more:
+
+```sh
+trame parse --format media/wav crates/trame-cli/tests/data/tone.wav |
+  sed 's/"len":[0-9]*,//g; s/e803000018fc/e803000018fce803e803/' |
+  trame write --format media/wav --from - > longer.wav
+```
+
+A value that is given is in the file, or there is no file. One that does not
+agree with the rest is an error, which says both:
+
+```
+trame: -: chunk.len: 7 is given, and 44 follows from the rest
+```
+
+`--adjust` has it worked out again, and names each value that was. The bytes
+that no value says are zero, and it is told how many and where.
+
+A file may hold more than its values: bytes that are in no field, or data
+that could be compressed in many ways. `trame parse --whole` prints that too,
+under the name `_rest`, and the file comes back the same to the last byte.
+
 ## Roadmap
 
 | | |

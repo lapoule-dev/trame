@@ -319,7 +319,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 24] = [
+    let cases: [(&[&str], &str); 30] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -375,6 +375,24 @@ fn arguments_that_make_no_command_are_refused() {
         (
             &["write", "--format", "parquet", "--set", "a=1", &png],
             "--format parquet: it is not written",
+        ),
+        (&["parse", "--from", "-", &format], "--from is for write"),
+        (
+            &["write", "--from", "-", &format, &png],
+            "--from: it takes no file and no --set",
+        ),
+        (
+            &["write", "--from", "-", "--set", "a=1", &format],
+            "--from: it takes no file and no --set",
+        ),
+        (&["write", &format, "--from"], "--from: no file"),
+        (
+            &["write", "--adjust", "--set", "a=1", &format, &png],
+            "--adjust is for write --from",
+        ),
+        (
+            &["check", "--whole", &format, &png],
+            "--whole is for parse, and not for --format parquet",
         ),
         (
             &["formats", "json"],
@@ -714,4 +732,40 @@ fn write_prints_a_file_with_other_values() {
         told.ends_with(": not what the description says\n"),
         "{told}"
     );
+}
+
+/// What is printed of a file makes it again. Told alone, the values say what
+/// they lack, and what is not so among them is refused.
+#[test]
+fn write_makes_a_file_from_what_parse_prints() {
+    let dir = command::directory("made", &[("none", "")]);
+    let (riff, wav) = (description("riff.ksy"), sample("tiny.wav"));
+    let old = fs::read(&wav).unwrap();
+    let (code, whole, told) = run(&["parse", "--whole", &riff, &wav]);
+    assert_eq!((code, &told[..]), (Some(0), ""));
+    let values = dir.join("values");
+    let write = |text: &str, options: &[&str]| {
+        fs::write(&values, text).unwrap();
+        let from = values.to_str().unwrap();
+        let args = [&["write", "--from", from, &riff], options].concat();
+        let (code, bytes, told) = command::run_bytes(TRAME, Path::new("."), &args);
+        (code, bytes, told.replace(from, "VALUES"))
+    };
+    assert_eq!(write(&whole, &[]), (Some(0), old.clone(), String::new()));
+
+    // Without its sizes, and as YAML.
+    let (_, alone, _) = run(&["parse", &riff, &wav]);
+    let size = old.len() - 8;
+    let less = alone.replacen(&format!("\"size\":{size},"), "", 1);
+    assert_eq!(write(&less, &[]), (Some(0), old.clone(), String::new()));
+
+    let wrong = alone.replacen(&format!("\"size\":{size},"), "\"size\":3,", 1);
+    let why = format!("trame: VALUES: size: 3 is given, and {size} follows from the rest\n");
+    assert_eq!(write(&wrong, &[]), (Some(1), Vec::new(), why));
+    let why = format!("trame: VALUES: worked out again: size: 3 is given, and it is {size}\n");
+    assert_eq!(write(&wrong, &["--adjust"]), (Some(0), old, why));
+
+    let (code, out, told) = write("[", &[]);
+    assert_eq!((code, &out[..]), (Some(1), &b""[..]), "{told}");
+    fs::remove_dir_all(dir).unwrap();
 }

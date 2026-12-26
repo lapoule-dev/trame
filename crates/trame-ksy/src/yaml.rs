@@ -227,6 +227,11 @@ fn merged(pairs: Vec<(Yaml, Yaml)>) -> Result<Vec<(Yaml, Yaml)>, Yaml> {
 
 /// Loads the single document of `src`.
 pub fn load(src: &str) -> Result<Yaml, YamlError> {
+    load_to(src, MAX_DEPTH)
+}
+
+/// The same for a document that nests no deeper than this.
+pub fn load_to(src: &str, deepest: usize) -> Result<Yaml, YamlError> {
     let fail = |(line, column), msg: &str| {
         Err(YamlError {
             line,
@@ -259,7 +264,7 @@ pub fn load(src: &str) -> Result<Yaml, YamlError> {
                 (Yaml::Scalar(scalar), name)
             }
             Event::SequenceStart(name, _) | Event::MappingStart(name, _) => {
-                if open.len() == MAX_DEPTH {
+                if open.len() == deepest {
                     return fail(at, "document nested too deeply");
                 }
                 open.push(match event {
@@ -289,7 +294,7 @@ pub fn load(src: &str) -> Result<Yaml, YamlError> {
                 };
                 aliases += usize::from(named.depth > 0);
                 kept += named.size;
-                if open.len() + named.depth > MAX_DEPTH {
+                if open.len() + named.depth > deepest {
                     return fail(at, "document nested too deeply");
                 }
                 if aliases > MAX_ALIASES || kept > MAX_ALIASED {
