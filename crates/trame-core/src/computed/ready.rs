@@ -19,6 +19,7 @@ use std::ops::Range;
 use super::names::{Member, Table, name_of};
 use super::quick::whole;
 use super::spans::{Spans, same};
+use super::streams::{Decoding, taken};
 use super::turned::{Met, Reads};
 use super::{At, FIRST, Holding, Known, Read, Source, Values, attr_at, most_work};
 use crate::contents::{bits, kept};
@@ -182,8 +183,9 @@ struct Said {
     /// structure.
     position: Option<Code>,
     stream: Option<Code>,
-    /// Whether what is read is decoded from the bytes of the field.
-    is_decoded: bool,
+    /// Whether what is read is decoded from the bytes of the field, by a
+    /// `process` or by layers, and how.
+    decoding: Decoding,
     /// Whether what is read in it has a stream of its own, and what is left
     /// out of that one.
     is_stream: bool,
@@ -477,7 +479,8 @@ impl<'a> Making<'_, 'a> {
             true => asks(size.is_some()),
             false => Looked::default(),
         };
-        let is_decoded = attr.process.is_some();
+        let decoding = Decoding::of(attr);
+        let is_decoded = decoding.is_decoded;
         Said {
             repeats: attr.repeat.is_some(),
             follows: false,
@@ -487,7 +490,7 @@ impl<'a> Making<'_, 'a> {
             size,
             position: pos.map(|pos| self.code(ty, pos)),
             stream: io.map(|io| self.code(ty, io)),
-            is_decoded,
+            decoding,
             is_stream: attr.extent.is_some() || is_decoded,
             cut: match &attr.extent {
                 Some(extent @ Extent::Sized { .. }) if !is_decoded => Some(cut(extent, false, 1)),
@@ -1008,12 +1011,10 @@ impl<'a> Walk<'_, 'a> {
         let is_list = said.repeats && from.index.is_none();
         let spans = self.values.source();
         if said.size.is_some() || said.position.is_some() {
-            let reading = spans.field(at).map(|field| &field.reading);
-            let taken = match said.is_decoded && !is_list {
-                true if !reading.is_some_and(super::streams::is_undecoded) => {
-                    spans.decoded_from(at)
-                }
-                _ => Some(span.start..span.end),
+            // As the evaluator counts them: under what decodes them.
+            let taken = match is_list {
+                true => Some(span.start..span.end),
+                false => taken(spans, at, said.decoding),
             };
             // Of what is decoded from nothing, nothing is said.
             if let Some(taken) = taken
@@ -1038,7 +1039,7 @@ impl<'a> Walk<'_, 'a> {
     /// Where the stream stands before a field is read. The byte that a
     /// structure starts in may be one that bits are left of.
     fn begins(&self, at: At, said: &Said) -> Option<u64> {
-        if !said.follows || said.is_decoded {
+        if !said.follows || said.decoding.is_decoded {
             return None;
         }
         let sizes = self.values.sizes();
@@ -1056,7 +1057,7 @@ impl<'a> Walk<'_, 'a> {
     /// Where it stands once an element was read. After what has an end that
     /// is looked for, that is not said here.
     fn ends(&self, at: At, said: &Said) -> Option<u64> {
-        if !said.follows || said.is_decoded {
+        if !said.follows || said.decoding.is_decoded {
             return None;
         }
         let is_whole = match &self.values.source().field(at)?.reading {

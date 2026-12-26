@@ -1,9 +1,11 @@
 //! What a file that is written is held to, where that is easy to get wrong:
 //! by every engine.
 
-use trame_cli::{Edit, Making, Parser, given};
+use trame_cli::{Edit, Engine, Making, Parser, given};
 use trame_core::hash::Hash;
+use trame_core::write::Writer;
 use trame_testing::engines::parsers;
+use trame_testing::lowering::library;
 use trame_testing::tables::{bytes, table};
 use trame_testing::tag;
 
@@ -574,4 +576,121 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
         });
         of_some(&told, input.len().saturating_sub(8))
     });
+}
+
+/// The size of a field under layers is that of its bytes in the file, whatever
+/// they decode to and whatever is read there: what is made ready of a
+/// description finds what is not so as the evaluator does, in a file with
+/// each of its bytes another. Each line is a description, a file, and in how
+/// many of those something more is not so than in the file as it is read,
+/// then how much is not so in that one.
+#[test]
+fn what_is_said_of_a_field_under_layers_is_of_its_bytes_in_the_file() {
+    let around = |a: &str, types: &str| {
+        format!("seq: [{{id: n, type: u1}}, {{id: a, {a}}}, {{id: z, size-eos: true}}]{types}")
+    };
+    let inside =
+        ", types: {e: {seq: [{id: v, size: _io.size - _root.n}, {id: w, size-eos: true}]}}";
+    let joined = |all: &str, types: &str| {
+        format!(
+            "seq: [{{id: n, type: u1}}, {{id: parts, type: part, repeat: expr, repeat-expr: 2}}], \
+             instances: {{all: {{-join: {{of: parts, each: _.data}}, {all}}}}}, \
+             types: {{part: {{seq: [{{id: len, type: u1}}, {{id: data, size: len}}]}}{types}}}"
+        )
+    };
+    let lines = format!(
+        "
+        ## Two bytes that four digits say: `n: 2` is not so.
+        {} => 04 '6162' 'zz' => 9 of 69
+        {} => 08 '36313632' 'zz' => 9 of 109
+        ## So it is of a string, of a number and of a structure.
+        {} => 04 '6162' 'zz' => 9 of 69
+        {} => 04 '6162' 'zz' => 9 of 69
+        {} => 04 '6162' 'zz' => 9 of 69
+        ## What is read in what comes out has all of it: no padding is cut.
+        ## The size that is said is not that of the bytes without it.
+        {} => 01 '6120' '  ' 'zz' => 9 of 89, and 1 in the file as it is read
+        ## What a `process` decodes is so already.
+        {} => 02 6061 'zz' => 9 of 49
+        ## With one before the layers, the size is of the bytes in the file,
+        ## which are not as many as what they decode to.
+        {} => 0f 7801 01 0400 fbff '6162' 020d00d0 'zz' => 10 of 174
+        ## Each element of a list, an instance that stands at a position, and
+        ## a structure whose bytes a terminator ends.
+        {} => 04 '6162' '6364' 'zz' => 9 of 109
+        {} => 04 '6162' 'zz' => 9 of 69
+        {} => 01 '616263' '.' 'zz' => 9 of 99
+        ## What is joined is a stream too, with no size of its own: of the
+        ## number and of the size of each part.
+        {} => 01 01 'a' 02 'bc' => 27 of 57
+        ",
+        around("size: n, -layers: [hex]", ""),
+        around("size: n, -layers: [hex, hex]", ""),
+        around("size: n, type: str, -layers: [hex]", ""),
+        around("size: n, type: u2, -layers: [hex]", ""),
+        around(
+            "size: n, type: e, -layers: [hex]",
+            ", types: {e: {seq: [{id: v, size: _io.size}]}}"
+        ),
+        around("size: 6, pad-right: 0x20, type: e, -layers: [hex]", inside),
+        around("size: n, process: xor(1)", ""),
+        around("size: n, process: zlib, -layers: [hex]", ""),
+        around("size: n, -layers: [hex], repeat: expr, repeat-expr: 2", ""),
+        "seq: [{id: n, type: u1}, {id: z, size-eos: true}], \
+         instances: {a: {pos: 1, size: n, -layers: [hex]}}",
+        around("terminator: 0x2e, type: e, -layers: [hex]", inside),
+        joined(
+            "type: e",
+            ", e: {seq: [{id: v, size: _io.size - _root.n}, {id: w, size-eos: true}]}"
+        ),
+    );
+    table(&lines, |cells| {
+        let [part, input] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let input = bytes(input);
+        let library = library(&source(part));
+        let parser = Parser::new(&library, Engine::Reference).unwrap();
+        let parsed = parser.fields(&input).unwrap().expect("a file of these");
+        let writer = Writer::new(&library, parser.lowered(), Vec::new());
+        let other = writer.clone().by_evaluator();
+        let as_read = writer.not_so(&input, &parsed);
+        assert_eq!(as_read, other.not_so(&input, &parsed), "{part}");
+        let (mut files, mut wrong) = (0, 0);
+        for at in 0..input.len() {
+            for byte in (0..=9).filter(|byte| *byte != input[at]) {
+                let mut bytes = input.clone();
+                bytes[at] = byte;
+                let found = writer.not_so(&bytes, &parsed);
+                assert_eq!(found, other.not_so(&bytes, &parsed), "{part}: {bytes:02x?}");
+                files += 1;
+                wrong += usize::from(found != as_read);
+            }
+        }
+        match as_read.len() {
+            0 => format!("{wrong} of {files}"),
+            already => format!("{wrong} of {files}, and {already} in the file as it is read"),
+        }
+    });
+}
+
+/// So a number that says such a size is held to it when it changes, were it
+/// to become the size of what the bytes decode to.
+#[test]
+fn a_size_under_layers_is_held_when_the_number_that_says_it_changes() {
+    holds(
+        "
+        seq: [{id: n, type: u1}, {id: a, size: n, -layers: [hex]}, {id: z, size-eos: true}] => 04 '6162' 'zz' => n: 2 => n is asked to be 4 by the size of a, and to be something else
+        => 04 '6162' 'zz' => n: 3 => n is asked to be 4 by the size of a, and to be something else
+        => 04 '6162' 'zz' => z: 79 => 043631363279
+        seq: [{id: n, type: u1}, {id: a, size: n, type: str, -layers: [hex]}, {id: z, size-eos: true}] => 04 '6162' 'zz' => n: 2 => n is asked to be 4 by the size of a, and to be something else
+        seq: [{id: n, type: u1}, {id: a, size: n, -layers: [hex, hex]}, {id: z, size-eos: true}] => 08 '36313632' 'zz' => n: 2 => n is asked to be 8 by the size of a, and to be something else
+        => 08 '36313632' 'zz' => n: 4 => n is asked to be 8 by the size of a, and to be something else
+        ## So it is of an instance that stands at a position, and of each
+        ## element of a list.
+        seq: [{id: n, type: u1}, {id: z, size-eos: true}], instances: {a: {pos: 1, size: n, -layers: [hex]}} => 04 '6162' 'zz' => n: 2 => n is asked to be 4 by the size of a, and to be something else
+        seq: [{id: n, type: u1}, {id: a, size: n, -layers: [hex], repeat: expr, repeat-expr: 2}, {id: z, size-eos: true}] => 04 '6162' '6364' 'zz' => n: 2 => n is asked to be 4 by the size of a[0], and to be something else
+        => 04 '6162' '6364' 'zz' => z: 79 => 04363136323633363479
+        ",
+    );
 }
