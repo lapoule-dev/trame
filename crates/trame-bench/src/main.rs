@@ -5,7 +5,7 @@
 //! corpus check MANIFEST STORE
 //! corpus list MANIFEST
 //! corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
-//! corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
+//! corpus write [--elements] MANIFEST STORE DESCRIPTIONS SEED COUNT
 //! corpus make MANIFEST STORE DESCRIPTIONS
 //! corpus each MANIFEST STORE DESCRIPTIONS
 //! corpus relations MANIFEST STORE DESCRIPTIONS
@@ -27,7 +27,9 @@
 //!
 //! `write` writes each file back with no change, then with COUNT changes drawn
 //! at random from SEED, one at a time, and says what that gave
-//! ([`trame_bench::written`]). It ends with 1 when something is wrong.
+//! ([`trame_bench::written`]). With `--elements`, first, a change takes an
+//! element out of a list, or puts a copy of one in it
+//! ([`trame_bench::swapped`]). It ends with 1 when something is wrong.
 //!
 //! `make` makes each file again from its values alone, and says which have the
 //! bytes that they had ([`trame_bench::made`]). It ends with 1 when one was
@@ -74,7 +76,7 @@ usage: corpus fetch MANIFEST STORE
        corpus check MANIFEST STORE
        corpus list MANIFEST
        corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
-       corpus write MANIFEST STORE DESCRIPTIONS SEED COUNT
+       corpus write [--elements] MANIFEST STORE DESCRIPTIONS SEED COUNT
        corpus make MANIFEST STORE DESCRIPTIONS
        corpus each MANIFEST STORE DESCRIPTIONS
        corpus relations MANIFEST STORE DESCRIPTIONS
@@ -87,7 +89,8 @@ read    reads each file of STORE with the description of its type, found
         text that the model knows needs no description; an import that
         starts with / is looked for in each DIRECTORY, then in DESCRIPTIONS
 write   writes each file back with no change, then with COUNT changes drawn
-        from SEED, and reports in Markdown
+        from SEED, and reports in Markdown; with --elements, elements of
+        lists go, come and are copied, in place of other values
 make    makes each file again from its values alone, and reports in Markdown
 each    reads each file element by element, as it would come from a network,
         when its format can be read so, and reports in Markdown
@@ -119,6 +122,7 @@ enum Command {
         descriptions: PathBuf,
         seed: u64,
         count: usize,
+        elements: bool,
     },
     Relations {
         store: PathBuf,
@@ -141,12 +145,18 @@ fn args(given: &[OsString]) -> Option<(Command, &Path)> {
         }
         // No other command reads a description.
         _ if !dirs.is_empty() => return None,
-        ("write", [manifest, store, descriptions, seed, count]) => {
+        ("write", [given @ .., manifest, store, descriptions, seed, count]) => {
+            let elements = match given {
+                [] => false,
+                [option] if option.to_str() == Some("--elements") => true,
+                _ => return None,
+            };
             let command = Command::Write {
                 store: store.into(),
                 descriptions: descriptions.into(),
                 seed: seed.to_str()?.parse().ok()?,
                 count: count.to_str()?.parse().ok()?,
+                elements,
             };
             (command, manifest)
         }
@@ -316,8 +326,10 @@ fn main() -> ExitCode {
             descriptions,
             seed,
             count,
+            elements,
         } => {
-            let all = written::corpus(&entries, store, descriptions, *seed, *count);
+            let drawn = (*seed, *count);
+            let all = written::corpus(&entries, store, descriptions, drawn, *elements);
             let right = all.values().all(|tally| tally.wrong.is_empty());
             let told = out.write_all(written::render(&all).as_bytes());
             told.map(|()| right)

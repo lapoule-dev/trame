@@ -23,6 +23,7 @@ use trame_core::prim::Kind;
 use crate::manifest::Entry;
 use crate::read::Parsers;
 use crate::store;
+use crate::swapped;
 
 /// The largest file that is changed.
 pub const CHANGED: usize = 1 << 20;
@@ -44,9 +45,13 @@ pub struct Tally {
 }
 
 /// Numbers that look drawn at random, and are the same for one seed.
-struct Drawn(u64);
+pub(crate) struct Drawn(u64);
 
 impl Drawn {
+    pub(crate) fn new(seed: u64) -> Drawn {
+        Drawn(seed)
+    }
+
     fn next(&mut self) -> u64 {
         // SplitMix64.
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -56,7 +61,7 @@ impl Drawn {
         word ^ (word >> 31)
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
         (self.next() % bound.max(1) as u64) as usize
     }
 }
@@ -110,7 +115,7 @@ fn is_worth(field: &Field, bytes: &[u8], to: &Put) -> bool {
 
 /// Whether two fields are read from the same bytes, or from some that are
 /// decoded from the same ones.
-fn share(parsed: &Parsed, one: &Span, other: &Span) -> bool {
+pub(crate) fn share(parsed: &Parsed, one: &Span, other: &Span) -> bool {
     // The stream of the bytes, then the one that it is decoded from.
     let places = |span: &Span| {
         let mut all = vec![];
@@ -173,6 +178,31 @@ fn differs(
     })
 }
 
+/// Why something is not written, by what the reason has that is not of one
+/// file.
+pub(crate) fn why(not: &NotWritten) -> String {
+    // What it says of a truth, before the expression.
+    let truth = |why: &str| {
+        let (of, _) = why.split_once(": ")?;
+        let (_, told) = of.split_once(" is ")?;
+        told.contains(", and ").then(|| format!("it is {told}"))
+    };
+    match not {
+        // What follows the last colon is the reason.
+        NotWritten::Refused(why) => truth(why).unwrap_or_else(|| match why.rsplit_once(": ") {
+            Some((_, why)) => why.to_string(),
+            None => "what it says is said by something else".into(),
+        }),
+        NotWritten::ReadsAnother(Some(_)) => "it would be read otherwise".into(),
+        NotWritten::ReadsAnother(None) => "it would not be read".into(),
+        NotWritten::NotWorth(_) => "what comes would be worth something else".into(),
+        NotWritten::NotBeside(_) => "what no value says of what comes has no place there".into(),
+        NotWritten::Unheld(_) => "a relation would not hold".into(),
+        NotWritten::Change(_, why) => why.clone(),
+        why => why.to_string(),
+    }
+}
+
 /// Writes one file back with no change, then with `count` changes.
 pub fn file(parser: &Parser, name: &str, input: &[u8], seed: u64, count: usize, to: &mut Tally) {
     let Ok(Some(parsed)) = parser.fields(input) else {
@@ -209,17 +239,7 @@ pub fn file(parser: &Parser, name: &str, input: &[u8], seed: u64, count: usize, 
         let written = match parser.write_fields(input, &parsed, std::slice::from_ref(&change)) {
             Ok(written) => written,
             Err(why) => {
-                let why = match why {
-                    // What follows the last colon is the reason.
-                    NotWritten::Refused(why) => match why.rsplit_once(": ") {
-                        Some((_, why)) => why.to_string(),
-                        None => "what it says is said by something else".into(),
-                    },
-                    NotWritten::ReadsAnother(Some(_)) => "it would be read otherwise".into(),
-                    NotWritten::ReadsAnother(None) => "it would not be read".into(),
-                    why => why.to_string(),
-                };
-                *to.refused.entry(why).or_default() += 1;
+                *to.refused.entry(self::why(&why)).or_default() += 1;
                 continue;
             }
         };
@@ -239,19 +259,23 @@ pub fn file(parser: &Parser, name: &str, input: &[u8], seed: u64, count: usize, 
 }
 
 /// The files of a corpus, by their types: those whose type has a
-/// description.
+/// description. `elements`: what changes are the elements of their lists
+/// ([`crate::swapped`]), and not the values of fields.
 pub fn corpus(
     entries: &[Entry],
     store: &Path,
     descriptions: &Path,
-    seed: u64,
-    count: usize,
+    (seed, count): (u64, usize),
+    elements: bool,
 ) -> BTreeMap<String, Tally> {
     by_type(
         entries,
         store,
         descriptions,
-        |[_, parser], name, input, to| file(parser, name, input, seed, count, to),
+        |[_, parser], name, input, to| match elements {
+            true => swapped::file(parser, name, input, seed, count, to),
+            false => file(parser, name, input, seed, count, to),
+        },
     )
 }
 
