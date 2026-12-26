@@ -398,7 +398,9 @@ crates/
                 kaitai/formats formats FILE`, then `TRAME_FORMATS=FILE` for
                 the build of trame-cli that carries it
 corpus/         manifest.tsv: the files of the corpus, which stay out of git;
-                jpeg.tsv and jpeg-held.tsv: the sets of the first search
+                jpeg.tsv and jpeg-held.tsv: the sets of the first search;
+                ipv4.tsv and ipv4-held.tsv: IPv4 packets, each a part of
+                a capture
 formats/        descriptions of formats that the gallery does not have, and
                 `inside.tsv`: formats that are another one with more;
                 `relations.tsv`: checksums, lengths and places that
