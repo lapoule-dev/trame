@@ -31,7 +31,7 @@ pub struct Place {
 pub enum Reach {
     /// To the end of its stream.
     ToEnd,
-    /// So many bytes, always.
+    /// So many bytes, each time it is there.
     Fixed(u64),
     /// As many as an expression says.
     Worked(Expr),
@@ -119,6 +119,48 @@ pub(crate) fn less(left: Expr, right: u64) -> Expr {
     }
 }
 
+/// `_io.size - _io.pos`: what is left of the stream.
+pub(crate) fn left() -> Expr {
+    let io = |name: &str| Expr::Member(Box::new(Expr::Name("_io".into())), name.into());
+    Expr::Binary(BinOp::Sub, Box::new(io("size")), Box::new(io("pos")))
+}
+
+/// `_io.size - _io.pos >= count`: the stream has so many bytes left.
+pub(crate) fn room(count: u64) -> Expr {
+    let count = Expr::Int(i128::from(count));
+    Expr::Binary(BinOp::Ge, Box::new(left()), Box::new(count))
+}
+
+/// A field of so many bytes that is there when there is room for it, and
+/// absent when the stream has fewer bytes left.
+pub(crate) fn when_room(attr: Attr, count: u64) -> Attr {
+    Attr {
+        cond: Some(room(count)),
+        ..attr
+    }
+}
+
+/// How many bytes a field takes, when the description fixes them: bytes of
+/// a size that is written as a number, or a number.
+fn fixed(attr: &Attr) -> Option<u64> {
+    let sized = match &attr.extent {
+        Some(Extent::Sized { size, .. }) => Some(size),
+        _ => None,
+    };
+    match (&attr.what, sized) {
+        (What::Bytes, Some(Size::Bytes(Expr::Int(count)))) => u64::try_from(*count).ok(),
+        (What::Number(Number::Exact(prim)), None) => Some(prim.size() as u64),
+        _ => None,
+    }
+}
+
+/// Whether a field is there when there is room for it and absent
+/// otherwise: its condition is that the stream has as many bytes left as
+/// the field takes.
+pub(crate) fn has_room(attr: &Attr) -> bool {
+    attr.cond.is_some() && attr.cond == fixed(attr).map(room)
+}
+
 /// `_.tag == value`: what the last record of a chain is.
 pub(crate) fn tag_is(value: u64) -> Expr {
     let tag = Expr::Member(Box::new(Expr::Name("_".into())), TAG.into());
@@ -150,15 +192,18 @@ fn type_at_mut<'a>(library: &'a mut Library, types: &[String]) -> Option<&'a mut
 /// How far the leaf of plain bytes that a field is goes: the field itself,
 /// or what its `switch-on` reads when no case is taken. Nothing for a field
 /// that is no such leaf, or that a search does not change: one that is
-/// repeated, has a condition, is cut at a terminator or is decoded.
+/// repeated, has a condition, is cut at a terminator or is decoded. The one
+/// condition that a leaf may have is that of a field cut out: bytes that
+/// are there when there is room for them ([`has_room`]).
 pub(crate) fn reach(attr: &Attr) -> Option<Reach> {
     let plain = match &attr.what {
         What::Bytes => true,
         What::Switch(switch) => switch.default() == Some(&What::Bytes),
         _ => false,
     };
+    let there = attr.cond.is_none() || has_room(attr);
     let untouched = attr.repeat.is_none()
-        && attr.cond.is_none()
+        && there
         && attr.process.is_none()
         && attr.layers.is_empty()
         && attr.valid.is_none();
@@ -362,6 +407,31 @@ mod tests {
         assert_eq!(less(Expr::Name(LENGTH.into()), 0), parse("length").unwrap());
         let all_but = crate::moves::all_but(3);
         assert_eq!(all_but, parse("_io.size - _io.pos - 3").unwrap());
+        assert_eq!(room(8), parse("_io.size - _io.pos >= 8").unwrap());
+    }
+
+    #[test]
+    fn a_field_has_room_when_its_condition_is_that_of_its_own_size() {
+        let (eight, four) = (when_room(bytes(8), 8), Prim::from_name("u4be").unwrap());
+        assert!(has_room(&eight) && has_room(&when_room(number(four), 4)));
+        // It is a leaf still, of as many bytes.
+        assert_eq!(reach(&eight), Some(Reach::Fixed(8)));
+        // No condition, the room of another size, another condition, a
+        // size that is not fixed: none of these is such a field.
+        assert!(!has_room(&bytes(8)));
+        for other in [
+            when_room(bytes(8), 7),
+            when_room(number(four), 2),
+            when_room(to_end(), 0),
+            when_room(worked(Expr::Name(LENGTH.into())), 8),
+            Attr {
+                cond: Some(tag_is(8)),
+                ..bytes(8)
+            },
+        ] {
+            assert!(!has_room(&other), "{other:?}");
+            assert_eq!(reach(&other), None, "{other:?}");
+        }
     }
 
     #[test]

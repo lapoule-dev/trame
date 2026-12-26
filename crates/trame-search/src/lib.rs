@@ -38,6 +38,14 @@
 //! description. The files kept out are tried on these and on the null, and
 //! on nothing else: no move and no choice of the search sees them.
 //!
+//! Each candidate tells its **claims**: the constants and the chains among
+//! the moves that led to it, each with how many of the files seen had the
+//! place it speaks of ([`Claim`]). A file never seen that has other bytes
+//! where a constant is said, or whose records do not walk, is refused. The
+//! share of new files that a candidate is expected to read follows from
+//! its claims ([`predicted_read`]). It is given with the result and
+//! nothing more: the order of the search and what is kept do not use it.
+//!
 //! Nothing is random: the same files give the same tree, on any number of
 //! threads, unless time stops the search.
 //!
@@ -151,6 +159,39 @@ pub struct Ledger {
     pub why_impossible: BTreeMap<&'static str, u64>,
 }
 
+/// What a candidate claims of every file, by one of the moves that led to
+/// it: bytes that are always the same, or records that walk. A file where
+/// this does not hold is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Claim {
+    /// The move: a prefix, a suffix or a chain.
+    pub kind: Kind,
+    /// The leaf, and what the move did to it, in words.
+    #[serde(rename = "move")]
+    pub words: String,
+    /// How many of the files seen had one view at least of the leaf that
+    /// the move changed, when it was proposed.
+    pub files: usize,
+}
+
+/// The share of new files that a candidate with these claims is expected
+/// to read, when so many files were seen: the product, over the claims, of
+/// `1 - (F + 1) / ((n + 2) * (F + 2))`, `n` being the files seen and `F`
+/// those that had the place of the claim. With no claim it is 1.
+///
+/// It is the rule of succession, twice. Of `n` files, `F` had such a place:
+/// the chance that a new file has one is taken as `(F + 1) / (n + 2)`. The
+/// claim held in each of the `F`: the chance that it breaks in one more is
+/// taken as `1 / (F + 2)`. The claims are taken as independent.
+pub fn predicted_read(claims: &[Claim], seen: usize) -> f64 {
+    let n = seen as f64;
+    let holds = |claim: &Claim| {
+        let f = claim.files as f64;
+        1.0 - (f + 1.0) / ((n + 2.0) * (f + 2.0))
+    };
+    claims.iter().map(holds).product()
+}
+
 /// A candidate: a description that is possible on the files seen.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Node {
@@ -171,6 +212,14 @@ pub struct Node {
     pub order: usize,
     /// Whether its moves were proposed.
     pub expanded: bool,
+    /// What it claims: one entry for each prefix, suffix and chain among
+    /// the moves that led to it, the first move first.
+    pub claims: Vec<Claim>,
+    /// The share of new files that it is expected to read
+    /// ([`predicted_read`]): 1 for the start. It is given with the result
+    /// and nothing more: it changes neither the order of the search nor
+    /// what is kept.
+    pub predicted_read: f64,
     #[serde(skip)]
     pub library: Library,
     /// `data_bits + description_bits`: what the search orders by.
@@ -187,6 +236,11 @@ pub struct Kept {
     pub id: usize,
     /// The description in indented lines, for people.
     pub outline: String,
+    /// What it claims, as [`Node::claims`].
+    pub claims: Vec<Claim>,
+    /// The share of new files that it is expected to read, as
+    /// [`Node::predicted_read`]: what is kept does not depend on it.
+    pub predicted_read: f64,
     /// Its whole score, with the files kept out.
     pub score: Score,
     /// What paid the bytes of the first file seen: `[start, end, path,
@@ -332,6 +386,8 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         score: slim(&null),
         order: 0,
         expanded: false,
+        claims: Vec::new(),
+        predicted_read: predicted_read(&[], seen.len()),
         library: start.clone(),
         gains: true,
     }];
@@ -392,6 +448,14 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                     tried.possible += 1;
                     ledger.possible += 1;
                     let sum = score.data_bits + score.description_bits;
+                    let mut claims = nodes[next].claims.clone();
+                    if proposal.kind.claims() {
+                        claims.push(Claim {
+                            kind: proposal.kind,
+                            words: proposal.words.clone(),
+                            files: proposal.files,
+                        });
+                    }
                     nodes.push(Node {
                         id: nodes.len(),
                         parent: Some(next),
@@ -401,6 +465,8 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                         score: slim(&score),
                         order: ledger.verified as usize,
                         expanded: false,
+                        predicted_read: predicted_read(&claims, seen.len()),
+                        claims,
                         gains: sum < nodes[next].sum,
                         sum,
                         library: proposal.library,
@@ -432,6 +498,8 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         Some(Kept {
             id: *id,
             outline: outline(library),
+            claims: nodes[*id].claims.clone(),
+            predicted_read: nodes[*id].predicted_read,
             score: whole(library).ok()?,
             spans: spans(library),
         })
@@ -474,10 +542,41 @@ mod tests {
             score: json!({"data_bits": data, "description_bits": described}),
             order: id,
             expanded: false,
+            claims: Vec::new(),
+            predicted_read: 1.0,
             library: Library::default(),
             sum: data + described,
             gains: true,
         }
+    }
+
+    #[test]
+    fn the_share_of_new_files_read_is_the_product_over_the_claims() {
+        let claim = |kind: Kind, files: usize| Claim {
+            kind,
+            words: String::new(),
+            files,
+        };
+        // No claim: every new file is read.
+        assert_eq!(predicted_read(&[], 4), 1.0);
+        // Four files seen, all with the place of the claim: a new file has
+        // it with 5 chances in 6, and breaks it then with 1 in 6.
+        // 1 - 5 / (6 * 6) = 31 / 36.
+        let all = [claim(Kind::Prefix, 4)];
+        assert!((predicted_read(&all, 4) - 31.0 / 36.0).abs() < 1e-12);
+        // Two of the four have the place: 3 chances in 6, then 1 in 4.
+        // 1 - 3 / (6 * 4) = 7 / 8, and with the first, 31 / 36 * 7 / 8 =
+        // 217 / 288.
+        let both = [claim(Kind::Prefix, 4), claim(Kind::Chain, 2)];
+        assert!((predicted_read(&both, 4) - 217.0 / 288.0).abs() < 1e-12);
+        // A place that no file had: 1 chance in 6, then 1 in 2.
+        // 1 - 1 / (6 * 2) = 11 / 12.
+        let none = [claim(Kind::Suffix, 0)];
+        assert!((predicted_read(&none, 4) - 11.0 / 12.0).abs() < 1e-12);
+        // Two hundred files seen, all with the place: 1 - 201 / (202 * 202)
+        // = 40603 / 40804, about 0.99507.
+        let many = [claim(Kind::Chain, 200)];
+        assert!((predicted_read(&many, 200) - 40603.0 / 40804.0).abs() < 1e-12);
     }
 
     #[test]

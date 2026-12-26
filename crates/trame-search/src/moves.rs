@@ -17,8 +17,25 @@
 //! | suffix | what comes before, and the longest run that every view ends with, as `contents` |
 //! | chain | some bytes, then records of a tag, a length and a body, to the end or until a tag, and the rest |
 //! | case | the bodies of one tag value, as a type of their own |
-//! | cut | its first bytes, and the rest |
+//! | cut | its first bytes, there when there is room for them, and the rest |
 //! | number | a `u1`, a `u2` or a `u4` |
+//!
+//! A move claims only what the views show. A chain is proposed only when
+//! the length of its records takes two values at least, all views
+//! together: nothing shows that a number which never varies is a length. A
+//! prefix or a suffix is proposed only when two views at least show the
+//! same bytes: with one view nothing says that its bytes are constant.
+//!
+//! A field cut out refuses no file. A cut made in a leaf whose size the
+//! description does not fix says nothing of how long the leaf is: no file
+//! seen showed that it is never shorter than the cut. The field cut out is
+//! written `if: _io.size - _io.pos >= k`, `k` being its size: it is there
+//! when there is room for it, and absent otherwise, the rest of the leaf
+//! taking what there is. A cut inside a leaf of a fixed size needs none.
+//! Such a field is a leaf still. A number put on it keeps the condition,
+//! and so does each part of a cut made in it, for its own size. A constant
+//! found at its start has none, as every constant: it is a claim, like the
+//! tag and the length of a record of a chain.
 
 use std::collections::BTreeMap;
 use std::num::NonZero;
@@ -26,7 +43,7 @@ use std::ops::ControlFlow;
 
 use serde::Serialize;
 use trame_cli::batch;
-use trame_core::expr::{BinOp, Expr};
+use trame_core::expr::Expr;
 use trame_core::model::{Attr, Library};
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
@@ -115,6 +132,13 @@ impl Kind {
             Kind::Number => "number",
         }
     }
+
+    /// Whether the move claims of every file something that a file never
+    /// seen may not have: bytes that are always the same, or records that
+    /// walk.
+    pub fn claims(self) -> bool {
+        matches!(self, Kind::Prefix | Kind::Suffix | Kind::Chain)
+    }
 }
 
 /// What a leaf would become.
@@ -144,6 +168,9 @@ pub struct Proposal {
     pub library: Library,
     /// The bits it would gain in all, data and description.
     pub estimate: f64,
+    /// How many of the files seen have one view at least of the leaf that
+    /// it changes.
+    pub files: usize,
 }
 
 /// A leaf as an engine sees it.
@@ -178,13 +205,26 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     digits.join(" ")
 }
 
+/// A field of so many bytes in the place of a leaf, or of a part of it,
+/// that keeps the condition of the leaf: it is there when there is room for
+/// its own bytes, when the leaf is such a field.
+fn keeps(leaf: &Leaf, attr: Attr, size: u64) -> Attr {
+    match leaf.room {
+        true => shape::when_room(attr, size),
+        false => attr,
+    }
+}
+
 /// The fields that take the place of a leaf, the last of them being what is
 /// left of it after `taken` bytes: nothing when no view has more.
 fn then_rest(leaf: &Leaf, mut seq: Vec<Attr>, taken: usize) -> Parts {
     let left = leaf.views.iter().any(|view| view.bytes.len() > taken);
     match &leaf.reach {
         _ if !left => {}
-        Reach::Fixed(count) => seq.push(shape::bytes(count.saturating_sub(taken as u64))),
+        Reach::Fixed(count) => {
+            let left = count.saturating_sub(taken as u64);
+            seq.push(keeps(leaf, shape::bytes(left), left));
+        }
         Reach::ToEnd | Reach::Worked(_) => seq.push(shape::to_end()),
     }
     Parts {
@@ -205,9 +245,10 @@ fn ends(one: &[u8], other: &[u8]) -> usize {
 }
 
 /// How many bytes every view shares with the first, at most
-/// [`MAX_CONSTANT`].
+/// [`MAX_CONSTANT`]. None when there is one view only: a constant needs two
+/// views, as nothing says of the bytes of one that they are always these.
 fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut Reached) -> usize {
-    let Some(first) = leaf.views.first() else {
+    let [first, _, ..] = &leaf.views[..] else {
         return 0;
     };
     let least = |so_far: usize, view: &View| so_far.min(same(first.bytes, view.bytes));
@@ -237,9 +278,7 @@ pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
 /// `_io.size - _io.pos - count`: what is left of the stream, but its last
 /// bytes.
 pub(crate) fn all_but(count: usize) -> Expr {
-    let io = |name: &str| Expr::Member(Box::new(Expr::Name("_io".into())), name.into());
-    let left = Expr::Binary(BinOp::Sub, Box::new(io("size")), Box::new(io("pos")));
-    shape::less(left, count as u64)
+    shape::less(shape::left(), count as u64)
 }
 
 /// The longest run of bytes that every view ends with, as a constant, on a
@@ -270,7 +309,10 @@ pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     }]
 }
 
-/// The first bytes of the leaf, as a leaf of their own.
+/// The first bytes of the leaf, as a leaf of their own. In a leaf whose
+/// size the description does not fix, they are there when there is room
+/// for them: the views all have as many, and nothing says that a leaf is
+/// never shorter.
 pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
     let leaf = seen.leaf;
     let shortest = leaf.views.iter().map(|view| view.bytes.len()).min();
@@ -278,12 +320,18 @@ pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
     // Something is left after the cut, in one view at least.
     let most = shortest.unwrap_or(0).min(MAX_CUT);
     let most = most.min(longest.unwrap_or(0).saturating_sub(1));
+    let fixed = matches!(leaf.reach, Reach::Fixed(_));
     let draft = |first: usize| {
         let firsts = seen.counts(|bytes| &bytes[..first]);
+        let apart = shape::bytes(first as u64);
+        let apart = match fixed {
+            true => keeps(leaf, apart, first as u64),
+            false => shape::when_room(apart, first as u64),
+        };
         Draft {
             kind: Kind::Cut,
             words: format!("its first {first} bytes apart"),
-            change: Change::Parts(then_rest(leaf, vec![shape::bytes(first as u64)], first)),
+            change: Change::Parts(then_rest(leaf, vec![apart], first)),
             after: firsts.bits() + seen.bits_without(&firsts),
         }
     };
@@ -292,7 +340,8 @@ pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
 
 /// The number that a leaf of one, two or four bytes in every view is: of
 /// the two orders, the one that costs less, and the first byte highest when
-/// they cost the same.
+/// they cost the same. On a field that is there when there is room for it,
+/// the number is there when there is room too.
 pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
     let leaf = seen.leaf;
     let width = leaf.views.first().map_or(0, |view| view.bytes.len());
@@ -322,7 +371,7 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
         kind: Kind::Number,
         words: format!("a number, {}", prim.name()),
         change: Change::Parts(Parts {
-            seq: vec![shape::number(prim)],
+            seq: vec![keeps(leaf, shape::number(prim), width as u64)],
             types: Vec::new(),
         }),
         after,
@@ -405,6 +454,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
         }
     };
     let before = seen.all.bits();
+    let files = leaf.files();
     for draft in drafts {
         *proposed.drafted.entry(draft.kind).or_default() += 1;
         let library = match draft.change {
@@ -417,6 +467,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 words: format!("{}: {}", leaf.path, draft.words),
                 estimate: before - draft.after - (description_bits(&library) - described),
                 library,
+                files,
             });
         }
     }
@@ -483,10 +534,25 @@ mod tests {
                 attr: 2,
             },
             reach: Reach::Worked(Expr::Name(shape::LENGTH.into())),
+            room: false,
             tag,
             cases: 0,
             views: vec![view],
         }
+    }
+
+    #[test]
+    fn a_constant_and_a_chain_are_claims_and_no_other_move_is() {
+        let claims = Kind::ALL.map(|kind| (kind.name(), kind.claims()));
+        let expected = [
+            ("prefix", true),
+            ("suffix", true),
+            ("chain", true),
+            ("case", false),
+            ("cut", false),
+            ("number", false),
+        ];
+        assert_eq!(claims, expected);
     }
 
     #[test]
