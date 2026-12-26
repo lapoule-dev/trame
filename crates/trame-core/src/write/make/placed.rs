@@ -63,7 +63,8 @@ impl<'a> Maker<'_, 'a> {
         let (mut at, mut list) = (FIRST, None);
         for (nth, step) in here.steps.iter().enumerate() {
             let is_last = nth + 1 == here.steps.len();
-            let kid = self.values.source().held(at)[*step];
+            let kid = self.values.source().held(at).get(*step);
+            let kid = kid.expect("a step to one of the values");
             self.here = Some(self.values.source().path(kid));
             let slot = match list.take() {
                 Some(list) => Slot::element(list, *step),
