@@ -90,10 +90,10 @@ Decisions of the maintainer (2026-12-25):
   packaged in the app (5.8).
 
 Decision of the maintainer (2026-12-26): no work is put off to a later date
-any more. The order that follows from the decisions above is, to confirm:
-writing made fast; layers, read and written; what Parquet needs in the
-grammar (point 125), and Parquet described; a batch of files read fast; then
-the judge, whose design goes on meanwhile.
+any more, and the order is layers, then the optimiser of plans (5.11), then
+Parquet, with what it needs in the grammar (point 125). To confirm, around it:
+writing is made fast meanwhile; after Parquet, a batch of files read fast; then
+the judge, whose design goes on meanwhile; then the search.
 
 What follows from them, to confirm: the measure of the pass is the time
 for the whole batch, compilation included, against the best parser there is
@@ -131,6 +131,7 @@ step 4, a PNG read with its compressed data, does not hold.
 | The cache of compiled code, shared over a network; CLIF exchanged | Between the processes of one disk | 5.8, points 9, 13 and 14 |
 | Many files over many machines | Many files over the cores of one | 8.4, point 109 |
 | Invented formats in the corpus | None | 9 |
+| All that is computed, in the plan and compiled | A computed instance made of fields of its own structure is; the others, and the type that a choice takes, are worked out by an interpreter once the plan has run | 5.8, 5.11 |
 | The report that ends M0, with its recommendation | Not written | 5.4 |
 
 What is written beside the language of descriptions, looked up the same day:

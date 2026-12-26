@@ -75,4 +75,6 @@ gives no other date.
 | Parquet goes through the DSL of trame, and so does the grammar of Thrift: no code specialised for a format (2026-12-26) | 13, 11.2, point 125 |
 | It is checked regularly that what was asked for is implemented, and that work that was done is used again (2026-12-26) | `CLAUDE.md`, 11.5 |
 | No work is put off to a later date any more: it goes on (2026-12-26) | 11.3 |
+| A part of trame optimises plans: the search, after the judge, rests on it (2026-12-26) | 5.11 |
+| The order: layers, then the optimiser of plans, then Parquet (2026-12-26) | 11.3 |
 | The commands on the corpus become `trame corpus` (2026-12-26) | 10 |
