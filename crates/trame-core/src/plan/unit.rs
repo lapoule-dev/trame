@@ -319,6 +319,10 @@ impl Writing {
                         self.count(args.len());
                         args.iter().for_each(|arg| self.given(arg));
                     }
+                    Decoder::Layer(number) => {
+                        self.tag(7);
+                        self.num(number);
+                    }
                     // So is a type that is not in the plan.
                     Decoder::Type { name, args, asked } => {
                         self.tag(6);
@@ -677,6 +681,11 @@ mod tests {
         bodies
     }
 
+    fn bodies_with_a_layer() -> Vec<Op> {
+        let layer = |number: Num| decode(Decoder::Layer(number), end());
+        vec![layer(num(1)), layer(num(2)), layer(slot(0))]
+    }
+
     /// Bodies that go on past a bound: the same ways, then the same things
     /// past the same bounds, then one more here or there.
     fn bodies_that_try() -> Vec<Op> {
@@ -736,6 +745,7 @@ mod tests {
             .chain(bodies_that_try())
             .chain(bodies_that_come_back())
             .chain(bodies_that_are_worth())
+            .chain(bodies_with_a_layer())
             .map(|body| rule(0, 4, body))
             .collect();
         rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
@@ -860,6 +870,14 @@ mod tests {
                 .key
                 .to_string(),
             "8ea6100c421513c59b9edb1a8557c3312dc51666b0611bcda836ec59dabd8fc9"
+        );
+        // With `Decoder::Layer`.
+        assert_eq!(
+            rule(0, 1, seq(bodies_with_a_layer()))
+                .unit()
+                .key
+                .to_string(),
+            "73e483d5420c273a9d9004f68c6932a13a06d4b20c97b9aee116767fea9ebf52"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

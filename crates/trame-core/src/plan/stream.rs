@@ -31,6 +31,10 @@ pub fn most_decoded(len: usize) -> u64 {
 const FREE_BYTES: u64 = 1 << 22;
 const INPUT_BYTES: u64 = 16;
 
+/// The number that is no codec for [`Decoder::Layer`]: the bytes are as they
+/// stand.
+pub const NO_LAYER: i64 = -1;
+
 /// How [`Op::Decode`](super::Op::Decode) gets the bytes of its stream from
 /// those of its view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,13 +75,22 @@ pub enum Decoder {
         args: Vec<Given>,
         asked: Vec<Vec<String>>,
     },
+    /// All the bytes of the view, through the codec of this number: its
+    /// place in [`Codec::ALL`]. They are one stream, or several one after
+    /// the other where the codec has files made so
+    /// ([`decode_all`](trame_codec::decode_all)), and it fails when bytes
+    /// are left after them. [`NO_LAYER`] is no codec, and the stream is a
+    /// copy of the bytes. It fails with any other number.
+    Layer(Num),
 }
 
 impl Decoder {
     /// The numbers it works out.
     pub fn nums(&self) -> impl Iterator<Item = &Num> {
         let (first, second, args) = match self {
-            Decoder::Xor(value) | Decoder::Rotate(value) => (Some(value), None, &[][..]),
+            Decoder::Xor(value) | Decoder::Rotate(value) | Decoder::Layer(value) => {
+                (Some(value), None, &[][..])
+            }
             Decoder::XorAt { pos, len } => (Some(pos), Some(len), &[][..]),
             Decoder::XorBytes(_) | Decoder::Codec(_) => (None, None, &[][..]),
             Decoder::Function { args, .. } | Decoder::Type { args, .. } => (None, None, &args[..]),
@@ -97,6 +110,7 @@ pub enum How<'a> {
     },
     Rotate(i64),
     Codec(Codec),
+    Layer(i64),
     Function {
         /// Those the engine was given.
         functions: &'a Functions,
@@ -158,6 +172,8 @@ impl Stream {
 pub enum Undecoded {
     /// They are not what the codec reads.
     Codec(trame_codec::Error),
+    /// This number is that of no codec.
+    NoCodec(i64),
     /// The key is not bytes of the run, or is no byte at all: `len` bytes
     /// from the address `pos`.
     Key { pos: i64, len: i64 },
@@ -323,8 +339,21 @@ impl Streams {
         let (room, paid) = (self.room(), paid(*left));
         let bytes = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
         let mut out = Vec::new();
+        // The codec, and whether it reads all of the bytes.
+        let coded = match how {
+            How::Codec(codec) => Some((codec, false)),
+            How::Layer(NO_LAYER) => None,
+            How::Layer(number) => {
+                let codec = usize::try_from(number).ok();
+                match codec.and_then(|number| Codec::ALL.get(number)) {
+                    Some(codec) => Some((*codec, true)),
+                    None => return Ok(Err(Undecoded::NoCodec(number))),
+                }
+            }
+            _ => None,
+        };
         let key = match how {
-            How::Codec(codec) => {
+            _ if let Some((codec, all)) = coded => {
                 // Little room at first, and `RUN_STEP` times more each time
                 // the stream is shown to need more. One that fails has cost
                 // the room it was given, whatever it wrote: when that is
@@ -332,10 +361,17 @@ impl Streams {
                 // least. What the steps left pay for changes nothing to
                 // what is taken.
                 let mut given = room.min(first_room(raw.len()));
-                let used = loop {
+                let read = |most: u64, out: &mut Vec<u8>| match all {
+                    true => trame_codec::decode_all(codec, raw, bytes(most), out)
+                        .map(|streams| (raw.len(), streams)),
+                    false => {
+                        trame_codec::decode(codec, raw, bytes(most), out).map(|used| (used, 1))
+                    }
+                };
+                let (used, streams) = loop {
                     let most = given.min(paid);
-                    match trame_codec::decode(codec, raw, bytes(most), &mut out) {
-                        Ok(used) => break used,
+                    match read(most, &mut out) {
+                        Ok(read) => break read,
                         Err(error) if error.wrong != trame_codec::Wrong::TooMuch => {
                             take(left, given / RUN_STEP)?;
                             return Ok(Err(Undecoded::Codec(error)));
@@ -346,6 +382,9 @@ impl Streams {
                         Err(_) => given = room.min(given.saturating_mul(RUN_STEP)),
                     }
                 };
+                // Each stream costs one step, as one that is decoded alone.
+                take(left, streams as u64 - 1)?;
+                self.fits(out.len(), left)?;
                 return Ok(Ok(self.keep(out, pos..pos + used as u64, left)));
             }
             How::Function {
@@ -379,7 +418,7 @@ impl Streams {
                 self.fits(given.len(), left)?;
                 return Ok(Ok(self.keep(given, pos..limit, left)));
             }
-            How::Rotate(_) | How::Type(_) => &[][..],
+            How::Rotate(_) | How::Type(_) | How::Codec(_) | How::Layer(_) => &[][..],
             How::Xor(key) => &[key as u8][..],
             How::Key(key) => key,
             How::KeyAt { pos, len } => {
@@ -398,6 +437,7 @@ impl Streams {
                 let by = by.rem_euclid(8) as u32;
                 out.extend(raw.iter().map(|byte| byte.rotate_left(by)));
             }
+            How::Layer(_) => out.extend_from_slice(raw),
             // A key holds a byte: an engine checks its plan first, and a
             // key read in the run is asked for one byte at least.
             _ => out.extend(

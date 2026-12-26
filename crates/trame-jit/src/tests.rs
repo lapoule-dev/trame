@@ -26,6 +26,7 @@ mod decode;
 mod drawn;
 mod functions;
 mod handed;
+mod layers;
 mod limits;
 mod made;
 mod numbers;
