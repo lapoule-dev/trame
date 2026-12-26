@@ -209,6 +209,21 @@ fn the_truth_refuses_what_it_does_not_read_and_what_does_not_hold() {
     }
 }
 
+#[test]
+fn a_wrong_file_is_kept_once() {
+    let format = families::format(Family::Plain, 1, 0x101).unwrap();
+    let file = files(&format, 1).remove(0);
+    let tags = format.tags(std::slice::from_ref(&file));
+    // The same file twice: without its last byte it is one wrong file, as
+    // there is one way to cut it.
+    let wrong = format.wrong(&[file.clone(), file], &tags, 100);
+    let cut = wrong.iter().filter(|one| one.sort == Sort::Cut);
+    assert_eq!(cut.count(), 1);
+    let known: BTreeSet<&[u8]> = wrong.iter().map(|one| &one.bytes[..]).collect();
+    assert_eq!(known.len(), wrong.len());
+    assert!(wrong.len() > 1);
+}
+
 #[tag(slow)]
 #[test]
 fn every_wrong_file_is_refused_by_the_truth_and_every_sort_gives_some() {
