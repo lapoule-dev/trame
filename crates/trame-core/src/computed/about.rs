@@ -15,7 +15,7 @@ use super::names::{self, Naming, Table};
 use crate::lower::{OfTypes, Sizes};
 use crate::model::Library;
 use crate::model::hash::Hashes;
-use crate::model::tree::Tree;
+use crate::model::tree::{Names, Tree};
 
 /// Names, and whether each is that of an instance that is read, or may ask
 /// through one that is.
@@ -25,6 +25,8 @@ pub(super) type MayAsk = HashMap<String, bool>;
 pub(super) struct About {
     /// The instances that no file has read, as `type/instance`.
     unread: Vec<String>,
+    /// What names the types.
+    names: OnceLock<Arc<Names>>,
     /// The members of each type.
     tables: Vec<OnceLock<Arc<Table>>>,
     sizes: OnceLock<OfTypes>,
@@ -36,8 +38,6 @@ pub(super) struct About {
     asked_with: Each<(usize, usize), HashSet<String>>,
     /// The first type of each description, by its hash.
     hashes: OnceLock<Hashes>,
-    /// Whether its files are texts, and nothing else.
-    is_text: OnceLock<bool>,
     works: AtomicUsize,
     lowerings: AtomicUsize,
 }
@@ -101,6 +101,12 @@ impl About {
         self.work(of)
     }
 
+    /// The types of the library, with those that nothing defines.
+    pub(super) fn tree<'a>(&self, library: &'a Library) -> Tree<'a> {
+        let names = || self.work(|| Arc::clone(Tree::with_opaque(library).names()));
+        Tree::with_names(library, self.names.get_or_init(names))
+    }
+
     /// The members of a type, by their names, where these instances are read
     /// in no file: nothing when it is not known for those.
     pub(super) fn table(
@@ -138,10 +144,6 @@ impl About {
         of: impl FnOnce() -> HashSet<String>,
     ) -> Arc<HashSet<String>> {
         self.asked_with.get(array, || self.work(of))
-    }
-
-    pub(super) fn is_text(&self, of: impl FnOnce() -> bool) -> bool {
-        *self.is_text.get_or_init(|| self.work(of))
     }
 
     pub(super) fn hashes(&self, tree: &Tree<'_>) -> &Hashes {

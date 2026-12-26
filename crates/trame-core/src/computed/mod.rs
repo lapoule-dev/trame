@@ -436,7 +436,7 @@ impl<'a, S: Source> Values<'a, S> {
         unread: &'a [String],
         steps: u64,
     ) -> Values<'a, S> {
-        let tree = Tree::with_opaque(library);
+        let tree = known.about().tree(library);
         let first = Structure {
             ty: 0,
             held: None,

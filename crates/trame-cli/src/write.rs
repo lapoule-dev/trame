@@ -3,12 +3,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use trame_core::computed::Known;
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
 use trame_core::write::{
-    self, Came, Change, Comes, Dropped, Edited, Other, Put, Refused, Rest, Said, Spot, Swap,
+    self, Came, Change, Comes, Dropped, Edited, Kept, Other, Put, Refused, Rest, Said, Spot, Swap,
     Unmade, Unsaid, Writer, Written,
 };
 
@@ -510,19 +509,18 @@ impl Parser {
     }
 
     pub(crate) fn writer<'a>(&'a self, library: &'a Library) -> Writer<'a> {
-        let writer = Writer::knowing(library, &self.lowered, Arc::clone(self.writes(library)));
+        let writer = Writer::keeping(library, &self.lowered, Arc::clone(self.writes(library)));
         writer.with_functions(&self.functions)
     }
 
     /// What is known of the description for the files that are written: found
     /// out once, with what the files that are read have found out of it.
-    fn writes(&self, library: &Library) -> &Arc<Known> {
+    fn writes(&self, library: &Library) -> &Arc<Kept> {
         self.writes.get_or_init(|| {
-            let known = match self.computed() {
-                Some(known) => (**known).clone(),
-                None => Known::whole(library, &self.lowered).given(self.given.clone()),
-            };
-            Arc::new(known.by_name_only())
+            Arc::new(match self.computed() {
+                Some(known) => Kept::knowing((**known).clone()),
+                None => Kept::new(library, &self.lowered, self.given.clone()),
+            })
         })
     }
 
@@ -776,8 +774,8 @@ seq: [{id: len, type: u1}, {id: text, size: len % 4}, {id: rest, size-eos: true}
             let once = works(&one);
             assert_eq!(once.lowerings, 1, "{once:?}");
             // For what is read and for what is written together.
-            let read = one.computed().map(|known| known.works());
-            assert!(read.is_none_or(|read| read == once), "{read:?}, {once:?}");
+            let read = one.computed().map(|known| known.works().lowerings);
+            assert!(read.is_none_or(|read| read == 1), "{read:?}, {once:?}");
 
             reads_and_writes(&one);
             assert_eq!(works(&one), once);

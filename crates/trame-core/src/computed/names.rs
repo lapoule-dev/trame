@@ -88,11 +88,6 @@ impl Known {
         self.about.works()
     }
 
-    /// Whether the files of the library are texts, as `of` finds it.
-    pub(crate) fn is_text(&self, of: impl FnOnce() -> bool) -> bool {
-        self.about.is_text(of)
-    }
-
     pub(super) fn about(&self) -> &About {
         &self.about
     }

@@ -64,6 +64,7 @@ use trame_codec::{Codec, Settings};
 
 mod beside;
 mod given;
+mod kept;
 mod layout;
 mod leaf;
 mod make;
@@ -78,6 +79,7 @@ pub mod writing;
 
 pub use given::DEEPEST;
 use given::Given;
+pub use kept::Kept;
 use layout::{Patch, Source};
 pub use make::code;
 pub use rest::{Gap, Left, Piece, Rest, Run};
@@ -426,6 +428,7 @@ pub struct Writer<'a> {
     library: &'a Library,
     lowered: &'a Lowered,
     known: Arc<Known>,
+    kept: Arc<Kept>,
     /// Whether what it writes is a text, and nothing else.
     is_text: bool,
     /// Those that `process` names.
@@ -658,20 +661,19 @@ impl<'a> Writer<'a> {
     /// `given` is what the parameters of the first type are given
     /// ([`Given::values`](crate::lower::Given::values)).
     pub fn new(library: &'a Library, lowered: &'a Lowered, given: Vec<Value>) -> Writer<'a> {
-        let known = Known::whole(library, lowered).given(given);
-        Writer::knowing(library, lowered, Arc::new(known.by_name_only()))
+        let kept = Arc::new(Kept::new(library, lowered, given));
+        Writer::keeping(library, lowered, kept)
     }
 
-    /// The same, for who writes many files: `known` is what is known of the
-    /// library, for these values of its parameters, with every value worked
-    /// out by name ([`Known::by_name_only`]). What a plan recorded is what the
-    /// file was.
-    pub fn knowing(library: &'a Library, lowered: &'a Lowered, known: Arc<Known>) -> Writer<'a> {
+    /// The same, for who writes many files: `kept` is of this library and of
+    /// this lowering.
+    pub fn keeping(library: &'a Library, lowered: &'a Lowered, kept: Arc<Kept>) -> Writer<'a> {
         Writer {
             library,
             lowered,
-            is_text: known.is_text(|| text::is_text(library)),
-            known,
+            is_text: kept.is_text(library),
+            known: Arc::clone(&kept.known),
+            kept,
             functions: Functions::new(),
             code: None,
         }
