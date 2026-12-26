@@ -17,21 +17,28 @@
 //! read. So is whether it was read at all, which is asked beside what is
 //! made of it (see `absent`). `f._io.pos` is `f.as<a>._io.pos` where `f` was read as `a`, and
 //! `f.as<b>._io.pos` where it was read as `b`.
+//!
+//! The first of these holds of a structure of one type as well: where the
+//! stream of `_root.f` stands is where that of `_root` does, for a field `f`
+//! with no bytes of its own. That is asked once `f` is read.
 
 use std::collections::BTreeMap;
 
-use crate::expr::Expr;
+use crate::expr::{BinOp, Expr};
 use crate::model::{Attr, What};
 use crate::plan::Num;
 use crate::plan::build::slot;
 
 use super::Lowerer;
 use super::absent::READ;
+use super::awaited::where_it_is;
 use super::casts::seen_as;
 use super::names::Found;
+use super::paths::anchor;
 use super::refusals::NOT_YET;
 use super::scope::Scope;
 use super::sides::{put, under};
+use super::wandering::is_where;
 
 /// The member of a structure that says whether it was read as one of its
 /// types, by a case from one on: this, then the place of that case, from 1
@@ -57,6 +64,9 @@ impl Lowerer<'_> {
     /// several types, or for what holds it, as the same asked of what is of
     /// one type. Nothing for any other expression.
     pub(super) fn of_each_type(&self, scope: &Scope, expr: &Expr) -> Option<Expr> {
+        if let Some(there) = self.where_its_holder_stands(scope, expr) {
+            return Some(there);
+        }
         let (mut at, mut next) = (expr, None);
         let (of, name, owner, field) = loop {
             if let Expr::Member(of, name) = at
@@ -94,6 +104,38 @@ impl Lowerer<'_> {
             Box::new(instead),
             Box::new(member(Some(&none), "size")),
         ))
+    }
+
+    /// Where the stream of a field stands, asked through a structure above:
+    /// where that of its holder does. Nothing for any other expression, and
+    /// for a field with bytes of its own.
+    fn where_its_holder_stands(&self, scope: &Scope, expr: &Expr) -> Option<Expr> {
+        let Expr::Member(stream, name) = expr else {
+            return None;
+        };
+        let Expr::Member(of, _) = &**stream else {
+            return None;
+        };
+        let Expr::Member(holder, field) = &**of else {
+            return None;
+        };
+        if !is_where(stream, name) || !matches!(anchor(holder), "_root" | "_parent") {
+            return None;
+        }
+        let Some(Found::Structure(ty, Some(_))) = self.find(scope, holder) else {
+            return None;
+        };
+        let mut fields = self.nodes[ty].ty.seq.iter();
+        let place = fields.position(|attr| attr.id.as_ref() == Some(field))?;
+        if self.attr_at(ty, place).extent.is_some() {
+            return None;
+        }
+        self.read_by(ty, place)?;
+        // What its stream holds is known once it is read, and only then.
+        let size = Box::new(member(Some(stream), "size"));
+        let read = Expr::Binary(BinOp::Ge, size, Box::new(Expr::Int(0)));
+        let stands = member(Some(&member(Some(holder), "_io")), name);
+        Some(where_it_is(stands, &read))
     }
 
     /// The types that a choice may be read as, each by the place of the case
