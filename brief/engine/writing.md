@@ -14,7 +14,7 @@ that it uses, to name no module of JSON.
 Decisions of the maintainer (2026-12-25), which say what complete is:
 
 - **Writing is complete now**, with regard to the plan that follows it: all
-  that is under *To come* below is part of it.
+  that was still to come when this was decided is part of it.
 - **There are two engines to write as there are two to read**: one of
   reference, and one compiled to machine code, equivalent to the one that
   reads.
@@ -54,8 +54,23 @@ nothing moves, 64 times at most.
 - What the file already said wrongly is no business of a change: it stays, and
   is told. So is the size that a description gives to a number, which no
   engine looks at and which may be another.
-- Bytes that are all the same, and whose size cannot be turned round, are
-  padding: they take the size that they are to have.
+- Bytes that are all the same, and whose size is divided or cannot be turned
+  round, are padding: they take the size that they are to have.
+- Where several numbers would do, the one that is there stays when it does;
+  else one is taken, and it is told with what else it could be. For a size
+  that is divided (`n / 2`, `n >> 3`, `(n + 7) / 8`) it is the least. A
+  remainder or a mask (`(4 - len % 4) % 4`, `flags & 0x0f`) is turned round
+  when one number alone fits, and the bits of a masked field that nothing asks
+  for stay as they are.
+- A condition is what its field says: given, it holds, and when one number
+  alone fits, or one bit of a number decides, that is set where nobody gave
+  it. The last element of a list says so what ends it. A value that was given
+  is never changed for that, even with `--adjust`: it is refused.
+- A number of variable length that the elements of a list say together, as in
+  LEB128, takes the elements that it needs, 18 at most, and those of a file 64.
+  A longer one that still says the number keeps its form.
+- A field that is read again from bytes that changed changes with them, and is
+  told with the others.
 
 **Relations.** What a description says that a field is (a checksum, a length,
 a count, a place: `-relation`, [point 120](../representation/model.md)) follows
@@ -88,7 +103,8 @@ the first field that differs is named.
 the values: each gives its bytes where its field stands. A field with a size
 of its own, or that something decodes, is written apart and put in its place
 once all that stands in it is there; the instances that are read at a
-position come after what is read in sequence. What is not given is worked
+position come after what is read in sequence, and one that has no position is
+written where the reader has it, when something first asks for it. What is not given is worked
 out: a field that is always the same (`contents`, `valid`) is what it is, and
 a number is zero until what it says of the file (a size, a count, a position)
 says otherwise, as after a change. Positions that are counted from the end of
@@ -125,9 +141,10 @@ description followed the other way round. As built, to confirm:
   command prints as a string, is written as a string from that;
 - a name that is no text, `true` or `7`, is printed as text and is one from
   then on;
-- what the description has no way to write is refused, by its path. The block
-  style of YAML has none for an empty list or map, nor for a value alone;
-- a text inside a file that is not one, and a composite node, are not written.
+- what the description has no way to write is refused, by its path;
+- a text inside a file that is not one is written in the same way, where it
+  stands. What is left of a size that is given is zeros, and told;
+- a composite node is written with the types that it is given.
 
 **What the values do not say.** A file may have bytes in no field, and what is
 compressed may be compressed in other ways. `Writer::rest` gives both
@@ -201,12 +218,64 @@ What it does not do:
 
 - A checksum that neither its description nor `formats/relations.tsv` says is
   one is a field as the others: nobody can know that it had to follow.
-- A size that is divided, as `n / 2`, is not turned round, and neither is a
-  number of variable length that needs one more byte.
-- An element is neither added to an array nor taken away with `--set`: the
-  values are printed, changed and made into a file.
+- What stands at a position, or shares its bytes with another field, is
+  neither added nor taken away.
 
-To come, in this order: elements added and taken
-away; what cannot be turned round yet; the writer
-compiled unit by unit, checked against the one of reference on the whole
-corpus.
+## Point 123. Elements that come and go (5.10)
+
+Part of what complete writing is (5.10). As built, to confirm:
+
+- `trame write` takes `--add PATH:=JSON`, `--remove PATH` and
+  `--set PATH:=JSON`, in any mix. `chunks[2]` is an element, or the place
+  before it, `chunks[]` the place after the last, and `ext.name` a field that
+  is there at times. In the library it is `Writer::edit`, which knows nothing
+  of JSON.
+- Paths are those of the file as it was read, whatever the order of the
+  options. Two that contradict one another are refused.
+- What comes is made alone, from its values, where it is to stand. What is not
+  given of it is worked out and told, and so are its bytes that no value says.
+- What counts, measures or finds the rest follows, as after any change. A
+  field that nobody changed and whose bytes would be others is refused.
+- Room that is left in a size that nothing says is not used.
+- When the last element of a list that ends with `_ == 0` goes, the one before
+  is set to 0, and that is told.
+- An element inside a text is refused: a text is given whole.
+- A row of Parquet comes and goes in the same way (`--add rows[3]:=...`). It
+  names every column, with `null` for no value.
+- `corpus write --elements` takes elements out of the files of the corpus and
+  puts copies of others in, drawn from a seed. What is written is held to the
+  values and to the bytes of the file, but for what is told.
+
+## Point 124. The compiled writer (5.10, 5.8)
+
+Decision of the maintainer (2026-12-25): there is an engine that writes and is
+compiled, equivalent to the one that reads. As built, to confirm:
+
+- A file that is made from its values is written by machine code, unit by
+  unit: a type is a unit, two types that are written alike are one, and a
+  unit is compiled once, kept in the same store as those that read, and
+  carried by the same pack.
+- A change to a file that is there (`--set`, `--add`, `--remove`) copies all
+  the bytes but those that change: the reference does it, and there is no code
+  for it.
+- `write::writing` says how each type is written, with no word of a machine:
+  the steps, the numbers that sizes, counts and conditions are, and what is
+  left. `trame-jit` makes the code from it.
+- **The reference is the host of the code.** The code writes numbers, bits,
+  bytes, ASCII, lists, windows and structures, and asks the reference, field
+  by field, for the rest: instances, `process: zlib`, a structure that ends
+  within a byte, a text of another encoding, a composite that is given types.
+  Numbers that are not given are found by the reference once all is written:
+  that is one algorithm and not two.
+- **Code never words a refusal.** What it cannot write is given up, and the
+  reference makes the file or says why not. The command tells when code gave
+  up and the reference then made the file.
+- The engine is chosen by the rule of reading (5.8): compiled for a known
+  format, and otherwise once what code saves is worth what compiling costs,
+  counted by values and by bytes, with no clock.
+- A text is printed by the writer of texts, whichever engine is asked for.
+- `corpus make` makes each file by both, in three ways: with what no value
+  says, from the values alone, and without the numbers that follow. Both give
+  the same bytes, and code gives up on none.
+- Code gains where a file has many small fields. One long column, and bytes
+  that are copied, cost the same by both. The times are in the README.

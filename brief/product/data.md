@@ -214,9 +214,13 @@ network that goes on among them. As built, to confirm:
   grows.
 
 `corpus each corpus/manifest.tsv <store> <descriptions>` reads so
-the 258 files that have a description, in pieces of 1 to 65 536 bytes: 14 types can be, and the 61 455
-elements of their 29 files are those of the whole files. Of the 222 formats
-that the command carries, 28 can be.
+the 258 files that have a description, in pieces of 1 to 65 536 bytes: 18 types can be, and the 61 741
+elements of their 39 files are those of the whole files. Of the 222 formats
+that the command carries, 38 can be.
 
-Not done: elements repeated until a condition holds, as the chunks of a
-PNG file are; writing a file element by element.
+A list that ends by a condition is read so too, as the chunks of a PNG file
+are, when that condition asks for the element, what is before the list or
+`_io.eof` alone. After its last element the rest of the input is read,
+counted and told.
+
+Not done: a list with fields after it; writing a file element by element.

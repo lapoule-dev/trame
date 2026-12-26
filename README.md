@@ -262,8 +262,8 @@ sudo tcpdump --immediate-mode -U -w - udp port 53 |
 ```
 
 `--each` takes the last field of a file, when each of its elements can be read
-without those that follow: 28 of the formats that the program carries are such,
-the pages of an Ogg file and the records of an event log among them. For any
+without those that follow: 38 of the formats that the program carries are such,
+the pages of an Ogg file and the chunks of a PNG among them. For any
 other it is refused, with what needs the whole file.
 
 What it is not: it does not tell what a packet carries from its port, nor put
@@ -591,6 +591,24 @@ ZIP, Ogg, IPv4, TrueType, tar and a few others are, in
 says it with [`-relation`](brief/representation/model.md). `trame check` tells
 the ones that are wrong. A checksum that nothing says is one is a field as the
 others, and does not follow.
+
+An element comes with `--add` and goes with `--remove`. `chunks[1]` is the
+place before the second chunk, and `chunks[]` the one after the last. Here a
+comment comes in a PNG:
+
+```sh
+trame write --format image/png \
+  --add 'chunks[1]:={"type_raw":"74455874","body":{"keyword":"Comment","text":"a pixel or six"}}' \
+  crates/trame-core/tests/data/tiny.png > comment.png
+```
+
+```
+trame: crates/trame-core/tests/data/tiny.png: changed too: chunks[1].len
+trame: crates/trame-core/tests/data/tiny.png: changed too: chunks[1].crc
+```
+
+Everything else keeps its bytes, but for what counts, measures or finds it.
+What cannot be done without changing a field that nobody named is refused.
 
 ### Making a file from its values
 
