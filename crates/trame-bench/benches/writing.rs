@@ -7,10 +7,12 @@
 //!
 //! The first line of each table is what `trame write --from` does with values
 //! that are in memory: the file is made, read again, and its values compared
-//! with those that were given ([`Parser::make`]). The second is the file made,
-//! and nothing held of it. No other writer that is timed reads again what it
-//! wrote. Making the parser, and reading the values from JSON, are not in a
-//! time.
+//! with those that were given ([`Parser::make`]), all by compiled code. The
+//! second is the same by the reference. The two that follow are the file made
+//! by each, and nothing held of it. A text is printed by one writer, whatever
+//! the engine: it has one line for that. No other writer that is timed reads
+//! again what it wrote. Making the parser, compiling, and reading the values
+//! from JSON, are not in a time.
 //!
 //! What each side does is written next to its name: not all do the same. The
 //! formats and their inputs are those of the bench `values`, and times are
@@ -20,12 +22,15 @@
 //! [`Parser::make`]: trame_cli::Parser::make
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use img_parts::Bytes;
 use saphyr::{LoadableYamlNode, YamlEmitter};
 use trame_cli::{Engine, Put};
 use trame_core::lower::lower;
 use trame_core::write::Writer;
+use trame_core::write::writing::Writing;
+use trame_jit::Units;
 
 #[allow(dead_code)]
 mod formats;
@@ -136,13 +141,17 @@ fn main() {
     let formats = formats.iter().filter(|one| one.title != "JSON, indented");
     for format in formats {
         let input = &format.input[..];
-        let parser = &format.parser(Engine::Compiled);
+        let parsers = [Engine::Compiled, Engine::Reference].map(|engine| format.parser(engine));
+        let [parser, reference] = &parsers;
         let fields = parser.fields(input).unwrap().expect("a match");
         let values = parser.values(input, &fields).unwrap().contents;
         let data = &Put::from(values.root());
         let lowered = lower(&format.library).unwrap();
         let writer = Writer::new(&format.library, &lowered, Vec::new());
         let writer = writer.with_functions(&format.functions);
+        let writing = Arc::new(Writing::of(&format.library, &lowered));
+        let program = Units::new().compile_writing(writing).unwrap();
+        let by_code = writer.clone().with_code(&program);
         let made = parser
             .make(data)
             .unwrap_or_else(|why| panic!("{}: {why}", format.title));
@@ -158,9 +167,22 @@ fn main() {
             "the file, read again and compared with the values",
             move || parser.make(data).unwrap(),
         );
-        table.row("trame, the file alone", "nothing is read again", || {
-            writer.make(data, None).map_err(|_| "not made").unwrap()
-        });
+        table.row(
+            "trame, `make` by the reference",
+            "the same, with no code",
+            move || reference.make(data).unwrap(),
+        );
+        let alone = |writer: &Writer<'_>| writer.make(data, None).map_err(|_| "not made").unwrap();
+        if !writer.is_text() {
+            table.row("trame, the file alone", "nothing is read again", || {
+                alone(&by_code)
+            });
+        }
+        table.row(
+            "trame, the file alone by the reference",
+            "the same, with no code",
+            || alone(&writer),
+        );
         others(&mut table, format);
         table.print();
     }

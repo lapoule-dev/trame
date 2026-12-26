@@ -18,17 +18,15 @@ use trame_testing::tag;
 #[test]
 fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
     let (all, whole) = (Cell::new([0; 2]), Cell::new(0));
+    let by_code = Cell::new(0);
     drawn(1500, 900, |choices| {
         let input = descriptions::file(choices, 60);
         let seed = choices.below(1 << 20) as u64;
         let source = description(choices);
-        let Ok(parser) = import(&source)
-            .map(Library::alone)
-            .map(|library| Parser::new(&library, Engine::Reference))
-        else {
+        let Ok(library) = import(&source).map(Library::alone) else {
             return;
         };
-        let Ok(parser) = parser else {
+        let Ok(parser) = Parser::new(&library, Engine::Reference) else {
             return;
         };
         let mut tally = Tally::default();
@@ -41,7 +39,16 @@ fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
         // Its values make it again, to the last byte with what they do not
         // say, or it is told why not.
         let mut again = made::Tally::default();
-        made::file(&parser, "drawn", &input, &mut again);
+        // Code makes some of them too: the same, with their numbers or without.
+        let compiled =
+            (choices.below(4) == 0).then(|| Parser::new(&library, Engine::Compiled).unwrap());
+        let other = compiled.as_ref().unwrap_or(&parser);
+        made::file([&parser, other], "drawn", &input, &mut again);
+        assert_eq!(again.other, [""; 0], "{input:?}\n{source}");
+        if compiled.is_some() {
+            assert_eq!(again.gave_up.len(), 0, "{:?}\n{source}", again.gave_up);
+            by_code.set(by_code.get() + again.made.iter().map(|[_, code]| code).sum::<usize>());
+        }
         let not = &again.not_whole;
         assert!(
             !not.contains_key(made::OTHER),
@@ -55,6 +62,7 @@ fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
     let [files, written] = all.get();
     assert!(files > 200 && written > 400, "{files} {written}");
     assert!(whole.get() * 100 >= files * 95, "{} {files}", whole.get());
+    assert!(by_code.get() > 150, "{}", by_code.get());
 }
 
 /// Something of a file whose sizes, counts and positions are said by others.
