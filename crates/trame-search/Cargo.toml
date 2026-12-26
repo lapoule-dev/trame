@@ -1,0 +1,21 @@
+[package]
+name = "trame-search"
+version = "0.0.0"
+description = "A first search: descriptions that are possible on files, found from the files alone"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "trame-search"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+trame-cli = { path = "../trame-cli" }
+trame-core = { path = "../trame-core" }
+trame-score = { path = "../trame-score" }
+
+[dev-dependencies]
+trame-testing = { path = "../trame-testing" }

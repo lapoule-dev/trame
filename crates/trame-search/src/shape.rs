@@ -1,0 +1,469 @@
+//! What a search writes of a description: the fields it puts in the place
+//! of a leaf, where a leaf is in the model, and the names it gives.
+//!
+//! The names say where a thing is and nothing else: a field is `f` and its
+//! place in its type, a type is `t` and the place of the field that reads
+//! it, with the value of its case when it is one. The two fields that
+//! expressions name keep their names: `tag` and `length`. So two searches
+//! that come to the same description by other ways write the same library,
+//! and it is known to have been seen.
+
+use trame_core::expr::{BinOp, Expr};
+use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, Type, What};
+use trame_core::prim::Prim;
+
+/// The name of the field of a record that says what the record is.
+pub(crate) const TAG: &str = "tag";
+/// The name of the field of a record that says how long it is.
+pub(crate) const LENGTH: &str = "length";
+
+/// Where a leaf is in a description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The types that hold it, by their names, below the first type.
+    pub types: Vec<String>,
+    /// The place of its field among those of its type.
+    pub attr: usize,
+}
+
+/// How far a leaf of plain bytes goes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reach {
+    /// To the end of its stream.
+    ToEnd,
+    /// So many bytes, always.
+    Fixed(u64),
+    /// As many as an expression says.
+    Worked(Expr),
+}
+
+/// Fields that take the place of a leaf, and the types that they read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Parts {
+    pub seq: Vec<Attr>,
+    pub types: Vec<Type>,
+}
+
+fn sized(what: What, size: Size) -> Attr {
+    let extent = Extent::Sized {
+        size,
+        terminator: None,
+        pad_right: None,
+    };
+    Attr {
+        extent: Some(extent),
+        ..Attr::new(what)
+    }
+}
+
+/// Bytes to the end of the stream.
+pub(crate) fn to_end() -> Attr {
+    sized(What::Bytes, Size::ToEnd)
+}
+
+/// So many bytes.
+pub(crate) fn bytes(count: u64) -> Attr {
+    worked(Expr::Int(i128::from(count)))
+}
+
+/// As many bytes as an expression says.
+pub(crate) fn worked(size: Expr) -> Attr {
+    sized(What::Bytes, Size::Bytes(size))
+}
+
+/// These bytes and no others.
+pub(crate) fn constant(bytes: &[u8]) -> Attr {
+    Attr::new(What::Magic(bytes.to_vec()))
+}
+
+/// A number.
+pub(crate) fn number(prim: Prim) -> Attr {
+    Attr::new(What::Number(Number::Exact(prim)))
+}
+
+/// A field with a name.
+pub(crate) fn named(id: &str, attr: Attr) -> Attr {
+    Attr {
+        id: Some(id.into()),
+        ..attr
+    }
+}
+
+/// The structure of a type nested in the type that the field is in.
+pub(crate) fn user(id: &str) -> What {
+    What::User {
+        path: vec![id.into()],
+        args: Vec::new(),
+    }
+}
+
+/// A type that reads these fields, with the types that they read.
+pub(crate) fn ty(id: &str, parts: Parts) -> Type {
+    Type {
+        id: id.into(),
+        seq: parts.seq,
+        types: parts.types,
+        ..Type::default()
+    }
+}
+
+/// `left - right`, or `left` when nothing is taken off.
+pub(crate) fn less(left: Expr, right: u64) -> Expr {
+    match right {
+        0 => left,
+        right => Expr::Binary(
+            BinOp::Sub,
+            Box::new(left),
+            Box::new(Expr::Int(i128::from(right))),
+        ),
+    }
+}
+
+/// `_.tag == value`: what the last record of a chain is.
+pub(crate) fn tag_is(value: u64) -> Expr {
+    let tag = Expr::Member(Box::new(Expr::Name("_".into())), TAG.into());
+    Expr::Binary(
+        BinOp::Eq,
+        Box::new(tag),
+        Box::new(Expr::Int(i128::from(value))),
+    )
+}
+
+/// The type at a place, to read it.
+pub(crate) fn type_at<'a>(library: &'a Library, types: &[String]) -> Option<&'a Type> {
+    let mut ty = library.roots.first()?;
+    for id in types {
+        ty = ty.types.iter().find(|one| one.id == *id)?;
+    }
+    Some(ty)
+}
+
+/// The type at a place, to change it.
+fn type_at_mut<'a>(library: &'a mut Library, types: &[String]) -> Option<&'a mut Type> {
+    let mut ty = library.roots.first_mut()?;
+    for id in types {
+        ty = ty.types.iter_mut().find(|one| one.id == *id)?;
+    }
+    Some(ty)
+}
+
+/// How far the leaf of plain bytes that a field is goes: the field itself,
+/// or what its `switch-on` reads when no case is taken. Nothing for a field
+/// that is no such leaf, or that a search does not change: one that is
+/// repeated, has a condition, is cut at a terminator or is decoded.
+pub(crate) fn reach(attr: &Attr) -> Option<Reach> {
+    let plain = match &attr.what {
+        What::Bytes => true,
+        What::Switch(switch) => switch.default() == Some(&What::Bytes),
+        _ => false,
+    };
+    let untouched = attr.repeat.is_none()
+        && attr.cond.is_none()
+        && attr.process.is_none()
+        && attr.layers.is_empty()
+        && attr.valid.is_none();
+    let size = match &attr.extent {
+        Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }) => size,
+        _ => return None,
+    };
+    (plain && untouched).then(|| match size {
+        Size::ToEnd => Reach::ToEnd,
+        Size::Bytes(Expr::Int(count)) if *count >= 0 => {
+            Reach::Fixed(u64::try_from(*count).unwrap_or(u64::MAX))
+        }
+        Size::Bytes(size) => Reach::Worked(size.clone()),
+    })
+}
+
+/// The description with these fields in the place of a leaf. A leaf whose
+/// size is worked out, or that is what a `switch-on` reads when no case is
+/// taken, keeps its place: the fields are those of a type of their own,
+/// read there. Nothing when the place is that of no leaf.
+pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Option<Library> {
+    let mut library = library.clone();
+    let ty = type_at_mut(&mut library, &place.types)?;
+    let attr = ty.seq.get(place.attr)?;
+    let in_place = matches!(reach(attr)?, Reach::ToEnd | Reach::Fixed(_));
+    if in_place && attr.what == What::Bytes {
+        ty.seq.splice(place.attr..=place.attr, parts.seq);
+        ty.types.extend(parts.types);
+    } else {
+        let new = format!("new{}", ty.types.len());
+        match &mut ty.seq[place.attr].what {
+            What::Switch(switch) => {
+                let default = switch.cases.iter_mut().find(|(key, _)| key.is_none())?;
+                default.1 = user(&new);
+            }
+            what => *what = user(&new),
+        }
+        ty.types.push(self::ty(&new, parts));
+    }
+    name(&mut library);
+    Some(library)
+}
+
+/// The description with one case more where a leaf is: the bytes that are
+/// read there when the tag of the record is worth `value` are a type of
+/// their own, which is bytes to the end.
+pub(crate) fn with_case(library: &Library, place: &Place, value: u64) -> Option<Library> {
+    let mut library = library.clone();
+    let ty = type_at_mut(&mut library, &place.types)?;
+    let new = format!("new{}", ty.types.len());
+    let case = (Some(Expr::Int(i128::from(value))), user(&new));
+    match &mut ty.seq.get_mut(place.attr)?.what {
+        What::Switch(switch) => {
+            // The cases are in the order of their values, whatever the
+            // order they were found in.
+            let after = |(key, _): &(Option<Expr>, What)| match key {
+                Some(Expr::Int(other)) => *other > i128::from(value),
+                _ => true,
+            };
+            let place = switch.cases.iter().position(after)?;
+            switch.cases.insert(place, case);
+        }
+        what @ What::Bytes => {
+            *what = What::Switch(Switch {
+                on: Expr::Name(TAG.into()),
+                cases: vec![case, (None, What::Bytes)],
+            });
+        }
+        _ => return None,
+    }
+    let parts = Parts {
+        seq: vec![to_end()],
+        types: Vec::new(),
+    };
+    ty.types.push(self::ty(&new, parts));
+    name(&mut library);
+    Some(library)
+}
+
+/// How many cases the `switch-on` of a field has, that of no case aside.
+pub(crate) fn cases(attr: &Attr) -> usize {
+    match &attr.what {
+        What::Switch(switch) => switch.cases.iter().filter(|(key, _)| key.is_some()).count(),
+        _ => 0,
+    }
+}
+
+/// Gives every field and every type of the first description the name that
+/// says where it is.
+pub(crate) fn name(library: &mut Library) {
+    if let Some(first) = library.roots.first_mut() {
+        name_type(first);
+    }
+}
+
+fn name_type(ty: &mut Type) {
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    for (place, attr) in ty.seq.iter_mut().enumerate() {
+        let keeps = matches!(attr.id.as_deref(), Some(TAG | LENGTH));
+        if !keeps {
+            attr.id = Some(format!("f{place}"));
+        }
+        let mut rename = |what: &mut What, new: String| {
+            if let What::User { path, .. } = what
+                && let [id] = &mut path[..]
+            {
+                renamed.push((std::mem::replace(id, new.clone()), new));
+            }
+        };
+        match &mut attr.what {
+            What::Switch(switch) => {
+                for (key, what) in &mut switch.cases {
+                    let case = match key {
+                        Some(Expr::Int(value)) => format!("t{place}_{value}"),
+                        _ => format!("t{place}_else"),
+                    };
+                    rename(what, case);
+                }
+            }
+            what => rename(what, format!("t{place}")),
+        }
+    }
+    // Each type takes the name of the field that reads it, whatever the
+    // names that the others had.
+    let old: Vec<String> = ty.types.iter().map(|one| one.id.clone()).collect();
+    for (nested, old) in ty.types.iter_mut().zip(old) {
+        if let Some((_, new)) = renamed.iter().find(|(was, _)| *was == old) {
+            nested.id = new.clone();
+        }
+        name_type(nested);
+    }
+    ty.types.sort_by(|one, other| one.id.cmp(&other.id));
+}
+
+/// A chain of records: the field that reads them, and their type.
+pub(crate) struct Chain {
+    /// How many bytes the tag of a record takes: none, one or two.
+    pub tag: usize,
+    /// What its length is read as.
+    pub length: Prim,
+    /// How many bytes its length counts that are not of its body.
+    pub counted: u64,
+    /// The tag of the last record, or none when they go to the end.
+    pub until: Option<u64>,
+}
+
+impl Chain {
+    /// The number that a tag of so many bytes is read as: the first byte
+    /// highest.
+    pub fn tag_prim(&self) -> Option<Prim> {
+        match self.tag {
+            0 => None,
+            1 => Prim::from_name("u1"),
+            _ => Prim::from_name("u2be"),
+        }
+    }
+
+    /// The field that reads the records, and the type of one.
+    pub fn parts(&self) -> Parts {
+        let mut seq = Vec::new();
+        if let Some(prim) = self.tag_prim() {
+            seq.push(named(TAG, number(prim)));
+        }
+        seq.push(named(LENGTH, number(self.length)));
+        seq.push(worked(less(Expr::Name(LENGTH.into()), self.counted)));
+        let record = Parts {
+            seq,
+            types: Vec::new(),
+        };
+        let records = Attr {
+            repeat: Some(match self.until {
+                Some(tag) => Repeat::Until(tag_is(tag)),
+                None => Repeat::ToEnd,
+            }),
+            ..Attr::new(user("record"))
+        };
+        Parts {
+            seq: vec![records],
+            types: vec![ty("record", record)],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trame_core::expr::parse;
+
+    use super::*;
+
+    #[test]
+    fn the_expressions_written_here_are_those_that_are_read() {
+        assert_eq!(tag_is(216), parse("_.tag == 216").unwrap());
+        assert_eq!(
+            less(Expr::Name(LENGTH.into()), 2),
+            parse("length - 2").unwrap()
+        );
+        assert_eq!(less(Expr::Name(LENGTH.into()), 0), parse("length").unwrap());
+        let all_but = crate::moves::all_but(3);
+        assert_eq!(all_but, parse("_io.size - _io.pos - 3").unwrap());
+    }
+
+    #[test]
+    fn a_name_says_where_a_thing_is() {
+        let chain = Chain {
+            tag: 1,
+            length: Prim::from_name("u2be").unwrap(),
+            counted: 2,
+            until: Some(9),
+        };
+        let mut seq = vec![bytes(3)];
+        seq.extend(chain.parts().seq);
+        seq.push(to_end());
+        let mut library = Library::alone(ty(
+            "null",
+            Parts {
+                seq,
+                types: chain.parts().types,
+            },
+        ));
+        name(&mut library);
+        let first = &library.roots[0];
+        let ids: Vec<_> = first
+            .seq
+            .iter()
+            .map(|attr| attr.id.as_deref().unwrap())
+            .collect();
+        assert_eq!(ids, ["f0", "f1", "f2"]);
+        assert_eq!(first.seq[1].what, user("t1"));
+        let record = &first.types[0];
+        let ids: Vec<_> = record
+            .seq
+            .iter()
+            .map(|attr| attr.id.as_deref().unwrap())
+            .collect();
+        assert_eq!(
+            (record.id.as_str(), ids),
+            ("t1", vec!["tag", "length", "f2"])
+        );
+        // One case more on the body, and one field more before the records:
+        // every name follows.
+        let body = Place {
+            types: vec!["t1".into()],
+            attr: 2,
+        };
+        let library = with_case(&library, &body, 7).unwrap();
+        let library = with_case(&library, &body, 9).unwrap();
+        let library = with_case(&library, &body, 8).unwrap();
+        let start = Place {
+            types: Vec::new(),
+            attr: 0,
+        };
+        let parts = Parts {
+            seq: vec![bytes(1), bytes(1)],
+            types: Vec::new(),
+        };
+        let library = put(&library, &start, parts).unwrap();
+        let first = &library.roots[0];
+        assert_eq!(first.seq[2].what, user("t2"));
+        let record = &first.types[0];
+        assert_eq!(
+            (record.id.as_str(), record.types[0].id.as_str()),
+            ("t2", "t2_7")
+        );
+        // The cases are in the order of their values.
+        let ids: Vec<_> = record.types.iter().map(|ty| ty.id.as_str()).collect();
+        assert_eq!(ids, ["t2_7", "t2_8", "t2_9"]);
+        let What::Switch(switch) = &record.seq[2].what else {
+            panic!("{:?}", record.seq[2]);
+        };
+        let whats: Vec<_> = switch.cases.iter().map(|(_, what)| what.clone()).collect();
+        assert_eq!(
+            whats,
+            [user("t2_7"), user("t2_8"), user("t2_9"), What::Bytes]
+        );
+        assert_eq!(cases(&record.seq[2]), 3);
+    }
+
+    #[test]
+    fn what_is_no_leaf_of_plain_bytes_has_no_reach() {
+        assert_eq!(reach(&to_end()), Some(Reach::ToEnd));
+        assert_eq!(reach(&bytes(4)), Some(Reach::Fixed(4)));
+        let size = Expr::Name(LENGTH.into());
+        assert_eq!(reach(&worked(size.clone())), Some(Reach::Worked(size)));
+        assert_eq!(reach(&constant(b"ab")), None);
+        let repeated = Attr {
+            repeat: Some(Repeat::ToEnd),
+            ..bytes(2)
+        };
+        assert_eq!(reach(&repeated), None);
+        let null = Library::alone(ty(
+            "null",
+            Parts {
+                seq: vec![constant(b"ab")],
+                types: Vec::new(),
+            },
+        ));
+        let place = Place {
+            types: Vec::new(),
+            attr: 0,
+        };
+        assert_eq!(put(&null, &place, Parts::default()), None);
+        assert_eq!(with_case(&null, &place, 1), None);
+    }
+}
