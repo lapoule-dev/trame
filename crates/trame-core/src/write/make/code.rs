@@ -15,7 +15,7 @@
 
 use std::rc::Rc;
 
-pub use super::super::given::Given;
+pub use super::super::given::{Given, Places};
 use super::super::writing::{Leaf, Window, Writing};
 use super::*;
 
@@ -381,8 +381,7 @@ impl Host for Maker<'_, '_> {
     ) -> Result<Stood, Refused> {
         let ty = self.values.type_at(by).0;
         let list = (self.values.source()).under(by, &self.values.name_at(ty, place));
-        let list = list.map_or(&[][..], |list| self.values.source().held(list));
-        let at = list.get(index).copied();
+        let at = list.and_then(|list| self.values.source().held(list).get(index));
         let at = at.filter(|at| self.values.source().get(*at).is_some());
         let mut cursor = stood.into();
         self.one(
@@ -433,9 +432,8 @@ impl Host for Maker<'_, '_> {
     }
 
     fn column(&mut self, field: u32, list: At, stood: Stood) -> Result<usize, Refused> {
-        let items = self.values.source().held(list).to_vec();
         let mut cursor = stood.into();
-        self.numbers(field, &items, &mut cursor, NONE)?;
+        self.numbers(field, list, &mut cursor, NONE)?;
         Ok(cursor.at)
     }
 

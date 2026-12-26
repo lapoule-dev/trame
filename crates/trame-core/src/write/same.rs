@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use super::given::Given;
 use super::make::join;
-use super::{Put, leaf};
+use super::{List, Put, leaf};
 use crate::computed::{At, FIRST};
 use crate::contents::{Item, Kind, key};
 
@@ -71,7 +71,7 @@ impl Same<'_, '_> {
         if is_column(value, read) {
             return Ok(());
         }
-        let held = self.given.held(at).to_vec();
+        let held: Vec<At> = self.given.held(at).iter().collect();
         let follows = self.follow.contains(&at);
         let is_same = match (value, read.kind()) {
             (Put::List(items), Kind::List(list)) if items.len() == list.len() => {
@@ -126,7 +126,7 @@ fn is_column(value: &Put, read: Item<'_>) -> bool {
     let (Put::List(items), Some(column)) = (value, read.as_column()) else {
         return false;
     };
-    leaf::column(column.prim(), items.iter()).is_some_and(|bytes| bytes == column.bytes())
+    leaf::column(column.prim(), items).is_some_and(|bytes| *bytes == *column.bytes())
 }
 
 /// How many characters of a value are told.
@@ -170,6 +170,9 @@ pub(super) fn short(value: &Put) -> String {
 /// The values of a file, as they are given to make one.
 impl From<Item<'_>> for Put {
     fn from(read: Item<'_>) -> Put {
+        if let Some(column) = read.as_column() {
+            return Put::List(List::of_numbers(column));
+        }
         let map = |items: Vec<(&str, Put)>| {
             let named = items.into_iter().map(|(name, value)| (name.into(), value));
             Put::Map(named.collect())

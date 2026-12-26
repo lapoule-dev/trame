@@ -51,7 +51,7 @@ pub fn values(text: &str) -> Result<Given, String> {
 /// there under [`REST`].
 pub fn comes(text: &str) -> Result<Comes, String> {
     let held = yaml::load_to(text, DEEPEST).map_err(|error| format!("not JSON: {error}"))?;
-    let mut held = Put::List(vec![value(&held)?]);
+    let mut held = Put::List(vec![value(&held)?].into());
     let mut left = Left::default();
     beside(&mut held, &mut left);
     let Put::List(mut all) = held else {
@@ -88,6 +88,8 @@ fn beside(value: &mut Put, left: &mut Left) {
         }
     };
     match value {
+        // What no value says of a number is said by what holds it.
+        Put::List(items) if items.is_numbers() => {}
         Put::List(items) => {
             let all = items.iter_mut().enumerate();
             all.for_each(|(index, one)| of(index, one, left));

@@ -100,7 +100,7 @@ fn without(data: &Put, at: &str, out: &BTreeSet<String>) -> Option<Put> {
                 .iter()
                 .filter_map(|one| without(one, &at, out))
                 .collect();
-            (items.is_empty() || !kept.is_empty()).then_some(Put::List(kept))
+            (items.is_empty() || !kept.is_empty()).then_some(Put::List(kept.into()))
         }
         Put::Map(items) => {
             let kept = items.iter().filter_map(|(name, one)| {

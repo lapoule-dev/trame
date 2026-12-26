@@ -9,7 +9,7 @@ use std::cell::UnsafeCell;
 use std::mem::size_of;
 use std::ptr::null_mut;
 
-use trame_core::write::code::{Entered, Given, Host, Note, Run, Stood};
+use trame_core::write::code::{Entered, Given, Host, Note, Places, Run, Stood};
 use trame_core::write::writing::{Rule, Step};
 use trame_core::write::{Put, Refused};
 
@@ -290,9 +290,9 @@ impl State<'_> {
     /// no others: most of these are columns, which are written with no cells.
     fn look(&mut self, host: &dyn Host) {
         let given = host.given();
-        let count = given.how_many();
+        let (all, count) = (given.how_many(), given.alone());
         // There is room for all of them: they are moved no more.
-        self.cells = Vec::with_capacity(count);
+        self.cells = Vec::with_capacity(all);
         let (mut lists, mut long, mut at) = (Vec::new(), 0, 0);
         while at < count {
             let is = given.get(at as u32).map_or(Cell::default(), cell);
@@ -300,8 +300,11 @@ impl State<'_> {
             self.cells.push(is);
             if is.kind == kind::LIST {
                 let held = given.held(at as u32);
+                let next = (at + held.len()) as u32;
+                if matches!(held, Places::Numbers(_)) {
+                    self.cells[at].kind |= kind::LATE;
                 // They follow it at once when they hold nothing.
-                if held.len() >= LONG && held.last() == Some(&((at + held.len()) as u32)) {
+                } else if held.len() >= LONG && held.get(held.len() - 1) == Some(next) {
                     self.cells[at].kind |= kind::LATE;
                     at += held.len();
                 } else {
@@ -313,18 +316,14 @@ impl State<'_> {
         }
         self.items = Vec::with_capacity(long);
         for (at, _) in &lists {
-            self.items.extend_from_slice(given.held(*at as u32));
+            self.items.extend(given.held(*at as u32).iter());
         }
         // They are moved no more.
         for (at, start) in lists {
             self.cells[at].word = self.items[start..].as_ptr() as u64;
         }
         // The bytes of these are given beside them.
-        for at in host
-            .spelled()
-            .into_iter()
-            .filter(|at| (*at as usize) < count)
-        {
+        for at in host.spelled().into_iter().filter(|at| (*at as usize) < all) {
             self.reach(at);
             self.cells[at as usize].kind = kind::OTHER;
         }
@@ -341,7 +340,7 @@ impl State<'_> {
 
     /// Looks at the elements of a list that were left out.
     fn fill(&mut self, given: &Given<'_>, list: u32) {
-        let items: Box<[u32]> = given.held(list).into();
+        let items: Box<[u32]> = given.held(list).iter().collect();
         if let Some(last) = items.last() {
             self.reach(*last);
         }
@@ -443,9 +442,9 @@ impl State<'_> {
         let here = &mut piece[start..];
         let mut has_instances = false;
         let first = rule.first_instance;
-        for (place, value) in self.shapes[ty].iter().zip(given.held(at)) {
+        for (place, value) in self.shapes[ty].iter().zip(given.held(at).iter()) {
             let place = rule.names[*place as usize].1;
-            let cell = &self.cells[*value as usize];
+            let cell = &self.cells[value as usize];
             if let (Some(place), true) = (place, cell.kind != 0) {
                 has_instances |= place >= first;
                 let word = &mut here[header + place / 2];
@@ -517,8 +516,8 @@ impl State<'_> {
         let rule = &self.program.writing.rules[ty];
         for (step, place) in self.shapes[ty].iter().enumerate() {
             if rule.names[*place as usize].1.is_none() {
-                let value = host.given().held(at)[step];
-                host.is_computed(value);
+                let value = host.given().held(at).get(step);
+                value.into_iter().for_each(|value| host.is_computed(value));
             }
         }
     }

@@ -295,6 +295,8 @@ fn a_value_is_spelled_as_it_was() {
     let parsed = plan::run(&both.lowered.plan, &input).unwrap().unwrap();
     let data = both.data(&parsed, &input);
     let rest = both.writer().rest(&input, &parsed, &data).unwrap();
+    // Each is beside its value: nothing is left to put in the file by place.
+    assert_eq!(rest.other, None);
     let made = both.made(&data, Some(&rest)).unwrap();
     assert_eq!(made.written.bytes, input);
     assert_ne!(
@@ -526,7 +528,7 @@ fn an_expression_is_worked_out_as_by_the_reference() {
                 let near = c.pick(&[0, 0, 0, 63, -64, i64::MAX, i64::MIN]);
                 Put::Int(near.wrapping_add(c.below(4) as i64).into())
             };
-            let k = Put::List(vec![any(c), any(c), any(c)]);
+            let k = Put::List(vec![any(c), any(c), any(c)].into());
             let t = Put::Str(c.pick(&["12", "ab", "-3", ""]).into());
             let mut data = vec![("n", any(c)), ("m", any(c)), ("k", k), ("t", t)];
             let not = bytes(&both, &map(&data));
@@ -616,6 +618,19 @@ fn code_makes_the_file_of_the_reference() {
             assert_eq!(made.written.bytes, input, "{}", what());
         }
         let _ = both.made(&data, None);
+        // Its numbers may be given one by one as well as together.
+        let mut alone = data.clone();
+        all(&mut alone, &mut |one| {
+            if let Put::List(items) = one {
+                *items = items.iter().cloned().collect();
+            }
+        });
+        let by_one = both.writer().make(&alone, rest.as_ref());
+        match (&made, &by_one) {
+            (Ok(made), Ok(by_one)) => assert_eq!(made, by_one, "{}", what()),
+            (Err(made), Err(by_one)) => assert_eq!(made.refused, by_one.refused, "{}", what()),
+            _ => panic!("{}\n{made:?}\n{by_one:?}", what()),
+        }
         count(&files);
         for _ in 0..4 {
             let mut data = data.clone();

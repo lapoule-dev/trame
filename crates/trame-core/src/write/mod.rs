@@ -67,6 +67,7 @@ mod given;
 mod kept;
 mod layout;
 mod leaf;
+mod list;
 mod make;
 mod rest;
 mod same;
@@ -81,6 +82,7 @@ pub use given::DEEPEST;
 use given::Given;
 pub use kept::Kept;
 use layout::{Patch, Source};
+pub use list::List;
 pub use make::code;
 pub use rest::{Gap, Left, Piece, Rest, Run};
 use seen::Seen;
@@ -115,7 +117,7 @@ pub enum Put {
     /// a truth, nothing, or else a text.
     Word(String),
     /// The elements of a repeated field.
-    List(Vec<Put>),
+    List(List),
     /// What a structure holds, by the names of its fields. A number may be
     /// told so with its `name` and its `value`, and a text that is not text
     /// in its encoding with its `encoding` and its `bytes`.
@@ -132,6 +134,7 @@ impl Put {
         while let Some(one) = left.pop() {
             count += 1;
             match one {
+                Put::List(items) if items.is_numbers() => count += items.len() as u64,
                 Put::List(items) => left.extend(items),
                 Put::Map(items) => left.extend(items.iter().map(|(_, one)| one)),
                 _ => {}
@@ -148,6 +151,11 @@ impl Put {
                 return true;
             };
             match one {
+                Put::List(items) if items.is_numbers() => {
+                    if than == 0 && !items.is_empty() {
+                        return true;
+                    }
+                }
                 Put::List(items) => left.extend(items.iter().map(|one| (one, than))),
                 Put::Map(items) => left.extend(items.iter().map(|(_, one)| (one, than))),
                 _ => {}
@@ -333,7 +341,8 @@ pub struct Made {
     /// What was given beside a value ([`Rest::left`]) and does not go with it
     /// any more: it is not in the file.
     pub dropped: Vec<Dropped>,
-    /// The values that were given and that follow from others.
+    /// The values that were given and that follow from others, each by its
+    /// place in a walk ([`given::Together::walked`]).
     follow: HashSet<At>,
     /// The values that are not what their relation says, for an array which of
     /// its numbers, with what each is and should be.
@@ -392,7 +401,7 @@ impl Made {
         let given = given::Given::new(data).expect("values that a file was made from");
         let mut same = same::Same {
             given: &given,
-            follow: self.follow.clone(),
+            follow: given.placed(&self.follow),
             others: Vec::new(),
         };
         same.look(read)?;
@@ -901,8 +910,9 @@ impl<'a> Writer<'a> {
             Some((given[one.field]?, one.number, both))
         });
         let unheld: Vec<_> = unheld.collect();
-        let mut follow = made.computed;
-        follow.extend(written.followed.iter().filter_map(|field| given[*field]));
+        let followed = written.followed.iter().filter_map(|field| given[*field]);
+        let follow = made.computed.into_iter().chain(followed);
+        let follow = follow.map(|at| made.together.walked(at)).collect();
         Ok(Made {
             written,
             unsaid: made.unsaid,
@@ -1684,10 +1694,11 @@ fn given_unheld<'r>(
         let Some(at) = at else {
             continue;
         };
-        let numbers = given.held(*at).iter().enumerate();
+        let held = given.held(*at);
+        let numbers = held.iter().enumerate();
         let numbers = numbers.map(|(index, at)| (Some(index), at));
-        for (number, at) in [(None, at)].into_iter().chain(numbers) {
-            if let Some(unheld) = known.get(at).and_then(|left| left.unheld.as_ref()) {
+        for (number, at) in [(None, *at)].into_iter().chain(numbers) {
+            if let Some(unheld) = known.get(&at).and_then(|left| left.unheld.as_ref()) {
                 all.insert((field, number), unheld);
             }
         }

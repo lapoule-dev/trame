@@ -1,12 +1,11 @@
 //! Lists of numbers that are one field of a file.
 
-use super::*;
+use trame_core::contents::Column;
+use trame_core::expr::Value;
+use trame_core::prim::Kind;
+use trame_core::write::List;
 
-/// The types of numbers, as a description names them.
-const NUMBERS: [&str; 18] = [
-    "u1", "s1", "u2le", "u2be", "s2le", "s2be", "u4le", "u4be", "s4le", "s4be", "u8le", "u8be",
-    "s8le", "s8be", "f4le", "f4be", "f8le", "f8be",
-];
+use super::*;
 
 /// The numbers of a list that take their eight bytes, or fewer, each way that
 /// matters: any of them, those at the ends, and floats that are no number.
@@ -50,8 +49,8 @@ fn told(one: &Put) -> String {
 fn the_first_number_that_is_another_is_told() {
     let (same, others) = (Cell::new(0), Cell::new(0));
     drawn(300, 120, |c| {
-        let name = c.pick(&NUMBERS);
-        let size = usize::from(name.as_bytes()[1] - b'0');
+        let prim = c.pick(Prim::ALL);
+        let (name, size) = (prim.name(), prim.size());
         let both = Both::new(&format!(
             "{{meta: {{id: t}}, seq: [{{id: held, type: held, repeat: expr, repeat-expr: 2}}], \
              types: {{held: {{seq: [{{id: n, type: u1}}, \
@@ -72,7 +71,7 @@ fn the_first_number_that_is_another_is_told() {
         let mut given = data.clone();
         let mut wanted = None;
         let (list, nth) = (c.below(2), c.below(9));
-        let by = match name.starts_with('f') {
+        let by = match prim.kind() == Kind::Float {
             true => c.pick(&[Put::Float(0.0), Put::Float(-0.0), Put::Float(f64::NAN)].each_ref()),
             false => c.pick(&[&Put::Int(0), &Put::Int(1), &Put::Int(i128::MAX)]),
         };
@@ -97,4 +96,183 @@ fn the_first_number_that_is_another_is_told() {
         count.set(count.get() + 1);
     });
     assert!(same.get() > 30 && others.get() > 100, "{same:?} {others:?}");
+}
+
+/// The numbers that bytes are, each by itself.
+fn one_by_one(prim: Prim, bytes: &[u8]) -> Vec<Put> {
+    let one = |bytes: &[u8]| match prim.value(prim.read(bytes).unwrap()) {
+        Value::Int(number) => Put::Int(number),
+        Value::Float(number) => Put::Float(number),
+        other => panic!("{other:?} is no number"),
+    };
+    bytes.chunks(prim.size()).map(one).collect()
+}
+
+/// A list of numbers in every way that it is kept: those of a column, or one
+/// by one. The numbers are `Put::Word`s of digits when a text gives them.
+fn kept(c: &mut Choices, most: usize) -> [List; 2] {
+    let count = c.below(most + 1);
+    match c.one_in(3) {
+        false => {
+            let prim = c.pick(Prim::ALL);
+            let bytes = drawn_bytes(c, prim.size(), count);
+            let column = Column::new(prim, &bytes);
+            [List::of_numbers(column), one_by_one(prim, &bytes).into()]
+        }
+        true => {
+            let bits = c.pick(&[8, 16, 32, 63]);
+            let one = |_| {
+                let bytes = drawn_bytes(c, 8, 1);
+                i64::from_le_bytes(bytes.try_into().unwrap()) >> (64 - bits)
+            };
+            let numbers: Vec<i64> = (0..count).map(one).collect();
+            let words = numbers.iter().map(|one| Put::Word(one.to_string()));
+            [List::of_digits(&numbers), words.collect()]
+        }
+    }
+}
+
+/// Two lists that are to be the same: a float that is no number is not the
+/// same as itself.
+fn told_alike(one: &List, two: &List) -> bool {
+    format!("{one:?}") == format!("{two:?}")
+}
+
+/// Numbers that are kept together are the list of each of them, whatever is
+/// asked of it and done to it.
+#[tag(drawn)]
+#[test]
+fn a_list_is_the_same_however_it_is_kept() {
+    drawn(400, 60, |c| {
+        let [together, alone] = kept(c, 6);
+        let what = format!("{alone:?}");
+        assert!(together.is_numbers() && !alone.is_numbers());
+        assert_eq!(together.len(), alone.len(), "{what}");
+        let has_nan = alone.iter().any(|one| one != one);
+        assert_eq!(together == alone, !has_nan, "{what}");
+        assert_eq!(together == together.clone(), !has_nan, "{what}");
+        assert!(told_alike(&together, &alone), "{what}\n{together:?}");
+        let [other, other_alone] = kept(c, 6);
+        assert_eq!(together == other, alone == other_alone, "{what} {other:?}");
+
+        // A number is not the text of its digits.
+        let (number, digits) = ([c.byte() >> 1], c.pick(&[0, 1]));
+        let digits = List::of_digits(&[i64::from(number[0] ^ digits)]);
+        let number = List::of_numbers(Column::new(Prim::S8, &number));
+        assert_ne!(number, digits);
+
+        let (mut one, mut two) = (together.clone(), alone.clone());
+        let at = c.below(alone.len() + 1);
+        let by = c.pick(&[&Put::Null, &Put::Int(1)]);
+        let change = c.below(6);
+        for list in [&mut one, &mut two] {
+            match change {
+                0 => list.push(by.clone()),
+                1 => _ = list.pop(),
+                2 => list.insert(at, by.clone()),
+                3 if at < list.len() => _ = list.remove(at),
+                4 => list.splice(at.., [by.clone(), by.clone()]),
+                _ => list.iter_mut().for_each(|one| *one = by.clone()),
+            }
+        }
+        assert!(told_alike(&one, &two), "{what}, {change}: {one:?} {two:?}");
+    });
+}
+
+/// Numbers are written all at once, whatever keeps them: as each is by
+/// itself, in a structure of its own, or refused where one is.
+#[tag(drawn)]
+#[test]
+fn a_column_is_written_as_each_of_its_numbers() {
+    let of = |prim: &Prim| {
+        let name = prim.name();
+        let list = format!("type: {name}, repeat: expr, repeat-expr: n");
+        // The number of the last says whether there is one more: it is asked
+        // of a list that has not been looked at one by one.
+        let last = "{id: last, type: u1, if: 'n > 0 and IT != 0'}";
+        let file = |list: &str, it: &str| {
+            Both::new(&format!(
+                "{{meta: {{id: t, endian: be}}, seq: [{{id: n, type: u1}}, {{id: all, {list}}}, {}], \
+                 types: {{one: {{seq: [{{id: x, type: {name}}}]}}}}}}",
+                last.replace("IT", it)
+            ))
+        };
+        let each = file(&list.replace(name, "one"), "all[n - 1].x");
+        (file(&list, "all[n - 1]"), each)
+    };
+    let types: Vec<(Both, Both)> = Prim::ALL.iter().map(of).collect();
+    let (made, refused) = (Cell::new(0), Cell::new(0));
+    drawn(1500, 60, |c| {
+        let [together, alone] = kept(c, 6);
+        let nth = c.below(types.len());
+        let (all, each) = &types[nth];
+        let what = format!("{:?}: {alone:?}", Prim::ALL[nth]);
+        let more = c.below(2);
+        let file = |list: List| {
+            let count = Put::Int(alone.len() as i128);
+            let last = ("last", Put::Int(7));
+            let all = [("n", count), ("all", Put::List(list)), last];
+            map(&all[..2 + more])
+        };
+        let one = |one: &Put| map(&[("x", one.clone())]);
+        let wanted = bytes(each, &file(alone.iter().map(one).collect()));
+        let is = all.made(&file(together), None);
+        let one_by_one = all.made(&file(alone.clone()), None);
+        // Why there is none is told in the same words.
+        let why =
+            |made: &Result<Made, Box<Unmade>>| made.as_ref().err().map(|why| why.refused.clone());
+        assert_eq!(why(&is), why(&one_by_one), "{what}");
+        assert_eq!(is.ok().map(|made| made.written.bytes), wanted, "{what}");
+        assert_eq!(
+            one_by_one.ok().map(|made| made.written.bytes),
+            wanted,
+            "{what}"
+        );
+        let count = if wanted.is_some() { &made } else { &refused };
+        count.set(count.get() + 1);
+    });
+    assert!(
+        made.get() > 300 && refused.get() > 300,
+        "{made:?} {refused:?}"
+    );
+}
+
+/// What comes close to a column and is none is written one number after the
+/// other, from the same list.
+#[test]
+fn a_list_that_is_no_column_is_written_too() {
+    let numbers: Vec<u8> = [1_u16, 2, 258]
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let list = Put::List(List::of_numbers(Column::new(Prim::U16Le, &numbers)));
+    let words = Put::List(List::of_digits(&[1, 2, 258]));
+    let plain = Some(&[0, 1, 0, 2, 1, 2][..]);
+    let floats: Vec<u8> = [1_f32, 2., 258.]
+        .into_iter()
+        .flat_map(f32::to_be_bytes)
+        .collect();
+    let cases: [(&str, Option<&[u8]>); 11] = [
+        ("type: u2", plain),
+        ("type: u2, enum: e", plain),
+        ("type: u2, valid: {min: 1}", plain),
+        ("type: u2, if: 'true'", plain),
+        ("type: {switch-on: 1, cases: {1: u2}}", plain),
+        ("type: {switch-on: 2, cases: {1: u2}}", None),
+        ("type: b16", plain),
+        ("type: b12", Some(&[0, 0x10, 0x02, 0x10, 0x20])),
+        ("type: u1", None),
+        ("type: f4", Some(&floats)),
+        ("size: 2", None),
+    ];
+    for (of, wanted) in cases {
+        let both = Both::new(&format!(
+            "{{meta: {{id: t, endian: be}}, enums: {{e: {{1: one}}}}, \
+             seq: [{{id: a, {of}, repeat: expr, repeat-expr: 3}}]}}"
+        ));
+        for list in [&list, &words] {
+            let made = bytes(&both, &map(&[("a", list.clone())]));
+            assert_eq!(made.as_deref(), wanted, "{of}: {list:?}");
+        }
+    }
 }
