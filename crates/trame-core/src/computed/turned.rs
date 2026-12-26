@@ -29,6 +29,11 @@ impl<'a> Read<'a> {
         self.held.attr
     }
 
+    /// Its place in its type: in the sequence, or after it for an instance.
+    pub fn place(&self) -> usize {
+        self.held.place
+    }
+
     pub(super) fn held(&self) -> Holding<'a> {
         self.held
     }

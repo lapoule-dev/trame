@@ -70,6 +70,7 @@ mod rest;
 mod same;
 mod spliced;
 mod sums;
+mod swapped;
 mod text;
 pub mod writing;
 
@@ -81,6 +82,7 @@ pub use rest::{Gap, Left, Piece, Rest, Run};
 use spliced::Moved;
 use sums::Stays;
 pub use sums::Unheld;
+pub use swapped::{Came, Comes, Edited, Spot, Swap};
 
 /// How many times what follows from a change is worked out at most: each
 /// time, something that the time before moved asks for another number.
@@ -531,6 +533,8 @@ struct Was {
     stays: Stays,
     /// Those that did not hold: nothing for a file that is made.
     not_held: Option<Vec<(Unheld, Worked)>>,
+    /// Whether others came or went since.
+    is_other: bool,
 }
 
 impl Was {
@@ -548,6 +552,15 @@ impl Was {
             wrong: wrong.collect(),
             stays: self.stays.moved(moved),
             not_held,
+            is_other: true,
+        }
+    }
+
+    /// Those of what came that are known not to hold there either.
+    fn knows(&mut self, all: Vec<(Unheld, Worked)>) {
+        if let Some(not_held) = &mut self.not_held {
+            not_held.extend(all);
+            self.stays = Stays::before(not_held);
         }
     }
 }
@@ -642,21 +655,26 @@ impl<'a> Writer<'a> {
         for Change { field, number, to } in changes {
             edits.insert((*field, *number), Edit::new(to.clone(), By::Hand));
         }
-        // What this says of the file as it is and is not so is no business
-        // of a change.
+        let was = self.was(input, parsed);
+        let settled = self.settled((input, parsed), edits, true, was, &|_| false);
+        settled.map(|(written, _)| written)
+    }
+
+    /// What this says of a file as it is and is not so: it is no business of
+    /// a change.
+    fn was(&self, input: &[u8], parsed: &Parsed) -> Was {
         let wrong: HashSet<(Of, Said)> = self.look(input, parsed, |values, reads| {
             let rules = rules(values, reads);
             let wrong = rules.iter().filter(|rule| rule.is_wrong());
             wrong.map(|one| (one.of, one.said)).collect()
         });
         let not_held = self.not_held(input, parsed).1;
-        let was = Was {
+        Was {
             wrong,
             stays: Stays::before(&not_held),
             not_held: Some(not_held),
-        };
-        let settled = self.settled((input, parsed), edits, true, was, &|_| false);
-        settled.map(|(written, _)| written)
+            is_other: false,
+        }
     }
 
     /// A file made from its values, as those that a file gives: a structure
@@ -767,7 +785,7 @@ impl<'a> Writer<'a> {
         let stays = match rest {
             _ if as_is => Stays::All,
             Some(rest) if self.library.has_relations() => {
-                let unheld = given_unheld(data, rest, &made.given);
+                let unheld = given_unheld(data, &rest.left, &made.given);
                 self.known((&made.bytes, &made.fields), &unheld)
             }
             _ => Stays::Known(HashMap::new()),
@@ -776,6 +794,7 @@ impl<'a> Writer<'a> {
             wrong: HashSet::new(),
             stays,
             not_held: None,
+            is_other: false,
         };
         let settle = |must| -> Result<_, Box<Unmade>> {
             let file = (&made.bytes[..], &made.fields);
@@ -1007,7 +1026,7 @@ impl<'a> Writer<'a> {
         let mut keys = self.look(input, parsed, |values, reads| {
             self.keys(parsed, values, reads)
         });
-        let (before, stays) = (&was.wrong, &was.stays);
+        let before = &was.wrong;
         // The last field that its relation changed.
         let mut related = None;
         let mut now = self.laid_out(input, parsed, &edits, &keys)?;
@@ -1022,7 +1041,7 @@ impl<'a> Writer<'a> {
                 let same = !rules.iter().any(Rule::is_wrong) && new == keys;
                 keys = new;
                 self.follow(input, parsed, (values, reads), &rules, &mut edits, kept)?;
-                related = self.relate((values, reads), stays, same, &mut edits)?;
+                related = self.relate((values, reads), was, same, &mut edits)?;
                 Ok::<bool, Stop>(same && related.is_none())
             })?;
             if settled {
@@ -1563,14 +1582,14 @@ impl<'a> Writer<'a> {
 /// is beside its values.
 fn given_unheld<'r>(
     data: &Put,
-    rest: &'r Rest,
+    left: &'r Left,
     fields: &[Option<At>],
 ) -> HashMap<Leaf, &'r (String, String)> {
     let mut all = HashMap::new();
     let Some(given) = Given::new(data) else {
         return all;
     };
-    let mut known = given.beside(&rest.left);
+    let mut known = given.beside(left);
     known.retain(|_, left| left.unheld.is_some());
     if known.is_empty() {
         return all;
