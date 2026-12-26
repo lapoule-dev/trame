@@ -38,6 +38,22 @@ class Codes(unittest.TestCase):
         self.assertLessEqual(kraft, 1.0)
         self.assertGreater(kraft, 0.9)
 
+    def test_a_whole_number_with_a_sign_takes_the_place_of_one_without(self):
+        self.assertEqual([lab.bits_whole(value) for value in (0, -1, 1, -2, 2)], [lab.bits_int(place) for place in range(5)])
+
+    def test_a_code_that_learns_gives_more_to_what_it_met(self):
+        quarter = lambda value: 0.25
+        # A quarter, then (1 + 1/4) / 2, then (2 + 1/4) / 3.
+        np.testing.assert_allclose(lab.bits_learnt([7, 7, 7], quarter), -np.log2([0.25, 0.625, 0.75]))
+        np.testing.assert_allclose(lab.bits_learnt([7, 5], quarter), -np.log2([0.25, 0.125]))
+        np.testing.assert_allclose(lab.bits_learnt([7, 7], quarter, theta=3.0), -np.log2([0.25, (1 + 0.75) / 4]))
+        self.assertEqual(len(lab.bits_learnt([], quarter)), 0)
+
+    def test_a_code_that_learns_is_a_code(self):
+        quarter = lambda value: 0.25
+        chances = [2.0 ** -lab.bits_learnt([one, two, three], quarter).sum() for one in range(4) for two in range(4) for three in range(4)]
+        self.assertAlmostEqual(sum(chances), 1.0)
+
     def test_krichevsky_and_trofimov_is_the_product_of_what_each_symbol_was_given(self):
         # 0, 0, 1 of two symbols: 1/2, then 1.5/2, then 0.5/3.
         self.assertAlmostEqual(lab.bits_kt(bytes([0, 0, 1]), symbols=2), 4.0)
