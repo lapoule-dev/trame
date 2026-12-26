@@ -203,6 +203,30 @@ def width(reading):
     return int(digits) // 8 if digits else None
 
 
+def whole(reading):
+    """How a field that is one whole number is read: its bytes, their order
+    and whether it has a sign. Nothing for anything else."""
+    name = reading.get("Number") if isinstance(reading, dict) else None
+    if not name or name[0] not in "US":
+        return None
+    return width(reading), "little" if name.endswith("Le") else "big", name[0] == "S"
+
+
+def parents(record):
+    """For each field of a record, the field that holds it: -1 for one that
+    no field holds."""
+    above = np.full(len(record.spans), -1, np.int64)
+    around = []
+    for at, inside in enumerate(record.spans["inside"].tolist()):
+        while around and around[-1][0] <= at:
+            around.pop()
+        if around:
+            above[at] = around[-1][1]
+        if inside:
+            around.append((at + 1 + inside, at))
+    return above
+
+
 def boundaries(record, limit=None, columns=True):
     """Where a field of the file starts or ends, as a mask over the places
     between its bytes, 0 and the end included: the fields that hold no

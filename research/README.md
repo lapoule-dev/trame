@@ -86,6 +86,7 @@ in the order to test them.
 | `03-description-against-compressors` | Does the true description shorten the file, with the files there are? (rank 7) | Not settled: the measure paid bytes several times. Asked again in `04`. |
 | `04-each-byte-once` | The same, with each byte paid once and a code that may ignore the description | As predicted, after `03` was read: the data of 47 files of 220 is shorter, by 1.9 % at the median; with its own cost the description beats the null for 3 types of 101. |
 | `05-what-follows` | What is it worth in bits that a value which follows from others need not be sent, with the writer as decoder? (ranks 1 and 7) | As predicted: the writer makes again 186 files of 186; a value follows in 185; the data of 116 files is shorter, against 41; with its own cost the description still beats the null for 2 types of 91. The claim pays, not the description. |
+| `06-relations` | With one to five files, does a true relation gather enough bits to be believed, and how often does a false one, drawn by Monte Carlo, gather as much? (rank 9) | |
 
 ## The instrument
 
