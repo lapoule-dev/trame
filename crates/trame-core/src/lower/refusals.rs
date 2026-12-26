@@ -36,6 +36,9 @@ pub(super) const SO_FAR: &str =
 pub(super) const STANDS: &str =
     "expr/element asked for what depends on where its stream stands when it is asked for";
 
+/// What is refused of an element of a list that a type is handed.
+pub(super) const OF_A_PARAMETER: &str = "expr/element of a parameter";
+
 /// The high bits of a number that nothing keeps.
 pub(super) const EITHER: &str = "expr/number with a sign or without, where which it is is not kept";
 
@@ -90,7 +93,7 @@ impl Lowerer<'_> {
             }
             Expr::Array(_) => "expr/element of a list written out".into(),
             Expr::Name(name) if ty.params.iter().any(|param| param.id == *name) => {
-                "expr/element of a parameter".into()
+                OF_A_PARAMETER.into()
             }
             _ => self.no_array(scope, base).into(),
         }

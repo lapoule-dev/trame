@@ -186,6 +186,11 @@ impl Lowerer<'_> {
         }
     }
 
+    /// The same of one that a type names, outside of any field.
+    pub(super) fn count_of_list(&self, ty: usize, list: &Expr) -> Option<usize> {
+        self.count_in((ty, None), list, &mut { LOOKS })
+    }
+
     /// Looks how many elements the lists have that types are handed: when
     /// each field that hands one for a parameter says it, and all of them say
     /// the same. It is known of what a type hands on once it is known of

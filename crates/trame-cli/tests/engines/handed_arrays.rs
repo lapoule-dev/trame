@@ -2,10 +2,11 @@
 //! type works out: by every engine. The data in the tables is what the
 //! reader that Kaitai's compiler writes gives.
 
+use trame_core::lower::MAX_COPIES;
 use trame_core::plan::run_bounded;
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::engines::{agreed, parsers, read};
-use trame_testing::lowering::{lowered, refuses};
+use trame_testing::lowering::{lowered, refused, refuses};
 use trame_testing::tables::{bytes, table};
 
 /// Holds what every engine reads: `what is read; what it is handed as; what
@@ -227,6 +228,114 @@ types:
     );
 }
 
+/// A type that is handed several kinds of list is read as several types,
+/// where an element of one is not found as an element of another.
+#[test]
+fn an_element_is_found_in_each_kind_of_list() {
+    reads(
+        "{meta: {id: t}, $}",
+        r#"
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: n + 1}, {id: y, type: pa(x)}, {id: z, type: 'pa([n, 300, 2])'}], types: {pa: {params: [{id: p, type: 'u1[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p[a] > 7'}], instances: {l: {value: p.size}}}}
+            => 01 08 07 00 05 01 06 => {"n":1,"x":[8,7],"y":{"a":0,"v":5,"l":2},"z":{"a":1,"v":6,"l":3}}
+        => 01 08 07 01 02 => {"n":1,"x":[8,7],"y":{"a":1,"l":2},"z":{"a":2,"l":3}}
+        => 01 08 07 02 05 01 06 => no match
+        => 01 08 07 00 05 03 06 => no match
+        seq: [{id: n, type: u1}, {id: y, type: 'pa([n + 0])'}, {id: z, type: 'pa([n, 300])'}], types: {pa: {params: [{id: p, type: 'u1[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p[a] == 300'}]}}
+            => 01 00 01 05 => {"n":1,"y":{"a":0},"z":{"a":1,"v":5}}
+        => 01 01 01 05 => no match
+        => 01 00 02 05 => no match
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: n}, {id: w, type: u2le, repeat: expr, repeat-expr: n}, {id: y, type: 'pa(x, w)'}, {id: z, type: 'pa(w, x)'}, {id: u, type: 'pa(w, w)'}], types: {pa: {params: [{id: p, type: 'u1[]'}, {id: q, type: 'u1[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p[a] > q[a]'}]}}
+            => 02 01 02 00 01 01 00 01 05 00 06 00 => {"n":2,"x":[1,2],"w":[256,1],"y":{"a":1,"v":5},"z":{"a":0,"v":6},"u":{"a":0}}
+        => 02 01 02 00 01 01 00 02 05 00 06 00 => no match
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: n}, {id: w, type: u2le, repeat: expr, repeat-expr: n}, {id: y, type: pb(x)}, {id: z, type: pb(w)}, {id: u, type: pa(x)}], types: {pa: {params: [{id: p, type: 'u1[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p[a] == 2'}, {id: o, type: pa(p), if: a == 1}]}, pb: {params: [{id: h, type: 'u1[]'}], seq: [{id: b, type: u1}, {id: c, type: pa(h)}]}}
+            => 02 01 02 02 00 02 01 09 01 05 00 08 00 06 01 07 00 => {"n":2,"x":[1,2],"w":[2,258],"y":{"b":9,"c":{"a":1,"v":5,"o":{"a":0}}},"z":{"b":8,"c":{"a":0,"v":6}},"u":{"a":1,"v":7,"o":{"a":0}}}
+        => 02 01 02 02 00 02 01 09 01 05 02 => no match
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: n}, {id: w, type: u2le, repeat: expr, repeat-expr: n}, {id: y, type: {switch-on: n, cases: {1: pa(x), 2: pa(w), _: 'pa([n + 0, 5])'}}}], instances: {t: {value: 'y.as<pa>.a'}}, types: {pa: {params: [{id: p, type: 'u1[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p[a] == 5'}]}}
+            => 01 05 00 01 00 07 => {"n":1,"x":[5],"w":[256],"y":{"a":0,"v":7},"t":0}
+        => 02 01 02 06 00 05 00 01 07 => {"n":2,"x":[1,2],"w":[6,5],"y":{"a":1,"v":7},"t":1}
+        => 00 01 07 => {"n":0,"x":[],"w":[],"y":{"a":1,"v":7},"t":1}
+        seq: [{id: n, type: u1}, {id: hs, type: h, repeat: expr, repeat-expr: n}, {id: gs, type: g, repeat: expr, repeat-expr: n}, {id: y, type: ps(hs)}, {id: z, type: ps(gs)}], types: {ps: {params: [{id: p, type: 'struct[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p.size > a and a != 1'}]}, h: {seq: [{id: b, type: u1}]}, g: {seq: [{id: a, type: u1}, {id: b, type: u1}]}}
+            => 01 09 08 07 00 05 01 => {"n":1,"hs":[{"b":9}],"gs":[{"a":8,"b":7}],"y":{"a":0,"v":5},"z":{"a":1}}
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: n}, {id: y, type: pb(x)}, {id: z, type: 'pb([n, 300])'}], types: {pa: {params: [{id: p, type: 'u1[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p[a] == 300'}]}, pb: {params: [{id: h, type: 'u1[]'}], seq: [{id: c, type: pa(h)}]}}
+            => 01 05 00 01 07 => {"n":1,"x":[5],"y":{"c":{"a":0}},"z":{"c":{"a":1,"v":7}}}
+        => 01 05 01 01 07 => no match
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: 2}, {id: y, type: 'pb(n > 1 ? x : [n, 300])'}, {id: z, type: 'pb([n, 300, 5])'}], types: {pa: {params: [{id: p, type: 'u1[]'}], seq: [{id: a, type: u1}, {id: v, type: u1, if: 'p[a] == 5'}]}, pb: {params: [{id: h, type: 'u1[]'}], seq: [{id: c, type: pa(h)}]}}
+            => 02 05 06 00 09 02 08 => {"n":2,"x":[5,6],"y":{"c":{"a":0,"v":9}},"z":{"c":{"a":2,"v":8}}}
+        => 01 05 06 00 02 08 => {"n":1,"x":[5,6],"y":{"c":{"a":0}},"z":{"c":{"a":2,"v":8}}}
+        => 01 05 06 02 02 08 => no match
+        "#,
+    );
+}
+
+/// Each two kinds have a type of their own, up to so many: here no two
+/// structures are handed lists of the same two sizes.
+#[test]
+fn a_type_is_written_for_so_many_kinds_of_list_at_most() {
+    let of = |kinds: usize| {
+        let list = |size| format!("[{}300]", "n, ".repeat(size));
+        let two = |one| format!("{}, {}", list(one % 9), list(one / 9));
+        let field = |one| format!(", {{id: y{one}, type: 'pa({})'}}", two(one));
+        let handed: String = (0..kinds).map(field).collect();
+        refused(&format!(
+            "
+meta: {{id: t}}
+seq: [{{id: n, type: u1}}{handed}]
+types:
+  pa:
+    params: [{{id: p, type: 'u1[]'}}, {{id: q, type: 'u1[]'}}]
+    seq: [{{id: a, type: u1}}, {{id: v, type: u1, if: 'p[a] == q[a]'}}]
+"
+        ))
+    };
+    assert_eq!(of(MAX_COPIES + 1), ["lowered"]);
+    let refused = of(MAX_COPIES + 2);
+    assert_eq!(refused, ["t::pa/v: expr/element of a parameter"]);
+}
+
+/// An instance that asks for an element is read in each, and one that is left
+/// out of all of them is no reason to leave it out too.
+#[test]
+fn an_instance_is_read_for_each_kind_of_list() {
+    let unread = |handed: &str| {
+        lowered(&format!(
+            "
+meta: {{id: t}}
+seq: [{{id: n, type: u1}}, {{id: x, type: u1, repeat: expr, repeat-expr: n}}, {{id: y, type: pa(x)}}, {{id: z, type: 'pa({handed})'}}]
+types:
+  pa:
+    params: [{{id: p, type: 'u1[]'}}]
+    seq: [{{id: a, type: u1}}]
+    instances:
+      e: {{pos: 0, type: u1, if: 'p[a] > 7'}}
+      f: {{pos: 0, type: 'pb(a > 1 ? _root.x : [a + 0, 300])'}}
+  pb: {{params: [{{id: q, type: 'u1[]'}}], seq: [{{id: b, type: u1}}, {{id: c, type: u1, if: 'q[b] == 1'}}]}}
+"
+        ))
+        .unread
+    };
+    assert_eq!(unread("[n, 300]"), ["t::pa/f", "t::pa<list 2>/f"]);
+    // Where what is handed is not known, nothing is gained.
+    assert_eq!(unread("n > 1 ? x : [n, 300]"), ["t::pa/e", "t::pa/f"]);
+}
+
+/// Nor is it read so where another one is then left out: one type may be
+/// handed a structure of either kind, and no type is both.
+#[test]
+fn an_instance_is_not_read_where_another_is_left_out_for_it() {
+    let lowered = lowered(
+        "
+meta: {id: t}
+seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: n}, {id: y, type: {switch-on: n, cases: {1: pa(x), 2: 'pa([n, 300])'}}}]
+instances:
+  f: {pos: 0, type: pb(y.as<pa>)}
+types:
+  pa: {params: [{id: p, type: 'u1[]'}], seq: [{id: a, type: u1}], instances: {e: {pos: 0, type: u1, if: 'p[a] > 7'}}}
+  pb: {params: [{id: q, type: pa}], seq: [{id: b, type: u1, if: q.a == 1}]}
+",
+    );
+    assert_eq!(lowered.unread, ["t::pa/e"]);
+}
+
 /// What a record says is known of arrays that are read, whose elements are
 /// all of one type, and once they are read.
 #[test]
@@ -244,9 +353,9 @@ types:
   g: {seq: [{id: a, type: u1}, {id: b, type: u1}]}
 ",
         "
-        # A list that an expression makes, beside an array.
-        {id: y, type: pa(x)}, {id: z, type: 'pa([n, 300])'} => t::pa/v: expr/element of a parameter
-        # Arrays of two types.
+        # A list that an expression makes, or an array: which is not known.
+        {id: y, type: 'pa(n > 1 ? x : [n, 300])'} => t::pa/v: expr/element of a parameter
+        # Arrays of two types: a structure of one is seen as the other.
         {id: gs, type: g, repeat: expr, repeat-expr: n}, {id: y, type: ps(hs)}, {id: z, type: ps(gs)} => t::ps/v: expr/element of a parameter
         # Where a stream stands is not written down.
         {id: y, type: pp(hs)} => t::pp/v: expr/place in a stream that is still read, asked from another structure

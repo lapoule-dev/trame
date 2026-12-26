@@ -17,7 +17,8 @@
 //! type is read and through the types that hand a parameter on. There may be
 //! several, whose elements are of one type: they write down the same, in the
 //! same order. An element is refused where a list that an expression makes is
-//! handed too, and where the elements are not of one type.
+//! handed too, and where the elements are not of one type: the type is then
+//! written once for each kind of list, when that is known (`any`).
 
 use std::collections::BTreeSet;
 
@@ -57,6 +58,27 @@ struct Looks {
     found: BTreeSet<(usize, usize)>,
 }
 
+impl Looks {
+    fn new() -> Looks {
+        Looks {
+            left: LOOKS,
+            params: BTreeSet::new(),
+            found: BTreeSet::new(),
+        }
+    }
+}
+
+/// A kind of list: an element is found in the same way in all that are of one.
+#[derive(Clone, PartialEq)]
+pub(super) enum KindOfList {
+    /// An array that is read, by what says how its elements are written
+    /// down. Those of structures are of one kind, whatever their types: a
+    /// structure is asked by the name of one type.
+    Read(String),
+    /// Any other, by how many elements it has.
+    Of(usize),
+}
+
 impl Array {
     /// The array and, of one that is handed, the others that are handed in
     /// its place.
@@ -91,11 +113,7 @@ impl Lowerer<'_> {
         if !handed_whole(base) {
             return self.array_in_one(scope, base);
         }
-        let mut looks = Looks {
-            left: LOOKS,
-            params: BTreeSet::new(),
-            found: BTreeSet::new(),
-        };
+        let mut looks = Looks::new();
         self.arrays_named(scope.ty, base, &mut looks)?;
         let mut all = looks.found.into_iter();
         let (owner, field) = all.next()?;
@@ -110,6 +128,25 @@ impl Lowerer<'_> {
                 others,
             }),
         })
+    }
+
+    /// What kind of list an expression of a type is. Nothing when it is not
+    /// known, or may be several.
+    pub(super) fn kind_of_list(&self, ty: usize, expr: &Expr) -> Option<KindOfList> {
+        let mut looks = Looks::new();
+        if self.arrays_named(ty, expr, &mut looks).is_none() {
+            return self.count_of_list(ty, expr).map(KindOfList::Of);
+        }
+        let kind = |(ty, field): (usize, usize)| {
+            let what = &self.attr_at(ty, field).what;
+            match sort(what) {
+                Some("a structure") => String::new(),
+                _ => format!("{what:?} {:?}", self.encoding(ty)),
+            }
+        };
+        let mut kinds: BTreeSet<String> = looks.found.into_iter().map(kind).collect();
+        let one = kinds.pop_first()?;
+        kinds.is_empty().then_some(KindOfList::Read(one))
     }
 
     /// An array that an element of such an array has: that structure is asked
