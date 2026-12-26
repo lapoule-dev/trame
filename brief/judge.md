@@ -15,6 +15,12 @@ score. The judge is **frozen before any search work starts** (end of M2) and
 changes afterwards only through a recorded decision and a re-run of the oracle
 test.
 
+Decision of the maintainer (2026-12-26): the judge gives four answers, kept
+apart and never made one number: the gates (yes or no), the cost (an order
+between the structures that pass), the acceptance (whether what comes first is
+supported enough to be claimed) and the confidence (how sure each field is).
+A search sees the gates and the cost, and neither of the others.
+
 ## 6.1 Hard gates
 
 Reject an individual if any of these fails:
