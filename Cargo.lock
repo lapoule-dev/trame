@@ -1826,6 +1826,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "trame-score"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "trame-cli",
+ "trame-core",
+ "trame-testing",
+]
+
+[[package]]
 name = "trame-testing"
 version = "0.0.0"
 dependencies = [
