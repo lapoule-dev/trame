@@ -92,6 +92,39 @@ instances:
 }
 
 #[test]
+fn a_choice_of_several_structures_has_a_stream_and_a_holder() {
+    whether(
+        &asking(
+            "{id: x, type: {switch-on: n, cases: {1: one, 2: two}}}, {id: y, size: 2, type: {switch-on: n, cases: {1: one, _: two}}}",
+        ),
+        "01 07 0503",
+        "
+        x._io.pos == 4 and y._io.pos == 1 => true
+        y._io.size == 2 and x._parent.as<t>.n == 1 => true
+        ",
+    );
+    // Bytes that no type is for have neither, and neither has what is a
+    // structure or something else. It is refused before it is read, and an
+    // element is asked for by its type alone.
+    let field = "t/same: expr/field of a choice of types";
+    refuses(
+        &asking(
+            "{id: x, size: 2, type: {switch-on: n, cases: {1: one, 2: two}}}, {id: y, type: {switch-on: n, cases: {1: one, 2: u1}}}, {id: z, type: {switch-on: n, cases: {1: one, 2: two}}, repeat: expr, repeat-expr: 2}",
+        ),
+        &format!(
+            "x._io.pos == 1 => {field}\ny._io.pos == 1 => {field}\nz[0]._io.pos == 1 => {field}"
+        ),
+    );
+    refuses(
+        &described(
+            "{id: same, size: 0, if: x._io.pos == 1}, {id: x, type: {switch-on: n, cases: {1: one, 2: two}}}$",
+            "",
+        ),
+        "=> t/same: expr/field that is not read yet",
+    );
+}
+
+#[test]
 fn an_element_that_is_a_choice_of_one_structure_has_its_members() {
     let many = "{id: x, type: {switch-on: _index, cases: {0: one, _: one}}, REPEAT}";
     whether(

@@ -359,6 +359,7 @@ mod names;
 mod not_called;
 mod noted;
 mod numbers;
+mod of_each_type;
 mod once;
 mod opaque;
 mod order;

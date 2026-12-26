@@ -61,6 +61,9 @@ impl Lowerer<'_> {
         if let Some(plain) = self.uncast(scope.ty, expr) {
             return self.num(scope, &plain);
         }
+        if let Some(each) = self.of_each_type(scope, expr) {
+            return self.num(scope, &each);
+        }
         // A member of this structure, if it is of the type it is seen as.
         if let (Some(ty), Expr::Member(..) | Expr::Index(..)) = (seen(anchor(expr)), expr) {
             if !self.alike(ty, scope.ty) {
@@ -376,6 +379,11 @@ impl Lowerer<'_> {
         }
         if let Some(either) = spread(whole) {
             return self.num(scope, &either);
+        }
+        if let Expr::Name(of) = base
+            && let Some(read) = self.read_from_case(scope, of, name)
+        {
+            return read;
         }
         if let Some(id) = of_first_asked(name) {
             let kept = self.first_asked(scope, base, id);

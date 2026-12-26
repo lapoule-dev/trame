@@ -39,6 +39,7 @@ mod lists_of_floats;
 mod lists_values;
 mod lost_with_another;
 mod not_called;
+mod of_any_case;
 mod one_type;
 mod outside;
 mod past_the_end;

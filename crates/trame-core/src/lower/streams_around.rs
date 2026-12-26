@@ -183,12 +183,25 @@ impl Lowerer<'_> {
                 owned(handed)
             }
             _ if self.is_read_in_its_stream(caller, above) => owned(&["_io"]),
+            // Whether the structure is there is asked with it.
+            _ if self.is_choice(caller, above) => owned(handed),
             _ => self.stream_around(caller, handed, depth, around)?,
         };
         if names[0] == "_root" {
             return (self.top(caller) == self.top(ty)).then_some(names);
         }
         Some([owned(&["_parent"]), names].concat())
+    }
+
+    /// Whether these names are that of a field of a type that reads one of
+    /// several structures.
+    fn is_choice(&self, ty: usize, names: &[&str]) -> bool {
+        let [name] = names else {
+            return false;
+        };
+        let mut seq = self.nodes[ty].ty.seq.iter();
+        let field = seq.find(|attr| attr.id.as_deref() == Some(*name));
+        field.is_some_and(|attr| matches!(attr.what, What::Switch(_)))
     }
 
     /// Whether the structure that these names lead to, from one of a type, is
