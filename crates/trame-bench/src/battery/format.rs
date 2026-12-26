@@ -51,6 +51,10 @@ pub struct Format {
     pub by_writer: bool,
     /// The fields that code encodes, by their paths.
     pub coded: Vec<String>,
+    /// The fields that read again, in sequence, bytes that other fields
+    /// read at a position: the truth has them so that it reads a file to
+    /// its last byte, and the writer is not given them.
+    pub again: Vec<String>,
     /// What each field is for, by its path as the scorer tells it:
     /// `first::nested/name`. A field that is not here holds a payload, or
     /// is a constant.
@@ -215,6 +219,9 @@ impl Format {
             truth,
             by_writer: piece.coded.is_empty(),
             coded: piece.coded.iter().map(|place| path(&name, place)).collect(),
+            again: (piece.unwritten.iter())
+                .map(|place| path(&name, place))
+                .collect(),
             roles: roles
                 .map(|(place, role)| (path(&name, place), *role))
                 .collect(),
@@ -249,6 +256,7 @@ impl Format {
             truth,
             by_writer: true,
             coded: Vec::new(),
+            again: Vec::new(),
             roles: BTreeMap::new(),
             relations: Vec::new(),
             rare: Vec::new(),

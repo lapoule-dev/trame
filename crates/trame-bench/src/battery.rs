@@ -8,6 +8,7 @@
 //! - [`families`]: a piece for each construct that makes a format hard to
 //!   find;
 //! - [`format`]: a format, its truth and its files;
+//! - [`labels`]: what is known of each byte of a file;
 //! - [`table`]: the formats of the battery.
 //!
 //! No format of the battery is an existing one. The two syntaxes of text
@@ -16,6 +17,7 @@
 
 pub mod families;
 pub mod format;
+pub mod labels;
 pub mod piece;
 pub mod rng;
 pub mod say;

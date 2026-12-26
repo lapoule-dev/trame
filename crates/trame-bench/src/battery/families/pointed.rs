@@ -6,6 +6,10 @@
 //! would be read to its last byte. The writer is not given that field
 //! ([`Piece::unwritten`]): it puts what stands at a position after all the
 //! rest, and works the positions out.
+//!
+//! What is read at a position is walked before the bytes read again, so
+//! that the fields that say what a byte is are those that pay it: the
+//! scorer tells a byte once, for the first field that reads it.
 
 use trame_core::model::{Attr, Instance, InstanceBody, Type, What};
 use trame_core::write::Put;
@@ -111,17 +115,32 @@ pub fn piece(ask: &mut Ask<'_>) -> Result<Piece, Bound> {
         let block = held(&names.next("block"), pieces)?;
         let table = table(rng, names, Some(&block), 16);
         let table = held(&names.next("table"), vec![table])?;
+        // The table is read from a structure of no byte that stands before
+        // the bytes read again: what is read at a position is then walked
+        // first, and it is the fields of the table that pay their bytes.
         let way = Way::itself(rng);
-        let (place, id) = (names.next("table_at"), names.next("table"));
-        let mut piece = Piece::of(vec![number(&place, way.prim)], {
-            let (id, values) = (id.clone(), table.values.clone());
-            move |draw| Ok(vec![(id.clone(), values(draw)?)])
+        let (place, id) = (names.next("table_at"), names.next("at"));
+        let values = table.values.clone();
+        let read = at(
+            "table",
+            &format!("_parent.{place}"),
+            user("table", &table.id),
+        );
+        let found = Piece {
+            instances: vec![read],
+            fields: std::sync::Arc::new(move |draw| Ok(vec![("table".into(), values(draw)?)])),
+            ..Piece::default()
+        };
+        let found = held(&names.next("found"), vec![found.with(&table)])?;
+        let (field, values) = (id.clone(), found.values.clone());
+        let seq = vec![number(&place, way.prim), user(&id, &found.id)];
+        let piece = Piece::of(seq, move |draw| Ok(vec![(field.clone(), values(draw)?)]));
+        let mut piece = piece.with(&found).role(&place, Role::Offset);
+        piece.relations.push(Related {
+            says: Says::Position,
+            field: Place::here(&place),
+            of: Place::of(&found.id, "table"),
         });
-        piece.instances = vec![at(&id, &place, user(&id, &table.id))];
-        let piece = piece
-            .with(&table)
-            .role(&place, Role::Offset)
-            .says(&place, Says::Position, &id);
         heap(names, piece).note(
             "a number that says where a table stands, whose positions and sizes say where structures stand",
         )
