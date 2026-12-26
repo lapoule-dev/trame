@@ -216,6 +216,8 @@ fn what_would_move_what_is_shared_is_refused() {
         ## What another field reads again.
         seq: [{id: a, type: a, repeat: eos}], types: {a: {seq: [{id: x, type: u1}, {id: y, type: u1}]}}, instances: {c: {pos: 0, type: u1}} => 0102 0304 => -a[0] => c: its bytes are also those of another field
         => 0102 0304 => -a[1] => 0102
+        ## What says how many there are is read again too.
+        seq: [{id: n, type: u1}, {id: a, type: u1, repeat: expr, repeat-expr: n}], instances: {h: {pos: 0, type: u1}} => 01 07 => +a[1] 9 => 020709 n h
         ## What stands after, by a position, was read before what comes.
         seq: [{id: n, type: u1}, {id: r, type: r}, {id: a, type: u1, repeat: expr, repeat-expr: n}], types: {r: {seq: [{id: at, type: u1}], instances: {b: {pos: at, size: 2}}}} => 01 03 07 'ab' => +a[1] 9 => 020407096162 n r.at
         => 01 03 07 'ab' => +a[0] 9 => 020409076162 n r.at

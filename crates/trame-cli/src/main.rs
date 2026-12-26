@@ -82,15 +82,16 @@
 //! `write` prints one file again, with other values: `--set` names a field by
 //! its path in the data (`chunks[2].body.width`, and `[-1]` for the last), and
 //! gives its value as `--param` does. The sizes, the numbers of elements, the
-//! positions and the checksums that depend on it are changed too, and standard
-//! error names each. Where several numbers would do, as for a size that is
-//! `len / 2`, the least is taken unless the one that is there does, and
-//! standard error says which others would. A value that is given to one of
-//! these is refused when it is not the one that follows from the rest. A
-//! checksum that was wrong before is told: it is left as it is while the bytes
-//! that it is of are the same, and worked out again when they are not. The
-//! bytes are printed once they were read again and gave the same fields with
-//! these values: nothing is printed otherwise, and standard error says why.
+//! positions and the checksums that depend on it are changed too, as is what is
+//! read from the same bytes again, and standard error names each. Where several
+//! numbers would do, as for a size that is `len / 2`, the least is taken unless
+//! the one that is there does, and standard error says which others would. A
+//! value that is given to one of these is refused when it is not the one that
+//! follows from the rest. A checksum that was wrong before is told: it is left
+//! as it is while the bytes that it is of are the same, and worked out again
+//! when they are not. The bytes are printed once they were read again and gave
+//! the same fields with these values: nothing is printed otherwise, and
+//! standard error says why.
 //!
 //! With a colon before the `=`, the value is JSON, as `parse` prints it, and a
 //! list or a structure may be another one so. `--add` puts an element before
