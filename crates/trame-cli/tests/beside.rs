@@ -2,6 +2,7 @@
 //! goes where the structure goes when the values are changed.
 
 use trame_cli::{Engine, Making, Parser, given};
+use trame_core::hash::Hash;
 use trame_core::model::known;
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::engines::parsers;
@@ -33,6 +34,9 @@ fn made(parser: &Parser, text: &str, adjust: bool) -> Result<(Vec<u8>, Vec<Strin
     };
     let again = parser.make_with(&again.values, &how).unwrap();
     assert_eq!(again.bytes, made.bytes, "{text}");
+    // What does not hold is that, however it was found.
+    let unheld = parser.unheld(&made.bytes, &made.fields).unwrap();
+    assert_eq!(made.unheld, unheld, "{text}");
     // Code makes all that the reference makes.
     let gave_up = parser.wrote().gave_up;
     assert!(gave_up.is_empty(), "{gave_up:?} for {text}");
@@ -268,11 +272,47 @@ fn what_did_not_hold_stays_while_it_is_the_same() {
         ## It goes where its structure goes.
         seq: [{id: l, type: l, repeat: eos}], types: {l: {seq: [{id: b, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: b}}]}} => 0101 0205 => => {"l":[{"b":1,"c":1},{"b":2,"c":5,"_rest":{"unheld":{"c":["5","2"]}}}],"_rest":{"size":4}}
         => 0101 0205 => {"b":1,"c":1}, ->  => 0205, does not hold: l[0].c is 0x05, and should be 0x02
+        ## They are told in the order that the file is read in, whatever order it is made in.
+        seq: [{id: b, size: p.k}, {id: c, type: u1, -relation: {checksum: sum, field: b}}], types: {t: {seq: [{id: k, type: u1}, {id: s, type: u1, -relation: {checksum: sum, field: k}}]}}, instances: {p: {pos: 3, type: t}} => 0102 07 02 09 => "k":2 -> "k":2 => 0102070209, does not hold: p.s is 0x09, and should be 0x02, does not hold: c is 0x07, and should be 0x03
         ## What cannot be worked out is told each time.
         seq: [{id: a, type: u1}, {id: c, type: u1, -relation: {checksum: unknown, field: a}}] => 01 02 => => {"a":1,"c":2,"_rest":{"size":2}}
         => 01 02 => "a":1 -> "a":2 => 0202, does not hold: c: what it should be cannot be worked out: unsupported checksum: nothing here says how to work it out
         "#,
     );
+}
+
+/// A byte that is put at a place of the file, once all that its values make
+/// is there, is one of those that a checksum goes over.
+#[test]
+fn a_checksum_goes_over_what_is_put_in_last() {
+    let source = "{meta: {id: t}, seq: [{id: a, size: 2, type: a}, \
+        {id: c, type: u1, -relation: {checksum: sum, first: _io, last: _io, self: 0}}], \
+        types: {a: {seq: [{id: b, type: u1}]}}}";
+    let made = [1, 0, 1];
+    let [text, put] = [0, 5].map(|byte| {
+        let of: String = Hash::of(&made)
+            .bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let bytes = format!("[{{at: 1, bytes: '{byte:02x}'}}]");
+        format!("{{a: {{b: 1}}, c: 1, _rest: {{size: 3, of: '{of}', bytes: {bytes}}}}}")
+    });
+    for parser in parsers(source) {
+        assert_eq!(given_back(&parser, &text), Ok(made.to_vec()));
+        let why = "with these values c is 0x01, and should be 0x06";
+        assert_eq!(given_back(&parser, &put), Err(why.into()));
+    }
+}
+
+fn given_back(parser: &Parser, text: &str) -> Result<Vec<u8>, String> {
+    let given = given::values(text)?;
+    let how = Making {
+        rest: given.rest.as_ref(),
+        adjust: false,
+    };
+    let made = parser.make_with(&given.values, &how);
+    made.map(|made| made.bytes).map_err(|why| why.to_string())
 }
 
 /// The blanks of a text stand at places of the file, and with no structure.

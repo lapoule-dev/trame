@@ -426,14 +426,21 @@ impl Parser {
         let named = |of: &Parsed, all: Vec<write::Unheld>| -> Vec<Unheld> {
             all.into_iter().map(|one| self.named(of, one)).collect()
         };
+        let is_as_made = made.is_as_made(&parsed);
         let known = named(
             &made.written.fields,
             std::mem::take(&mut made.written.unheld),
         );
-        let unheld = named(&parsed, writer.unheld(bytes, &parsed));
-        if let Some(new) = unheld.iter().find(|one| !known.contains(one)) {
-            return Err(NotWritten::Unheld(new.clone()));
-        }
+        let unheld = match is_as_made {
+            true => known,
+            false => {
+                let unheld = named(&parsed, writer.unheld(bytes, &parsed));
+                if let Some(new) = unheld.iter().find(|one| !known.contains(one)) {
+                    return Err(NotWritten::Unheld(new.clone()));
+                }
+                unheld
+            }
+        };
         let not_so = self.sizes_not_so(&made.written.fields, &made.written.not_so);
         let chosen = self.chosen(&made.written.fields, &made.written.chosen);
         let others = made.same(data, values.contents.root());

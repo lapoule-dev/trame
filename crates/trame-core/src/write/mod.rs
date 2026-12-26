@@ -340,6 +340,9 @@ pub struct Made {
     unheld: Vec<(At, Option<usize>, (String, String))>,
     /// Whether it is a text: no field is said of it.
     is_text: bool,
+    /// Whether its bytes are those that its values make, and no others were
+    /// put in them.
+    is_whole: bool,
 }
 
 /// Bytes that no value says.
@@ -394,6 +397,14 @@ impl Made {
         };
         same.look(read)?;
         Ok(same.others)
+    }
+
+    /// Whether what is told of the relations that do not hold
+    /// ([`Written::unheld`]) is what [`Writer::unheld`] finds once the file is
+    /// read again: when the fields that are found in it are those that it was
+    /// made with, and no byte was put in it since they were looked at.
+    pub fn is_as_made(&self, parsed: &Parsed) -> bool {
+        self.is_whole && self.written.fields == *parsed
     }
 }
 
@@ -774,6 +785,7 @@ impl<'a> Writer<'a> {
         made.written.bytes = file.ok_or_else(|| Unmade::early(Refused::OtherRest))?;
         if rest.other.is_some() {
             made.unsaid = None;
+            made.is_whole = false;
         }
         Ok(made)
     }
@@ -851,6 +863,7 @@ impl<'a> Writer<'a> {
                 follow: HashSet::new(),
                 unheld: Vec::new(),
                 is_text: true,
+                is_whole: true,
             });
         }
         let code = self.code.filter(|_| !as_is);
@@ -900,6 +913,7 @@ impl<'a> Writer<'a> {
                 false => Vec::new(),
             },
             is_text: false,
+            is_whole: true,
         })
     }
 
