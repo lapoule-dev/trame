@@ -50,9 +50,11 @@ mod settings;
 mod snappy;
 pub mod sums;
 mod text;
+mod told;
 mod zstd;
 
 pub use settings::{Knob, Refused, Settings};
+pub use told::{TRIALS, TRIED, most, told};
 
 use std::fmt;
 
