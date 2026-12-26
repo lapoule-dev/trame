@@ -192,6 +192,8 @@ struct Maker<'m, 'a> {
     dropped: Vec<Dropped>,
     original: Option<Original<'m>>,
     found: Vec<(At, Left)>,
+    /// Whether structures nest deeper than they may on this stack.
+    is_deep: bool,
 }
 
 /// The fields of a plan, by the fields of the description.
@@ -255,7 +257,7 @@ pub(super) fn left(
 ) -> Result<Left, Refused> {
     let mut rooms = Rooms::new();
     for _ in 0..=DEEPEST {
-        let with = With {
+        let with = || With {
             long: Some(input.len()),
             encoded: by_hash(encoded),
             from: Some((input, parsed)),
@@ -290,20 +292,15 @@ fn make_from(
     let (mut rooms, mut deep) = (Rooms::new(), 0);
     let mut again = SIZED;
     while again > 0 {
-        let encoded = encoded.clone();
-        let with = With {
+        let with = || With {
             long,
             placed: placed.clone(),
-            encoded,
+            encoded: encoded.clone(),
             left: rest.map(|rest| &rest.left),
             from: None,
             rooms: rooms.clone(),
         };
-        let held = with
-            .placed
-            .values()
-            .map(|at| at.end - at.start)
-            .sum::<usize>();
+        let held = placed.values().map(|at| at.end - at.start).sum::<usize>();
         let mut more = Rooms::new();
         let made = once(writer, data, with, &mut more);
         // Each time, one that is inside those of before at most.
@@ -332,19 +329,63 @@ fn make_from(
     Err(Refused::Endless)
 }
 
-/// Makes a file: where the instances that come after all the rest are, and
-/// how many bytes it lacks for them. When `more` has windows, it is to be
-/// made again with these rooms.
-fn once(
+/// How many levels are written on the stack there is, and the room for all
+/// that there may be, on a stack of their own: one takes some 12 kB in a debug
+/// build, and more when code and this take turns.
+const SHALLOW: usize = 32;
+const STACK: usize = 32 << 20;
+
+/// What was made: where the instances that come after all the rest are, and
+/// how many bytes the file lacks for them.
+type Once = Result<(Made, Placed, usize), Refused>;
+
+/// Makes a file. When `more` has windows, it is to be made again with these
+/// rooms.
+fn once<'m>(
+    writer: (&'m Writer<'_>, Option<&'m dyn code::Code>),
+    data: &'m Put,
+    with: impl Fn() -> With<'m> + Sync,
+    more: &'m mut Rooms,
+) -> Once {
+    if !data.nests_deeper(SHALLOW) {
+        // Structures may nest deeper than the values that are given.
+        if let Some(made) = once_here(writer, data, with(), more, SHALLOW) {
+            return made;
+        }
+        more.clear();
+    }
+    std::thread::scope(|scope| {
+        let whole = || once_here(writer, data, with(), more, DEEPEST);
+        let thread = std::thread::Builder::new().stack_size(STACK);
+        match thread.spawn_scoped(scope, whole) {
+            Ok(thread) => {
+                let made = thread.join();
+                let made = made.unwrap_or_else(|why| std::panic::resume_unwind(why));
+                made.expect("as deep as may be")
+            }
+            Err(_) => Err(Refused::Given {
+                path: String::new(),
+                why: "there is no room to write what nests so deep".into(),
+            }),
+        }
+    })
+}
+
+/// The same on this stack: nothing when it takes more levels, and there may
+/// be more.
+fn once_here(
     (writer, code): (&Writer<'_>, Option<&dyn code::Code>),
     data: &Put,
     with: With<'_>,
     more: &mut Rooms,
-) -> Result<(Made, Placed, usize), Refused> {
-    let given = Given::new(data).ok_or(Refused::Given {
-        path: String::new(),
-        why: format!("values nest deeper than {DEEPEST}"),
-    })?;
+    levels: usize,
+) -> Option<Once> {
+    let Some(given) = Given::new(data) else {
+        return Some(Err(Refused::Given {
+            path: String::new(),
+            why: format!("values nest deeper than {DEEPEST}"),
+        }));
+    };
     let count = given.how_many();
     let known = std::sync::Arc::clone(&writer.known);
     let steps = most_work(count * 8, count);
@@ -372,25 +413,38 @@ fn once(
         dropped: Vec::new(),
         original,
         found: Vec::new(),
+        is_deep: false,
     };
-    let long = maker.with.long;
-    let file = maker.open(None, None, long, Some(FIRST));
-    if !matches!(data, Put::Map(_)) {
-        let why = "the values of a file are given by the names of its fields".into();
-        let path = String::new();
-        return Err(Refused::Given { path, why });
+    let end = maker.whole(data, levels);
+    if maker.is_deep && levels < DEEPEST {
+        return None;
     }
-    let mut cursor = Cursor::start(file, 0);
-    maker.structure(FIRST, NONE, &mut cursor, DEEPEST)?;
-    let end = cursor.end();
-    maker.windows[file].end = end;
-    maker.reach(file, end.max(long.unwrap_or(0)), NONE)?;
-    maker.close(file, NONE, DEEPEST)?;
-    let (last, short) = (std::mem::take(&mut maker.last), maker.short);
-    Ok((maker.laid_out(end), last, short))
+    Some(end.map(|end| {
+        let (last, short) = (std::mem::take(&mut maker.last), maker.short);
+        (maker.laid_out(end), last, short)
+    }))
 }
 
 impl<'a> Maker<'_, 'a> {
+    /// Writes all that there is, and gives where what is read in sequence
+    /// ends.
+    fn whole(&mut self, data: &Put, levels: usize) -> Result<usize, Refused> {
+        let long = self.with.long;
+        let file = self.open(None, None, long, Some(FIRST));
+        if !matches!(data, Put::Map(_)) {
+            let why = "the values of a file are given by the names of its fields".into();
+            let path = String::new();
+            return Err(Refused::Given { path, why });
+        }
+        let mut cursor = Cursor::start(file, 0);
+        self.structure(FIRST, NONE, &mut cursor, levels)?;
+        let end = cursor.end();
+        self.windows[file].end = end;
+        self.reach(file, end.max(long.unwrap_or(0)), NONE)?;
+        self.close(file, NONE, levels)?;
+        Ok(end)
+    }
+
     /// Refuses a field, by the names that lead to it.
     fn no<T>(&self, holder: usize, slot: Slot<'a>, why: impl Into<String>) -> Result<T, Refused> {
         let ty = self.values.type_at(slot.by()).0;
@@ -737,6 +791,7 @@ impl<'a> Maker<'_, 'a> {
         deep: usize,
     ) -> Result<(), Refused> {
         let Some(deep) = deep.checked_sub(1) else {
+            self.is_deep = true;
             return self.at(holder, "", format!("structures nest deeper than {DEEPEST}"));
         };
         self.values.source().is_in(at, cursor.window);

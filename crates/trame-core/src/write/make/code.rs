@@ -20,7 +20,7 @@ use super::super::writing::{Leaf, Window, Writing};
 use super::*;
 
 /// The code of a description, for the files that are made from their values.
-pub trait Code {
+pub trait Code: Sync {
     /// What it was made from.
     fn writing(&self) -> &Writing;
     /// What writes one file.

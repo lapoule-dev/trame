@@ -1,7 +1,8 @@
-//! What is known of a description to write its files with code, and what is
-//! left to the writer of the reference.
+//! What is known of a description to write its files with code, what is left to
+//! the writer of the reference, and how deep that one goes.
 
 use trame_core::write::writing::{Rule, Writing};
+use trame_core::write::{DEEPEST, Put, Writer};
 use trame_testing::lowering::{library, made};
 use trame_testing::tables::table;
 
@@ -99,4 +100,38 @@ fn types_written_alike_have_one_key() {
             if same { "same" } else { "not" }.into()
         },
     );
+}
+
+#[test]
+fn structures_are_written_as_deep_as_values_nest() {
+    let map = |items: &[(&str, &Put)]| {
+        let items = items.iter();
+        Put::Map(
+            items
+                .map(|(name, value)| (name.to_string(), (*value).clone()))
+                .collect(),
+        )
+    };
+    let makes = |source: &str, data: &Put| {
+        let library = library(source);
+        let lowered = made(&library).unwrap_or_else(|why| panic!("{why:?}\n{source}"));
+        let made = Writer::new(&library, &lowered, Vec::new()).make(data, None);
+        made.ok().map(|made| made.written.bytes.len())
+    };
+    let source = "{meta: {id: t}, seq: [{id: n, type: u1}, {id: a, type: t, if: n != 0}]}";
+    for (deep, long) in [
+        (1, Some(1)),
+        (40, Some(40)),
+        (DEEPEST - 1, Some(DEEPEST - 1)),
+        (DEEPEST, None),
+        (DEEPEST + 1, None),
+        (4 * DEEPEST, None),
+    ] {
+        let last = map(&[("n", &Put::Int(0))]);
+        let data = (1..deep).fold(last, |held, _| map(&[("n", &Put::Int(1)), ("a", &held)]));
+        assert_eq!(makes(source, &data), long, "{deep}");
+    }
+    // One that always holds another, which no value says.
+    let endless = "{meta: {id: t}, seq: [{id: n, type: u1}, {id: a, type: t}]}";
+    assert_eq!(makes(endless, &map(&[("n", &Put::Int(1))])), None);
 }
