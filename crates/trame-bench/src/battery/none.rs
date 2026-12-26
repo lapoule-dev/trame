@@ -1,0 +1,147 @@
+//! Files that are of no format, of three sorts: bytes drawn evenly, a
+//! stream that a key makes and that looks as if it were drawn, and text
+//! that was compressed.
+//!
+//! On such files a search should find nothing: the best description is the
+//! one that says nothing. Their sizes are as those of the files of the
+//! formats.
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+use trame_codec::{Codec, Settings};
+use trame_core::hash::Hash;
+
+use super::format::MAX_FILE;
+use super::rng::{Rng, mix};
+use super::values::words;
+
+/// How many files of no format a battery has.
+pub const FILES: usize = 1000;
+
+/// A sort of files of no format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    /// Bytes drawn evenly.
+    Uniform,
+    /// Text under a stream that a key makes.
+    Keyed,
+    /// Text that was compressed.
+    Packed,
+}
+
+/// The codecs that compress the text, in turn.
+pub const CODECS: [Codec; 6] = [
+    Codec::Zlib,
+    Codec::Gzip,
+    Codec::Deflate,
+    Codec::Lz4,
+    Codec::Zstd,
+    Codec::Snappy,
+];
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::Uniform, Sort::Keyed, Sort::Packed];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Sort::Uniform => "uniform",
+            Sort::Keyed => "keyed",
+            Sort::Packed => "packed",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Sort> {
+        Sort::ALL.into_iter().find(|sort| sort.name() == name)
+    }
+
+    /// How many of the [`FILES`] are of this sort.
+    pub fn count(self) -> usize {
+        let sorts = Sort::ALL.len();
+        FILES / sorts + usize::from((self as usize) < FILES % sorts)
+    }
+}
+
+/// A size as those of the files of the formats: most between 100 bytes and
+/// 8 KiB, some smaller and some larger.
+fn size(rng: &mut Rng) -> usize {
+    let (least, most) = match rng.below(20) {
+        0 => (16, 100),
+        1 => (8 << 10, 24 << 10),
+        _ => (100, 8 << 10),
+    };
+    // Even on the scale of the sizes, not of the bytes.
+    let (low, high) = ((least as f64).ln(), (most as f64).ln());
+    let part = rng.below(1 << 20) as f64 / f64::from(1 << 20);
+    (low + (high - low) * part).exp() as usize
+}
+
+/// The stream that a key makes: the bytes in an order that the key
+/// shuffles, which goes on being shuffled as it is read.
+pub fn stream(key: &[u8], len: usize) -> Vec<u8> {
+    let mut state: Vec<u8> = (0..=255).collect();
+    let mut other = 0usize;
+    for at in 0..256 {
+        let of_key = key.get(at % key.len().max(1)).copied().unwrap_or(0);
+        other = (other + usize::from(state[at]) + usize::from(of_key)) % 256;
+        state.swap(at, other);
+    }
+    let (mut at, mut other) = (0usize, 0usize);
+    let mut next = || {
+        at = (at + 1) % 256;
+        other = (other + usize::from(state[at])) % 256;
+        state.swap(at, other);
+        state[(usize::from(state[at]) + usize::from(state[other])) % 256]
+    };
+    (0..len).map(|_| next()).collect()
+}
+
+/// The file of a sort at a place, drawn for the `again`-th time.
+fn drawn(seed: u64, sort: Sort, index: usize, again: u64) -> Vec<u8> {
+    let seed = mix(mix(seed, 0x6e6f_6e65 + sort as u64), index as u64);
+    let mut rng = Rng::new(mix(seed, again));
+    let size = size(&mut rng);
+    match sort {
+        Sort::Uniform => rng.bytes(size),
+        Sort::Keyed => {
+            let len = rng.count(5, 16);
+            let key = rng.bytes(len);
+            let text = words(&mut rng, size);
+            let stream = stream(&key, size);
+            let under = text.bytes().zip(stream).map(|(byte, of_key)| byte ^ of_key);
+            under.collect()
+        }
+        Sort::Packed => {
+            // Text compresses to a third or so: more of it is drawn.
+            let text = words(&mut rng, size * 3);
+            let codec = CODECS[index % CODECS.len()];
+            let mut out = Vec::new();
+            let encoded =
+                trame_codec::encode(codec, text.as_bytes(), &Settings::default(), &mut out);
+            encoded.expect("no setting is given");
+            out.truncate(MAX_FILE);
+            out
+        }
+    }
+}
+
+/// The files of a sort, for the seed of a battery: no two are the same.
+pub fn files(seed: u64, sort: Sort) -> Vec<Vec<u8>> {
+    let mut known = BTreeSet::new();
+    let mut files = Vec::new();
+    for index in 0..sort.count() {
+        let mut again = 0;
+        let file = loop {
+            let file = drawn(seed, sort, index, again);
+            // A file that is there already is drawn again: a few times at
+            // most, after which it is kept as it is.
+            if known.insert(Hash::of(&file)) || again >= 8 {
+                break file;
+            }
+            again += 1;
+        };
+        files.push(file);
+    }
+    files
+}

@@ -102,7 +102,8 @@ fn heap(names: &mut Names, mut piece: Piece) -> Piece {
 
 /// At level 1, a table of positions and sizes, and the bytes that stand at
 /// each. At level 2 the table itself stands at a position that a number
-/// says, and what its entries point to are structures. When something
+/// says, and what its entries point to are structures that start with a
+/// constant. When something
 /// follows, all of it is in a part whose size a number says: positions are
 /// counted from the start of that part.
 pub fn piece(ask: &mut Ask<'_>) -> Result<Piece, Bound> {
@@ -111,7 +112,13 @@ pub fn piece(ask: &mut Ask<'_>) -> Result<Piece, Bound> {
         let table = table(rng, names, None, 24);
         heap(names, table).note("a table of positions and sizes, and the bytes that stand at each")
     } else {
-        let pieces = vec![plain::few(rng, names, 1, 3), sized::filler(names, 150)];
+        // What stands at a position starts with a constant: one byte
+        // further, it is not there.
+        let pieces = vec![
+            plain::fixed(rng, names),
+            plain::few(rng, names, 1, 3),
+            sized::filler(names, 150),
+        ];
         let block = held(&names.next("block"), pieces)?;
         let table = table(rng, names, Some(&block), 16);
         let table = held(&names.next("table"), vec![table])?;
