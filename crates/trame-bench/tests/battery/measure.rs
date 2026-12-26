@@ -10,7 +10,9 @@ use trame_bench::battery::format::parser;
 use trame_bench::battery::labels::Part;
 use trame_bench::battery::measure::{Boundaries, Reach, TIME_LIMIT, each, saved, searched};
 use trame_bench::battery::rng::Rng;
-use trame_bench::battery::run::{self, Against, Asked, Document, Measured, Of, Run, mean, means};
+use trame_bench::battery::run::{
+    self, Against, Asked, Document, Measured, Of, OfNone, Run, mean, means,
+};
 use trame_bench::battery::table::{Battery, DEVELOPMENT};
 use trame_bench::battery::written;
 use trame_testing::tag;
@@ -181,13 +183,13 @@ fn a_run(seen: usize, held_read: usize, saved: f64, f1: f64) -> Run {
         is_null: held_read == 100,
         outline: "f0: bytes [to the end]\n".into(),
         candidate: measured(held_read, saved),
-        boundaries: Against {
+        boundaries: (held_read > 0).then(|| Against {
             precision: 1.0,
             recall: f1,
             f1,
             exact: f1 / 2.0,
             counts: Boundaries::default(),
-        },
+        }),
         truth: Measured {
             wrong_refused: 40,
             ..measured(100, 0.5)
@@ -252,8 +254,10 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
     assert!(close(first.saved_seen, 0.3));
     // Only the format of which a held file is read saves bits on them.
     assert_eq!(first.saved_held, Some(0.2));
-    assert_eq!((first.f1, first.recall, first.exact), (0.25, 0.25, 0.125));
-    assert_eq!((first.precision, first.wrong_refused), (1.0, 0.25));
+    // And only that one has fields against those of the truth.
+    assert_eq!((first.f1, first.recall), (Some(0.5), Some(0.5)));
+    assert_eq!((first.precision, first.exact), (Some(1.0), Some(0.25)));
+    assert_eq!(first.wrong_refused, 0.25);
     assert_eq!(
         (first.truth_saved_seen, first.truth_saved_held),
         (0.5, 0.25)
@@ -261,7 +265,9 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
     assert_eq!(document.means[1].held_read, 0.5);
     // A family of which no format reads a held file has no bits saved there.
     let none = means(&[of("c_1_1", "c", vec![a_run(1, 0, 0.2, 0.0)])]);
-    assert_eq!(none[0].saved_held, None);
+    assert_eq!((none[0].saved_held, none[0].f1), (None, None));
+    assert_eq!((none[0].precision, none[0].recall), (None, None));
+    assert_eq!(none[0].exact, None);
 }
 
 #[test]
@@ -278,15 +284,46 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     assert_eq!(of_format.count(), 6);
     let run = "| b_1_1 | 5 | 100/100 | 40.0 | 20.0 | 50.0 | 25.0 | 100.0 | 100.0 | 100.0 | 50.0 | 10/40 | 40/40 | yes | nothing left |";
     assert!(lines.contains(&run), "{table}");
-    // No held file read: no bits saved on them, and it is not a nought.
-    let none = "| b_1_1 | 1 | 0/100 | 20.0 | - | 50.0 | 25.0 | 100.0 | 0.0 | 0.0 | 0.0 | 10/40 | 40/40 | no | nothing left |";
+    // No held file read: no bits saved on them and no boundaries, and
+    // neither is a nought.
+    let none = "| b_1_1 | 1 | 0/100 | 20.0 | - | 50.0 | 25.0 | - | - | - | - | 10/40 | 40/40 | no | nothing left |";
     assert!(lines.contains(&none), "{table}");
     let mean =
-        "| b | 2 | 1 | 25.0 | 30.0 | 20.0 | 50.0 | 25.0 | 100.0 | 25.0 | 25.0 | 12.5 | 25.0 |";
+        "| b | 2 | 1 | 25.0 | 30.0 | 20.0 | 50.0 | 25.0 | 100.0 | 50.0 | 50.0 | 25.0 | 25.0 |";
     assert!(lines.contains(&mean), "{table}");
     assert!(table.contains("verifies 30 candidates at most, 6 of one candidate"));
     assert!(table.contains("stopped after 1800 seconds"));
     assert!(!table.contains("sealed") && !table.contains("no format"));
+}
+
+#[test]
+fn the_table_says_what_was_found_in_the_files_of_no_format() {
+    let of_none = |sort: &str, saved: f64, outline: Option<&str>| OfNone {
+        sort: sort.into(),
+        seen: 20,
+        stopped: "nothing left".into(),
+        verified: 4,
+        is_null: outline.is_none(),
+        outline: outline.map(str::to_string),
+        saved_seen: Some(saved),
+    };
+    let found = "f0: u1\nf1: bytes [to the end]\n";
+    let document = Document {
+        none: vec![
+            of_none("uniform", -0.0002, None),
+            of_none("packed", 0.0111, Some(found)),
+        ],
+        ..document()
+    };
+    let text = serde_json::to_string(&document).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    let table = document.table();
+    assert!(table.contains("Files of no format:"));
+    // A share that is nothing at what is shown has no sign.
+    let nothing = "| uniform | 20 | yes | 0.0 | nothing left |  |";
+    assert!(table.contains(nothing), "{table}");
+    let structure = "| packed | 20 | no | 1.1 | nothing left | f0: u1; f1: bytes [to the end] |";
+    assert!(table.contains(structure), "{table}");
 }
 
 #[test]
@@ -330,23 +367,25 @@ fn a_description_is_measured_on_the_held_files_that_it_does_not_refuse() {
 
     // The fields of the truth against its own: all of them, on the files
     // that it reads.
-    let own = run::against(format.reader(), format.reader(), &held);
+    let own = run::against(format.reader(), format.reader(), &held).unwrap();
     assert_eq!(
         (own.precision, own.recall, own.f1, own.exact),
         (1.0, 1.0, 1.0, 1.0)
     );
-    assert_eq!(own, run::against(format.reader(), format.reader(), &real));
+    let alone = run::against(format.reader(), format.reader(), &real);
+    assert_eq!(alone.as_ref(), Some(&own));
     assert!(own.counts.fields >= 10 && own.counts.exact == own.counts.fields);
-    // A candidate that reads no file has nothing counted.
+    // A candidate that reads no file has no fields to hold against those
+    // of the truth: nothing, and not all of them found.
     let unread = run::against(format.reader(), format.reader(), &wrong);
-    assert_eq!(unread.counts, Boundaries::default());
+    assert_eq!(unread, None);
     // The null against the truth: one field for a file, on every file.
-    let one = run::against(format.reader(), &reader, &real);
+    let one = run::against(format.reader(), &reader, &real).unwrap();
     assert_eq!((one.counts.proposed, one.counts.common), (0, 0));
     assert_eq!(one.counts.real + 10, one.counts.fields);
     assert_eq!((one.precision, one.recall, one.f1), (1.0, 0.0, 0.0));
     // The truth against the null: it cuts where nothing is.
-    let cut = run::against(&reader, format.reader(), &real);
+    let cut = run::against(&reader, format.reader(), &real).unwrap();
     assert_eq!(
         (cut.counts.real, cut.counts.fields, cut.counts.exact),
         (0, 10, 0)
@@ -440,11 +479,11 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
             "{}",
             run.outline
         );
-        let edges = &run.boundaries;
-        assert_eq!(edges.precision, edges.counts.precision());
-        assert_eq!(edges.f1, edges.counts.f1());
-        // Every file of the format has the same fields.
-        if run.candidate.held_read > 0 {
+        assert_eq!(run.boundaries.is_some(), run.candidate.held_read > 0);
+        if let Some(edges) = &run.boundaries {
+            assert_eq!(edges.precision, edges.counts.precision());
+            assert_eq!(edges.f1, edges.counts.f1());
+            // Every file of the format has the same fields.
             assert_eq!(edges.counts.fields % run.candidate.held_read as u64, 0);
         }
     }

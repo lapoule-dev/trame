@@ -84,7 +84,8 @@ pub struct Run {
     pub is_null: bool,
     pub outline: String,
     pub candidate: Measured,
-    pub boundaries: Against,
+    /// None when the candidate reads no held file.
+    pub boundaries: Option<Against>,
     pub truth: Measured,
 }
 
@@ -124,14 +125,15 @@ pub struct Mean {
     pub held_read: f64,
     pub wrong_refused: f64,
     pub saved_seen: f64,
-    /// Over the formats of which a held file is read.
+    /// Over the formats of which a held file is read, as the boundaries
+    /// are.
     pub saved_held: Option<f64>,
     pub truth_saved_seen: f64,
     pub truth_saved_held: f64,
-    pub precision: f64,
-    pub recall: f64,
-    pub f1: f64,
-    pub exact: f64,
+    pub precision: Option<f64>,
+    pub recall: Option<f64>,
+    pub f1: Option<f64>,
+    pub exact: Option<f64>,
 }
 
 /// What a run gives.
@@ -184,9 +186,10 @@ pub fn measured(
 }
 
 /// The fields of a candidate against those of the truth, on the held files
-/// that the candidate reads.
-pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
-    let mut counts = Boundaries::default();
+/// that the candidate reads: nothing when it reads none, as there is then
+/// nothing that it cuts well or badly.
+pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Option<Against> {
+    let (mut counts, mut files) = (Boundaries::default(), 0);
     for file in held {
         if refuses(candidate, file) {
             continue;
@@ -195,14 +198,15 @@ pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
             continue;
         };
         counts.add(&parts(file.len(), &real), &parts(file.len(), &found));
+        files += 1;
     }
-    Against {
+    (files > 0).then(|| Against {
         precision: counts.precision(),
         recall: counts.recall(),
         f1: counts.f1(),
         exact: counts.exact_share(),
         counts,
-    }
+    })
 }
 
 /// The files of a format that was written.
@@ -441,10 +445,10 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 saved_held: mean(&over(&|_, run| run.candidate.saved_held)),
                 truth_saved_seen: of_all(&|_, run| run.truth.saved_seen),
                 truth_saved_held: of_all(&|_, run| run.truth.saved_held),
-                precision: of_all(&|_, run| Some(run.boundaries.precision)),
-                recall: of_all(&|_, run| Some(run.boundaries.recall)),
-                f1: of_all(&|_, run| Some(run.boundaries.f1)),
-                exact: of_all(&|_, run| Some(run.boundaries.exact)),
+                precision: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.precision))),
+                recall: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.recall))),
+                f1: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.f1))),
+                exact: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.exact))),
             });
         }
     }
@@ -453,7 +457,15 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
 
 /// A share as so many in a hundred, or a dash for none.
 fn percent(share: Option<f64>) -> String {
-    share.map_or_else(|| "-".into(), |share| format!("{:.1}", 100.0 * share))
+    let Some(share) = share else {
+        return "-".into();
+    };
+    let text = format!("{:.1}", 100.0 * share);
+    // Nothing has no sign.
+    match text == "-0.0" {
+        true => "0.0".into(),
+        false => text,
+    }
 }
 
 impl Document {
@@ -467,7 +479,7 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. The boundaries are counted on the held files that the candidate reads.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. The boundaries are counted on the held files that the candidate reads, and a dash stands where it reads none.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
         let head = "Seen | Held read | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact | Wrong refused";
@@ -479,7 +491,8 @@ impl Document {
         let _ = writeln!(text, "|---|{rule}|---|---|---|");
         for of in &self.formats {
             for run in &of.runs {
-                let (found, truth, edges) = (&run.candidate, &run.truth, &run.boundaries);
+                let (found, truth) = (&run.candidate, &run.truth);
+                let edges = run.boundaries.as_ref();
                 let _ = writeln!(
                     text,
                     "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {}/{} | {} | {} |",
@@ -491,10 +504,10 @@ impl Document {
                     percent(found.saved_held),
                     percent(truth.saved_seen),
                     percent(truth.saved_held),
-                    percent(Some(edges.precision)),
-                    percent(Some(edges.recall)),
-                    percent(Some(edges.f1)),
-                    percent(Some(edges.exact)),
+                    percent(edges.map(|edges| edges.precision)),
+                    percent(edges.map(|edges| edges.recall)),
+                    percent(edges.map(|edges| edges.f1)),
+                    percent(edges.map(|edges| edges.exact)),
                     found.wrong_refused,
                     of.wrong,
                     truth.wrong_refused,
@@ -519,10 +532,10 @@ impl Document {
                 percent(mean.saved_held),
                 percent(Some(mean.truth_saved_seen)),
                 percent(Some(mean.truth_saved_held)),
-                percent(Some(mean.precision)),
-                percent(Some(mean.recall)),
-                percent(Some(mean.f1)),
-                percent(Some(mean.exact)),
+                percent(mean.precision),
+                percent(mean.recall),
+                percent(mean.f1),
+                percent(mean.exact),
                 percent(Some(mean.wrong_refused)),
             );
         }
