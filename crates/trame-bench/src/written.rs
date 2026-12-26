@@ -239,7 +239,7 @@ pub fn file(parser: &Parser, name: &str, input: &[u8], seed: u64, count: usize, 
 }
 
 /// The files of a corpus, by their types: those whose type has a
-/// description. The types are read side by side.
+/// description.
 pub fn corpus(
     entries: &[Entry],
     store: &Path,
@@ -247,6 +247,19 @@ pub fn corpus(
     seed: u64,
     count: usize,
 ) -> BTreeMap<String, Tally> {
+    by_type(entries, store, descriptions, |parser, name, input, to| {
+        file(parser, name, input, seed, count, to)
+    })
+}
+
+/// What each file of a corpus gives, by their types. The types are read side
+/// by side.
+pub fn by_type<T: Default + Send + PartialEq>(
+    entries: &[Entry],
+    store: &Path,
+    descriptions: &Path,
+    file: impl Fn(&Parser, &str, &[u8], &mut T) + Sync,
+) -> BTreeMap<String, T> {
     let mut types: HashMap<&str, Vec<&Entry>> = HashMap::new();
     for entry in entries {
         types.entry(&entry.kind).or_default().push(entry);
@@ -254,11 +267,11 @@ pub fn corpus(
     let types: Vec<(&str, Vec<&Entry>)> = types.into_iter().collect();
     let of = |at: usize| {
         let (kind, entries) = &types[at];
-        let mut tally = Tally::default();
+        let mut tally = T::default();
         if let Ok(parser) = Parsers::new(descriptions, kind).compiled {
             for entry in entries {
                 if let Ok(input) = fs::read(store::place(store, entry)) {
-                    file(&parser, &entry.path, &input, seed, count, &mut tally);
+                    file(&parser, &entry.path, &input, &mut tally);
                 }
             }
         }
@@ -267,7 +280,7 @@ pub fn corpus(
     let mut all = BTreeMap::new();
     let cores = trame_cli::batch::cores();
     trame_cli::batch::in_order(types.len(), cores, of, |at, tally| {
-        if tally.files > 0 {
+        if tally != T::default() {
             all.insert(types[at].0.to_string(), tally);
         }
         std::ops::ControlFlow::Continue(())

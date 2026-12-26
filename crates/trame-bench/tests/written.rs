@@ -4,8 +4,9 @@
 
 use std::cell::Cell;
 
+use trame_bench::made;
 use trame_bench::written::{Tally, file};
-use trame_cli::{Engine, Parser};
+use trame_cli::{Engine, Parser, given};
 use trame_codec::{Codec, Settings};
 use trame_core::model::Library;
 use trame_ksy::import::import;
@@ -16,7 +17,7 @@ use trame_testing::tag;
 #[tag(drawn)]
 #[test]
 fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
-    let all = Cell::new([0; 2]);
+    let (all, whole) = (Cell::new([0; 2]), Cell::new(0));
     drawn(1500, 900, |choices| {
         let input = descriptions::file(choices, 60);
         let seed = choices.below(1 << 20) as u64;
@@ -37,12 +38,23 @@ fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
             "{:?}\n{input:?}\n{source}",
             tally.wrong
         );
+        // Its values make it again, to the last byte with what they do not
+        // say, or it is told why not.
+        let mut again = made::Tally::default();
+        made::file(&parser, "drawn", &input, &mut again);
+        let not = &again.not_whole;
+        assert!(
+            !not.contains_key(made::OTHER),
+            "{not:?}\n{input:?}\n{source}"
+        );
+        whole.set(whole.get() + again.whole);
         let [files, written] = all.get();
         all.set([files + tally.files, written + tally.written]);
     });
     // Enough of them were read, and written.
     let [files, written] = all.get();
     assert!(files > 200 && written > 400, "{files} {written}");
+    assert!(whole.get() * 100 >= files * 95, "{} {files}", whole.get());
 }
 
 /// Something of a file whose sizes, counts and positions are said by others.
@@ -231,6 +243,15 @@ fn change(choices: &mut Choices, parts: &mut [Part], at: &str, to: &mut Vec<(Str
     }
 }
 
+/// Takes the numbers that say a size, a count or a position out of values.
+fn unsaid(data: &mut serde_json::Value) {
+    if let Some(items) = data.as_object_mut() {
+        let is_said = |name: &str| name.starts_with(['n', 'f', 'o']);
+        items.retain(|name, value| !(is_said(name) && value.is_number()));
+        items.values_mut().for_each(unsaid);
+    }
+}
+
 /// The file is the one that is made of the new values from the start.
 #[tag(drawn)]
 #[test]
@@ -254,6 +275,22 @@ fn what_says_sizes_counts_and_positions_is_what_it_has_to_be() {
         let written =
             written.unwrap_or_else(|why| panic!("{why}\n{asked:?}\n{before:?}\n{source}"));
         assert_eq!(written.bytes, after, "{asked:?}\n{before:?}\n{source}");
+
+        // The same file is made of what it holds, without its sizes.
+        let data = parser.data(&after).unwrap().unwrap().json;
+        let mut data = serde_json::from_str(&data).unwrap();
+        unsaid(&mut data);
+        let values = given::values(&data.to_string()).unwrap().values;
+        let made = parser.make(&values);
+        let made = made.unwrap_or_else(|why| panic!("{why}\n{data}\n{after:?}\n{source}"));
+        // No other bytes of what is compressed are told apart.
+        if !source.contains("zlib") {
+            assert_eq!(made.bytes, after, "{data}\n{source}");
+        }
+        let again = parser.data(&made.bytes).unwrap().unwrap().json;
+        let mut again = serde_json::from_str(&again).unwrap();
+        unsaid(&mut again);
+        assert_eq!(again, data, "{source}");
         followed.set(followed.get() + usize::from(!written.followed.is_empty()));
     });
     assert!(followed.get() > 300, "{}", followed.get());
