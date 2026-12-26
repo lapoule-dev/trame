@@ -20,7 +20,7 @@ use super::emit::{
 use super::{Asked, Program};
 
 /// How many bytes of a window are looked at at once, to know that no value
-/// says them.
+/// says them, and the most that one is given at first.
 const LOOKED_AT: usize = 1 << 12;
 
 /// How many words of records are made at once, at least.
@@ -35,6 +35,9 @@ const TOLD: usize = 1 << 8;
 
 /// How many fields there is room for at first.
 const NOTES: usize = 1 << 8;
+
+/// How many elements a list has whose cells wait until they are asked for.
+const LONG: usize = 1 << 6;
 
 type Structure = unsafe extern "C" fn(*mut Context, i64, i64, i64) -> i64;
 
@@ -51,8 +54,10 @@ struct State<'p> {
     /// Whether the values were looked at.
     is_ready: bool,
     cells: Vec<Cell>,
-    /// The places of the elements of every list.
+    /// The places of the elements of the lists that were looked at first, then
+    /// of each that was left for later.
     items: Vec<u32>,
+    late: Vec<Box<[u32]>>,
     /// The records, and how many words of the last piece are taken. A piece
     /// is never moved.
     pieces: Vec<Vec<u64>>,
@@ -100,6 +105,7 @@ impl<'p> Running<'p> {
             digits,
             more,
             ends,
+            fill,
         };
         let context = Context {
             bytes: null_mut(),
@@ -124,6 +130,7 @@ impl<'p> Running<'p> {
                 is_ready: false,
                 cells: Vec::new(),
                 items: Vec::new(),
+                late: Vec::new(),
                 pieces: Vec::new(),
                 taken: 0,
                 records: Vec::new(),
@@ -279,36 +286,75 @@ fn cell(value: &Put) -> Cell {
 }
 
 impl State<'_> {
-    /// Looks at every value once.
+    /// Looks at every value once, but for the elements of long lists that hold
+    /// no others: most of these are columns, which are written with no cells.
     fn look(&mut self, host: &dyn Host) {
         let given = host.given();
         let count = given.how_many();
-        self.cells = (0..count as u32)
-            .map(|at| given.get(at).map_or(Cell::default(), cell))
-            .collect();
-        let lists = |cells: &[Cell]| {
-            let of = |at: usize| cells[at].kind == kind::LIST;
-            (0..cells.len()).filter(|at| of(*at)).collect::<Vec<_>>()
-        };
-        let lists = lists(&self.cells);
-        self.items = Vec::with_capacity(count);
-        let mut starts = Vec::with_capacity(lists.len());
-        for at in &lists {
-            starts.push(self.items.len());
+        // There is room for all of them: they are moved no more.
+        self.cells = Vec::with_capacity(count);
+        let (mut lists, mut long, mut at) = (Vec::new(), 0, 0);
+        while at < count {
+            let is = given.get(at as u32).map_or(Cell::default(), cell);
+            self.cells.resize(at, Cell::default());
+            self.cells.push(is);
+            if is.kind == kind::LIST {
+                let held = given.held(at as u32);
+                // They follow it at once when they hold nothing.
+                if held.len() >= LONG && held.last() == Some(&((at + held.len()) as u32)) {
+                    self.cells[at].kind |= kind::LATE;
+                    at += held.len();
+                } else {
+                    lists.push((at, long));
+                    long += held.len();
+                }
+            }
+            at += 1;
+        }
+        self.items = Vec::with_capacity(long);
+        for (at, _) in &lists {
             self.items.extend_from_slice(given.held(*at as u32));
         }
         // They are moved no more.
-        for (at, start) in lists.into_iter().zip(starts) {
+        for (at, start) in lists {
             self.cells[at].word = self.items[start..].as_ptr() as u64;
         }
         // The bytes of these are given beside them.
-        for at in host.spelled() {
-            if let Some(cell) = self.cells.get_mut(at as usize) {
-                cell.kind = kind::OTHER;
-            }
+        for at in host
+            .spelled()
+            .into_iter()
+            .filter(|at| (*at as usize) < count)
+        {
+            self.reach(at);
+            self.cells[at as usize].kind = kind::OTHER;
         }
         self.context.cells = self.cells.as_ptr();
         self.is_ready = true;
+    }
+
+    /// Has cells up to this one: those of the last long list are not there
+    /// while nothing needs them.
+    fn reach(&mut self, at: u32) {
+        let count = self.cells.len().max(at as usize + 1);
+        self.cells.resize(count, Cell::default());
+    }
+
+    /// Looks at the elements of a list that were left out.
+    fn fill(&mut self, given: &Given<'_>, list: u32) {
+        let items: Box<[u32]> = given.held(list).into();
+        if let Some(last) = items.last() {
+            self.reach(*last);
+        }
+        for at in &items {
+            let own = &mut self.cells[*at as usize];
+            // One whose bytes are given beside is told so already.
+            if own.kind == 0 {
+                *own = given.get(*at).map_or(Cell::default(), cell);
+            }
+        }
+        let list = &mut self.cells[list as usize];
+        (list.kind, list.word) = (kind::LIST, items.as_ptr() as u64);
+        self.late.push(items);
     }
 
     /// The record of a structure that the reference comes to, which knows it
@@ -492,9 +538,18 @@ impl State<'_> {
                 Some(past) => at + past,
                 None if near < long => near,
                 None => {
+                    // As much as there is each time. A window that is told how
+                    // long it is has all of it at once when that is little, and
+                    // nothing after it. A file is told how long it was found
+                    // to be before, and may be longer.
+                    let left = page.long.and_then(|all| all.checked_sub(long));
+                    let more = match left {
+                        Some(left) => long.max(LOOKED_AT).min(left),
+                        None => long.max(ROOM),
+                    };
                     for one in [&mut *page.bytes, &mut *page.said] {
-                        if one.capacity() - long < ROOM {
-                            one.reserve(long.max(ROOM));
+                        if one.capacity() - long < more.min(ROOM) {
+                            one.reserve(more);
                         }
                     }
                     page.bytes.capacity().min(page.said.capacity())
@@ -1056,6 +1111,15 @@ unsafe extern "C" fn more(context: *mut Context) -> i64 {
     state.noted.reserve(count.max(NOTES));
     state.context.noted = state.noted.as_mut_ptr();
     state.context.most = (host.nodes() + state.noted.capacity()) as u64;
+    0
+}
+
+unsafe extern "C" fn fill(context: *mut Context, list: i64) -> i64 {
+    // SAFETY: above. The host is not asked for what runs code.
+    let (state, host) = unsafe { of(context) };
+    // SAFETY: as above. The cells are not moved.
+    let state = unsafe { &mut *state };
+    state.fill(host.given(), list as u32);
     0
 }
 
