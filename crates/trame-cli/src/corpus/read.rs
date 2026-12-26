@@ -31,14 +31,14 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trame_cli::{Does, Engine, Error, Failed, LeftOut, NotGiven, Parser};
+use crate::{Does, Engine, Error, Failed, LeftOut, NotGiven, Parser};
 use trame_core::lower::NEEDS_VALUES;
 use trame_core::model::{Library, known};
 use trame_core::plan;
 use trame_ksy::check::Refused;
 
-use crate::manifest::Entry;
-use crate::store::{self, State};
+use super::manifest::Entry;
+use super::store::{self, State};
 
 /// The largest file whose data is written out with both engines and
 /// compared.
@@ -408,7 +408,7 @@ impl Parsers {
 
 /// The functions that a parser was not given, each once, named as what
 /// stands in the way of a description is.
-pub(crate) fn not_given(missing: Vec<NotGiven>) -> Vec<String> {
+pub fn not_given(missing: Vec<NotGiven>) -> Vec<String> {
     let name = |one: NotGiven| match one.does {
         Does::Decodes => format!("process/function that is not given: {}", one.function),
         Does::Reads => format!("type/not defined, nor given: {}", one.function),
@@ -937,7 +937,7 @@ mod tests {
 
     /// The parser of a description written here.
     fn parser(name: &str, text: &str, engine: Engine) -> Result<Parser, NotRun> {
-        let dir = format!("trame-bench-row-{}-{name}", std::process::id());
+        let dir = format!("trame-corpus-row-{}-{name}", std::process::id());
         let dir = std::env::temp_dir().join(dir);
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("it.ksy");

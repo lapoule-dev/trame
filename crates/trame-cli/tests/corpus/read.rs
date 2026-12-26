@@ -4,8 +4,8 @@
 
 use std::fs;
 
-use trame_bench::read::{DATA_LIMIT, Data, NotRun, Outcome, Row, render};
 use trame_cli::Failed;
+use trame_cli::corpus::read::{DATA_LIMIT, Data, NotRun, Outcome, Row, render};
 use trame_core::hash::Hash;
 use trame_core::plan;
 
@@ -218,7 +218,7 @@ fn a_file_the_store_does_not_hold_right_is_not_read() {
         ran.has(line);
     }
     let gone = format!(
-        "corpus: t/pair.ksy/{} (gone of nowhere): file missing from the store",
+        "trame corpus: t/pair.ksy/{} (gone of nowhere): file missing from the store",
         Hash::of(b"A\x01")
     );
     has_line(&ran.err, &gone);
@@ -256,7 +256,7 @@ fn a_type_with_no_parser_says_why_once() {
     assert_eq!(ran.err.lines().count(), 3, "{}", ran.err);
     has_line(
         &ran.err,
-        "corpus: t/refused.ksy: description refused: process/argument that is an empty list",
+        "trame corpus: t/refused.ksy: description refused: process/argument that is an empty list",
     );
 }
 

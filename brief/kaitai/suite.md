@@ -115,7 +115,7 @@ it is silent the stricter reading is taken, or the suite decides:
   the order given, then the one that is read. The commands of
   `trame-ksy`, `trame parse`, `trame check` and `suite` take it. The
   variable `KSPATH` of the guide is not read: what a command prints
-  follows from its arguments alone. `corpus read` takes the option
+  follows from its arguments alone. `trame corpus read` takes the option
   since point 63;
 - **The stored form** keeps the text of an expression, and so gains
   the writing `f"..."`. Nothing stored before changes and the

@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
-use trame_cli::Parser;
+use crate::Parser;
 
-use crate::manifest::Entry;
-use crate::written::by_type;
+use super::manifest::Entry;
+use super::written::by_type;
 
 /// How long the pieces are that a file comes in, one after the other.
 const PIECES: [usize; 5] = [1, 70, 1500, 9, 1 << 16];

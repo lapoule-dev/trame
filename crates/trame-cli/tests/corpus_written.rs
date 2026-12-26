@@ -4,9 +4,9 @@
 
 use std::cell::Cell;
 
-use trame_bench::made;
-use trame_bench::swapped;
-use trame_bench::written::{Tally, file};
+use trame_cli::corpus::made;
+use trame_cli::corpus::swapped;
+use trame_cli::corpus::written::{Tally, file};
 use trame_cli::{Comes, Edit, Engine, Parser, given};
 use trame_codec::{Codec, Settings};
 use trame_core::model::Library;

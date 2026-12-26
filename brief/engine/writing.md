@@ -197,13 +197,13 @@ give the same is found out. As built, to confirm.
 
 **How it is held to be right.**
 
-- `corpus write` writes each file of the corpus with no change, then with
+- `trame corpus write` writes each file of the corpus with no change, then with
   changes drawn at random. Each field that was not changed, and that did not
   follow, has to keep its bytes.
 - Files are made from parts drawn at random, whose sizes, counts and
   positions are said in nine ways, encoded or not. What is written has to be,
   byte for byte, the file that is made from the new values at once.
-- `corpus make` prints the values of each file of the corpus as JSON, and
+- `trame corpus make` prints the values of each file of the corpus as JSON, and
   makes the file again from that text: with `_rest`, where it has to be the
   same to the last byte, and without, where it has to give the same values.
 - Texts drawn at random in JSON, YAML and lines are written again: the same to
@@ -242,7 +242,7 @@ Part of what complete writing is (5.10). As built, to confirm:
 - An element inside a text is refused: a text is given whole.
 - A row of Parquet comes and goes in the same way (`--add rows[3]:=...`). It
   names every column, with `null` for no value.
-- `corpus write --elements` takes elements out of the files of the corpus and
+- `trame corpus write --elements` takes elements out of the files of the corpus and
   puts copies of others in, drawn from a seed. What is written is held to the
   values and to the bytes of the file, but for what is told.
 
@@ -274,7 +274,7 @@ compiled, equivalent to the one that reads. As built, to confirm:
   format, and otherwise once what code saves is worth what compiling costs,
   counted by values and by bytes, with no clock.
 - A text is printed by the writer of texts, whichever engine is asked for.
-- `corpus make` makes each file by both, in three ways: with what no value
+- `trame corpus make` makes each file by both, in three ways: with what no value
   says, from the values alone, and without the numbers that follow. Both give
   the same bytes, and code gives up on none.
 - Code gains where a file has many small fields. One long column, and bytes

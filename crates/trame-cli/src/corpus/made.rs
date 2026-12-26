@@ -18,10 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
-use trame_cli::{Made, Making, NotWritten, Parser, Put, given};
+use crate::{Made, Making, NotWritten, Parser, Put, given};
 
-use crate::manifest::Entry;
-use crate::written::by_type;
+use super::manifest::Entry;
+use super::written::by_type;
 
 /// What came of the files of a type.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

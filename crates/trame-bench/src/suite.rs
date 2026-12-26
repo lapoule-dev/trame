@@ -53,7 +53,7 @@ use trame_ksy::kst::{self, Assert, Expected, Expects, Spec};
 use trame_ksy::load::{LoadError, load_from};
 use trame_ksy::yaml;
 
-use crate::read::not_given;
+use trame_cli::corpus::read::not_given;
 
 pub mod asked;
 pub mod data;

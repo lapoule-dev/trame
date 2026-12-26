@@ -1,4 +1,4 @@
-//! The corpus: its manifest, the `corpus` command, and what is told of the
+//! The corpus: its manifest, the command `trame corpus`, and what is told of the
 //! files that both engines read. Nothing comes from the network: the files,
 //! their store and the repositories they come from are made by the tests.
 
@@ -10,6 +10,7 @@ mod manifest;
 mod read;
 mod relations;
 mod text;
+mod times;
 mod write;
 
 use std::ffi::OsStr;
@@ -18,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use trame_bench::manifest::HEADER;
-use trame_bench::read::{Data, Left, Outcome, Row};
+use trame_cli::corpus::manifest::HEADER;
+use trame_cli::corpus::read::{Data, Left, Outcome, Row};
 use trame_core::hash::Hash;
 
 /// An empty directory of a test, removed at the end.
@@ -93,7 +94,8 @@ impl Run {
 
 /// What the command gives.
 fn corpus(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Run {
-    let output = Command::new(env!("CARGO_BIN_EXE_corpus"))
+    let output = Command::new(env!("CARGO_BIN_EXE_trame"))
+        .arg("corpus")
         .args(args)
         .output();
     let output = output.unwrap();

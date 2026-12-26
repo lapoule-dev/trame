@@ -103,7 +103,7 @@ Cost, measured by the worker with a program that is not in the
 repository: compiled, the plans from the model take 1.2 to 3 times
 as long as those by hand on the same files, most on YAML and on
 compact JSON. One rule and one call for each type of the model, and
-nearly three times the fields. `corpus read` reads the three text
+nearly three times the fields. `trame corpus read` reads the three text
 types with the structures of `model::known` since point 63.
 
 ## Point 102. JSON and YAML as the data they write (5.9, points 40 and 53)

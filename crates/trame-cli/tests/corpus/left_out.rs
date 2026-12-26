@@ -1,7 +1,7 @@
 //! Instances left out of the files of a corpus: counted for each file,
 //! compared between the runs, and told apart in the report.
 
-use trame_bench::read::{DATA_LIMIT, Data, Left, Outcome, Row, Told, render};
+use trame_cli::corpus::read::{DATA_LIMIT, Data, Left, Outcome, Row, Told, render};
 use trame_cli::{LeftOut, Missing};
 
 use crate::{fixture, has_line};

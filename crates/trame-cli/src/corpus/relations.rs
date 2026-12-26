@@ -14,12 +14,12 @@ use std::fs;
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use trame_cli::{Engine, Parser, batch};
+use crate::{Engine, Parser, batch};
 use trame_ksy::check::check_from;
 use trame_ksy::relations::table::{self, Known};
 
-use crate::manifest::Entry;
-use crate::store;
+use super::manifest::Entry;
+use super::store;
 
 /// What the files say of a line of the table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -13,10 +13,10 @@ use std::num::NonZero;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use trame_cli::{Making, Parser, Put};
+use crate::{Making, Parser, Put};
 
-use crate::manifest::Entry;
-use crate::written::by_type_on;
+use super::manifest::Entry;
+use super::written::by_type_on;
 
 /// What the files of a type took.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

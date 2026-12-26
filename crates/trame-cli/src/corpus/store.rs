@@ -10,7 +10,7 @@ use std::process::Command;
 
 use trame_core::hash::Hash;
 
-use crate::manifest::Entry;
+use super::manifest::Entry;
 
 /// Where the store holds a file.
 pub fn place(store: &Path, entry: &Entry) -> PathBuf {

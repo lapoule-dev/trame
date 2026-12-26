@@ -217,7 +217,7 @@ last: body}`. What is new since point 40:
 `formats/relations.tsv` does, one line for each field, with the page that
 states it: they are given to a format that is asked for by its name
 (`--format`), and to the corpus commands. A description that is given by its
-path has only what it says itself. `corpus relations` holds each line to the
+path has only what it says itself. `trame corpus relations` holds each line to the
 files of the corpus.
 
 **Checked.** A relation changes nothing of how a file is read: whether it

@@ -2,8 +2,8 @@
 //! neither the manifest of the corpus nor a specification of the suite
 //! gives them a value.
 
-use trame_bench::read::{NotRun, Parsers};
 use trame_bench::suite::Outcome;
+use trame_cli::corpus::read::{NotRun, Parsers};
 use trame_core::lower::NEEDS_VALUES;
 
 use crate::{Suite, asserts};

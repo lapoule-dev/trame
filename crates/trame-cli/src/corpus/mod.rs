@@ -1,14 +1,15 @@
-//! `corpus`: the files the manifest names, in a store outside git.
+//! `trame corpus`: the files the manifest names, in a store outside git.
 //!
 //! ```sh
-//! corpus fetch MANIFEST STORE
-//! corpus check MANIFEST STORE
-//! corpus list MANIFEST
-//! corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
-//! corpus write [--elements] MANIFEST STORE DESCRIPTIONS SEED COUNT
-//! corpus make MANIFEST STORE DESCRIPTIONS
-//! corpus each MANIFEST STORE DESCRIPTIONS
-//! corpus relations MANIFEST STORE DESCRIPTIONS
+//! trame corpus fetch MANIFEST STORE
+//! trame corpus check MANIFEST STORE
+//! trame corpus list MANIFEST
+//! trame corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
+//! trame corpus write [--elements] MANIFEST STORE DESCRIPTIONS SEED COUNT
+//! trame corpus make MANIFEST STORE DESCRIPTIONS
+//! trame corpus each MANIFEST STORE DESCRIPTIONS
+//! trame corpus relations MANIFEST STORE DESCRIPTIONS
+//! trame corpus times MANIFEST STORE DESCRIPTIONS MILLISECONDS
 //! ```
 //!
 //! `fetch` puts in the store the files it does not hold, or holds wrong,
@@ -19,30 +20,33 @@
 //! `read` reads every file the manifest names with the description of its
 //! type, the file of that name under DESCRIPTIONS, with the reference engine
 //! and with compiled code, and writes a report in Markdown (see
-//! [`trame_bench::read`]). A type that has no description there and that
+//! [`read`]). A type that has no description there and that
 //! the model knows as text is read with the structure of the model. A
 //! directory given with `-I` is one where an import that starts with `/`
 //! is looked for before DESCRIPTIONS, as for the commands of `trame-ksy`
-//! and for `suite` ([`trame_bench::args`]).
+//! and for `suite` ([`args`]).
 //!
 //! `write` writes each file back with no change, then with COUNT changes drawn
 //! at random from SEED, one at a time, and says what that gave
-//! ([`trame_bench::written`]). With `--elements`, first, a change takes an
+//! ([`written`]). With `--elements`, first, a change takes an
 //! element out of a list, or puts a copy of one in it
-//! ([`trame_bench::swapped`]). It ends with 1 when something is wrong.
+//! ([`swapped`]). It ends with 1 when something is wrong.
 //!
 //! `make` makes each file again from its values alone, and says which have the
-//! bytes that they had ([`trame_bench::made`]). It ends with 1 when one was
+//! bytes that they had ([`made`]). It ends with 1 when one was
 //! not made, or has other bytes than those that no value says.
 //!
 //! `each` reads each file element by element, in pieces, when the format can
-//! be read so ([`trame_bench::each`]). It ends with 1 when the elements are
+//! be read so ([`each`]). It ends with 1 when the elements are
 //! not those of the whole file.
 //!
 //! `relations` holds each line of `formats/relations.tsv` to the files of its
 //! format, and says how many fields are what it says
-//! ([`trame_bench::relations`]). It ends with 1 when no file holds a line, or
+//! ([`relations`]). It ends with 1 when no file holds a line, or
 //! when something could not be looked at.
+//!
+//! `times` reads each file and makes it again, each for so many milliseconds,
+//! and gives the best times ([`times`]).
 //!
 //! They write to standard output, and what failed to standard error. They
 //! end with 0 when all went well (for `check`, every file is there and
@@ -52,7 +56,16 @@
 //! be read, or for `read` a DESCRIPTIONS that is not a directory or a
 //! directory given with `-I` that cannot be listed.
 
-#![forbid(unsafe_code)]
+pub mod args;
+pub mod each;
+pub mod made;
+pub mod manifest;
+pub mod read;
+pub mod relations;
+pub mod store;
+pub mod swapped;
+pub mod times;
+pub mod written;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -62,27 +75,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use trame_bench::each;
-use trame_bench::made;
-use trame_bench::manifest::{self, Entry};
-use trame_bench::read;
-use trame_bench::relations;
-use trame_bench::store::{self, State};
-use trame_bench::times;
-use trame_bench::written;
+use manifest::Entry;
+use store::State;
 use trame_ksy::gallery;
 use trame_ksy::relations::table;
 
 const USAGE: &str = "\
-usage: corpus fetch MANIFEST STORE
-       corpus check MANIFEST STORE
-       corpus list MANIFEST
-       corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
-       corpus write [--elements] MANIFEST STORE DESCRIPTIONS SEED COUNT
-       corpus make MANIFEST STORE DESCRIPTIONS
-       corpus each MANIFEST STORE DESCRIPTIONS
-       corpus relations MANIFEST STORE DESCRIPTIONS
-       corpus times MANIFEST STORE DESCRIPTIONS MILLISECONDS
+usage: trame corpus fetch MANIFEST STORE
+       trame corpus check MANIFEST STORE
+       trame corpus list MANIFEST
+       trame corpus read [-I DIRECTORY]... MANIFEST STORE DESCRIPTIONS
+       trame corpus write [--elements] MANIFEST STORE DESCRIPTIONS SEED COUNT
+       trame corpus make MANIFEST STORE DESCRIPTIONS
+       trame corpus each MANIFEST STORE DESCRIPTIONS
+       trame corpus relations MANIFEST STORE DESCRIPTIONS
+       trame corpus times MANIFEST STORE DESCRIPTIONS MILLISECONDS
 
 fetch   puts in STORE the files MANIFEST names that it does not hold
 check   says which files are missing from STORE or differ
@@ -141,7 +148,7 @@ enum Command {
 }
 
 fn args(given: &[OsString]) -> Option<(Command, &Path)> {
-    let (dirs, others) = trame_bench::args::given(given)?;
+    let (dirs, others) = args::given(given)?;
     let (command, rest) = others.split_first()?;
     let (command, manifest) = match (command.to_str()?, rest) {
         ("read", [manifest, store, descriptions]) => {
@@ -215,7 +222,7 @@ fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
     let name = format!("{}/{}", entry.kind, entry.hash);
     let from = format!("{} of {}", entry.path, entry.source);
     let failed = |why: &dyn std::fmt::Display| {
-        eprintln!("corpus: {name} ({from}): {why}");
+        eprintln!("trame corpus: {name} ({from}): {why}");
         (None, false)
     };
     match command {
@@ -250,7 +257,7 @@ fn report(
     dirs: &[PathBuf],
     out: &mut impl Write,
 ) -> io::Result<bool> {
-    let mut failed = |why: &str| eprintln!("corpus: {why}");
+    let mut failed = |why: &str| eprintln!("trame corpus: {why}");
     let rows = read::read_from(entries, store, descriptions, dirs, &mut failed);
     // The name only: the report holds no path of this machine.
     let name = manifest.file_name().unwrap_or_default();
@@ -286,9 +293,9 @@ fn run(command: &Command, entries: &[Entry], out: &mut impl Write) -> io::Result
     Ok(right == entries.len())
 }
 
-fn main() -> ExitCode {
-    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let Some((command, manifest)) = args(&given) else {
+/// Runs the command with these arguments, those after `trame corpus`.
+pub fn command(given: &[OsString]) -> ExitCode {
+    let Some((command, manifest)) = args(given) else {
         eprint!("{USAGE}");
         return ExitCode::from(2);
     };
@@ -298,7 +305,7 @@ fn main() -> ExitCode {
     let entries = match entries {
         Ok(entries) => entries,
         Err(error) => {
-            eprintln!("corpus: {}: {error}", manifest.display());
+            eprintln!("trame corpus: {}: {error}", manifest.display());
             return ExitCode::from(2);
         }
     };
@@ -310,12 +317,12 @@ fn main() -> ExitCode {
             dirs,
         } => {
             if !descriptions.is_dir() {
-                eprintln!("corpus: {}: not a directory", descriptions.display());
+                eprintln!("trame corpus: {}: not a directory", descriptions.display());
                 return ExitCode::from(2);
             }
             let not_listed = |dir| Some((dir, fs::read_dir(dir).err()?));
             if let Some((dir, error)) = dirs.iter().find_map(not_listed) {
-                eprintln!("corpus: {}: {error}", dir.display());
+                eprintln!("trame corpus: {}: {error}", dir.display());
                 return ExitCode::from(2);
             }
             report(manifest, &entries, store, descriptions, dirs, out)
@@ -369,7 +376,7 @@ fn main() -> ExitCode {
             let known = match table::known() {
                 Ok(known) => known,
                 Err(error) => {
-                    eprintln!("corpus: {error}");
+                    eprintln!("trame corpus: {error}");
                     return ExitCode::from(2);
                 }
             };

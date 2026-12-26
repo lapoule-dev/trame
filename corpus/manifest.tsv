@@ -1,5 +1,5 @@
 # The files of the corpus; they are in a store outside git (BRIEF.md, section 9).
-# Read with `cargo run -p trame-bench --bin corpus`. A licence is what the source
+# Read with `trame corpus`. A licence is what the source
 # states: for the file where it does, else for its repository, which may not
 # cover files that the repository took from others.
 # mathiasbynens/small waives all rights in the words of CC0, without naming it.

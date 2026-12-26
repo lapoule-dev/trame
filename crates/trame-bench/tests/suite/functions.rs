@@ -1,8 +1,8 @@
 //! Functions of `process` in the benchmark: what the judge of the suite is
 //! given, and what is said of a description that needs another.
 
-use trame_bench::read::{NotRun, Parsers};
 use trame_bench::suite::{Engines, Outcome};
+use trame_cli::corpus::read::{NotRun, Parsers};
 
 use crate::{Suite, asserts, kaitai, row_of};
 

@@ -1,8 +1,8 @@
 //! What the judge of the suite says of types that a description names and
 //! does not define: their values are what the data of trame says of them.
 
-use trame_bench::read::{NotRun, Parsers};
 use trame_bench::suite::{Engines, Outcome};
+use trame_cli::corpus::read::{NotRun, Parsers};
 
 use crate::{Suite, asserts, kaitai, over};
 
