@@ -193,3 +193,15 @@ fn an_instance_whose_choice_takes_no_case_is_nothing() {
         "#,
     );
 }
+
+/// What a structure was handed is not known in the end where it was one that
+/// may have been nothing by then: it is told, and Kaitai has `false`.
+#[test]
+fn what_was_handed_too_early_is_not_in_the_data() {
+    reads(
+        r#"
+        seq: [{id: n, type: u1}, {id: o, type: p(r)}, {id: y, size: 2}], instances: {r: {pos: 0, type: u1, if: _io.pos > 2}, q: {pos: 0, type: p(r)}}, types: {p: {params: [{id: i, type: u1}], seq: [{id: a, type: u1}], instances: {w: {value: 'i == 1'}}}}
+            => 01 02 03 04 => {"n":1,"o":{"a":2},"y":"0304","r":1,"q":{"a":1,"w":true}}
+        "#,
+    );
+}
