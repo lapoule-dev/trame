@@ -47,6 +47,22 @@ Decision of the maintainer (2026-12-26): a search gives candidates, not one
 candidate. What is shown of them shows only what is possible (section 8.0):
 an impossible format is not shown.
 
+Decision of the maintainer (2026-12-26): a search, whichever it is, uses the
+scores of the several criteria and their combination, with a criterion to
+stop or with a system of optimisation, to select candidates and to predict
+the tree of likelihood.
+
+Readings, to confirm:
+
+- The combination of the scores is the search's: it is how a search
+  selects. The scorer gives the criteria apart (section 6).
+- The tree of likelihood is what a search gives: the candidates that are
+  possible, with what they share at the root and what tells them apart in
+  the branches, each with its scores.
+- What stops a search is not decided. Proposed: the ambiguity that is left
+  goes under a threshold, or the candidates that come first have not changed
+  for so many trials, or the budget is spent (section 8.4).
+
 ## 8.0 Only the possible is proposed
 
 The extraordinary must stay reachable. The impossible must not be proposable.

@@ -218,6 +218,12 @@ inference, the version spaces, the scores that are proper.
   its credibility; the tree in which the islands join as the level goes
   down, which shows without distortion what a map in two dimensions would
   distort; the bits of ambiguity that are left, file after file.
+- *No histogram in three dimensions*, asked on 2026-12-26: it counts
+  candidates in boxes and loses which candidate is where, and its
+  perspective hides values. For the tree of likelihood, a diagram in
+  layers whose widths are the credibility; for several criteria, parallel
+  axes with one line for each candidate, the front brought out; for what a
+  search has left to do, the bits of ambiguity trial after trial.
 - *Limits.* Only what a search explored can be shown, and what it did not
   explore is not thereby impossible. Two descriptions that say the same of
   every file there is are one point: an intervention or one more file tells

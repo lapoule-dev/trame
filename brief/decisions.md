@@ -33,6 +33,7 @@ gives no other date.
 | The judge gives four answers kept apart: gates, cost, acceptance, confidence. A search sees the first two alone (2026-12-26) | 6 |
 | Rather than a judge, a scorer, with several criteria (2026-12-26) | 6 |
 | A search gives candidates, not one candidate (2026-12-26) | 1, 8 |
+| A search, whichever it is, uses the scores of the several criteria and their combination, with a criterion to stop or a system of optimisation, to select candidates and predict the tree of likelihood (2026-12-26) | 8 |
 | What is shown of the candidates shows only what is possible: an impossible format is not shown (2026-12-26) | 1, 8, 8.0 |
 | The cost that the judge gives is the size of a real message, not only a formula (2026-12-24) | 6.2 |
 | Files and compiled formats are spread over machines, scatter-gather; discovery is distributed over processes and hosts; an operator for Kubernetes is wished for (2026-12-24) | 8.4 |
