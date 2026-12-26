@@ -189,100 +189,158 @@ pub fn eval(expr: &Expr, env: &dyn Env) -> Result<Value, EvalError> {
     ev(expr, env, 1)
 }
 
+/// Works out an expression that is `depth` deep. It calls itself through one
+/// function for each kind of expression, which holds what that kind needs and
+/// no more: the less a level takes of the stack, the deeper they may be.
 fn ev(expr: &Expr, env: &dyn Env, depth: usize) -> Result<Value, EvalError> {
     // Trees built by hand are not bounded by the parser.
     if depth > MAX_DEPTH {
         return Err(EvalError::TooDeep);
     }
-    let sub = |e: &Expr| ev(e, env, depth + 1);
-    // The same, for what looks at the value.
-    let seen = |e: &Expr| env.whole(sub(e)?);
-    Ok(match expr {
-        Expr::Int(v) => Value::Int(*v),
-        Expr::Float(v) => Value::Float(*v),
-        Expr::Str(s) => Value::Str(s.clone()),
-        Expr::Bool(v) => Value::Bool(*v),
-        Expr::Name(name) => env.name(name)?,
-        Expr::EnumLit { path, label } => env.enum_value(path, label)?,
-        Expr::Array(items) => match env.lists_are_bytes().then(|| listed(items)).flatten() {
-            Some(bytes) => Value::Bytes(bytes),
-            None => {
-                let item = |item| env.item(sub(item)?);
-                let given = items.iter().map(item).collect::<Result<_, _>>()?;
-                Value::Array(match env.lists_are_bytes() {
-                    true => alike(given, |of| env.is_float(&items[of])),
-                    false => given,
-                })
+    let inside = Inside {
+        env,
+        depth: depth + 1,
+    };
+    match expr {
+        Expr::Int(v) => Ok(Value::Int(*v)),
+        Expr::Float(v) => Ok(Value::Float(*v)),
+        Expr::Str(s) => Ok(Value::Str(s.clone())),
+        Expr::Bool(v) => Ok(Value::Bool(*v)),
+        Expr::Name(name) => env.name(name),
+        Expr::EnumLit { path, label } => env.enum_value(path, label),
+        Expr::Array(items) => inside.list(items),
+        Expr::Unary(op, a) => inside.unary(*op, a),
+        Expr::Binary(op @ (BinOp::And | BinOp::Or), a, b) => inside.sides(*op, a, b),
+        Expr::Binary(op, a, b) => inside.two(*op, a, b),
+        Expr::Ternary(cond, a, b) => inside.either(cond, a, b),
+        Expr::Member(base, name) => inside.member(base, name),
+        Expr::Call(base, name, args) => inside.call(base, name, args),
+        Expr::Index(base, index) => inside.element(base, index),
+        Expr::Cast(base, ty) => inside.sub(base).and_then(|value| env.cast(value, ty)),
+        Expr::SizeOf { ty, bits } => env.size_of(ty, *bits).map(Value::Int),
+        Expr::Interp(parts) => inside.text(parts),
+    }
+}
+
+/// What is inside an expression: what its names are, and how deep it is.
+#[derive(Clone, Copy)]
+struct Inside<'a> {
+    env: &'a dyn Env,
+    depth: usize,
+}
+
+impl Inside<'_> {
+    fn sub(self, expr: &Expr) -> Result<Value, EvalError> {
+        ev(expr, self.env, self.depth)
+    }
+
+    /// The same, for what looks at the value.
+    fn seen(self, expr: &Expr) -> Result<Value, EvalError> {
+        self.env.whole(self.sub(expr)?)
+    }
+
+    fn all_seen(self, exprs: &[Expr]) -> Result<Vec<Value>, EvalError> {
+        exprs.iter().map(|expr| self.seen(expr)).collect()
+    }
+
+    /// A list that is written out.
+    fn list(self, items: &[Expr]) -> Result<Value, EvalError> {
+        let bytes = self.env.lists_are_bytes();
+        if let Some(bytes) = bytes.then(|| listed(items)).flatten() {
+            return Ok(Value::Bytes(bytes));
+        }
+        let item = |item| self.env.item(self.sub(item)?);
+        let given = items.iter().map(item).collect::<Result<_, _>>()?;
+        Ok(Value::Array(match bytes {
+            true => alike(given, |of| self.env.is_float(&items[of])),
+            false => given,
+        }))
+    }
+
+    fn unary(self, op: UnOp, a: &Expr) -> Result<Value, EvalError> {
+        unary(op, self.seen(a)?)
+    }
+
+    /// `and` and `or` only evaluate what they need.
+    fn sides(self, op: BinOp, a: &Expr, b: &Expr) -> Result<Value, EvalError> {
+        let holds = match self.side(op, a)? {
+            holds if holds == (op == BinOp::And) => self.side(op, b)?,
+            holds => holds,
+        };
+        Ok(Value::Bool(holds))
+    }
+
+    /// Whether a side holds.
+    fn side(self, op: BinOp, expr: &Expr) -> Result<bool, EvalError> {
+        let name = match op {
+            BinOp::And => "and",
+            _ => "or",
+        };
+        truth(name, self.seen(expr)?)
+    }
+
+    fn two(self, op: BinOp, a: &Expr, b: &Expr) -> Result<Value, EvalError> {
+        binary(op, self.seen(a)?, self.seen(b)?)
+    }
+
+    /// `?:` only evaluates the side that it takes.
+    fn either(self, cond: &Expr, a: &Expr, b: &Expr) -> Result<Value, EvalError> {
+        let (taken, other) = match truth("?:", self.seen(cond)?)? {
+            true => (a, b),
+            false => (b, a),
+        };
+        // An integer or a float is a float, whichever it is, and so are
+        // those of a list or of another.
+        let value = self.sub(taken)?;
+        match value {
+            Value::Str(_) | Value::Bool(_) | Value::Float(_) => Ok(value),
+            _ if self.env.is_float(other) => Ok(floats(self.env.whole(value)?)),
+            _ => Ok(value),
+        }
+    }
+
+    fn member(self, base: &Expr, name: &str) -> Result<Value, EvalError> {
+        if name == "_sizeof"
+            && let Some(size) = self.env.size_of_named(base)
+        {
+            return size;
+        }
+        match self.sub(base)? {
+            Value::Obj(obj) => self.env.member(obj, name),
+            value => method(value, name, &[]),
+        }
+    }
+
+    fn call(self, base: &Expr, name: &str, args: &[Expr]) -> Result<Value, EvalError> {
+        let base = self.seen(base)?;
+        method(base, name, &self.all_seen(args)?)
+    }
+
+    fn element(self, base: &Expr, index: &Expr) -> Result<Value, EvalError> {
+        let (base, index) = (self.sub(base)?, self.seen(index)?);
+        let element = match (&base, &index) {
+            (Value::Obj(obj), Value::Int(at)) => self.env.element(*obj, *at),
+            _ => None,
+        };
+        match element {
+            Some(element) => element,
+            None => index_into(self.env.whole(base)?, index),
+        }
+    }
+
+    /// A string is put as it is and an integer in decimal, as `to_s` writes
+    /// it. How a value of another kind is written is not known.
+    fn text(self, parts: &[Expr]) -> Result<Value, EvalError> {
+        let mut text = String::new();
+        for part in parts {
+            match self.seen(part)? {
+                Value::Str(value) => text.push_str(&value),
+                Value::Int(value) => text.push_str(&value.to_string()),
+                other => return Err(mismatch("f\"\"", &[&other])),
             }
-        },
-        Expr::Unary(op, a) => unary(*op, seen(a)?)?,
-        // `and`, `or` and `?:` only evaluate what they need.
-        Expr::Binary(BinOp::And, a, b) => {
-            Value::Bool(truth("and", seen(a)?)? && truth("and", seen(b)?)?)
         }
-        Expr::Binary(BinOp::Or, a, b) => {
-            Value::Bool(truth("or", seen(a)?)? || truth("or", seen(b)?)?)
-        }
-        Expr::Binary(op, a, b) => binary(*op, seen(a)?, seen(b)?)?,
-        Expr::Ternary(cond, a, b) => {
-            let (taken, other) = match truth("?:", seen(cond)?)? {
-                true => (a, b),
-                false => (b, a),
-            };
-            // An integer or a float is a float, whichever it is, and so are
-            // those of a list or of another.
-            let value = sub(taken)?;
-            match value {
-                Value::Str(_) | Value::Bool(_) | Value::Float(_) => value,
-                _ if env.is_float(other) => floats(env.whole(value)?),
-                _ => value,
-            }
-        }
-        Expr::Member(base, name) => {
-            let size = match name.as_str() {
-                "_sizeof" => env.size_of_named(base),
-                _ => None,
-            };
-            match size {
-                Some(size) => size?,
-                None => match sub(base)? {
-                    Value::Obj(obj) => env.member(obj, name)?,
-                    value => method(value, name, &[])?,
-                },
-            }
-        }
-        Expr::Call(base, name, args) => {
-            let base = seen(base)?;
-            let args: Vec<Value> = args.iter().map(seen).collect::<Result<_, _>>()?;
-            method(base, name, &args)?
-        }
-        Expr::Index(base, index) => {
-            let (base, index) = (sub(base)?, seen(index)?);
-            let element = match (&base, &index) {
-                (Value::Obj(obj), Value::Int(at)) => env.element(*obj, *at),
-                _ => None,
-            };
-            match element {
-                Some(element) => element?,
-                None => index_into(env.whole(base)?, index)?,
-            }
-        }
-        Expr::Cast(base, ty) => env.cast(sub(base)?, ty)?,
-        Expr::SizeOf { ty, bits } => Value::Int(env.size_of(ty, *bits)?),
-        // A string is put as it is and an integer in decimal, as `to_s`
-        // writes it. How a value of another kind is written is not known.
-        Expr::Interp(parts) => {
-            let mut text = String::new();
-            for part in parts {
-                match seen(part)? {
-                    Value::Str(value) => text.push_str(&value),
-                    Value::Int(value) => text.push_str(&value.to_string()),
-                    other => return Err(mismatch("f\"\"", &[&other])),
-                }
-            }
-            Value::Str(text)
-        }
-    })
+        Ok(Value::Str(text))
+    }
 }
 
 /// The items of a list that is written out, as Kaitai takes them: with a
