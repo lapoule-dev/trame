@@ -17,6 +17,7 @@ use super::numbers::word;
 use super::parents::otherwise;
 use super::process::decodes;
 use super::scope::{It, Scope};
+use super::skipped::may_skip;
 use super::unsigned::{Span, either_way, held_as, read_unsigned, signs_apart};
 use super::until::rounds_until;
 use super::{Cut, Field, Lowerer, Reading, Worth};
@@ -445,7 +446,9 @@ impl<'a> Lowerer<'a> {
                     (scope.taken, scope.past) = stood;
                     let mut body = self.perhaps(scope, |own, scope| own.of_no_case(scope, attr));
                     body.extend(self.none_read(scope, attr, value));
-                    body.extend(kind.map(|kind| set(kind, 0)));
+                    // The last element is still the one before.
+                    let passed = may_skip(attr) && scope.again.is_none();
+                    body.extend(kind.filter(|_| !passed).map(|kind| set(kind, 0)));
                     body.extend(self.adds(scope, false));
                     Op::Seq(body)
                 });

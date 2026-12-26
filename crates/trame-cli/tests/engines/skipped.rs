@@ -1,7 +1,7 @@
 //! A repeated choice of types where a round may read nothing: Kaitai adds
 //! nothing to the array then. The values are those of its reader in Python.
 
-use trame_testing::engines::read;
+use trame_testing::engines::{read, reads};
 
 /// An array of the types that a choice on the round names, asked `asked`.
 fn array(cases: &str, rounds: &str, asked: &str) -> String {
@@ -92,4 +92,29 @@ seq:
     let bytes = b"\x01\x01\x01";
     assert_eq!(read(&on("a[_index - 2]"), bytes), r#"{"a":[1,1,1]}"#);
     assert_eq!(read(&on("a[_index - 1]"), bytes), "no match");
+}
+
+/// A round that adds nothing leaves the last element what it was, whichever
+/// of the types it is of.
+#[test]
+fn the_last_element_is_the_last_that_was_added() {
+    reads(
+        r#"
+        seq: [{id: t, size: 4, type: ns}, {id: x, type: {switch-on: 't.n[_index]', cases: {1: one, 2: two}}, repeat: expr, repeat-expr: 4}, {id: z, size: x.last.as<one>.a}], types: {ns: {seq: [{id: n, type: u1, repeat: eos}]}, one: {seq: [{id: a, type: u1}]}, two: {seq: [{id: b, type: u1}]}}
+            => 01 01 00 00 01 02 07 08 => {"t":{"n":[1,1,0,0]},"x":[{"a":1},{"a":2}],"z":"0708"}
+        => 00 02 01 00 01 02 07 08 => {"t":{"n":[0,2,1,0]},"x":[{"b":1},{"a":2}],"z":"0708"}
+        => 01 02 00 00 01 02 07 08 => no match
+        => 00 00 00 00 01 02 => no match
+        seq: [{id: t, size: 4, type: ns}, {id: x, type: {switch-on: 't.n[_index]', cases: {1: one, 2: two}}, repeat: until, repeat-until: '_.as<one>.a == 2 or _index == 3'}, {id: z, type: u1}], types: {ns: {seq: [{id: n, type: u1, repeat: eos}]}, one: {seq: [{id: a, type: u1}]}, two: {seq: [{id: b, type: u1}]}}
+            => 01 00 00 01 01 02 07 => {"t":{"n":[1,0,0,1]},"x":[{"a":1},{"a":2}],"z":7}
+        => 01 00 01 00 01 02 07 => {"t":{"n":[1,0,1,0]},"x":[{"a":1},{"a":2}],"z":7}
+        => 01 00 00 00 01 07 => {"t":{"n":[1,0,0,0]},"x":[{"a":1}],"z":7}
+        seq: [{id: n, type: u1}, {id: h, type: hold, repeat: expr, repeat-expr: 2}], types: {ns: {seq: [{id: n, type: u1, repeat: eos}]}, hold: {seq: [{id: t, size: 2, type: ns}, {id: x, type: {switch-on: 't.n[_index]', cases: {1: one, 2: two}}, repeat: expr, repeat-expr: _parent.n}, {id: z, type: u1, if: x.last.as<one>.a == 2}]}, one: {seq: [{id: a, type: u1}]}, two: {seq: [{id: b, type: u1}]}}
+            => 02 01 00 02 07 00 01 02 08 => {"n":2,"h":[{"t":{"n":[1,0]},"x":[{"a":2}],"z":7},{"t":{"n":[0,1]},"x":[{"a":2}],"z":8}]}
+        => 02 01 00 02 07 00 00 08 => no match
+        seq: [{id: n, type: u1}, {id: d, size: 2, type: ns}], instances: {x: {pos: 3, type: {switch-on: 'd.n[_index]', cases: {1: one, 2: two}}, repeat: expr, repeat-expr: n}, y: {value: x.last.as<one>.a}}, types: {ns: {seq: [{id: n, type: u1, repeat: eos}]}, one: {seq: [{id: a, type: u1}]}, two: {seq: [{id: b, type: u1}]}}
+            => 02 01 00 05 06 => {"n":2,"d":{"n":[1,0]},"x":[{"a":5}],"y":5}
+        => 02 00 01 05 06 => {"n":2,"d":{"n":[0,1]},"x":[{"a":5}],"y":5}
+        "#,
+    );
 }
