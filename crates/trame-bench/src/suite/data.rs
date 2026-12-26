@@ -77,6 +77,11 @@ impl<'a> Data<'a> {
         self.values.show(value)
     }
 
+    /// Whether a value is that of what was not read, or that has none.
+    fn is_nothing(&self, value: &Value) -> bool {
+        Values::<Json<'a>>::is_nothing(value)
+    }
+
     /// Whether a value read is the one a specification expects.
     ///
     /// Two values of different kinds are not the same, but for a number and
@@ -85,6 +90,7 @@ impl<'a> Data<'a> {
     /// the digits that four bytes keep.
     pub fn agrees(&self, found: &Value, expected: &Value) -> bool {
         match (found, expected) {
+            _ if self.is_nothing(found) => self.is_nothing(expected),
             (Value::Obj(found), Value::Obj(expected)) => found == expected,
             (Value::Float(x), Value::Float(y)) => {
                 let narrow = |x: f64| x as f32;

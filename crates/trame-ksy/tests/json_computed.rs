@@ -165,7 +165,7 @@ fn instances_are_in_the_order_they_are_declared_with_the_names_they_say() {
         seq: [{id: a, type: u1}, {id: b, type: u1, if: a == 1}],
             instances: {held: {value: a, if: a == 1}, not_read: {value: b}, is_there: {value: a, if: held == 1}, uses: {value: b + 1}}
           => 0102 => {"a":1,"b":2,"held":1,"not_read":2,"is_there":1,"uses":3}
-        => 03 => {"a":3}; is_there (t/is_there): it cannot be worked out: value of what was not read; uses (t/uses): it cannot be worked out: value of what was not read
+        => 03 => {"a":3}; uses (t/uses): it cannot be worked out: value of what was not read
         # Each value that a file does not let work out is told.
         seq: [{id: count, type: u1}, {id: all, type: one, repeat: expr, repeat-expr: count}], instances: {far: {pos: 200, type: u1}, near: {value: far}},
             types: {one: {seq: [{id: a, type: u1}], instances: {ratio: {value: 12 / a}, nth: {value: '_parent.all[a]'}, number: {value: '"x".to_i + a', if: a == 3}, seen: {value: '_parent.as<one>', if: a == 3}}}}

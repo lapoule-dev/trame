@@ -133,6 +133,14 @@ pub trait Env {
         Ok(value)
     }
 
+    /// Whether a value is that of something which has none, as an instance of
+    /// Kaitai whose condition says no. It is equal to another such value and
+    /// to nothing else, and it is a condition that does not hold.
+    fn is_none(&self, value: &Value) -> bool {
+        let _ = value;
+        false
+    }
+
     /// The same for an item of a list that is written, which may be nothing
     /// where the environment has something of that kind.
     fn item(&self, value: Value) -> Result<Value, EvalError> {
@@ -258,34 +266,55 @@ impl Inside<'_> {
     }
 
     fn unary(self, op: UnOp, a: &Expr) -> Result<Value, EvalError> {
-        unary(op, self.seen(a)?)
+        let value = self.sub(a)?;
+        match op {
+            UnOp::Not if self.env.is_none(&value) => Ok(Value::Bool(true)),
+            _ => unary(op, self.env.whole(value)?),
+        }
     }
 
-    /// `and` and `or` only evaluate what they need.
+    /// `and` and `or` only evaluate what they need. Their value is that of
+    /// the side that says what they are.
     fn sides(self, op: BinOp, a: &Expr, b: &Expr) -> Result<Value, EvalError> {
-        let holds = match self.side(op, a)? {
-            holds if holds == (op == BinOp::And) => self.side(op, b)?,
-            holds => holds,
-        };
-        Ok(Value::Bool(holds))
+        match self.side(op, a)? {
+            (_, holds) if holds == (op == BinOp::And) => Ok(self.side(op, b)?.0),
+            (value, _) => Ok(value),
+        }
     }
 
-    /// Whether a side holds.
-    fn side(self, op: BinOp, expr: &Expr) -> Result<bool, EvalError> {
+    /// What a side is worth, and whether it holds.
+    fn side(self, op: BinOp, expr: &Expr) -> Result<(Value, bool), EvalError> {
+        let value = self.sub(expr)?;
+        if self.env.is_none(&value) {
+            return Ok((value, false));
+        }
         let name = match op {
             BinOp::And => "and",
             _ => "or",
         };
-        truth(name, self.seen(expr)?)
+        let holds = truth(name, self.env.whole(value)?)?;
+        Ok((Value::Bool(holds), holds))
     }
 
     fn two(self, op: BinOp, a: &Expr, b: &Expr) -> Result<Value, EvalError> {
-        binary(op, self.seen(a)?, self.seen(b)?)
+        let (a, b) = (self.sub(a)?, self.sub(b)?);
+        let (none, other) = (self.env.is_none(&a), self.env.is_none(&b));
+        if !(none || other) || !op.is_equality() {
+            return binary(op, self.env.whole(a)?, self.env.whole(b)?);
+        }
+        // What has a value has to be there to be compared.
+        if !none {
+            self.env.whole(a)?;
+        }
+        if !other {
+            self.env.whole(b)?;
+        }
+        Ok(Value::Bool((none == other) == (op == BinOp::Eq)))
     }
 
     /// `?:` only evaluates the side that it takes.
     fn either(self, cond: &Expr, a: &Expr, b: &Expr) -> Result<Value, EvalError> {
-        let (taken, other) = match truth("?:", self.seen(cond)?)? {
+        let (taken, other) = match self.holds(cond)? {
             true => (a, b),
             false => (b, a),
         };
@@ -297,6 +326,11 @@ impl Inside<'_> {
             _ if self.env.is_float(other) => Ok(floats(self.env.whole(value)?)),
             _ => Ok(value),
         }
+    }
+
+    fn holds(self, cond: &Expr) -> Result<bool, EvalError> {
+        let cond = self.sub(cond)?;
+        Ok(!self.env.is_none(&cond) && truth("?:", self.env.whole(cond)?)?)
     }
 
     fn member(self, base: &Expr, name: &str) -> Result<Value, EvalError> {
