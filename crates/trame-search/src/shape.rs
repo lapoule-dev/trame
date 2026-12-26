@@ -81,6 +81,11 @@ pub(crate) fn number(prim: Prim) -> Attr {
     Attr::new(What::Number(Number::Exact(prim)))
 }
 
+/// So many bits, the first of a byte highest.
+pub(crate) fn bits(width: u8) -> Attr {
+    Attr::new(What::Bits { width, order: None })
+}
+
 /// A field that has to be worth an expression: the run refuses a file
 /// where it is not.
 pub(crate) fn given(attr: Attr, equal: Expr) -> Attr {
@@ -176,7 +181,11 @@ fn fixed(attr: &Attr) -> Option<u64> {
 /// otherwise: its condition is that the stream has as many bytes left as
 /// the field takes.
 pub(crate) fn has_room(attr: &Attr) -> bool {
-    attr.cond.is_some() && attr.cond == fixed(attr).map(room)
+    // Bits are read from one byte or two: the first field of bits made of
+    // a field keeps its condition.
+    let bits = matches!(attr.what, What::Bits { .. }) && attr.extent.is_none();
+    let of_bits = bits && [1, 2].iter().any(|bytes| attr.cond == Some(room(*bytes)));
+    attr.cond.is_some() && (attr.cond == fixed(attr).map(room) || of_bits)
 }
 
 /// `_.tag == value`: what the last record of a chain is.
@@ -295,8 +304,8 @@ pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Option<Libr
     Some(library)
 }
 
-/// The description with these fields in the place of one: a number in
-/// the place of a leaf, in its sequence. The first keeps the
+/// The description with these fields in the place of one: a number or
+/// bits in the place of a leaf, in its sequence. The first keeps the
 /// condition of the field. One field in the place of one is the same
 /// field, which keeps its name: the expressions that name it name it
 /// still. They keep nothing else of it. The field is plain bytes, a number
@@ -556,13 +565,17 @@ mod tests {
 
     #[test]
     fn fields_that_take_the_place_of_one_keep_its_condition_on_the_first() {
-        let one = || number(Prim::from_name("u1").unwrap());
         let library = of(vec![when_room(bytes(2), 2), to_end()]);
-        let two = replace(&library, &at(0), vec![one(), one()]).unwrap();
+        let two = replace(&library, &at(0), vec![bits(3), bits(13)]).unwrap();
         let cond = Some(room(2));
-        assert_eq!(two, of(vec![Attr { cond, ..one() }, one(), to_end()]));
+        assert_eq!(two, of(vec![Attr { cond, ..bits(3) }, bits(13), to_end()]));
+        // Bits that are there when there is room for their bytes are a
+        // field of that kind still, whatever a field of bits is cut again.
+        let first = &two.roots[0].seq[0];
+        assert!(has_room(first) && !has_room(&two.roots[0].seq[1]));
+        assert!(has_room(&when_room(bits(3), 1)) && !has_room(&when_room(bits(3), 3)));
         // No field there, and no field to put: nothing.
-        assert_eq!(replace(&library, &at(2), vec![one()]), None);
+        assert_eq!(replace(&library, &at(2), vec![bits(8)]), None);
         assert_eq!(replace(&library, &at(0), Vec::new()), None);
         // Bytes that are read by a field are not one leaf: nothing.
         let read_by = Attr {
@@ -573,8 +586,8 @@ mod tests {
             ..bytes(2)
         };
         let switched = of(vec![bytes(1), read_by]);
-        assert_eq!(replace(&switched, &at(1), vec![one(), one()]), None);
-        assert!(replace(&switched, &at(0), vec![one()]).is_some());
+        assert_eq!(replace(&switched, &at(1), vec![bits(16)]), None);
+        assert!(replace(&switched, &at(0), vec![bits(8)]).is_some());
         // A number that has to be worth something.
         let size = given(number(Prim::from_name("u2be").unwrap()), size());
         let whole = replace(&library, &at(0), vec![size.clone()]).unwrap();
@@ -603,7 +616,7 @@ mod tests {
         assert_eq!(ids(&chain), [TAG, LENGTH, "f2"]);
         let whole = replace(&chain, &length, vec![size]).unwrap();
         assert_eq!(ids(&whole), [TAG, LENGTH, "f2"]);
-        let two = replace(&chain, &length, vec![one(), one()]).unwrap();
+        let two = replace(&chain, &length, vec![bits(3), bits(13)]).unwrap();
         assert_eq!(ids(&two), [TAG, "f1", "f2", "f3"]);
     }
 

@@ -7,14 +7,14 @@
 //! bytes to the end of the file.
 //!
 //! A **move** changes one leaf of a candidate into something that says more
-//! ([`moves`], [`more`]): a leaf of plain bytes, or a number that a move
-//! made of one. It is proposed from the bytes that the leaf covers in every
-//! file ([`views`]), and from what is around it there, the stream that
-//! holds it, with an estimate of the bits it would gain in all. The best
-//! few are then **verified**: the description is built, read and written
-//! back on every file seen, and scored by the scorer. Only a candidate that
-//! is possible enters the tree. One that is not is counted in the ledger
-//! and dropped: it is never shown.
+//! ([`moves`], [`more`]): a leaf of plain bytes, or a number or bits that a
+//! move made of one. It is proposed from the bytes that the leaf covers in
+//! every file ([`views`]), and from what is around it there, the stream
+//! that holds it, with an estimate of the bits it would gain in all. The
+//! best few are then **verified**: the description is built, read and
+//! written back on every file seen, and scored by the scorer. Only a
+//! candidate that is possible enters the tree. One that is not is counted
+//! in the ledger and dropped: it is never shown.
 //!
 //! The search looks for the description that is expected to save the most
 //! on a file never seen. The **value** of a candidate is
@@ -51,18 +51,19 @@
 //! search sees them.
 //!
 //! Each candidate tells its **claims**: the constants, the chains, the
-//! numbers put on a leaf whose size the description does not fix, and the
-//! numbers that are the size of their stream, among the moves that led to
-//! it, each with how many of the files seen had the place it speaks of
-//! ([`Claim`]). A file never seen that has other bytes where a constant is
-//! said, whose records do not walk, that has fewer bytes than a number
-//! where no size was said, or whose number is not what it has to be, is
-//! refused. A constant that every file seen starts with at its first byte,
-//! or ends with at its last, is a claim of its own kind, a **signature**:
-//! it is taken as a rule of the format and not as a habit of the files
-//! seen, so that its risk is not counted ([`predicted_read`]). The share of
-//! new files that a candidate is expected to read follows from its claims
-//! ([`predicted_read`]), and its value from that share.
+//! numbers put on a leaf whose size the description does not fix, the
+//! numbers that are the size of their stream, and the bits, where they say
+//! that a field is there, among the moves that led to it, each with how
+//! many of the files seen had the place it speaks of ([`Claim`]). A file
+//! never seen that has other bytes where a constant is said, whose records
+//! do not walk, that has fewer bytes than a number where no size was said,
+//! or whose number is not what it has to be, is refused. A constant that
+//! every file seen starts with at its first byte, or ends with at its last,
+//! is a claim of its own kind, a **signature**: it is taken as a rule of
+//! the format and not as a habit of the files seen, so that its risk is not
+//! counted ([`predicted_read`]). The share of new files that a candidate is
+//! expected to read follows from its claims ([`predicted_read`]), and its
+//! value from that share.
 //!
 //! What every file shows and the description does not claim is **told, not
 //! claimed**. A candidate that is kept says, of each of its leaves of plain
@@ -76,8 +77,8 @@
 //!
 //! What a search may not exceed is stated, and reaching it is told in what
 //! it found ([`Bounds`]): the length of a constant, the records of a walk,
-//! the cases of a `switch-on`, the depth of the types, the candidates
-//! verified, the time.
+//! the cases of a `switch-on`, the depth of the types, the fields of bits
+//! in a row, the candidates verified, the time.
 //!
 //! Nothing here knows a format. A search builds descriptions with the types
 //! of the model and has them read by a parser: it reads no description that
@@ -326,6 +327,7 @@ pub struct Bounds {
     pub max_records: usize,
     pub max_cases: usize,
     pub max_depth: usize,
+    pub max_bits_row: usize,
     pub reached: Reached,
     /// The candidates of the front that are not kept, when more than
     /// [`KEPT_MOST`] would be.
@@ -614,6 +616,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
             max_records: moves::MAX_RECORDS,
             max_cases: moves::MAX_CASES,
             max_depth: moves::MAX_DEPTH,
+            max_bits_row: more::MAX_BITS_ROW,
             reached,
             front_not_kept,
         },

@@ -418,11 +418,14 @@ fn claims_of(node: &trame_search::Node) -> Vec<(Kind, &str, usize)> {
         .collect()
 }
 
-/// The candidate of the least `data_bits + description_bits`.
+/// The candidate of the least `data_bits + description_bits`, among those
+/// of one claim at most: a move that claims more may save more, and is
+/// expected to save less.
 fn least(found: &trame_search::Found) -> &trame_search::Node {
     let by_sum =
         |one: &&trame_search::Node, other: &&trame_search::Node| one.sum.total_cmp(&other.sum);
-    found.nodes.iter().min_by(by_sum).unwrap()
+    let few = found.nodes.iter().filter(|node| node.claims.len() <= 1);
+    few.min_by(by_sum).unwrap()
 }
 
 #[test]
