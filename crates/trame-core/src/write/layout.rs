@@ -500,4 +500,33 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn bytes_that_two_fields_say_otherwise_are_refused() {
+        let patch = |at, bytes: &[u8], mask: Option<u8>, field| Patch {
+            at,
+            bytes: bytes.to_vec(),
+            mask: mask.map(|mask| vec![mask]),
+            field,
+        };
+        let put = |all: Vec<Patch>| patched(&[0x12, 0x34, 0x56], all).map(|(bytes, _)| bytes);
+        let overlap = |field| Err(Refused::Overlap { field });
+        let whole = patch(0..2, &[1, 2], None, 0);
+        // One that begins in the other, as long as what it replaces or not.
+        let same = patch(1..2, &[3], None, 1);
+        assert_eq!(put(vec![whole.clone(), same.clone()]), overlap(1));
+        let longer = patch(1..2, &[3, 4], None, 1);
+        assert_eq!(put(vec![whole.clone(), longer]), overlap(1));
+        assert_eq!(
+            put(vec![whole.clone(), whole.clone()]),
+            Ok(vec![1, 2, 0x56])
+        );
+        // Bits of a byte, with others of it, with the same and with all.
+        let high = patch(1..2, &[0xf0], Some(0xf0), 2);
+        let low = patch(1..2, &[0x05], Some(0x0f), 3);
+        assert_eq!(put(vec![high.clone(), low]), Ok(vec![0x12, 0xf5, 0x56]));
+        let other = patch(1..2, &[0xe0], Some(0xf0), 3);
+        assert_eq!(put(vec![high.clone(), other]), overlap(3));
+        assert_eq!(put(vec![high, same]), overlap(1));
+    }
 }
