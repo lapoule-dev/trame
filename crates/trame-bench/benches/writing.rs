@@ -17,7 +17,8 @@
 //! What each side does is written next to its name: not all do the same. The
 //! formats and their inputs are those of the bench `values`, and times are
 //! taken as it takes them: `TRAME_BENCH_MS`, `TRAME_BENCH_SAMPLES` and
-//! `TRAME_BENCH_ONLY` mean the same here.
+//! `TRAME_BENCH_ONLY` mean the same here. Words after `--` name the formats
+//! that are timed, by a part of their title: all are when there is none.
 //!
 //! [`Parser::make`]: trame_cli::Parser::make
 
@@ -138,7 +139,12 @@ fn main() {
     );
     // What is made of values alone has no indentation: it is the text above.
     let formats = formats::all(timer.quick);
-    let formats = formats.iter().filter(|one| one.title != "JSON, indented");
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&String> = words.iter().filter(|word| !word.starts_with('-')).collect();
+    let is_asked =
+        |title: &str| words.is_empty() || words.iter().any(|word| title.contains(&word[..]));
+    let formats =
+        (formats.iter()).filter(|one| one.title != "JSON, indented" && is_asked(one.title));
     for format in formats {
         let input = &format.input[..];
         let parsers = [Engine::Compiled, Engine::Reference].map(|engine| format.parser(engine));
