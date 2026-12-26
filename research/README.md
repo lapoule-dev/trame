@@ -47,8 +47,10 @@ false, whatever the search did.
   that spans two categories, as RIFF does, is not kept whole by it.
 - What measures is an instrument and not the judge: it ranks nothing and
   refuses nothing. `trame-lab spans` says where each field of a file is, and
-  gives the bytes that were decoded; `lab.py` holds what the notebooks
-  share: the corpus, the commands, the codes, each with its decoder.
+  gives the bytes that were decoded; `trame-lab follows` says which values
+  of a file the writer works out again from the rest; `lab.py` holds what
+  the notebooks share: the corpus, the commands, the codes, each with its
+  decoder.
 - A rate has an interval, and a comparison between two ways has a test over
   the formats. No constant is set on the files that it is then measured on.
 - A citation is from memory until its source was read: the file of the
@@ -83,6 +85,7 @@ in the order to test them.
 | `02-boundaries` | Do the statistics of neighbouring bytes find the fields? (rank 22) | No, as predicted: median F1 of 0.22 and 0.19 at the exact place, under the blind rule "a cut every 2 bytes" (0.36). |
 | `03-description-against-compressors` | Does the true description shorten the file, with the files there are? (rank 7) | Not settled: the measure paid bytes several times. Asked again in `04`. |
 | `04-each-byte-once` | The same, with each byte paid once and a code that may ignore the description | As predicted, after `03` was read: the data of 47 files of 220 is shorter, by 1.9 % at the median; with its own cost the description beats the null for 3 types of 101. |
+| `05-what-follows` | What is it worth in bits that a value which follows from others need not be sent, with the writer as decoder? (ranks 1 and 7) | |
 
 ## The instrument
 
