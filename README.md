@@ -679,7 +679,9 @@ that no value says are zero, and it is told how many and where.
 A file may hold more than its values: bytes that are in no field, or data
 that could be compressed in many ways. `trame parse --whole` prints that too,
 in each structure under the name `_rest`, and the file comes back the same to
-the last byte. As it stands with its structure, it goes where `jq` puts it:
+the last byte. Without that option, standard error says where reading stopped
+when the description ends before the file does. As the rest stands with its
+structure, it goes where `jq` puts it:
 here the packets of a capture get another time to live and the checksum that
 goes with it, and one is taken out. Every other byte stays, the options and
 the padding included.

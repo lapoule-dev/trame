@@ -393,6 +393,7 @@ fn what_cannot_be_decoded_or_found_in_decoded_bytes_is_left_out_and_told() {
 trame: file.bin: left out: boxes/1/far (t::box/far): its position is not in its stream
 trame: file.bin: left out: packed (t/packed): the bytes at its position do not match
 ";
+    let stops = "trame: file.bin: nothing is read past byte 5, of 22: --whole prints the rest\n";
     // The last field read is one of the data, and it ends, in the file,
     // where the bytes it was decoded from end.
     let checked = "\
@@ -410,7 +411,7 @@ trame: bomb.bin: left out: packed (t/packed): reading it takes too many steps
         let (code, out, err) = run_in(&dir, &[&["parse"], &args[..]].concat());
         assert_eq!(code, Some(0), "{engine}");
         assert_eq!(out, format!("{whole_data}\n{file_data}\n"), "{engine}");
-        assert_eq!(err, lines, "{engine}");
+        assert_eq!(err, format!("{lines}{stops}"), "{engine}");
         let (code, out, err) = run_in(&dir, &[&["check"], &args[..]].concat());
         assert_eq!((code, out.as_str()), (Some(0), checked), "{engine}");
         assert_eq!(err, lines, "{engine}");
@@ -419,7 +420,8 @@ trame: bomb.bin: left out: packed (t/packed): reading it takes too many steps
         let (code, out, err) = run_in(&dir, &[&["parse"], &args[..]].concat());
         assert_eq!(code, Some(0), "{engine}");
         assert_eq!(out, format!("{{\"len\":0}}\n{tried}\n"), "{engine}");
-        assert_eq!(err, bomb, "{engine}");
+        let stops = "trame: bomb.bin: nothing is read past byte 1, of 226: --whole prints the rest";
+        assert_eq!(err, format!("{bomb}{stops}\n"), "{engine}");
         let (code, out, err) = run_in(&dir, &[&["check"], &args[..]].concat());
         assert_eq!(code, Some(0), "{engine}");
         let ok = |file: &str, size: usize| {

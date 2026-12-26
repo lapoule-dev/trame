@@ -117,6 +117,9 @@
 //! and is the same whichever it is: one that compiled code gives up on is
 //! made by the reference engine, and standard error says why.
 //!
+//! A description may stop before the end of a file: `parse` prints what was
+//! read, and standard error says where that is.
+//!
 //! `parse --whole` adds what the values of a file do not say, to each
 //! structure under the name `_rest`: the bytes that are in no field, and
 //! those that were compressed, as they were. `write --from` then gives the
@@ -606,6 +609,12 @@ fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
                 );
                 one(why)
             })?;
+        } else if data.furthest < input.len() {
+            told.push(format!(
+                "nothing is read past byte {}, of {}: --whole prints the rest",
+                data.furthest,
+                input.len()
+            ));
         }
         return Ok((json, told));
     }

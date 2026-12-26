@@ -58,6 +58,10 @@ Readings, to confirm:
   value of the file is why, such as a division by zero; once for
   each instance, with how many others are like it, when trame does
   not know how;
+- a description may stop before the end of a file. `trame parse` then
+  tells the last byte that a field holds, those read at a position
+  included, and that `--whole` prints the rest (`Data::furthest` for
+  the library). The code stays that of a file that matches;
 - `_io.pos` and `_io.eof` depend on when they are asked, and Kaitai
   works an instance out when it is first asked for. They are given
   when that moment is known, and told otherwise. A stream as a value

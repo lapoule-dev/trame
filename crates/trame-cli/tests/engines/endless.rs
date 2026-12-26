@@ -138,7 +138,11 @@ fn a_directory_whose_first_entry_is_itself_is_read_once() {
     for engine in Engine::ALL {
         let args = ["parse", "--engine", engine.name(), "disk.ksy", "disk.bin"];
         let (code, out, err) = run_in(&dir, &args);
-        assert_eq!((code, err.as_str()), (Some(0), ""));
+        let stops = "nothing is read past byte 101, of 128: --whole prints the rest";
+        assert_eq!(
+            (code, err),
+            (Some(0), format!("trame: disk.bin: {stops}\n"))
+        );
         assert_eq!(out, format!("{}\n", expected.concat()));
         let args = ["check", "--engine", engine.name(), "disk.ksy", "disk.bin"];
         let (code, out, err) = run_in(&dir, &args);

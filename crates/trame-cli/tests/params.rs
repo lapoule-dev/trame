@@ -410,12 +410,13 @@ fn kaitai(part: &str) -> Option<PathBuf> {
     None
 }
 
-/// What `trame parse` prints with every engine, run in this directory.
-fn printed(dir: &Path, args: &[&str]) -> String {
+/// What `trame parse` prints with every engine, run in this directory, and
+/// what it tells of the file.
+fn printed(dir: &Path, args: &[&str], told: &str) -> String {
     let [first, others @ ..] = Engine::ALL.map(|engine| {
         let args = [&["parse", "--engine", engine.name()], args].concat();
         let (code, out, err) = run_in(dir, &args);
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}: {out}");
+        assert_eq!((code, err.as_str()), (Some(0), told), "{args:?}: {out}");
         out
     });
     assert!(others.iter().all(|other| *other == first), "{args:?}");
@@ -431,7 +432,9 @@ fn a_description_of_the_suite_reads_its_file() {
     assert_eq!(
         printed(
             &suite,
-            &[args, [given[0], given[1]], [given[2], given[3]]].concat()
+            &[args, [given[0], given[1]], [given[2], given[3]]].concat(),
+            "trame: src/term_strz.bin: nothing is read past byte 6, of 12: \
+             --whole prints the rest\n",
         ),
         "{\"buf\":\"foo|b\",\"trailer\":97}\n"
     );
@@ -466,7 +469,7 @@ fn the_descriptions_of_the_gallery_are_read_with_their_values() {
         let file = file(name);
         let mut args = vec!["--root", ".", description, file.as_str()];
         args.extend(params.iter().flat_map(|param| ["--param", *param]));
-        printed(&gallery, &args)
+        printed(&gallery, &args, "")
     };
     // The number of the documentation of `bcd`: 31337, in two forms.
     assert_eq!(
