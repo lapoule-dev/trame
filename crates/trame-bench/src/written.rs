@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::fs;
+use std::num::NonZero;
 use std::path::Path;
 
 use trame_cli::{Change, NotWritten, Parser, Put};
@@ -287,6 +288,23 @@ pub fn by_type<T: Default + Send + PartialEq>(
     descriptions: &Path,
     file: impl Fn([&Parser; 2], &str, &[u8], &mut T) + Sync,
 ) -> BTreeMap<String, T> {
+    by_type_on(
+        trame_cli::batch::cores(),
+        entries,
+        store,
+        descriptions,
+        file,
+    )
+}
+
+/// As [`by_type`], with so many types at a time.
+pub(crate) fn by_type_on<T: Default + Send + PartialEq>(
+    cores: NonZero<usize>,
+    entries: &[Entry],
+    store: &Path,
+    descriptions: &Path,
+    file: impl Fn([&Parser; 2], &str, &[u8], &mut T) + Sync,
+) -> BTreeMap<String, T> {
     let mut types: HashMap<&str, Vec<&Entry>> = HashMap::new();
     for entry in entries {
         types.entry(&entry.kind).or_default().push(entry);
@@ -306,7 +324,6 @@ pub fn by_type<T: Default + Send + PartialEq>(
         tally
     };
     let mut all = BTreeMap::new();
-    let cores = trame_cli::batch::cores();
     trame_cli::batch::in_order(types.len(), cores, of, |at, tally| {
         if tally != T::default() {
             all.insert(types[at].0.to_string(), tally);

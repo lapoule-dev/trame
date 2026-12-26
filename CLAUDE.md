@@ -220,8 +220,10 @@ and writes the report. A type of text with no description is read with
 the structure `model::known` holds for it. With the same arguments,
 `corpus write` writes each file again with other values, `corpus make`
 makes it again from what is printed of it, `corpus each` reads it element
-by element, and `corpus relations` holds the lines of
-`formats/relations.tsv` to it. A test that needs the files
+by element, `corpus relations` holds the lines of
+`formats/relations.tsv` to it, and `corpus times`, with a time in
+milliseconds at the end, tells how long reading it and making it again
+take. A test that needs the files
 of the corpus finds the store in `TRAME_CORPUS_STORE` and is skipped,
 and says so, without it.
 

@@ -17,4 +17,5 @@ pub mod relations;
 pub mod store;
 pub mod suite;
 pub mod swapped;
+pub mod times;
 pub mod written;
