@@ -56,16 +56,20 @@ impl Known {
         if known.computed.iter().all(|computed| computed.is_empty()) {
             return None;
         }
-        // The plan names each field by the path of its type: two
-        // descriptions of one name leave it unsaid.
+        known.holders = Known::holders(&tree, lowered);
+        Some(known)
+    }
+
+    /// The type that holds each field of a plan. The plan names each field by
+    /// the path of its type: two descriptions of one name leave it unsaid.
+    pub(crate) fn holders(tree: &Tree<'_>, lowered: &Lowered) -> Vec<Option<usize>> {
         let mut types: HashMap<String, Option<usize>> = HashMap::new();
         for ty in 0..tree.nodes().len() {
             let one = types.entry(tree.path(ty));
             one.and_modify(|one| *one = None).or_insert(Some(ty));
         }
         let holder = |name: &String| *types.get(name.rsplit_once('/')?.0)?;
-        known.holders = lowered.plan.fields.iter().map(holder).collect();
-        Some(known)
+        lowered.plan.fields.iter().map(holder).collect()
     }
 
     /// The same, over data that no plan is known to have read.

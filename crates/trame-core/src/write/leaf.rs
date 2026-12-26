@@ -5,6 +5,7 @@ use crate::contents::kept;
 use crate::encoding::Charset;
 use crate::lower::{Cut, Field, Lowered, Reading};
 use crate::prim::{Kind, Order, Prim};
+use trame_codec::Codec;
 
 /// The bytes that a field takes, and which of their bits are its own:
 /// nothing when all are.
@@ -21,34 +22,80 @@ pub(super) fn bytes(
     old: &[u8],
     value: &Put,
 ) -> Result<Bytes, String> {
+    if let Reading::Bits {
+        taken,
+        width,
+        order,
+    } = &field.reading
+    {
+        let number = whole(lowered, field, value)?;
+        let number = u64::try_from(number)
+            .ok()
+            .filter(|number| number.checked_shr(u32::from(*width)).unwrap_or(0) == 0)
+            .ok_or_else(|| format!("{number} does not fit in {width} bits"))?;
+        return Ok(bits(old.len(), *taken, *width, *order, number));
+    }
+    let written = alone(lowered, field, value)?;
     let written = match &field.reading {
+        Reading::Bytes(cut) | Reading::Text { cut, .. } => in_room(&written, old, cut)?,
+        _ => written,
+    };
+    Ok((written, None))
+}
+
+/// The bytes of a field that takes whole ones, where there was none: in a
+/// room of so many bytes, when that is known.
+pub(super) fn fresh(
+    lowered: &Lowered,
+    field: &Field,
+    value: &Put,
+    room: Option<usize>,
+) -> Result<Vec<u8>, String> {
+    let value = alone(lowered, field, value)?;
+    let (Reading::Bytes(cut) | Reading::Text { cut, .. }) = &field.reading else {
+        return Ok(value);
+    };
+    let mut bytes = value.clone();
+    let left = room.map(|room| room.saturating_sub(value.len()));
+    if let Some(ender) = cut.terminator.filter(|ender| !ender.included) {
+        let end = vec![ender.byte; usize::from(ender.width.max(1))];
+        let long = left.map_or(end.len(), |left| left.min(end.len()));
+        bytes.extend(&end[..long]);
+    }
+    let rest = cut.pad.or(cut.terminator.map(|ender| ender.byte));
+    if let (Some(room), Some(rest)) = (room, rest) {
+        bytes.resize(room.max(bytes.len()), rest);
+    }
+    match kept(&bytes, cut) == value {
+        true => Ok(bytes),
+        false => Err(CUT.into()),
+    }
+}
+
+const CUT: &str = "it would end before its end, at a terminator or as padding";
+
+/// The bytes of a value by itself.
+fn alone(lowered: &Lowered, field: &Field, value: &Put) -> Result<Vec<u8>, String> {
+    Ok(match &field.reading {
         Reading::Number(prim) => number(lowered, field, *prim, value)?,
-        Reading::Bits {
-            taken,
-            width,
-            order,
-        } => {
-            let number = whole(lowered, field, value)?;
-            let number = u64::try_from(number)
-                .ok()
-                .filter(|number| number.checked_shr(u32::from(*width)).unwrap_or(0) == 0)
-                .ok_or_else(|| format!("{number} does not fit in {width} bits"))?;
-            return Ok(bits(old.len(), *taken, *width, *order, number));
-        }
-        Reading::Bytes(cut) => match value {
-            Put::Bytes(value) => in_room(value, old, cut)?,
-            _ => return Err("bytes are asked for".into()),
-        },
-        Reading::Text { encoding, cut } => {
-            let Put::Str(text) = value else {
-                return Err("a text is asked for".into());
-            };
+        Reading::Bytes(_) => as_bytes(value).ok_or(match value {
+            Put::Said(_) => "bytes are written in hexadecimal",
+            _ => "bytes are asked for",
+        })?,
+        Reading::Text { encoding, .. } => {
             let name = encoding.as_ref().map_or("no encoding", Charset::name);
+            let text = match value {
+                Put::Str(text) | Put::Said(text) => text,
+                // One that is not text in its encoding.
+                Put::Map(_) => {
+                    return undecoded(value).ok_or("a text is asked for".into());
+                }
+                _ => return Err("a text is asked for".into()),
+            };
             let known = encoding.as_ref().and_then(Charset::known);
-            let value = known
+            known
                 .and_then(|known| known.encode(text))
-                .ok_or_else(|| format!("{name} does not write this text in one way"))?;
-            in_room(&value, old, cut)?
+                .ok_or_else(|| format!("{name} does not write this text in one way"))?
         }
         Reading::Structure | Reading::Array | Reading::Column { .. } => {
             return Err("it holds others: change one of them".into());
@@ -56,25 +103,96 @@ pub(super) fn bytes(
         Reading::Means(_) => {
             return Err("a piece of a text that has a meaning is not written yet".into());
         }
-        Reading::Opaque
+        Reading::Bits { .. }
+        | Reading::Opaque
         | Reading::Found
         | Reading::Same
         | Reading::Worth(_)
         | Reading::LeftOut(_) => return Err("no bytes of the file say it".into()),
+    })
+}
+
+/// What a value holds under a name.
+pub(super) fn part<'p>(value: &'p Put, name: &str) -> Option<&'p Put> {
+    let Put::Map(items) = value else {
+        return None;
     };
-    Ok((written, None))
+    items
+        .iter()
+        .find(|(one, _)| one == name)
+        .map(|(_, one)| one)
+}
+
+/// The bytes of a text that is told by its encoding and its bytes.
+pub(super) fn undecoded(value: &Put) -> Option<Vec<u8>> {
+    part(value, "encoding")?;
+    as_bytes(part(value, "bytes")?)
+}
+
+/// A value as bytes.
+pub(super) fn as_bytes(value: &Put) -> Option<Vec<u8>> {
+    match value {
+        Put::Bytes(bytes) => Some(bytes.clone()),
+        Put::Said(text) => {
+            let mut bytes = Vec::new();
+            let hex = trame_codec::decode(Codec::Hex, text.as_bytes(), text.len(), &mut bytes);
+            hex.ok().map(|_| bytes)
+        }
+        _ => None,
+    }
+}
+
+/// A value as a whole number, when it takes no name: that of one that is
+/// told with its name.
+pub(super) fn as_int(value: &Put) -> Option<i128> {
+    match value {
+        Put::Int(number) => Some(*number),
+        Put::Bool(truth) => Some(i128::from(*truth)),
+        Put::Said(text) => match text.as_str() {
+            "true" => Some(1),
+            "false" => Some(0),
+            text => match text.strip_prefix("0x") {
+                Some(digits) => i128::from_str_radix(digits, 16).ok(),
+                None => text.parse().ok(),
+            },
+        },
+        Put::Map(_) => part(value, "name").and_then(|_| as_int(part(value, "value")?)),
+        _ => None,
+    }
+}
+
+/// A value as a float.
+pub(super) fn as_float(value: &Put) -> Option<f64> {
+    match value {
+        Put::Float(number) => Some(*number),
+        Put::Int(number) => Some(*number as f64),
+        Put::Said(text) => text.parse().ok(),
+        _ => None,
+    }
 }
 
 fn number(lowered: &Lowered, field: &Field, prim: Prim, value: &Put) -> Result<Vec<u8>, String> {
     let word = match (prim.kind(), value) {
-        (Kind::Float, Put::Float(value)) if prim.size() == 4 => {
-            u64::from((*value as f32).to_bits())
+        (Kind::Float, value) => {
+            let number = as_float(value).ok_or("a number is asked for")?;
+            let is_exact = match value {
+                Put::Int(whole) => number as i128 == *whole,
+                _ => true,
+            };
+            // A value says that one is no number, and not which of these it is.
+            let value = if number.is_nan() { f64::NAN } else { number };
+            let single = value as f32;
+            let is_lost = prim.size() == 4
+                && (single.is_infinite() != value.is_infinite()
+                    || (single == 0.0) != (value == 0.0));
+            if is_lost || !is_exact {
+                return Err(format!("{value:?} does not fit in {}", prim.name()));
+            }
+            match prim.size() {
+                4 => u64::from((value as f32).to_bits()),
+                _ => value.to_bits(),
+            }
         }
-        (Kind::Float, Put::Float(value)) => value.to_bits(),
-        (Kind::Float, Put::Int(value)) => {
-            return number(lowered, field, prim, &Put::Float(*value as f64));
-        }
-        (Kind::Float, _) => return Err("a number is asked for".into()),
         (Kind::Unsigned, value) => {
             let number = whole(lowered, field, value)?;
             u64::try_from(number).map_err(|_| does_not_fit(number, prim))?
@@ -97,17 +215,33 @@ fn does_not_fit(number: i128, prim: Prim) -> String {
 
 /// The whole number that a value is: that of a name when the field names
 /// its values.
-fn whole(lowered: &Lowered, field: &Field, value: &Put) -> Result<i128, String> {
-    match value {
-        Put::Int(number) => Ok(*number),
-        Put::Bool(truth) => Ok(i128::from(*truth)),
-        Put::Str(name) => {
-            let names = field.names.and_then(|names| lowered.enums.get(names));
-            let named = names.and_then(|names| names.iter().find(|(_, one)| one == name));
-            match named {
-                Some((number, _)) => Ok(i128::from(*number)),
-                None => Err(format!("no value of it is named {name}")),
-            }
+pub(super) fn whole(lowered: &Lowered, field: &Field, value: &Put) -> Result<i128, String> {
+    let names = field.names.and_then(|names| lowered.enums.get(names));
+    let named = |name: &str| {
+        let named = names.and_then(|names| names.iter().find(|(_, one)| one == name));
+        named.map(|(number, _)| i128::from(*number))
+    };
+    let is_truth = match value {
+        Put::Bool(_) => true,
+        Put::Said(text) => matches!(&text[..], "true" | "false"),
+        _ => false,
+    };
+    let one_bit = matches!(field.reading, Reading::Bits { width: 1, .. });
+    let number = as_int(value).filter(|_| !is_truth || one_bit);
+    let text = |value: &Put| match value {
+        Put::Str(text) | Put::Said(text) => Some(text.clone()),
+        _ => None,
+    };
+    let name = text(value).or_else(|| part(value, "name").and_then(text));
+    match (number, name.as_deref().map(|name| (name, named(name)))) {
+        (Some(number), Some((name, Some(is)))) if is != number => Err(format!(
+            "{name} is {is}, and its value is said to be {number}"
+        )),
+        (Some(number), Some((_, Some(_))) | None) => Ok(number),
+        (Some(number), _) if matches!(value, Put::Str(_) | Put::Said(_)) => Ok(number),
+        (None, Some((_, Some(number)))) => Ok(number),
+        (_, Some((name, None))) if names.is_some() => {
+            Err(format!("no value of it is named {name}"))
         }
         _ => Err("a whole number is asked for".into()),
     }
@@ -157,6 +291,6 @@ fn in_room(value: &[u8], old: &[u8], cut: &Cut) -> Result<Vec<u8>, String> {
     }
     match kept(&bytes, cut) == value {
         true => Ok(bytes),
-        false => Err("it would end before its end, at a terminator or as padding".into()),
+        false => Err(CUT.into()),
     }
 }

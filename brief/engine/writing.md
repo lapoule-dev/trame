@@ -11,6 +11,18 @@ It takes fields and typed values (`Change`, `Put`). Only the command reads a
 text as a value, and a test holds `trame_core::write`, with all the modules
 that it uses, to name no module of JSON.
 
+Decisions of the maintainer (2026-12-25), which say what complete is:
+
+- **Writing is complete now**, with regard to the plan that follows it: all
+  that is under *To come* below is part of it.
+- **There are two engines to write as there are two to read**: one of
+  reference, and one compiled to machine code, equivalent to the one that
+  reads.
+- **What is read can be made again, and that is checked, for every format**:
+  the data of a file is taken out, the file is made again from it, and the two
+  are compared.
+- **Nothing is done in silence, and what is written can be relied on.**
+
 The gate is that of step 5 (11.1): every file of the corpus written back byte
 for byte, whichever engine read it.
 
@@ -55,9 +67,49 @@ the level that gives the bytes of the file back, when there is one.
 the writer expects, where it expects them. Otherwise nothing is given, and
 the first field that differs is named.
 
-**The command.** `trame write --set PATH=VALUE DESCRIPTION FILE` prints the
-new file on standard output, and names on standard error each field that
-followed. It says nothing else, and writes to no file (5.9).
+**A file made from its values.** `Writer::make` follows the description along
+the values: each gives its bytes where its field stands. A field with a size
+of its own, or that something decodes, is written apart and put in its place
+once all that stands in it is there; the instances that are read at a
+position come after what is read in sequence. What is not given is worked
+out: a field that is always the same (`contents`, `valid`) is what it is, and
+a number is zero until what it says of the file (a size, a count, a position)
+says otherwise, as after a change. Positions that are counted from the end of
+the file ask how long it is: it is made again with the length that was found,
+8 times at most. So it is when an instance stands in a structure that is
+closed already and had to be longer.
+
+**Nothing in silence.** What was given is what is in the file, or there is no
+file:
+
+- A value that does not agree with the others (a size, a count, a position, a
+  computed value) is refused, with the path and both values. Working it out
+  again is asked for (`--adjust`), and each one is told.
+- A value under a name that the description does not have, a name given
+  twice, a list where one value is asked for, a number that does not fit, a
+  name that its enum does not have, a value where the condition does not
+  hold: each is refused, with the path. So is a field that nothing says.
+- The bytes that no value says are zero, and are told: how many, and where
+  the first is.
+- Decimal text gives the float next to it, as everywhere. One that would be
+  infinite, or that would be zero and is not, is refused.
+
+**What the values do not say.** A file may have bytes in no field, and what is
+compressed may be compressed in other ways. `Writer::rest` gives both
+(`Rest`): the bytes that are missing, and the compressed ones, by the hash of
+what they decode to. With them the file is the same to the last byte. They go
+with the values they came with, which a hash holds them to: with others they
+are refused.
+
+**The command.**
+
+- `trame write --set PATH=VALUE DESCRIPTION FILE` prints the new file on
+  standard output, and names on standard error each field that followed. It
+  writes to no file (5.9).
+- `trame write --from VALUES DESCRIPTION` prints the file that is made from
+  values, in JSON or in YAML, as `trame parse` prints them.
+- `trame parse --whole` prints with the values what they do not say, under
+  the name `_rest`, and `write --from` takes it.
 
 **How it is held to be right.**
 
@@ -67,6 +119,11 @@ followed. It says nothing else, and writes to no file (5.9).
 - Files are made from parts drawn at random, whose sizes, counts and
   positions are said in nine ways, encoded or not. What is written has to be,
   byte for byte, the file that is made from the new values at once.
+- `corpus make` prints the values of each file of the corpus as JSON, and
+  makes the file again from that text: with `_rest`, where it has to be the
+  same to the last byte, and without, where it has to give the same values.
+- The same files drawn at random are made again from their values without
+  their sizes, counts and positions: they have to come out the same.
 
 What it does not do:
 
@@ -76,10 +133,11 @@ What it does not do:
 - Bytes that a function given in Rust decodes are not encoded again.
 - A size that is divided, as `n / 2`, is not turned round, and neither is a
   number of variable length that needs one more byte.
-- An element is neither added to an array nor taken away.
+- An element is neither added to an array nor taken away with `--set`: the
+  values are printed, changed and made into a file.
 - A Parquet file is not written.
 
-To come: *writing each field from its value*, with the list of the bytes that
-no field says, which is what gate 2 of the judge asks (point 12); a file made
-from values alone, where somebody has to choose where things stand; and a
-writer compiled unit by unit, which matters once a file is made from values.
+To come, in this order: the texts with a meaning; elements added and taken
+away; what cannot be turned round yet; checksums; Parquet; the writer
+compiled unit by unit, checked against the one of reference on the whole
+corpus.

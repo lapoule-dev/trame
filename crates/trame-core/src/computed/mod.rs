@@ -59,7 +59,9 @@ use crate::expr::{self, EvalError, Expr, MAX_DEPTH, Value};
 use crate::found::Found;
 use crate::lower::{Sizes, reads_float};
 use crate::model::tree::Tree;
-use crate::model::{Attr, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What};
+use crate::model::{
+    Attr, Endian, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What,
+};
 
 mod growing;
 mod loose;
@@ -70,6 +72,7 @@ mod spans;
 mod streams;
 mod told;
 mod turned;
+mod written;
 
 pub use names::Known;
 pub(crate) use names::Member;
@@ -79,6 +82,7 @@ pub(crate) use spans::same;
 pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
 pub(crate) use turned::{Leaf, Numbers, Read, Unturned};
+pub(crate) use written::{Slot, is_name};
 
 use places::Places;
 use streams::Stand;
@@ -167,6 +171,23 @@ pub trait Source {
     /// The fields of a run, for what only those say: where a structure is
     /// in its stream.
     fn spans(&self) -> Option<&Spans<'_>>;
+
+    /// Whether anything is known of the streams that structures are in.
+    fn knows_streams(&self) -> bool {
+        self.spans().is_some()
+    }
+
+    /// What the stream of a structure says of itself under a name, where no
+    /// run says it.
+    fn stream(&self, _owner: At, _name: &str) -> Option<Value> {
+        None
+    }
+
+    /// What a computed instance of a structure is worth, for one that
+    /// cannot be worked out.
+    fn computed(&self, _structure: At, _name: &str) -> Option<Value> {
+        None
+    }
 }
 
 /// The handle of what was not read: a field whose `if` did not hold, a
@@ -781,7 +802,17 @@ impl<'a, S: Source> Values<'a, S> {
     /// The computed instance of a structure at this place among those of
     /// its type.
     fn instance(&self, at: At, index: usize) -> Evaluated {
-        self.once(Item::Value(at, index), || self.compute(at, index))
+        self.once(Item::Value(at, index), || {
+            self.compute(at, index).or_else(|why| {
+                // It may be put aside, to be worked out later.
+                let known = || {
+                    let ty = self.ty(self.structure(at).ty);
+                    self.source.computed(at, &ty.instances[index].id)
+                };
+                let is_put_aside = self.stop.get().is_some();
+                known().filter(|_| !is_put_aside).ok_or(why)
+            })
+        })
     }
 
     /// The same, not kept: for one that no expression names.

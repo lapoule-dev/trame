@@ -152,6 +152,13 @@ impl<'a> Values<'a, Spans<'a>> {
         self.source().elements_of(index as At + 1)
     }
 
+    /// Whether a field is a number, which is as long as it is whatever size
+    /// is said of it.
+    pub(crate) fn is_number(&self, index: usize) -> bool {
+        let field = self.source().field(index as At + 1);
+        field.is_some_and(|field| matches!(field.reading, Reading::Number(_)))
+    }
+
     /// Where an expression of the attribute of a field stands.
     fn beside_field(&self, index: usize, read: &Read<'a>) -> Place {
         let begins = self.settle(|| self.begins(self.source(), index as At + 1, read.held));

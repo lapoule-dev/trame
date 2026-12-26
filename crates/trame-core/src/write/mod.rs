@@ -33,16 +33,22 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::computed::{Known, Leaf, Numbers, Read, Spans, Unturned, Values, most_work};
+use crate::computed::{At, Known, Leaf, Numbers, Read, Spans, Unturned, Values, most_work};
+use crate::contents::Item;
 use crate::expr::{Expr, Value};
+use crate::hash::Hash;
 use crate::lower::{Cut, Lowered, Reading};
 use crate::model::{Extent, Library, Process, Repeat, Size};
 use crate::plan::{Parsed, Span};
 use trame_codec::{Codec, Settings};
 
+mod given;
 mod layout;
 mod leaf;
+mod make;
+mod same;
 
+pub use given::DEEPEST;
 use layout::{Patch, Source};
 
 /// How many times what follows from a change is worked out at most: each
@@ -62,6 +68,36 @@ pub enum Put {
     /// A text, or the name of a value of an enum.
     Str(String),
     Bytes(Vec<u8>),
+    /// A value written as text, which the field that takes it says how to
+    /// read: a number, `true` or `false`, the name of a value of an enum,
+    /// bytes in hexadecimal, or the text.
+    Said(String),
+    /// The elements of a repeated field.
+    List(Vec<Put>),
+    /// What a structure holds, by the names of its fields. A number may be
+    /// told so with its `name` and its `value`, and a text that is not text
+    /// in its encoding with its `encoding` and its `bytes`.
+    Map(Vec<(String, Put)>),
+    /// What is not said.
+    Null,
+}
+
+/// What the values of a file do not say of it: with it, the file that is made
+/// from them is the same to the last byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rest {
+    /// The hash of the file that the values make before `bytes` are put in
+    /// it. It is another when a value is, and these bytes are then of
+    /// another file: they are refused.
+    pub of: Hash,
+    /// How long the file is.
+    pub long: usize,
+    /// What decodes to other bytes, and that encoding these does not give
+    /// back: the hash of what it decodes to, then the bytes of the file.
+    pub encoded: Vec<(Hash, Vec<u8>)>,
+    /// The bytes that are others than those that were made, by where they
+    /// are.
+    pub bytes: Vec<(usize, Vec<u8>)>,
 }
 
 /// A field, by its place in [`Parsed::spans`], and its new value.
@@ -110,6 +146,11 @@ impl fmt::Display for Said {
 pub enum Refused {
     /// The field cannot be worth that.
     Value { field: usize, why: String },
+    /// A file is not made from these values, for one of them: the names that
+    /// lead to it, as [`Writer::find`] takes them.
+    Given { path: String, why: String },
+    /// Nothing says the value of this field, which was not given.
+    Missing { field: usize },
     /// Something of a field has to be another number, and what says it
     /// cannot say that.
     Stuck {
@@ -133,6 +174,79 @@ pub enum Refused {
     Made { field: usize },
     /// It still moves after [`ROUNDS`].
     Endless,
+    /// What the values do not say of the file is of other values.
+    OtherRest,
+}
+
+/// A file that was made from its values.
+#[derive(Clone, Debug)]
+pub struct Made {
+    pub written: Written,
+    /// How many of its bytes no value says, and where the first is: they
+    /// are zeros.
+    pub unsaid: Option<(usize, usize)>,
+    /// The values that were given and that follow from others.
+    follow: HashSet<At>,
+}
+
+pub use same::Other;
+
+impl Made {
+    /// Whether the values of the file, once it is read, are those that it
+    /// was made from: the first that is not. Those that follow from others
+    /// and are not what was given are told apart.
+    pub fn same(&self, data: &Put, read: Item<'_>) -> Result<Vec<Other>, Box<Other>> {
+        let given = given::Given::new(data).expect("values that a file was made from");
+        let mut same = same::Same {
+            given: &given,
+            follow: &self.follow,
+            others: Vec::new(),
+        };
+        same.look(read)?;
+        Ok(same.others)
+    }
+}
+
+/// Why no file was made from values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unmade {
+    pub refused: Refused,
+    /// The fields that it names, when they were all written.
+    pub fields: Parsed,
+}
+
+impl Unmade {
+    /// Before its fields are known.
+    fn early(refused: Refused) -> Box<Unmade> {
+        let fields = Parsed {
+            end: 0,
+            spans: Vec::new(),
+            streams: Vec::new(),
+        };
+        Box::new(Unmade { refused, fields })
+    }
+}
+
+/// How many bytes that are the same may stand between two that are not in
+/// what is kept of them.
+const BETWEEN: usize = 16;
+
+/// The bytes that a file has where another has others, or none: a zero that
+/// it lacks is no difference.
+fn others(made: &[u8], file: &[u8]) -> Vec<(usize, Vec<u8>)> {
+    let mut all: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, byte) in file.iter().enumerate() {
+        if made.get(at).copied().unwrap_or(0) == *byte {
+            continue;
+        }
+        match all.last_mut() {
+            Some(last) if at - last.end <= BETWEEN => last.end = at + 1,
+            _ => all.push(at..at + 1),
+        }
+    }
+    let kept = all.into_iter();
+    kept.map(|range| (range.start, file[range].to_vec()))
+        .collect()
 }
 
 /// What writes the files of a description.
@@ -165,6 +279,10 @@ struct Rule<'a> {
     is: i128,
     /// What it has to be worth.
     wanted: i128,
+    /// Whether it has to be so. The size that is said of a number is not
+    /// looked at when it is read: it is what the number takes when nothing
+    /// else says what it is.
+    must: bool,
 }
 
 impl Rule<'_> {
@@ -209,6 +327,145 @@ impl<'a> Writer<'a> {
             let wrong = rules.iter().filter(|rule| rule.is_wrong());
             wrong.map(|one| (one.field, one.said)).collect()
         });
+        self.settle(input, parsed, edits, (&before, true), &|_| false)
+    }
+
+    /// A file made from its values, as those that a file gives: a structure
+    /// is a map of its fields, by their names. What is not given and follows
+    /// from the rest, a size, a number of elements, a position, a field that
+    /// is always the same, is worked out. So is a size, a number or a
+    /// position that is given and is not so: it is among those that
+    /// followed. A value that the description computes is not looked at.
+    ///
+    /// Who writes the file reads it again first: its values are to be those
+    /// that were given ([`Made::same`]).
+    ///
+    /// With what they do not say of a file ([`Writer::rest`]), it is that
+    /// file.
+    pub fn make(&self, data: &Put, rest: Option<&Rest>) -> Result<Made, Box<Unmade>> {
+        let mut made = self.made(data, rest)?;
+        let Some(rest) = rest else {
+            return Ok(made);
+        };
+        let bytes = &mut made.written.bytes;
+        if Hash::of(bytes) != rest.of {
+            return Err(Unmade::early(Refused::OtherRest));
+        }
+        bytes.resize(rest.long, 0);
+        for (at, new) in &rest.bytes {
+            let there = at
+                .checked_add(new.len())
+                .and_then(|end| bytes.get_mut(*at..end));
+            match there {
+                Some(old) => old.copy_from_slice(new),
+                None => return Err(Unmade::early(Refused::OtherRest)),
+            }
+        }
+        made.unsaid = None;
+        Ok(made)
+    }
+
+    /// What the values of a file that was read do not say of it: `data` is
+    /// what it is worth, as [`Writer::make`] takes it.
+    pub fn rest(&self, input: &[u8], parsed: &Parsed, data: &Put) -> Result<Rest, Box<Unmade>> {
+        let keys = self.look(input, parsed, |values, reads| {
+            self.keys(parsed, values, reads)
+        });
+        let mut encoded: Vec<(Hash, Vec<u8>)> = Vec::new();
+        for (index, key) in keys.into_iter().enumerate() {
+            let Some((field, undo)) = key else {
+                continue;
+            };
+            let (from, at) = layout::read_from(parsed, index);
+            let read = &layout::bytes_of(input, parsed, from)[at];
+            let bytes = &parsed.streams[index].bytes;
+            let is_said = match undo.encode(&[], &[], Some(bytes), field) {
+                Ok(again) => again.as_deref() == Some(read),
+                Err(_) => false,
+            };
+            let of = Hash::of(bytes);
+            if !is_said && !encoded.iter().any(|(one, _)| *one == of) {
+                encoded.push((of, read.to_vec()));
+            }
+        }
+        let mut rest = Rest {
+            of: Hash::of(&[]),
+            long: input.len(),
+            encoded,
+            bytes: Vec::new(),
+        };
+        let made = self.made(data, Some(&rest))?.written.bytes;
+        rest.of = Hash::of(&made);
+        rest.bytes = others(&made, input);
+        Ok(rest)
+    }
+
+    fn made(&self, data: &Put, rest: Option<&Rest>) -> Result<Made, Box<Unmade>> {
+        let made = make::make(self, data, rest).map_err(Unmade::early)?;
+        let unmade = |refused| {
+            Box::new(Unmade {
+                refused,
+                fields: made.fields.clone(),
+            })
+        };
+        let kept = |field: usize| made.given[field].is_some();
+        let settle = |must| {
+            let (edits, before) = (BTreeMap::new(), HashSet::new());
+            let written = self.settle(&made.bytes, &made.fields, edits, (&before, must), &kept)?;
+            match self.never_said(&written, &made.free, must) {
+                Some(field) => Err(Refused::Missing { field }),
+                None => Ok(written),
+            }
+        };
+        let written = settle(true).or_else(|_| settle(false)).map_err(unmade)?;
+        let mut follow = made.computed;
+        follow.extend(
+            written
+                .followed
+                .iter()
+                .filter_map(|field| made.given[*field]),
+        );
+        let unsaid = made.unsaid;
+        Ok(Made {
+            written,
+            unsaid,
+            follow,
+        })
+    }
+
+    /// The first of these fields that nothing in the file says, or nothing
+    /// that `must` be so.
+    fn never_said(&self, written: &Written, free: &[usize], must: bool) -> Option<usize> {
+        if free.is_empty() {
+            return None;
+        }
+        let said: HashSet<usize> = self.look(&written.bytes, &written.fields, |values, reads| {
+            let mut said = HashSet::new();
+            for rule in rules(values, reads) {
+                let read = reads[rule.field].as_ref();
+                let read = read.filter(|_| rule.must || !must);
+                let ways = read
+                    .map(|read| values.turn(rule.field, read, rule.expr, rule.wanted, &|_| false));
+                let fields = ways.into_iter().flatten().flatten().flatten();
+                said.extend(fields.map(|((field, _), ..)| field));
+            }
+            said
+        });
+        free.iter().copied().find(|field| !said.contains(field))
+    }
+
+    /// Changes what says a size, a number of elements or a position that is
+    /// not so any more, until all is. `before` is what was not so already,
+    /// and stays, and `must` whether only what has to be so is looked at. A
+    /// field that is `kept` changes when nothing else can.
+    fn settle(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+        mut edits: BTreeMap<Leaf, Edit>,
+        (before, must): (&HashSet<(usize, Said)>, bool),
+        kept: &dyn Fn(usize) -> bool,
+    ) -> Result<Written, Refused> {
         let mut keys = self.look(input, parsed, |values, reads| {
             self.keys(parsed, values, reads)
         });
@@ -216,11 +473,11 @@ impl<'a> Writer<'a> {
         for _ in 0..ROUNDS {
             let settled = self.look(&now.0, &now.1, |values, reads| {
                 let mut rules = rules(values, reads);
-                rules.retain(|one| !before.contains(&(one.field, one.said)));
+                rules.retain(|one| !before.contains(&(one.field, one.said)) && (one.must || !must));
                 let new = self.keys(parsed, values, reads);
                 let same = !rules.iter().any(Rule::is_wrong) && new == keys;
                 keys = new;
-                self.follow(input, parsed, (values, reads), &rules, &mut edits)?;
+                self.follow(input, parsed, (values, reads), &rules, &mut edits, kept)?;
                 Ok(same)
             })?;
             if settled {
@@ -377,34 +634,6 @@ impl<'a> Writer<'a> {
         at.map(|at| (at, None)).ok_or("no path".into())
     }
 
-    /// What a text is as the value of a field: a number, `true` or `false`,
-    /// the name of a value of an enum, bytes in hexadecimal, or the text.
-    pub fn put(&self, parsed: &Parsed, field: usize, text: &str) -> Result<Put, String> {
-        let is = &self.lowered.fields[parsed.spans[field].field as usize];
-        let number = match (&is.reading, text) {
-            (Reading::Text { .. }, _) => return Ok(Put::Str(text.into())),
-            (Reading::Bytes(_), _) => {
-                let mut bytes = Vec::new();
-                let hex = trame_codec::decode(Codec::Hex, text.as_bytes(), text.len(), &mut bytes);
-                return match hex {
-                    Ok(_) => Ok(Put::Bytes(bytes)),
-                    Err(_) => Err("bytes are written in hexadecimal".into()),
-                };
-            }
-            (_, "true") => return Ok(Put::Bool(true)),
-            (_, "false") => return Ok(Put::Bool(false)),
-            _ => match text.strip_prefix("0x") {
-                Some(digits) => i128::from_str_radix(digits, 16).ok(),
-                None => text.parse().ok(),
-            },
-        };
-        Ok(match (number, text.parse()) {
-            (Some(number), _) => Put::Int(number),
-            (None, Ok(number)) => Put::Float(number),
-            (None, Err(_)) => Put::Str(text.into()),
-        })
-    }
-
     /// Looks at a file with the expressions of the description.
     fn look<T>(
         &self,
@@ -428,6 +657,7 @@ impl<'a> Writer<'a> {
         (values, reads): (&Values<'v, Spans<'v>>, &[Option<Read<'v>>]),
         rules: &[Rule<'v>],
         edits: &mut BTreeMap<Leaf, Edit>,
+        kept: &dyn Fn(usize) -> bool,
     ) -> Result<(), Refused> {
         let turn = |rule: &Rule<'v>, settled: &dyn Fn(Leaf) -> bool| {
             let read = reads[rule.field].as_ref().ok_or(Unturned::OneWay)?;
@@ -455,7 +685,9 @@ impl<'a> Writer<'a> {
                 let edit = edits.get(&field).map(|edit| edit.by);
                 edit.filter(|of| *of != by)
             };
-            let turned = turn(one, &|field| edited(edits, field).is_some());
+            let settled = |field| edited(edits, field).is_some();
+            let turned = turn(one, &|field| settled(field) || kept(field.0));
+            let turned = turned.or_else(|_| turn(one, &settled));
             let free = |way: &&Numbers| !way.iter().any(|(field, ..)| holds(*field));
             let chosen = match turned.as_ref().map(|ways| &ways[..]) {
                 Ok([only]) => Ok(only),
@@ -509,7 +741,11 @@ impl<'a> Writer<'a> {
                     }
                 }
             }
-            if let Some(long) = self.padding(input, parsed, one, edits) {
+            let padding = || self.padding(input, parsed, one, edits);
+            if let Some(long) = Some(())
+                .filter(|()| !kept(one.field))
+                .and_then(|()| padding())
+            {
                 let to = Put::Bytes(long);
                 edits.insert((one.field, None), Edit { to, by });
                 moved = true;
@@ -822,6 +1058,7 @@ fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &[Option<Read<'v>>]) -> Vec<
                     expr,
                     is,
                     wanted,
+                    must: said != Said::Size || !values.is_number(field),
                 });
             }
         };
@@ -837,12 +1074,9 @@ fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &[Option<Read<'v>>]) -> Vec<
         }
         if let (true, Some(Repeat::Times(expr))) = (read.array, &attr.repeat) {
             let count = values.elements(field) as i128;
-            hold(
-                Said::Count,
-                expr,
-                count,
-                values.number_of(field, read, expr),
-            );
+            // Under zero there are none.
+            let is = values.number_of(field, read, expr);
+            hold(Said::Count, expr, count, is.map(|is| is.max(0)));
         }
         if let (
             false,

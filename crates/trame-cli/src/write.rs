@@ -6,7 +6,7 @@ use std::fmt;
 use trame_core::lower::Lowered;
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
-use trame_core::write::{Change, Refused, Said, Writer};
+use trame_core::write::{Change, Put, Refused, Said, Writer};
 
 use crate::{Failed, Parser, why};
 
@@ -100,7 +100,7 @@ impl Parser {
             {
                 return Err(wrong("changed twice".into()));
             }
-            let to = writer.put(&parsed, field, value).map_err(wrong)?;
+            let to = Put::Said(value.to_string());
             all.push(Change { field, number, to });
         }
         self.written(&writer, input, &parsed, &all)
@@ -189,12 +189,17 @@ fn path(lowered: &Lowered, parsed: &Parsed, field: usize) -> String {
 fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
     let path = |field: &usize| path(lowered, parsed, *field);
     let number = |said: &Said, wanted: &i128| match said {
+        Said::Size if *wanted == 1 => "take 1 byte".into(),
         Said::Size => format!("take {wanted} bytes"),
+        Said::Count if *wanted == 1 => "have 1 element".into(),
         Said::Count => format!("have {wanted} elements"),
         Said::Position => format!("stand at {wanted}"),
     };
     match refused {
         Refused::Value { field, why } => format!("{}: {why}", path(field)),
+        Refused::Given { path, why } if path.is_empty() => why.clone(),
+        Refused::Given { path, why } => format!("{path}: {why}"),
+        Refused::Missing { field } => format!("{}: it is not given", path(field)),
         Refused::Stuck {
             field,
             said,
@@ -227,6 +232,7 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
                 path(field)
             )
         }
+        Refused::OtherRest => "what no value says of the file goes with other values".into(),
         Refused::Endless => "sizes and positions that never settle".into(),
     }
 }

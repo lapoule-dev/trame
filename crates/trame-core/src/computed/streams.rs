@@ -258,7 +258,8 @@ impl<'a, S: Source> Values<'a, S> {
     /// What a stream says of itself, asked from a place.
     pub(super) fn of_stream(&self, owner: At, name: &str, from: Place) -> Evaluated {
         let Some(spans) = self.source.spans() else {
-            return unsupported("stream (`_io`)");
+            let said = self.source.stream(owner, name);
+            return said.map_or_else(|| unsupported("stream (`_io`)"), Ok);
         };
         let all = self.stream_range(spans, owner)?;
         match name {
@@ -789,9 +790,9 @@ impl<'a, S: Source> Values<'a, S> {
 
     /// The handle of the stream that a structure is read in.
     pub(super) fn stream(&self, at: At) -> Evaluated {
-        match self.source.spans() {
-            Some(_) => Ok(handle(STREAM, self.owner(at)?)),
-            None => unsupported("stream (`_io`)"),
+        match self.source.knows_streams() {
+            true => Ok(handle(STREAM, self.owner(at)?)),
+            false => unsupported("stream (`_io`)"),
         }
     }
 }

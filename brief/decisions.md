@@ -64,3 +64,7 @@ gives no other date.
 | `trame parse` prints every row of a format unless it is told otherwise (2026-12-25) | 11.2 |
 | Writing files back is done now, and does not wait for January 2027 (2026-12-25) | 5.10 |
 | The core of writing is independent of JSON (2026-12-25) | 5.10 |
+| Writing is complete now: elements added and taken away, a file made from values, each field written from its value, JSON, YAML and Parquet written, the functions of `process` undone, checksums (2026-12-25) | 5.10 |
+| Two engines write, as two read: one of reference and one compiled, equivalent to the one that reads (2026-12-25) | 5.10 |
+| For every format, what is read can be made again, and that is checked (2026-12-25) | 5.10 |
+| Nothing is done in silence, and what is written can be relied on (2026-12-25) | 5.10 |
