@@ -119,9 +119,10 @@ pub(super) fn gathered(given: &Given<'_>, found: Vec<(At, Left)>) -> Left {
 /// The bytes of a window that no value says, those of the windows in it left
 /// out: between those that one says, then where the last of these ends.
 pub(super) fn gaps(said: &[u8], held: &[Range<usize>]) -> (Vec<Range<usize>>, usize) {
-    let last = said.iter().rposition(|mask| *mask != 0);
     let end = held.iter().map(|one| one.end).max().unwrap_or(0);
-    let end = end.max(last.map_or(0, |last| last + 1));
+    let is_none = |mask| mask == 0;
+    let after = many(said.rchunks_exact(BLOCK), said.iter().rev(), is_none);
+    let end = end.max(said.len() - after);
     let mut held = held.to_vec();
     held.sort_by_key(|one| one.start);
     let (mut held, mut at) = (held.into_iter().peekable(), 0);
@@ -131,20 +132,76 @@ pub(super) fn gaps(said: &[u8], held: &[Range<usize>]) -> (Vec<Range<usize>>, us
             at = at.max(one.end);
             continue;
         }
-        if said[at] != 0xff {
-            match all.last_mut() {
-                Some(last) if last.end == at => last.end += 1,
-                _ => all.push(at..at + 1),
-            }
+        let next = held.peek().map_or(end, |one| one.start.min(end));
+        let first = |from: usize, is: fn(u8) -> bool| {
+            let left = &said[from..next];
+            from + many(left.chunks_exact(BLOCK), left.iter(), is)
+        };
+        let start = first(at, |mask| mask == 0xff);
+        at = first(start, |mask| mask != 0xff);
+        match all.last_mut() {
+            Some(last) if last.end == start => last.end = at,
+            _ if start < at => all.push(start..at),
+            _ => {}
         }
-        at += 1;
     }
     (all, end)
 }
 
+const BLOCK: usize = 64;
+
+/// How many of the first masks are what `is` says: they are looked at by
+/// blocks as long as all of one are.
+fn many<'s>(
+    blocks: impl Iterator<Item = &'s [u8]>,
+    each: impl Iterator<Item = &'s u8>,
+    is: impl Fn(u8) -> bool,
+) -> usize {
+    let all = |block: &&[u8]| block.iter().fold(true, |all, mask| all & is(*mask));
+    let past = BLOCK * blocks.take_while(all).count();
+    past + each.skip(past).take_while(|mask| is(**mask)).count()
+}
+
 #[cfg(test)]
 mod tests {
+    use trame_testing::drawn::{Choices, drawn};
+    use trame_testing::tag;
+
     use super::*;
+
+    /// They are looked for by blocks: as many as one byte after the other,
+    /// where any of these ends.
+    #[tag(drawn)]
+    #[test]
+    fn gaps_are_those_that_each_byte_tells() {
+        drawn(400, 60, |c| {
+            let long = c.below(4 * BLOCK);
+            let mut said = vec![0; long];
+            let place = |c: &mut Choices| {
+                let start = c.below(long + 1);
+                let end = long.min(start + c.pick(&[0, 1, 3, BLOCK - 1, BLOCK, 2 * BLOCK]));
+                start..end
+            };
+            for _ in 0..c.below(5) {
+                let mask = c.pick(&[0xff, 0xff, 0x0f, 0]);
+                said[place(c)].fill(mask);
+            }
+            let held: Vec<_> = (0..c.below(4)).map(|_| place(c)).collect();
+
+            let last = said.iter().rposition(|mask| *mask != 0);
+            let end = last.map_or(0, |last| last + 1);
+            let end = held.iter().map(|one| one.end).fold(end, usize::max);
+            let is_in = |at: usize| held.iter().any(|one| one.contains(&at));
+            let mut all: Vec<Range<usize>> = Vec::new();
+            for at in (0..end).filter(|at| said[*at] != 0xff && !is_in(*at)) {
+                match all.last_mut() {
+                    Some(last) if last.end == at => last.end = at + 1,
+                    _ => all.push(at..at + 1),
+                }
+            }
+            assert_eq!(gaps(&said, &held), (all, end), "{said:?} {held:?}");
+        });
+    }
 
     #[test]
     fn gaps_are_between_what_is_said_and_in_no_other_window() {

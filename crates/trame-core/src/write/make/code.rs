@@ -101,16 +101,39 @@ impl From<Stood> for Cursor {
     }
 }
 
-/// The bytes of a window.
+/// The bytes of a window, which start at a place of these.
 pub struct Page<'p> {
     pub bytes: &'p mut Vec<u8>,
     /// The bits of each that a value says: as many.
     pub said: &'p mut Vec<u8>,
+    pub base: usize,
     /// How long the window is, when that is said.
     pub long: Option<usize>,
-    /// Whether it stands already in what holds it: what is written there is
-    /// written elsewhere too.
-    pub is_closed: bool,
+    /// Whether what is added after all of these is written nowhere else, and
+    /// is what comes next in the window: they are looked at only then.
+    pub is_open: bool,
+}
+
+/// How much room there is after many bytes for what follows them, which is
+/// most often short.
+const AFTER: usize = 1 << 12;
+
+impl Page<'_> {
+    /// Makes room for bytes that are added after all of these.
+    pub(super) fn has_room(&mut self, more: usize) {
+        for one in [&mut *self.bytes, &mut *self.said] {
+            if one.capacity() - one.len() < more {
+                one.reserve(more + AFTER);
+            }
+        }
+    }
+
+    /// Adds bytes that a value says after all of these.
+    pub fn add(&mut self, bytes: &[u8]) {
+        self.has_room(bytes.len());
+        self.bytes.extend_from_slice(bytes);
+        self.said.resize(self.bytes.len(), 0xff);
+    }
 }
 
 /// A field that was written.
@@ -287,13 +310,7 @@ impl Host for Maker<'_, '_> {
 
     fn page(&mut self, window: usize) -> Page<'_> {
         let long = self.values.source().left(window, 0);
-        let one = &mut self.windows[window];
-        Page {
-            bytes: &mut one.bytes,
-            said: &mut one.said,
-            long,
-            is_closed: one.closed,
-        }
+        self.windows.page(window, long)
     }
 
     fn nodes(&self) -> usize {
@@ -445,7 +462,7 @@ impl Host for Maker<'_, '_> {
         stood: Stood,
     ) -> Result<usize, Refused> {
         self.values.source().stand(stood.window, stood.at);
-        let room = self.with.rooms.get(&self.windows.len()).copied();
+        let room = self.with.rooms.get(&self.windows.how_many()).copied();
         let stands = Some((stood.window, stood.at));
         Ok(self.open(stands, window.undo.clone(), long.max(room), Some(value)))
     }
@@ -468,9 +485,9 @@ impl Host for Maker<'_, '_> {
             self.fill(window.extent.as_ref(), inner.window, long, node)?;
         }
         self.close(inner.window, node, deep)?;
-        let one = &self.windows[inner.window];
-        let mut cursor = Cursor::start(outer.window, outer.at + one.long);
-        let long = one.bytes.len();
+        let takes = self.windows[inner.window].takes;
+        let mut cursor = Cursor::start(outer.window, outer.at + takes);
+        let long = self.windows.long(inner.window);
         if let Some(Extent::Terminated(ender)) = &window.extent {
             self.ended(ender, 1, &mut cursor, node)?;
         }

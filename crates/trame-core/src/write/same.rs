@@ -220,11 +220,11 @@ fn is(value: &Put, read: Kind<'_>) -> bool {
             .map(|value| value as f32)
             .is_some_and(|value| value == number || value.is_nan() && number.is_nan()),
         Kind::Str(text) => value.as_text() == Some(text),
-        Kind::Bytes(bytes) => leaf::as_bytes(value).is_some_and(|value| value == bytes),
+        Kind::Bytes(bytes) => leaf::bytes_in(value).is_some_and(|value| *value == *bytes),
         Kind::Undecoded { encoding, bytes } => {
             let name = leaf::part(value, "encoding");
             name.is_some_and(|name| is(name, Kind::Str(encoding.unwrap_or_default())))
-                && leaf::undecoded(value).is_some_and(|value| value == bytes)
+                && leaf::undecoded_in(value).is_some_and(|value| *value == *bytes)
         }
         // It is another structure, which is looked at where it stands.
         Kind::Path(path) => leaf::part(value, "path").is_some_and(|one| is(one, Kind::Str(path))),
