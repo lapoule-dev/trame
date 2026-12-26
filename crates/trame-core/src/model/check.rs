@@ -78,8 +78,8 @@ use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
     Algorithm, Alphabet, Attr, Codec, Coding, Endian, Evidence, Extent, Instance, InstanceBody,
-    Knob, Layer, Level, Number, Process, Quantity, Region, Relation, Repeat, Size, Switch, Text,
-    Type, What,
+    Joined, Knob, Layer, Level, Number, Process, Quantity, Region, Relation, Repeat, Size, Switch,
+    Text, Type, What,
 };
 use crate::expr::{Env, EvalError, Expr, MAX_DEPTH, Value, eval};
 use crate::hash::Hash;
@@ -176,8 +176,13 @@ pub enum Wrong {
     /// stream (`_io`) holds it.
     HoldsItself,
 
+    /// The bytes of several elements read as one stream by what has no place
+    /// among them: anything but an instance, one with no position, or one
+    /// that names another stream.
+    JoinedNowhere,
+
     /// Bytes nothing says the end of: an opaque region, the bytes under a
-    /// layer, bytes or a string in a text.
+    /// layer or among those that are joined, bytes or a string in a text.
     NoExtent,
 
     /// A run whose maximum is under its minimum.
@@ -567,6 +572,7 @@ fn around<'a>(attr: &'a Attr, found: &mut Vec<&'a Expr>) {
         found.extend(&relation.cond);
     }
     found.extend(attr.layers.iter().flat_map(Layer::exprs));
+    found.extend(attr.joined.iter().flat_map(Joined::exprs));
 }
 
 /// A field and all it holds. Text holds text, and composites are given
@@ -1212,6 +1218,7 @@ fn alike(a: &Attr, b: &Attr) -> bool {
         && a.parent == b.parent
         && a.relation == b.relation
         && a.layers == b.layers
+        && a.joined == b.joined
 }
 
 // The check.
@@ -1373,8 +1380,13 @@ impl<'r, 'a> Checker<'r, 'a> {
         if let Some(relation) = &attr.relation {
             self.relation(here, piece, relation);
         }
+        if attr.joined.is_some() && !(piece.inside.is_empty() && self.has_a_place(place)) {
+            self.add(Some(place), piece.inside.clone(), Wrong::JoinedNowhere);
+        }
         if attr.extent.is_none() && !attr.layers.is_empty() {
             self.add(Some(place), piece.step(Step::Layer(0)), Wrong::NoExtent);
+        } else if attr.extent.is_none() && attr.joined.is_some() {
+            self.add(Some(place), piece.inside.clone(), Wrong::NoExtent);
         }
         for (index, layer) in attr.layers.iter().enumerate() {
             let inside = piece.step(Step::Layer(index));
@@ -1386,6 +1398,23 @@ impl<'r, 'a> Checker<'r, 'a> {
         if doubtful(&attr.evidence) {
             self.add(Some(place), piece.inside.clone(), Wrong::Confidence);
         }
+    }
+
+    /// Whether what is read there is an instance that has a position and
+    /// names no stream.
+    fn has_a_place(&self, place: Place) -> bool {
+        let Place::Instance(index) = place else {
+            return false;
+        };
+        let body = &self.node(self.ty).instances[index].body;
+        matches!(
+            body,
+            InstanceBody::Read {
+                pos: Some(_),
+                io: None,
+                ..
+            }
+        )
     }
 
     /// What is wrong with what a field holds, but for what is held in turn.

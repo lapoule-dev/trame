@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use super::hash::{Hashes, cast_target, components, of_the_language, sizeof_target};
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, InstanceBody, Layer, Number, Path, Process, Quantity, Relation,
-    Repeat, Size, Switch, Text, Type, ValueType, What,
+    Attr, Endian, Enum, Extent, InstanceBody, Joined, Layer, Number, Path, Process, Quantity,
+    Relation, Repeat, Size, Switch, Text, Type, ValueType, What,
 };
 use crate::expr::Expr;
 
@@ -395,6 +395,7 @@ impl<'a> Reader<'_, 'a> {
             parent,
             relation,
             layers,
+            joined,
             means: _,
             evidence: _,
         } = attr;
@@ -434,6 +435,9 @@ impl<'a> Reader<'_, 'a> {
         // A layer names what chooses its codec, and what its settings do
         // when the structure states them.
         for expr in layers.iter().flat_map(Layer::exprs) {
+            self.expr(expr);
+        }
+        for expr in joined.iter().flat_map(Joined::exprs) {
             self.expr(expr);
         }
     }

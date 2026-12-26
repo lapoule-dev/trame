@@ -3,9 +3,10 @@
 //! Text is read, and so is a composite: the lowering writes each as a
 //! plan. A relation changes nothing of how a file is read: it is checked
 //! once the file is, and followed by who writes one ([`crate::write`]). A
-//! layer of bytes is decoded as a `process` is. Nothing else here is read
-//! yet: the lowering refuses each of the others by name, and a layer that is
-//! a syntax.
+//! layer of bytes is decoded as a `process` is, and the bytes of several
+//! elements are put end to end before what reads them is. Nothing else here
+//! is read yet: the lowering refuses each of the others by name, and a layer
+//! that is a syntax.
 
 use super::{Attr, InstanceBody, Library, Switch, Type, What};
 use crate::expr::{BinOp, Expr};
@@ -313,6 +314,30 @@ impl Layer {
         let values = settings.iter().filter_map(|one| one.value.as_ref());
         let choice = self.codec.choice().into_iter();
         choice.flat_map(Switch::exprs).chain(values)
+    }
+}
+
+/// Bytes that a file holds in several pieces, and that are one stream once
+/// put end to end: the compressed data of a PNG, cut over chunks that each
+/// have a header and a checksum. An instance reads them as one stream, from
+/// its position on.
+///
+/// Each byte still belongs to the field that holds it in the file. This says
+/// how they are read together and changes nothing of that field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joined {
+    /// The list, a repeated field. Its elements are taken in order.
+    pub of: Expr,
+    /// The bytes that an element holds. `_` is the element.
+    pub each: Expr,
+    /// Which elements hold some, where not all do. `_` is the element.
+    pub cond: Option<Expr>,
+}
+
+impl Joined {
+    /// The expressions that it says, in the order they are written.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        [&self.of, &self.each].into_iter().chain(&self.cond)
     }
 }
 

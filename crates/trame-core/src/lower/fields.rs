@@ -123,6 +123,7 @@ impl<'a> Lowerer<'a> {
         if attr.parent.is_some() && otherwise(&attr.what) {
             self.refuse(scope, "attr/parent");
         }
+        self.joined(scope, attr);
         self.layers(scope, attr);
         if let Some(process) = &attr.process {
             self.process(scope, attr, process);
@@ -172,6 +173,7 @@ impl<'a> Lowerer<'a> {
         }
         if attr.repeat.is_some() {
             self.chain_started(scope, &mut ops);
+            self.joins_started(scope, &mut ops);
             self.none_taken(scope, &mut ops);
         }
 

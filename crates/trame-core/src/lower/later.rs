@@ -719,6 +719,7 @@ impl Lowerer<'_> {
             InstanceBody::Read { .. } if scope.expanding.iter().any(|id| id == name) => true,
             InstanceBody::Read { pos, io, attr } => {
                 let mut with: Vec<&Expr> = pos.iter().chain(io).chain(&attr.cond).collect();
+                with.extend(attr.joined.iter().map(|joined| &joined.of));
                 if let Some(Extent::Sized {
                     size: Size::Bytes(size),
                     ..

@@ -633,11 +633,27 @@ impl Draw<'_> {
         let Some((pos, len)) = self.pair() else {
             return self.leaf();
         };
-        let pieces: Vec<Piece> = (0..self.c.below(5)).map(|_| self.piece()).collect();
+        let mut pieces: Vec<Piece> = (0..self.c.below(5)).map(|_| self.piece()).collect();
+        // A list of parts of the input, then what each of them is.
+        let mut listed = Vec::new();
+        if self.c.one_in(3) {
+            let count = self.c.below(4);
+            listed.push(set(pos, 1));
+            for _ in 0..count {
+                let part = (num(self.near(6)), num(self.near(3)));
+                listed.push(record(pos, part, len));
+            }
+            let count = match self.c.one_in(8) {
+                true => self.near(4),
+                false => count as i64,
+            };
+            pieces.push(each_of(pos, count));
+        }
         let changes: Vec<Change> = (0..self.c.below(4).saturating_sub(1))
             .map(|_| self.change())
             .collect();
-        let made = make(pieces, changes, pos, len);
+        listed.push(make(pieces, changes, pos, len));
+        let made = seq(listed);
         let end = slot(pos) + slot(len);
         let read = self.op(inner);
         let read = self.some_field(seq([read, skip(Num::Left)]));
