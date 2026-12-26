@@ -7,9 +7,9 @@ use std::path::Path;
 use trame_cli::{Engine, Parser};
 use trame_testing::tables::bytes;
 
-/// The header of an archive that holds a file of five bytes, of this name.
+/// The entry of an archive that holds a file of five bytes, of this name.
 fn tar(name: &str, checksum: &str) -> Vec<u8> {
-    let mut header = vec![0; 512];
+    let mut entry = vec![0; 1024];
     let fields = [
         (0, name),
         (100, "0000644"),
@@ -21,11 +21,12 @@ fn tar(name: &str, checksum: &str) -> Vec<u8> {
         (156, "0"),
         (257, "ustar"),
         (263, "00"),
+        (512, "hello"),
     ];
     for (at, field) in fields {
-        header[at..at + field.len()].copy_from_slice(field.as_bytes());
+        entry[at..at + field.len()].copy_from_slice(field.as_bytes());
     }
-    header
+    entry
 }
 
 /// A checksum holds in a file of the format, and follows a change.
@@ -51,9 +52,8 @@ fn follows(format: &str, file: &[u8], (path, to): (&str, &str), at: Range<usize>
 
 #[test]
 fn the_checksum_of_a_tar_header_follows_a_change() {
-    let mut name = "62".to_string();
-    name.extend(["00"; 99]);
-    let found = follows("tar_ustar", &tar("a", "006103\0 "), ("name", &name), 0..512);
+    let file = tar("a", "006103\0 ");
+    let found = follows("tar_ustar", &file, ("entries[0].name", "b"), 0..1024);
     // What tar gives for a file of that name.
     assert_eq!(found, tar("b", "006104\0 "));
 }
