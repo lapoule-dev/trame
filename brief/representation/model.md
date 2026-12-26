@@ -104,7 +104,8 @@ was read then, which is step 4. Text and composites are read since
   position. A field is named by an expression (`_parent.data`,
   `entries[_index]`). An offset is counted from the start of the
   stream the field stands in, as `pos` is. A checksum over a region
-  that holds the checksum itself (IPv4, tar) cannot be said yet.
+  that holds the checksum itself (IPv4, tar) could not be said then; it
+  can since point 120.
 - **Opaque.** A kind of content of its own, not a field that holds
   bytes; how far it goes is said by the extent of its field.
 - **Text.** Four nodes and one repetition are added to what a type
@@ -189,3 +190,46 @@ A break of the walk that finds the way to a field
 test bounds the walk over four real files at 30 seconds; a unit
 test of `path` has no bound, so a mutation run still counts the two
 breaks as hangs.
+
+## Point 120. Relations: said, checked and followed (step 4 of 11.1)
+
+As built, to confirm. The stored form is `trame model 5`.
+
+**Said.** A description says what a field is worth with the key `-relation`,
+which Kaitai's own tools pass over as they do all that start with `-`: `{len:
+body}`, `{count: entries}`, `{offset: body}`, `{checksum: crc32, first: type,
+last: body}`. What is new since point 40:
+
+- what a checksum takes in the place of its own field, when the region holds
+  it (`self: 0`, or `self: skipped`);
+- what a region decodes to may be what is measured (`decoded: deflate`), as in
+  gzip and ZIP;
+- `if` says of which structures the relation is stated, and `base` that the
+  field is a text of digits, as in tar;
+- 28 checksums: CRCs of 16 and 32 bits, Adler-32, sums and exclusive ors of
+  bytes and of words, the sum of the Internet, MD5, SHA-1, SHA-2. The
+  algorithms are those of proven crates (`zlib-rs`, `crc`, RustCrypto), behind
+  `trame_codec::sums`;
+- `checksum: unknown` for a field that is known to be one that nothing here
+  works out.
+
+**Known.** No description of Kaitai's gallery says that a field is a checksum.
+`formats/relations.tsv` does, one line for each field, with the page that
+states it: they are given to a format that is asked for by its name
+(`--format`), and to the corpus commands. A description that is given by its
+path has only what it says itself. `corpus relations` holds each line to the
+files of the corpus.
+
+**Checked.** A relation changes nothing of how a file is read: whether it
+holds is looked at once the file is, by `trame check`, which tells each that
+does not (`does not hold: ...`) and keeps the exit code of a file that is what
+its description says. Every byte that a checksum goes over is a step of the
+bound on work, so a file made to have many over all of it is given up on.
+
+**Followed.** [Writing](../engine/writing.md) works them out again.
+
+Not there yet: ICMP, TCP and UDP (their checksum goes over a header that is
+not in the file), LVM2, the profile identifier of ICC, Android's sparse
+images, xar, RPM, LZH, the header checksum of gzip, RAR 5, the data
+descriptors of ZIP, and the end header of 7z. These are fields as the others,
+and a file that is written may have them wrong.
