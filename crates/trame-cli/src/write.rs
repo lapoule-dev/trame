@@ -768,14 +768,18 @@ seq: [{id: len, type: u1}, {id: text, size: len % 4}, {id: rest, size-eos: true}
 
     #[test]
     fn what_follows_from_a_description_alone_is_worked_out_once() {
-        for description in [COMPUTES, SAYS_ONLY] {
+        // The second has nothing that depends on the sizes of its types.
+        for (description, lowerings) in [(COMPUTES, 1), (SAYS_ONLY, 0)] {
             let one = parser(description);
             reads_and_writes(&one);
             let once = works(&one);
-            assert_eq!(once.lowerings, 1, "{once:?}");
+            assert_eq!(once.lowerings, lowerings, "{once:?}");
             // For what is read and for what is written together.
             let read = one.computed().map(|known| known.works().lowerings);
-            assert!(read.is_none_or(|read| read == 1), "{read:?}, {once:?}");
+            assert!(
+                read.is_none_or(|read| read == lowerings),
+                "{read:?}, {once:?}"
+            );
 
             reads_and_writes(&one);
             assert_eq!(works(&one), once);
