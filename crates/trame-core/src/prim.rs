@@ -260,7 +260,101 @@ primitives! {
     F64Be, "f8be", u64, Float,    Some(Order::Big),    from_be_bytes, to_be_bytes;
 }
 
+/// Puts these numbers one after the other in `out`, which is as long as they
+/// take. Gives whether every one of them fits; those that do not are cut.
+type Pack = fn(numbers: &[i64], order: Order, out: &mut [u8]) -> bool;
+
+macro_rules! packs {
+    ($($type:ty),*) => {
+        /// What packs whole numbers of a primitive: nothing for a float.
+        fn pack(prim: Prim) -> Option<Pack> {
+            $({
+                /// AVX2 cuts many at once, and puts them in the other order.
+                #[multiversion::multiversion(targets("x86_64+avx2"))]
+                fn all(numbers: &[i64], order: Order, out: &mut [u8]) -> bool {
+                    let (each, _) = out.as_chunks_mut();
+                    let mut lost = false;
+                    let mut one = |number: i64| {
+                        let cut = number as $type;
+                        lost |= cut as i64 != number || (<$type>::MIN == 0 && number < 0);
+                        cut
+                    };
+                    match order {
+                        Order::Big => (each.iter_mut().zip(numbers))
+                            .for_each(|(out, number)| *out = one(*number).to_be_bytes()),
+                        Order::Little => (each.iter_mut().zip(numbers))
+                            .for_each(|(out, number)| *out = one(*number).to_le_bytes()),
+                    }
+                    !lost
+                }
+                let kind = if <$type>::MIN == 0 { Kind::Unsigned } else { Kind::Signed };
+                if (prim.kind(), prim.size()) == (kind, size_of::<$type>()) {
+                    return Some(all);
+                }
+            })*
+            None
+        }
+    };
+}
+packs!(u8, u16, u32, u64, i8, i16, i32, i64);
+
 impl Prim {
+    /// Appends the bytes of these whole numbers, one after the other. Where
+    /// one does not fit nothing is appended, and its place is given: that of
+    /// the first when this is a float, which no whole number is.
+    pub fn write_wholes(self, numbers: &[i64], out: &mut Vec<u8>) -> Result<(), usize> {
+        if numbers.is_empty() {
+            return Ok(());
+        }
+        let pack = pack(self).ok_or(0usize)?;
+        let start = out.len();
+        out.resize(start + numbers.len() * self.size(), 0);
+        if pack(
+            numbers,
+            self.order().unwrap_or(Order::Little),
+            &mut out[start..],
+        ) {
+            return Ok(());
+        }
+        out.truncate(start);
+        let is_lost = |number: &i64| {
+            let is_below = self.kind() == Kind::Unsigned && *number < 0;
+            is_below || !self.fits(*number as u64)
+        };
+        Err(numbers.iter().position(is_lost).unwrap_or(0))
+    }
+
+    /// The word of a float. Nothing when this is no float, and when the
+    /// number would be infinite there and is not, or zero. A value says that
+    /// one is no number, and not which of these it is: they are all one.
+    pub fn float(self, value: f64) -> Option<u64> {
+        let value = if value.is_nan() { f64::NAN } else { value };
+        let single = value as f32;
+        match (self.kind(), self.size()) {
+            (Kind::Float, 4) => {
+                let is_lost = single.is_infinite() != value.is_infinite()
+                    || (single == 0.0) != (value == 0.0);
+                (!is_lost).then(|| u64::from(single.to_bits()))
+            }
+            (Kind::Float, _) => Some(value.to_bits()),
+            _ => None,
+        }
+    }
+
+    /// Appends the bytes of these floats, one after the other. Where one
+    /// does not fit nothing is appended, and its place is given.
+    pub fn write_floats(self, numbers: &[f64], out: &mut Vec<u8>) -> Result<(), usize> {
+        let start = out.len();
+        for (place, number) in numbers.iter().enumerate() {
+            let word = self.float(*number);
+            if word.is_none_or(|word| self.write(word, out).is_err()) {
+                out.truncate(start);
+                return Err(place);
+            }
+        }
+        Ok(())
+    }
+
     /// The word as a value of the expression language.
     pub fn value(self, word: u64) -> Value {
         match (self.kind(), self.size()) {
@@ -483,5 +577,82 @@ mod tests {
         let mut out = Vec::new();
         let column = Prim::U8.read_column(&[0; 16], 4, usize::MAX, &mut out);
         assert_eq!((column, out), (None, Vec::new()));
+    }
+
+    #[tag(drawn)]
+    #[test]
+    fn numbers_written_at_once_are_those_written_one_by_one() {
+        drawn(400, 200, |c| {
+            let prim = Prim::ALL[c.below(Prim::ALL.len())];
+            let count = c.below(40);
+            // Few are out of range, so that long lists of those that fit come
+            // too.
+            let bits = 8 * prim.size() as u32;
+            let any = c.below(4) == 0;
+            let one = |c: &mut Choices| {
+                let word = u64::from_le_bytes(std::array::from_fn(|_| c.byte()));
+                match (any, prim.kind()) {
+                    (true, _) | (_, Kind::Float) => word as i64,
+                    (_, Kind::Unsigned) => (word >> (64 - bits.min(63))) as i64,
+                    (_, Kind::Signed) => word as i64 >> (64 - bits),
+                }
+            };
+            let words: Vec<i64> = (0..count).map(|_| one(c)).collect();
+            let mut out = vec![7];
+            let (found, wanted) = match prim.kind() {
+                Kind::Float => {
+                    let floats: Vec<f64> = words
+                        .iter()
+                        .map(|word| f64::from_bits(*word as u64))
+                        .collect();
+                    let found = prim.write_floats(&floats, &mut out);
+                    (
+                        found,
+                        floats
+                            .iter()
+                            .map(|one| prim.float(*one))
+                            .collect::<Vec<_>>(),
+                    )
+                }
+                kind => {
+                    let word = |number: &i64| {
+                        let is_there = kind == Kind::Signed || *number >= 0;
+                        Some(*number as u64).filter(|word| is_there && prim.fits(*word))
+                    };
+                    let found = prim.write_wholes(&words, &mut out);
+                    (found, words.iter().map(word).collect())
+                }
+            };
+            let mut one_by_one = vec![7];
+            let lost = wanted.iter().position(Option::is_none);
+            if lost.is_none() {
+                for word in wanted.iter().flatten() {
+                    prim.write(*word, &mut one_by_one).unwrap();
+                }
+            }
+            assert_eq!(found, lost.map_or(Ok(()), Err), "{prim:?} {words:?}");
+            assert_eq!(out, one_by_one, "{prim:?} {words:?}");
+        });
+    }
+
+    #[test]
+    fn a_float_that_would_be_another_does_not_fit() {
+        let single = Prim::F32Le;
+        for (value, is) in [
+            (1.5, Some(1.5f32)),
+            // The nearest one is taken.
+            (0.1, Some(0.1)),
+            (f64::INFINITY, Some(f32::INFINITY)),
+            (-0.0, Some(-0.0)),
+            (1e300, None),
+            (1e-300, None),
+        ] {
+            let bits = is.map(|is| u64::from(is.to_bits()));
+            assert_eq!(single.float(value), bits, "{value}");
+        }
+        let other = f64::from_bits(f64::NAN.to_bits() | 1);
+        assert_eq!(Prim::F64Le.float(other), Some(f64::NAN.to_bits()));
+        assert_eq!(Prim::U32Le.float(1.0), None);
+        assert_eq!(single.write_wholes(&[1], &mut Vec::new()), Err(0));
     }
 }
