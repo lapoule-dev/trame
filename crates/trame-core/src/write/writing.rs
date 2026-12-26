@@ -19,7 +19,7 @@
 use serde::Serialize;
 
 use super::Undo;
-use super::make::{Fields, ender, fields_of};
+use super::make::{Fields, Waiting, ender, fields_of};
 use crate::computed::{Member, Table, name_of};
 use crate::encoding::Encoding;
 use crate::expr::{BinOp, Expr, UnOp};
@@ -356,6 +356,7 @@ impl Writing {
             sizes: Sizes::new(library),
             ragged: vec![false; count],
             left: super::text::not_by_structure(library, &tree),
+            waiting: Waiting::of(&tree),
         };
         // One that ends so makes those that end with it do too.
         loop {
@@ -431,6 +432,9 @@ struct Making<'t, 'a> {
     /// The types that are left to `make`: texts, which are printed, and those
     /// of composites that are given others.
     left: Vec<bool>,
+    /// The instances that are written when they are asked for, by `make`: so
+    /// are the structures that have one, and the fields that ask for one.
+    waiting: Waiting<'a>,
 }
 
 /// A rule that is being made.
@@ -583,7 +587,8 @@ impl<'a> Making<'_, 'a> {
             leaves: Vec::new(),
             windows: Vec::new(),
         };
-        let is_code = is_clear && !self.left[ty] && self.tree.opaque(ty).is_none();
+        let is_code =
+            is_clear && !self.left[ty] && !self.waiting.is_of(of) && self.tree.opaque(ty).is_none();
         let steps = match is_code {
             true => draft.steps(&of.seq),
             false => Vec::new(),

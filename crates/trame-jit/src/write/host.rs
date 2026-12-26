@@ -828,7 +828,7 @@ unsafe extern "C" fn instances(context: *mut Context, record: i64, at: i64, node
         let ended = state.end(ty, state.context.window as usize, at as usize);
         asks(context, record, first, at, |host, one, _| {
             let stood = ended;
-            host.instances(one.at, holder(node), stood, one.deep as usize)?;
+            host.instances(one.at, holder(node), stood)?;
             Ok(stood)
         })
     }

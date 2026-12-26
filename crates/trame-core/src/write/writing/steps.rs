@@ -138,6 +138,10 @@ impl<'a> Draft<'_, '_, 'a> {
         if attr.parent.is_some() {
             return None;
         }
+        let mut asks = handed(attr).into_iter().chain(said(attr));
+        if asks.any(|expr| self.of.waiting.is_in(expr)) {
+            return None;
+        }
         let cond = match &attr.cond {
             Some(cond) => Some(self.truth(cond, false)?),
             None => None,

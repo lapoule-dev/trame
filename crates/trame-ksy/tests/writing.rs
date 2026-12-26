@@ -70,6 +70,12 @@ fn what_is_left_to_the_reference_is_little() {
         seq: [{id: a, type: u1, if: p == 0}], instances: {p: {value: _io.pos}} => t/a
         seq: [{id: a, type: u1, if: p == 0}], instances: {p: {value: _io.size}} => nothing
         seq: [{id: a, size: h._sizeof - 1}, {id: h, type: h}], types: {h: {seq: [{id: b, type: u4}]}} => nothing
+        ## An instance with no position is written when it is asked for: what asks for it is left, and all of who holds it.
+        seq: [{id: n, type: u1}, {id: a, type: a}, {id: b, size: a.w}], types: {a: {seq: [{id: b, type: u1}], instances: {w: {type: u1}}}} => t/b, t::a/b
+        seq: [{id: n, type: u1}, {id: a, type: a}, {id: b, size: n}], types: {a: {seq: [{id: b, type: u1}], instances: {w: {type: u1}}}} => t::a/b
+        seq: [{id: n, type: u1}, {id: a, type: a}], instances: {v: {value: x + 1}, x: {value: a.w}}, types: {a: {seq: [{id: b, type: u1}], instances: {w: {type: u1}}}} => t/n, t/a, t::a/b
+        seq: [{id: n, type: u1}, {id: a, type: a}], instances: {v: {value: x + 1}, x: {value: a.b}}, types: {a: {seq: [{id: b, type: u1}], instances: {w: {type: u1}}}} => t::a/b
+        seq: [{id: a, type: a}], types: {a: {seq: [{id: b, type: u1}], instances: {w: {pos: 1, type: u1}, v: {value: w}}}} => nothing
         ## Up to other structures.
         seq: [{id: n, type: u1}, {id: a, type: a}], types: {a: {seq: [{id: b, size: _root.n + _parent.n}]}} => nothing
         seq: [{id: a, type: a}, {id: b, size: a.v}], types: {a: {seq: [{id: n, type: u1}], instances: {v: {value: n * 2}}}} => nothing

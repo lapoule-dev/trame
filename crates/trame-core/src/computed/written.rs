@@ -2,6 +2,7 @@
 //! that it is written from.
 
 use super::*;
+use crate::model::{Extent, Size};
 use crate::prim::Order;
 
 /// A field of a structure, as its description says it: all the elements of a
@@ -100,6 +101,26 @@ impl<'a, S: Source> Values<'a, S> {
         for index in 0..self.type_at(at).1.params.len() {
             // One that cannot be is asked for again, and says why.
             let _ = self.settle(|| self.param(at, index));
+        }
+    }
+
+    /// Works out a computed instance, as when it is asked for.
+    pub(crate) fn ask(&self, at: At, instance: usize) {
+        let _ = self.settle(|| self.instance(at, instance));
+    }
+
+    /// Works out what a field asks for before it reads one thing: what its
+    /// choice is made on, and its size.
+    pub(crate) fn ask_how(&self, slot: Slot<'a>) {
+        if let What::Switch(choice) = &slot.0.attr.what {
+            let _ = self.said(slot, &choice.on);
+        }
+        if let Some(Extent::Sized {
+            size: Size::Bytes(size),
+            ..
+        }) = &slot.0.attr.extent
+        {
+            let _ = self.said(slot, size);
         }
     }
 

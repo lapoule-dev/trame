@@ -109,6 +109,24 @@ fn composites_and_the_texts_in_a_file_are_written_from_their_values() {
     });
 }
 
+/// The values of a file with what they do not say of it, which make it again.
+fn made_whole(parser: &Parser, input: &[u8]) -> String {
+    let Some(fields) = parser.fields(input).unwrap() else {
+        return "it is not read".to_string();
+    };
+    let values = parser.data(input).unwrap().unwrap().json;
+    let rest = parser.rest(input, &fields).unwrap();
+    let text = given::whole(&values, &rest).unwrap();
+    let given = given::values(&text).unwrap();
+    let how = Making {
+        rest: given.rest.as_ref(),
+        adjust: false,
+    };
+    let made = parser.make_with(&given.values, &how).unwrap();
+    assert_eq!(made.bytes, input, "{text}");
+    text
+}
+
 /// The values of a file and what they do not say of it make it again, however
 /// its texts are spelled.
 #[test]
@@ -126,23 +144,8 @@ fn a_text_in_a_file_is_spelled_as_it_was() {
             panic!("so many cells: {cells:?}");
         };
         let (library, input) = (holding::library(name), bytes(input));
-        let [first, others @ ..] = Engine::ALL.map(|engine| {
-            let parser = Parser::new(&library, engine).unwrap();
-            let Some(fields) = parser.fields(&input).unwrap() else {
-                return "it is not read".to_string();
-            };
-            let values = parser.data(&input).unwrap().unwrap().json;
-            let rest = parser.rest(&input, &fields).unwrap();
-            let text = given::whole(&values, &rest).unwrap();
-            let given = given::values(&text).unwrap();
-            let how = Making {
-                rest: given.rest.as_ref(),
-                adjust: false,
-            };
-            let made = parser.make_with(&given.values, &how).unwrap();
-            assert_eq!(made.bytes, input, "{text}");
-            text
-        });
+        let [first, others @ ..] =
+            Engine::ALL.map(|engine| made_whole(&Parser::new(&library, engine).unwrap(), &input));
         assert!(others.iter().all(|other| *other == first), "{others:?}");
         first
     });
@@ -363,6 +366,84 @@ fn an_instance_stands_where_its_position_says() {
         seq: [{id: a, type: a, size: 6}], types: {a: {seq: [{id: s, size-eos: true, type: s}], instances: {l: {io: s._io, pos: 0, type: r, repeat: eos}}}, s: {}, r: {seq: [{id: d, size: 2, type: s}], instances: {x: {io: d._io, pos: 1, type: u1}}}} => {a: {s: {}, l: [{d: {}, x: 1}, {d: {}, x: 2}, {d: {}, x: 3}]}} => 000100020003 (3 unsaid from 0 of a.l[0].d)
         ",
     );
+}
+
+/// One with no position stands where its stream does when it is first asked
+/// for: before the field that asks, or once the sequence is written.
+#[test]
+fn an_instance_with_no_position_stands_where_it_is_asked_for() {
+    makes(
+        r#"
+        ## Nothing asks while the sequence is written.
+        seq: [{id: a, type: u1}], instances: {w: {type: u1}, x: {type: u2}} => {a: 1, w: 5, x: 1543} => 01050607
+        => {a: 1, w: 5} => 0105
+        => {a: 1, x: 1543} => w: it is not given
+        seq: [{id: a, type: u1}], instances: {w: {type: u1, if: a == 1}, x: {type: u2}} => {a: 1, w: 5, x: 1543} => 01050607
+        => {a: 2, x: 1543} => 020607
+        => {a: 2, w: 5, x: 1543} => w: it is given, and its condition does not hold: (a == 1), where a is 2
+        seq: [{id: a, type: u1}], instances: {w: {type: u1, repeat: expr, repeat-expr: a}, x: {type: u2}} => {a: 2, w: [5, 6], x: 1543} => 0205060607
+        => {w: [5, 6], x: 1543} => 0205060607
+        seq: [{id: a, type: u1}], instances: {w: {size: a}, x: {size-eos: true}} => {w: "0506", x: "07"} => 02050607
+        seq: [{id: a, type: u1}], instances: {w: {type: p}, x: {type: p}}, types: {p: {seq: [{id: q, type: u1}]}} => {a: 1, w: {q: 5}, x: {q: 6}} => 010506
+        seq: [{id: a, type: u1}, {id: b, type: p}], instances: {x: {type: u1}}, types: {p: {seq: [{id: q, type: u1}], instances: {y: {type: u1}}}} => {a: 1, b: {q: 5, y: 6}, x: 7} => 01050607
+        ## A computed one asks in its turn.
+        seq: [{id: a, type: u1}], instances: {v: {value: x + 1}, w: {type: u1}, x: {type: u1}} => {a: 1, w: 5, x: 6} => 010605
+        => {a: 1, v: 7, w: 5, x: 6} => 010605
+        ## What one at a position asks for: its condition leaves the stream after that, its position does not.
+        seq: [{id: a, type: u1}], instances: {p: {pos: 3, if: w == 5, type: u1}, w: {type: u1}, x: {type: u1}} => {a: 1, p: 7, w: 5, x: 6} => 01050607
+        seq: [{id: a, type: u1}], instances: {p: {pos: w, type: u1}, w: {type: u1}, x: {type: u1}} => {a: 1, p: 7, w: 2, x: 2} => 010207
+        => {a: 1, p: 7, x: 2} => x: another value says 0x00 where it says 0x02, at 1
+        => {a: 1, p: 7, w: 2, x: 3} => x: another value says 0x02 where it says 0x03, at 1
+        ## A field of the sequence asks.
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: w == 5}], instances: {w: {type: u1}} => {a: 1, b: 6, w: 5} => 010506
+        => {a: 1, w: 4} => 0104
+        => {a: 1, b: 6} => 010506
+        => {a: 1, b: 6, w: 4} => b: it is given, and its condition does not hold: (w == 5), where w is 4
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: w == 5 and _io.pos == 2}], instances: {w: {type: u1}} => {a: 1, b: 6, w: 5} => 010506
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: x == 5}], instances: {w: {type: u1}, x: {type: u1}} => {a: 1, b: 6, w: 7, x: 5} => 01050607
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: x + w == 11}], instances: {w: {type: u1}, x: {type: u1}} => {a: 1, b: 7, w: 6, x: 5} => 01050607
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: v == 6}], instances: {v: {value: x + 1}, w: {type: u1}, x: {type: u1}} => {a: 1, b: 6, w: 7, x: 5} => 01050607
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: w == 5}, {id: c, type: u1, if: x == 6}], instances: {w: {type: u1}, x: {type: u1}} => {a: 1, b: 7, c: 8, w: 5, x: 6} => 0105070608
+        seq: [{id: a, type: u1}, {id: b, type: b4, if: w == 5}, {id: c, type: b4}], instances: {w: {type: u1}} => {a: 1, b: 6, c: 7, w: 5} => 010567
+        seq: [{id: a, type: u1}, {id: b, type: u1, repeat: expr, repeat-expr: w}], instances: {w: {type: u1}} => {a: 1, b: [6, 7], w: 2} => 01020607
+        => {a: 1, b: [6, 7]} => 01020607
+        seq: [{id: a, type: u1}, {id: b, size: w}], instances: {w: {type: u1}} => {a: 1, b: "060708"} => 0103060708
+        => {a: 1, b: "060708", w: 2} => w: 2 is given, and 3 follows from the rest / 0103060708 w: 3, not 2
+        seq: [{id: a, type: u1}, {id: b, type: {switch-on: w, cases: {5: u2, _: u1}}}], instances: {w: {type: u1}} => {a: 1, b: 1543, w: 5} => 01050607
+        seq: [{id: a, type: u1}, {id: b, type: p(w)}], instances: {w: {type: u1}}, types: {p: {params: [{id: n, type: u1}], seq: [{id: c, type: u1, if: n == 5}]}} => {a: 1, b: {c: 6}, w: 5} => 010506
+        ## One that may ask.
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: a == 1 and w == 5}, {id: c, type: u1}], instances: {w: {type: u1}, x: {type: u1}} => {a: 1, b: 6, c: 8, w: 5, x: 7} => 0105060807
+        => {a: 2, c: 8, w: 5, x: 7} => 02080507
+        ## Those of elements, and what stands around asks.
+        seq: [{id: a, type: p, repeat: expr, repeat-expr: 2}], types: {p: {seq: [{id: q, type: u1}, {id: c, type: u1, if: w == 5}], instances: {w: {type: u1}}}} => {a: [{q: 1, c: 6, w: 5}, {q: 2, w: 7}]} => 0105060207
+        seq: [{id: a, type: p, size: 3, repeat: expr, repeat-expr: 2}], types: {p: {seq: [{id: q, type: u1}], instances: {w: {type: u1}, x: {type: u1}}}} => {a: [{q: 1, w: 5, x: 6}, {q: 2, w: 5, x: 7}]} => 010506020507
+        seq: [{id: a, type: p}, {id: c, type: u1, if: a.w == 5}], types: {p: {seq: [{id: q, type: u1}], instances: {w: {type: u1}}}} => {a: {q: 1, w: 5}, c: 6} => 010506
+        seq: [{id: a, type: p, size: 2}, {id: c, type: u1, if: a.w == 5}], types: {p: {seq: [{id: q, type: u1}], instances: {w: {type: u1}}}} => {a: {q: 1, w: 5}, c: 6} => 010506
+        ## The order of the bytes.
+        seq: [{id: a, type: p}], types: {p: {meta: {endian: {switch-on: w, cases: {1: le, _: be}}}, seq: [{id: q, type: u2}], instances: {w: {type: u1}}}} => {a: {q: 1543, w: 1}} => 010706
+        "#,
+    );
+}
+
+/// The same of the values of a file, with what they do not say of it.
+#[test]
+fn what_has_no_position_is_where_it_was() {
+    let lines = r#"
+        seq: [{id: a, type: u1}], instances: {w: {type: u1}, x: {type: u2}} => 01 05 0607 08 => {"a":1,"w":5,"x":1543,"_rest":{"size":5,"after":"08"}}
+        seq: [{id: a, type: u1}, {id: b, type: u1, if: x == 5}], instances: {w: {type: u1}, x: {type: u1}} => 01 05 06 07 0809 => {"a":1,"b":6,"w":7,"x":5,"_rest":{"size":6,"after":"0809"}}
+        seq: [{id: a, type: p}, {id: c, type: u1, if: a.w == 5}], types: {p: {seq: [{id: q, type: u1}], instances: {w: {type: u1}}}} => 01 05 06 07 => {"a":{"q":1,"w":5},"c":6,"_rest":{"size":4,"after":"07"}}
+        seq: [{id: a, type: p, size: 4}, {id: c, type: u1}], types: {p: {seq: [{id: q, type: u1}, {id: r, type: u1, if: w == 5}], instances: {w: {type: u1}}}} => 01 05 06 07 08 => {"a":{"q":1,"r":6,"w":5,"_rest":{"after":"07"}},"c":8,"_rest":{"size":5}}
+        "#;
+    table(lines, |cells| {
+        let [part, input] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let source = format!("{{meta: {{id: t, endian: be, encoding: ASCII}}, {part}}}");
+        let input = bytes(input);
+        let [first, others @ ..] = parsers(&source).map(|parser| made_whole(&parser, &input));
+        assert!(others.iter().all(|other| *other == first), "{others:?}");
+        first
+    });
 }
 
 #[test]

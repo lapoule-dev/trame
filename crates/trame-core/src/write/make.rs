@@ -20,8 +20,8 @@ use super::beside::{Original, gaps, gathered};
 use super::given::{DEEPEST, Given};
 use super::text::{self, Frame, Of, Types};
 use super::{Dropped, Gap, Left, Put, Refused, Rest, Run, Undo, Unsaid, Writer, leaf};
-use crate::computed::{At, FIRST, Known, Slot, Values, most_work};
-use crate::expr::Value;
+use crate::computed::{At, FIRST, Known, Slot, Source, Values, most_work};
+use crate::expr::{Expr, Value};
 use crate::hash::Hash;
 use crate::lower::{Lowered, Reading, ender_width};
 use crate::model::tree::Tree;
@@ -33,8 +33,11 @@ use crate::prim::Order;
 
 pub mod code;
 mod placed;
+mod unplaced;
 
 pub(super) use placed::{Here, placed};
+pub(super) use unplaced::Waiting;
+use unplaced::is_unplaced;
 
 /// How many bytes of a file may be said by no value: the room that a size or
 /// a position leaves.
@@ -122,7 +125,7 @@ struct Window {
 struct Later {
     by: At,
     place: usize,
-    at: At,
+    at: Option<At>,
     holder: usize,
 }
 
@@ -196,6 +199,8 @@ struct Maker<'m, 'a> {
     /// The texts, which are written whole.
     whole: Vec<usize>,
     computed: HashSet<At>,
+    /// What holds the instances with no position of each structure.
+    holders: HashMap<At, usize>,
     /// The place of the next thing that was not given.
     next: At,
     room: usize,
@@ -511,6 +516,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             lists: Vec::new(),
             whole: Vec::new(),
             computed: HashSet::new(),
+            holders: HashMap::new(),
             next: At::MAX / 2,
             room: ROOM,
             last: with.placed.clone(),
@@ -923,8 +929,10 @@ impl<'m, 'a> Maker<'m, 'a> {
         }
         let (ty, of) = self.values.type_at(at);
         self.all_known(at, ty, holder)?;
+        self.wait(at, holder);
+        self.asks(cursor, deep, |values| _ = values.order_at(at))?;
         self.in_sequence(at, 0..of.seq.len(), holder, cursor, deep)?;
-        self.left_for_later(at, holder, cursor, deep)
+        self.left_for_later(at, holder, cursor)
     }
 
     /// Writes the fields of a structure at these places of its sequence.
@@ -951,27 +959,23 @@ impl<'m, 'a> Maker<'m, 'a> {
 
     /// Leaves the instances of a structure that are given for when what they
     /// stand in is over, but for those that have no position of their own.
-    fn left_for_later(
-        &mut self,
-        at: At,
-        holder: usize,
-        cursor: &Cursor,
-        deep: usize,
-    ) -> Result<(), Refused> {
+    fn left_for_later(&mut self, at: At, holder: usize, cursor: &Cursor) -> Result<(), Refused> {
         let of = self.values.type_at(at).1;
+        let last = self.last_unplaced(at);
         for (index, one) in of.instances.iter().enumerate() {
             let place = of.seq.len() + index;
             let value = self.values.source().under(at, &one.id);
-            let (InstanceBody::Read { pos, io, .. }, Some(value)) = (&one.body, value) else {
-                continue;
+            let given = self.values.source();
+            let is_there = match one.body {
+                // One that is not given is before the others.
+                ref body if is_unplaced(body) => {
+                    given.is_waiting(at, index) && last.is_some_and(|last| index <= last)
+                }
+                InstanceBody::Read { .. } => value.is_some(),
+                // It may ask for one that is written then.
+                InstanceBody::Value { .. } => given.has_waiting(),
             };
-            let slot = self
-                .values
-                .slot(at, place)
-                .expect("an instance that is read");
-            if pos.is_none() && io.is_none() {
-                let mut from = *cursor;
-                self.attr(slot, Some(value), holder, &mut from, deep)?;
+            if !is_there {
                 continue;
             }
             // It is written with what is left of the stream that it is of.
@@ -1034,12 +1038,21 @@ impl<'m, 'a> Maker<'m, 'a> {
     /// window around `within`, the one that is being closed.
     fn instance(&mut self, later: Later, within: usize, deep: usize) -> Result<(), Refused> {
         let of = self.values.type_at(later.by).1;
-        let slot = self.values.slot(later.by, later.place);
-        let slot = slot.expect("an instance that is read");
-        let InstanceBody::Read { pos, io, .. } = &of.instances[later.place - of.seq.len()].body
-        else {
+        let index = later.place - of.seq.len();
+        let Some(slot) = self.values.slot(later.by, later.place) else {
+            return self.at_the_end(later.by, deep, |values| values.ask(later.by, index));
+        };
+        let InstanceBody::Read { pos, io, .. } = &of.instances[index].body else {
             return Ok(());
         };
+        if is_unplaced(&of.instances[index].body) {
+            return self.at_the_end(later.by, deep, |values| {
+                let _ = values
+                    .source()
+                    .member(later.by, &of.instances[index].id, Some(index));
+            });
+        }
+        self.first_asked(slot, pos.as_ref(), deep)?;
         let stream = match io {
             Some(io) => self.values.stream_said(slot, io),
             None => Some(later.by),
@@ -1090,7 +1103,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         }
         let mut cursor = Cursor::start(window, at);
         let key = (later.by, later.place);
-        self.attr(slot, Some(later.at), later.holder, &mut cursor, deep)?;
+        self.attr(slot, later.at, later.holder, &mut cursor, deep)?;
         if let Some(placed) = self.last.get_mut(&key) {
             placed.end = cursor.end();
         }
@@ -1098,7 +1111,7 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// The whole number that an expression is, when what it needs is given.
-    fn number(&self, slot: Slot<'a>, expr: &'a crate::expr::Expr) -> Option<i128> {
+    fn number(&self, slot: Slot<'a>, expr: &'a Expr) -> Option<i128> {
         match self.values.said(slot, expr).ok()? {
             Value::Int(number) | Value::Enum { value: number, .. } => Some(number),
             _ => None,
@@ -1116,6 +1129,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         let attr = slot.attr();
         self.values.source().stand(cursor.window, cursor.at);
         if let Some(cond) = &attr.cond {
+            self.asks(cursor, deep, |values| _ = values.said(slot, cond))?;
             let holds = match self.values.said(slot, cond) {
                 Ok(Value::Bool(holds)) => Some(holds),
                 Ok(Value::Int(number)) => Some(number != 0),
@@ -1147,6 +1161,9 @@ impl<'m, 'a> Maker<'m, 'a> {
         let Some(repeat) = &attr.repeat else {
             return self.one(slot, value, holder, cursor, deep);
         };
+        if let Repeat::Times(times) = repeat {
+            self.asks(cursor, deep, |values| _ = values.said(slot, times))?;
+        }
         let items: Vec<At> = match value.map(|at| (at, self.values.source().get(at))) {
             Some((at, Some(Put::List(_)))) => self.values.source().held(at).to_vec(),
             Some(_) => return self.no(holder, slot, "a list is asked for"),
@@ -1268,6 +1285,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         deep: usize,
     ) -> Result<(), Refused> {
         self.values.source().stand(cursor.window, cursor.at);
+        self.asks(cursor, deep, |values| values.ask_how(slot))?;
         let at = value.unwrap_or_else(|| {
             self.next += 1;
             self.next
@@ -1318,7 +1336,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         let Some(process) = &slot.attr().process else {
             return Ok(None);
         };
-        let key = |key: &'a crate::expr::Expr| match self.values.said(slot, key) {
+        let key = |key: &'a Expr| match self.values.said(slot, key) {
             Ok(Value::Int(number)) => Ok(vec![number as u8]),
             Ok(Value::Bytes(bytes)) if !bytes.is_empty() => Ok(bytes),
             Ok(Value::Array(all)) if !all.is_empty() => {
@@ -1460,6 +1478,9 @@ impl<'m, 'a> Maker<'m, 'a> {
         }
         if text.is_none() && self.is_elsewhere(at) {
             return Ok(());
+        }
+        if slot.attr().extent.is_none() && slot.attr().process.is_none() {
+            self.asks(cursor, deep, |values| values.hand(at))?;
         }
         let is_text = text.is_some();
         let is = |of: &Reading| match of {
