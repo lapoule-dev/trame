@@ -42,10 +42,10 @@ const TO_THE_END: &str =
 fn a_chain_whose_length_never_varies_is_not_proposed() {
     // Every record of every file has six bytes: its length is always 8.
     // The walk lands on the end of each file, and shows no length.
-    let same = of_bodies(1, 6, |_, _| 6);
+    let same = of_bodies(1, 40, |_, _| 6);
     assert_eq!(proposed(&start(), &same).drafted.get(&Kind::Chain), None);
     // One record of one file has a byte more: the length is 8 or 9.
-    let other = of_bodies(1, 6, |file, at| 6 + usize::from((file, at) == (4, 2)));
+    let other = of_bodies(1, 40, |file, at| 6 + usize::from((file, at) == (4, 2)));
     let chain = the_move(&other, TO_THE_END).expect("a chain");
     holds(&start(), &chain, &other);
 }
@@ -68,7 +68,7 @@ fn the_lengths_that_count_are_those_of_the_records_that_a_chain_reads() {
         let records = records.map(|(tag, len)| record(tag, &random.bytes(len)));
         records.concat()
     };
-    let files: Vec<Vec<u8>> = (0..6).map(|_| file(&mut random)).collect();
+    let files: Vec<Vec<u8>> = (0..64).map(|_| file(&mut random)).collect();
     let chain = the_move(&files, TO_THE_END).expect("a chain");
     holds(&start(), &chain, &files);
     let until = TO_THE_END.replace("to the end", "until the tag 0xee");
@@ -117,14 +117,19 @@ fn one_view_shows_no_constant() {
 
 #[test]
 fn two_views_in_one_file_show_a_constant() {
-    // One file of four records, whose bodies all start with the same two
-    // bytes: the body is seen four times.
+    // Files of four records, whose bodies all start with the same two
+    // bytes. Many of them show the records.
     let mut random = Random::new(6);
-    let bodies = [9, 14, 11, 9].map(|len| [&b"ID"[..], &random.bytes(len)].concat());
-    let tags = [0xa0, 0xa1, 0xa0, 0xa2];
-    let records = [0, 1, 2, 3].map(|at| record(tags[at], &bodies[at]));
-    let one = vec![records.concat()];
-    let chain = the_move(&one, TO_THE_END).expect("a chain");
+    let file = |random: &mut Random| {
+        let bodies = [9, 14, 11, 9].map(|len| [&b"ID"[..], &random.bytes(len)].concat());
+        let tags = [0xa0, 0xa1, 0xa0, 0xa2];
+        let records = [0, 1, 2, 3].map(|at| record(tags[at], &bodies[at]));
+        records.concat()
+    };
+    let many: Vec<Vec<u8>> = (0..32).map(|_| file(&mut random)).collect();
+    let chain = the_move(&many, TO_THE_END).expect("a chain");
+    // In one file alone, the body is seen four times.
+    let one = vec![file(&mut random)];
     let moves = proposed(&chain.library, &one).moves;
     let words = "null::t0/f2: starts with the 2 bytes 49 44";
     let prefix = moves.iter().find(|one| one.words == words);
@@ -187,7 +192,7 @@ fn long_bodies(random: &mut Random, files: usize) -> Vec<Vec<u8>> {
 #[test]
 fn a_field_cut_out_of_a_body_refuses_no_body_that_is_shorter() {
     let mut random = Random::new(8);
-    let seen = long_bodies(&mut random, 12);
+    let seen = long_bodies(&mut random, 32);
     let chain = the_move(&seen, TO_THE_END).expect("a chain");
     let words = "null::t0/f2: its first 3 bytes apart";
     let cut = the_move_on(&chain.library, &seen, words).expect("a cut");
@@ -238,7 +243,7 @@ fn a_number_put_on_a_field_cut_out_is_there_when_there_is_room() {
 fn a_cut_inside_bytes_of_a_fixed_size_has_no_condition() {
     // Two bytes come before the records: a chain says so, and it is a
     // claim. What is cut inside them is always there.
-    let seen = recorded(&mut Random::new(10), 14, false);
+    let seen = recorded(&mut Random::new(10), 48, false);
     let words = "null/f0: after 2 bytes, records of a tag of one byte, a length u2be and \
                  length - 2 bytes, until the tag 0xee";
     let chain = the_move(&seen, words).expect("a chain");
@@ -325,10 +330,10 @@ fn a_field_that_is_absent_has_no_view() {
     assert_eq!(rest.views[10].bytes, [0, 1]);
 }
 
-/// Four files seen and two never seen. Each starts with `MAGIC` and goes
-/// on with records to its end. Two of the four have three records of the
-/// tag 0xb0, whose bodies all start with `IDENT:` and go on with bytes of
-/// four values.
+/// Twenty-four files seen and two never seen. Each starts with `MAGIC` and
+/// goes on with records to its end. Twelve of the twenty-four have three
+/// records of the tag 0xb0, whose bodies all start with `IDENT:` and go on
+/// with bytes of four values.
 fn claimed() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let mut random = Random::new(13);
     let file = |number: usize, random: &mut Random| {
@@ -344,9 +349,9 @@ fn claimed() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         }
         file
     };
-    let seen = [0, 1, 2, 3].map(|number| file(number, &mut random));
-    let held = [4, 5].map(|number| file(number, &mut random));
-    (seen.to_vec(), held.to_vec())
+    let seen = (0..24).map(|number| file(number, &mut random)).collect();
+    let held = [24, 25].map(|number| file(number, &mut random));
+    (seen, held.to_vec())
 }
 
 #[test]
@@ -363,7 +368,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     assert_eq!((start.claims.len(), start.predicted_read), (0, 1.0));
     // A candidate has the claims of the one it was made from, and one more
     // when its move is a prefix, a suffix or a chain. The files that count
-    // are the four seen, not the two that are kept out.
+    // are the twenty-four seen, not the two that are kept out.
     let mut claiming = 0;
     for node in &found.nodes[1..] {
         let parent = &found.nodes[node.parent.unwrap()];
@@ -374,47 +379,48 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
             assert_eq!((claim.kind.name(), &claim.words), (node.kind, &node.words));
             claiming += 1;
         }
-        assert_eq!(node.predicted_read, predicted_read(&node.claims, 4));
+        assert_eq!(node.predicted_read, predicted_read(&node.claims, 24));
     }
     assert!(
         claiming > 10 && claiming < found.nodes.len() - 10,
         "{claiming}"
     );
-    // One way: the start of every file, its records, the bodies of the tag
-    // 0xb0 apart, and what these bodies start with.
+    // One way: the records of every file, the bodies of the tag 0xb0
+    // apart, what these bodies start with, and the start of every file.
     let made = |from: usize, words: &str| {
         let is = |node: &&trame_search::Node| node.parent == Some(from) && node.words == words;
         let node = found.nodes.iter().find(is);
         node.unwrap_or_else(|| panic!("no move {words}")).id
     };
     let magic = "null/f0: starts with the 5 bytes 4d 41 47 49 43";
-    let records = "null/f1: records of a tag of one byte, a length u2be and length - 2 bytes, \
-                   to the end";
+    let records = "null/f0: after 5 bytes, records of a tag of one byte, a length u2be and \
+                   length - 2 bytes, to the end";
     let ident = "null::t1::t2_176/f0: starts with the 6 bytes 49 44 45 4e 54 3a";
-    let chain = made(made(0, magic), records);
+    let chain = made(0, records);
     let case = made(chain, "null::t1/f2: the bodies of the tag 0xb0 apart");
-    let last = &found.nodes[made(case, ident)];
-    // The four files seen start with the constant and have the records.
-    // Two of them have bodies of the tag 0xb0, three each: the files count,
-    // not the views. The case is no claim.
+    let last = &found.nodes[made(made(case, ident), magic)];
+    // The files seen all start with the constant and have the records.
+    // Twelve of them have bodies of the tag 0xb0, three each: the files
+    // count, not the views. The case is no claim.
     let claims = &last.claims;
     let told: Vec<(Kind, &str, usize)> = claims
         .iter()
         .map(|claim| (claim.kind, claim.words.as_str(), claim.files))
         .collect();
     let expected = [
-        (Kind::Prefix, magic, 4),
-        (Kind::Chain, records, 4),
-        (Kind::Prefix, ident, 2),
+        (Kind::Chain, records, 24),
+        (Kind::Prefix, ident, 12),
+        (Kind::Prefix, magic, 24),
     ];
     assert_eq!(told, expected);
     assert_eq!(found.nodes[case].claims, found.nodes[chain].claims);
-    // With n = 4 files seen, a claim that the four show holds in a new
-    // file with 1 - (4 + 1) / ((4 + 2) * (4 + 2)) = 31 / 36, and one that
-    // two show with 1 - (2 + 1) / ((4 + 2) * (2 + 2)) = 7 / 8.
-    // 31 / 36 * 31 / 36 * 7 / 8 = 6727 / 10368, about 0.6488.
-    assert!((last.predicted_read - 6727.0 / 10368.0).abs() < 1e-12);
-    assert!((found.nodes[chain].predicted_read - 961.0 / 1296.0).abs() < 1e-12);
+    // With n = 24 files seen, a claim that all show holds in a new file
+    // with 1 - (24 + 1) / ((24 + 2) * (24 + 2)) = 651 / 676, and one that
+    // twelve show with 1 - (12 + 1) / ((24 + 2) * (12 + 2)) = 27 / 28.
+    // 651 / 676 * 651 / 676 * 27 / 28 is about 0.8943.
+    let all = 651.0 / 676.0;
+    assert!((last.predicted_read - all * all * 27.0 / 28.0).abs() < 1e-12);
+    assert!((found.nodes[chain].predicted_read - all).abs() < 1e-12);
     // What is kept tells the same, and so does what is printed.
     let printed = json!(found);
     for (at, kept) in found.kept.iter().enumerate() {
@@ -429,8 +435,8 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     }
     let best = &found.kept[0];
     assert_eq!((best.id, best.score.held.possible), (last.id, 2));
-    let third = json!({"kind": "prefix", "move": ident, "files": 2});
-    assert_eq!(printed["nodes"][last.id]["claims"][2], third);
+    let second = json!({"kind": "prefix", "move": ident, "files": 12});
+    assert_eq!(printed["nodes"][last.id]["claims"][1], second);
     assert_eq!(printed["nodes"][0]["claims"], json!([]));
     assert_eq!(printed["nodes"][0]["predicted_read"], json!(1.0));
 }

@@ -24,7 +24,11 @@
 //! the length of its records takes two values at least, all views
 //! together: nothing shows that a number which never varies is a length. A
 //! prefix or a suffix is proposed only when two views at least show the
-//! same bytes: with one view nothing says that its bytes are constant.
+//! same bytes: with one view nothing says that its bytes are constant. A
+//! chain is proposed only when its walking is worth more than saying it:
+//! the surprise of its walks, under a null model of bytes that have no such
+//! structure, is more than the bits that the description grows by. That
+//! null model is a first one, to confirm: the module of the chain says it.
 //!
 //! A field cut out refuses no file. A cut made in a leaf whose size the
 //! description does not fix says nothing of how long the leaf is: no file
@@ -37,6 +41,7 @@
 //! found at its start has none, as every constant: it is a claim, like the
 //! tag and the length of a record of a chain.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::num::NonZero;
 use std::ops::ControlFlow;
@@ -157,6 +162,11 @@ pub(crate) struct Draft {
     pub change: Change,
     /// The bits that the bytes of the leaf would take.
     pub after: f64,
+    /// For a move that is proposed only when what the views show is worth
+    /// more than saying it: the surprise of what they show, in bits. The
+    /// move is dropped, and is not counted as proposed, unless this is more
+    /// than the bits that the description grows by.
+    pub shown: Option<f64>,
 }
 
 /// A candidate that a move proposes: it is not known to be possible yet.
@@ -179,6 +189,56 @@ pub(crate) struct Seen<'a, 'f> {
     pub sums: &'a Sums,
     /// How many bytes of each value its views have in all.
     pub all: Counts,
+    /// How many places of its views hold each pair of bytes, the first byte
+    /// highest: counted when it is first asked for.
+    pub pairs: OnceCell<Vec<u64>>,
+}
+
+impl<'a, 'f> Seen<'a, 'f> {
+    pub(crate) fn new(leaf: &'a Leaf<'f>, sums: &'a Sums) -> Seen<'a, 'f> {
+        let mut all = Counts::default();
+        for view in &leaf.views {
+            all.add(&sums.all(view));
+        }
+        let pairs = OnceCell::new();
+        Seen {
+            leaf,
+            sums,
+            all,
+            pairs,
+        }
+    }
+
+    /// The share of the places of the views, all together, where bytes read
+    /// as a tag of this width, one byte or two, are worth this value. A
+    /// place is where so many bytes start in a view. One when there is no
+    /// place.
+    pub(crate) fn share(&self, width: usize, value: u64) -> f64 {
+        let views = self.leaf.views.iter();
+        let places: usize = views
+            .map(|view| (view.bytes.len() + 1).saturating_sub(width))
+            .sum();
+        let at = usize::try_from(value).ok();
+        let worth = match width {
+            1 => at.and_then(|at| self.all.0.get(at).copied()),
+            _ => {
+                let count = || {
+                    let mut pairs = vec![0u64; 1 << 16];
+                    for view in &self.leaf.views {
+                        for pair in view.bytes.windows(2) {
+                            pairs[usize::from(pair[0]) << 8 | usize::from(pair[1])] += 1;
+                        }
+                    }
+                    pairs
+                };
+                at.and_then(|at| self.pairs.get_or_init(count).get(at).copied())
+            }
+        };
+        match places {
+            0 => 1.0,
+            places => worth.unwrap_or(0) as f64 / places as f64,
+        }
+    }
 }
 
 impl Seen<'_, '_> {
@@ -272,6 +332,7 @@ pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("starts with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
+        shown: None,
     }]
 }
 
@@ -306,6 +367,7 @@ pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("ends with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(parts),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
+        shown: None,
     }]
 }
 
@@ -333,6 +395,7 @@ pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
             words: format!("its first {first} bytes apart"),
             change: Change::Parts(then_rest(leaf, vec![apart], first)),
             after: firsts.bits() + seen.bits_without(&firsts),
+            shown: None,
         }
     };
     (1..=most).map(draft).collect()
@@ -375,6 +438,7 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
             types: Vec::new(),
         }),
         after,
+        shown: None,
     };
     least.map(draft).into_iter().collect()
 }
@@ -406,6 +470,7 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("the bodies of the tag {value:#x} apart"),
         change: Change::Case(*value),
         after: counts.bits() + seen.bits_without(counts),
+        shown: None,
     };
     values.iter().take(CASES_AT_ONCE).map(draft).collect()
 }
@@ -437,11 +502,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
         reached.depth += u64::from(matches!(part, Part::Others));
         return proposed;
     }
-    let mut all = Counts::default();
-    for view in &leaf.views {
-        all.add(&sums.all(view));
-    }
-    let seen = Seen { leaf, sums, all };
+    let seen = Seen::new(leaf, sums);
     let drafts = match part {
         Part::Chains(from) => chains(&seen, from, reached),
         Part::Others => {
@@ -456,16 +517,25 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
     let before = seen.all.bits();
     let files = leaf.files();
     for draft in drafts {
-        *proposed.drafted.entry(draft.kind).or_default() += 1;
         let library = match draft.change {
             Change::Parts(parts) => shape::put(library, &leaf.place, parts),
             Change::Case(value) => shape::with_case(library, &leaf.place, value),
         };
-        if let Some(library) = library {
+        let grown = library
+            .as_ref()
+            .map(|library| description_bits(library) - described);
+        // What the views show is not worth saying.
+        if let (Some(shown), Some(grown)) = (draft.shown, grown)
+            && shown <= grown
+        {
+            continue;
+        }
+        *proposed.drafted.entry(draft.kind).or_default() += 1;
+        if let (Some(library), Some(grown)) = (library, grown) {
             proposed.moves.push(Proposal {
                 kind: draft.kind,
                 words: format!("{}: {}", leaf.path, draft.words),
-                estimate: before - draft.after - (description_bits(&library) - described),
+                estimate: before - draft.after - grown,
                 library,
                 files,
             });
@@ -561,15 +631,8 @@ mod tests {
         let sums = Sums::of(&[&bytes[..]]);
         let mut leaf = body(&bytes);
         let mut reached = Reached::default();
-        let cases = |leaf: &Leaf, reached: &mut Reached| {
-            let all = Counts::of(&bytes);
-            let seen = Seen {
-                leaf,
-                sums: &sums,
-                all,
-            };
-            case(&seen, reached).len()
-        };
+        let cases =
+            |leaf: &Leaf, reached: &mut Reached| case(&Seen::new(leaf, &sums), reached).len();
         leaf.cases = MAX_CASES - 1;
         assert_eq!((cases(&leaf, &mut reached), reached.cases), (1, 0));
         leaf.cases = MAX_CASES;

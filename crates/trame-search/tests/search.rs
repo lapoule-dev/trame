@@ -37,7 +37,7 @@ fn bits(score: &Value, name: &str) -> f64 {
 
 #[test]
 fn the_structure_that_files_were_made_with_is_found() {
-    let (seen, held) = (sample(1, 16), sample(2, 9));
+    let (seen, held) = (sample(1, 48), sample(2, 9));
     let found = searched(&seen, &held, &limits(60));
     let best = &found.kept[0];
     for line in [
@@ -67,7 +67,7 @@ fn the_structure_that_files_were_made_with_is_found() {
 
 #[test]
 fn every_candidate_gains_what_its_move_was_estimated_to_gain() {
-    let found = searched(&sample(3, 10), &[], &limits(40));
+    let found = searched(&sample(3, 48), &[], &limits(40));
     assert!(found.nodes.len() > 10, "{}", found.nodes.len());
     let sum = |id: usize| {
         let score = &found.nodes[id].score;
@@ -123,7 +123,7 @@ fn a_score_of_the_tree_has_neither_fields_nor_files_kept_out() {
 
 #[test]
 fn the_front_is_what_no_candidate_beats_and_what_is_kept_is_along_it() {
-    let found = searched(&sample(11, 10), &[], &limits(100));
+    let found = searched(&sample(11, 48), &[], &limits(100));
     let of = |id: usize| {
         let score = &found.nodes[id].score;
         (bits(score, "data_bits"), bits(score, "description_bits"))
@@ -171,7 +171,7 @@ fn the_candidate_of_the_least_sum_is_expanded_next() {
         each: 2,
         ..limits(4)
     };
-    let found = searched(&sample(12, 10), &[], &two);
+    let found = searched(&sample(12, 48), &[], &two);
     let sum = |id: usize| {
         let score = &found.nodes[id].score;
         bits(score, "data_bits") + bits(score, "description_bits")
