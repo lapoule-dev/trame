@@ -85,6 +85,8 @@ fn the_evaluator_is_asked_of_what_is_not_worked_out_without_it() {
         seq: [{id: n, type: b8}, {id: a, size: _io.pos}] => 01 'a' => 0 of 2
         # What is not: where another stream stands, or one after bits, a text, a float.
         seq: [{id: n, type: u1}, {id: a, type: t, size: 2}], types: {t: {seq: [{id: x, size: _parent._io.pos - 1}]}} => 01 'ab' => 1 of 3
+        seq: [{id: n, type: u1}, {id: a, type: t, size: 2}], types: {t: {seq: [{id: x, size: '_parent._io.pos > 0 ? 2 : 1'}]}} => 01 'ab' => 1 of 3
+        seq: [{id: a, type: b4}, {id: b, type: b4, if: _io.pos < 9}] => 12 => 1 of 2
         seq: [{id: a, type: t, repeat: until, repeat-until: _io.eof}], types: {t: {seq: [{id: n, type: b8}]}} => 01 02 => 1 of 5
         seq: [{id: a, type: strz, repeat: until, repeat-until: _io.eof}] => 'a' 00 'b' 00 => 1 of 3
         seq: [{id: n, type: str, size: 1}, {id: a, size: n.to_i}, {id: b, size: 1}] => '2' 'ab' 'c' => 1 of 3
