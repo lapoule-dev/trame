@@ -303,28 +303,37 @@ fn a_value_is_spelled_as_it_was() {
 
 #[test]
 fn there_is_room_for_many_values() {
-    let both = Both::new(
-        "{meta: {id: t, endian: be}, seq: [{id: a, type: a, repeat: eos}], \
-         types: {a: {seq: [{id: x, type: u2}, {id: s, size: 3}, {id: b, type: b, size: 1}]}, \
-         b: {seq: [{id: y, type: u1}]}}}",
-    );
-    for count in [0, 1, 100, 10_000] {
-        let each = |x: i128| {
-            map(&[
-                ("x", Put::Int(x)),
-                ("s", Put::Bytes(vec![1, 2, 3])),
-                ("b", map(&[("y", Put::Int(x & 0xff))])),
-            ])
-        };
-        let data = map(&[("a", Put::List((0..count).map(each).collect()))]);
-        let made = bytes(&both, &data).unwrap();
-        assert_eq!(made.len(), 6 * count as usize);
-        if let Some(last) = made.last_chunk::<6>() {
-            let [high, low] = (count as u16 - 1).to_be_bytes();
-            assert_eq!(*last, [high, low, 1, 2, 3, low]);
+    // To the end of the file, and in a window that is told how long it is.
+    let list = "seq: [{id: a, type: a, repeat: eos}]";
+    let told = "seq: [{id: n, type: u4}, {id: w, type: w, size: n}]";
+    for (seq, before) in [(list, 0), (told, 4)] {
+        let both = Both::new(&format!(
+            "{{meta: {{id: t, endian: be}}, {seq}, types: {{w: {{{list}}}, \
+             a: {{seq: [{{id: x, type: u2}}, {{id: s, size: 3}}, {{id: b, type: b, size: 1}}]}}, \
+             b: {{seq: [{{id: y, type: u1}}]}}}}}}"
+        ));
+        for count in [0, 1, 100, 10_000] {
+            let each = |x: i128| {
+                map(&[
+                    ("x", Put::Int(x)),
+                    ("s", Put::Bytes(vec![1, 2, 3])),
+                    ("b", map(&[("y", Put::Int(x & 0xff))])),
+                ])
+            };
+            let a = map(&[("a", Put::List((0..count).map(each).collect()))]);
+            let data = match before {
+                0 => a,
+                _ => map(&[("n", Put::Int(6 * count)), ("w", a)]),
+            };
+            let made = bytes(&both, &data).unwrap();
+            assert_eq!(made.len(), before + 6 * count as usize);
+            if let (Some(last), true) = (made.last_chunk::<6>(), count > 0) {
+                let [high, low] = (count as u16 - 1).to_be_bytes();
+                assert_eq!(*last, [high, low, 1, 2, 3, low]);
+            }
         }
+        assert_eq!(both.asked(), []);
     }
-    assert_eq!(both.asked(), []);
 }
 
 /// A structure of two types, and the values of a file of it.

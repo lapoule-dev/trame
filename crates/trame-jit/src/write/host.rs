@@ -6,7 +6,7 @@
 //! run code again: nothing of the state is borrowed while it works.
 
 use std::cell::UnsafeCell;
-use std::mem::{ManuallyDrop, align_of, size_of};
+use std::mem::size_of;
 use std::ptr::null_mut;
 
 use trame_core::write::code::{Entered, Given, Host, Note, Run, Stood};
@@ -197,19 +197,6 @@ impl Run for Running<'_> {
     }
 }
 
-/// So many cells of values that are not given. Memory of zeros costs nothing
-/// until it is used, and that of long lists may never be.
-fn blank(count: usize) -> Vec<Cell> {
-    const {
-        assert!(size_of::<Cell>() == 24 && align_of::<Cell>() == align_of::<u64>());
-    }
-    let mut words = ManuallyDrop::new(vec![[0u64; 3]; count]);
-    // SAFETY: a cell is as long as three words, as was just checked, and is
-    // aligned as they are. It is made of integers, so zeros are one. The memory
-    // has one owner: the other is not dropped.
-    unsafe { Vec::from_raw_parts(words.as_mut_ptr().cast(), words.len(), words.capacity()) }
-}
-
 /// The ways in which a value can be taken.
 fn cell(value: &Put) -> Cell {
     let long = |long: usize| u32::try_from(long);
@@ -304,11 +291,13 @@ impl State<'_> {
     fn look(&mut self, host: &dyn Host) {
         let given = host.given();
         let count = given.how_many();
-        self.cells = blank(count);
+        // There is room for all of them: they are moved no more.
+        self.cells = Vec::with_capacity(count);
         let (mut lists, mut long, mut at) = (Vec::new(), 0, 0);
         while at < count {
             let is = given.get(at as u32).map_or(Cell::default(), cell);
-            self.cells[at] = is;
+            self.cells.resize(at, Cell::default());
+            self.cells.push(is);
             if is.kind == kind::LIST {
                 let held = given.held(at as u32);
                 // They follow it at once when they hold nothing.
@@ -331,18 +320,31 @@ impl State<'_> {
             self.cells[at].word = self.items[start..].as_ptr() as u64;
         }
         // The bytes of these are given beside them.
-        for at in host.spelled() {
-            if let Some(cell) = self.cells.get_mut(at as usize) {
-                cell.kind = kind::OTHER;
-            }
+        for at in host
+            .spelled()
+            .into_iter()
+            .filter(|at| (*at as usize) < count)
+        {
+            self.reach(at);
+            self.cells[at as usize].kind = kind::OTHER;
         }
         self.context.cells = self.cells.as_ptr();
         self.is_ready = true;
     }
 
+    /// Has cells up to this one: those of the last long list are not there
+    /// while nothing needs them.
+    fn reach(&mut self, at: u32) {
+        let count = self.cells.len().max(at as usize + 1);
+        self.cells.resize(count, Cell::default());
+    }
+
     /// Looks at the elements of a list that were left out.
     fn fill(&mut self, given: &Given<'_>, list: u32) {
         let items: Box<[u32]> = given.held(list).into();
+        if let Some(last) = items.last() {
+            self.reach(*last);
+        }
         for at in &items {
             let own = &mut self.cells[*at as usize];
             // One whose bytes are given beside is told so already.
@@ -536,9 +538,14 @@ impl State<'_> {
                 Some(past) => at + past,
                 None if near < long => near,
                 None => {
+                    // A part of what there is each time, and no more than a
+                    // window has that is told how long it is.
+                    let more = (long / 4).max(ROOM);
+                    let left = page.long.map_or(more, |all| all.saturating_sub(long));
+                    let more = more.min(left);
                     for one in [&mut *page.bytes, &mut *page.said] {
-                        if one.capacity() - long < ROOM {
-                            one.reserve(long.max(ROOM));
+                        if one.capacity() - long < more.min(ROOM) {
+                            one.reserve_exact(more);
                         }
                     }
                     page.bytes.capacity().min(page.said.capacity())
