@@ -45,6 +45,7 @@ mod one_type;
 mod outside;
 mod past_the_end;
 mod places;
+mod read_inside;
 mod recorded;
 mod rewritten;
 mod same_as_kaitai;

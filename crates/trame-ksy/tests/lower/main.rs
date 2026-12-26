@@ -39,6 +39,7 @@ mod passes;
 mod plans;
 mod process;
 mod quick_numbers;
+mod read_inside;
 mod recorded;
 mod same_stream;
 mod shifts;

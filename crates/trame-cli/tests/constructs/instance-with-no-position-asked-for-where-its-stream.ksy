@@ -1,6 +1,5 @@
 # instance/with no position, asked for where its stream may be elsewhere
 # gives z: 122
-# missing
 seq:
   - {id: z, type: u1, if: y.a == 1}
 types:
