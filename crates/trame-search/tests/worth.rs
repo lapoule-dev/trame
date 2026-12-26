@@ -2,7 +2,7 @@
 //! a chain is proposed only when its walking shows more than the
 //! description grows by to say it, a number put where no size is said
 //! claims the width, and a claim that gains less than it risks is left
-//! behind.
+//! behind. What every file shows and a candidate does not claim is told.
 
 mod common;
 
@@ -11,7 +11,7 @@ use serde_json::json;
 use trame_core::model::Library;
 use trame_score::{Files, description_bits, score};
 use trame_search::moves::{Kind, Proposal};
-use trame_search::{Limits, outline, predicted_read, search, start};
+use trame_search::{Always, Limits, outline, outline_with, predicted_read, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -265,4 +265,119 @@ fn a_claim_that_gains_less_than_it_risks_is_left_behind() {
     assert!((least.expected_saving_bits - saved * (1.0 - 49.0 / 2500.0)).abs() < 1e-6);
     // It is kept all the same, after the best.
     assert!(found.kept.iter().skip(1).any(|kept| kept.id == least.id));
+}
+
+/// A search that verifies so many candidates.
+fn searched(seen: &[Vec<u8>], held: &[Vec<u8>], budget: usize) -> trame_search::Found {
+    let limits = Limits {
+        budget,
+        threads: ONE,
+        ..Limits::default()
+    };
+    search(&slices(seen), &slices(held), &limits).unwrap()
+}
+
+#[test]
+fn what_every_file_shows_is_told_and_not_claimed() {
+    // Files that start and end with bytes that are always the same.
+    let mut random = Random::new(8);
+    let file = |random: &mut Random| {
+        let len = 20 + random.below(20);
+        [&b"HDR!"[..], &random.bytes(len), b"END."].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..6).map(|_| file(&mut random)).collect();
+    // Files never seen that start otherwise, and end otherwise.
+    let held = [b"hdr!...END.".to_vec(), b"HDR!...end.".to_vec(), Vec::new()];
+    // The start claims nothing, and says what the six files show.
+    let found = searched(&seen, &held, 0);
+    let [null] = &found.kept[..] else {
+        panic!("{:?}", found.kept);
+    };
+    assert_eq!(
+        null.outline,
+        "f0: bytes [to the end], always starts with 48 44 52 21, always ends with 45 4e 44 2e\n"
+    );
+    let told = Always {
+        path: "null/f0".into(),
+        views: 6,
+        files: 6,
+        bytes: None,
+        starts_with: Some("48 44 52 21".into()),
+        ends_with: Some("45 4e 44 2e".into()),
+    };
+    assert_eq!(null.always, [told]);
+    // It is what the outline of the description says with them.
+    let library = &found.nodes[0].library;
+    assert_eq!(null.outline, outline_with(library, &null.always));
+    assert_eq!(outline(library), "f0: bytes [to the end]\n");
+    // It costs nothing and refuses no file: the score is that of the
+    // start, which reads the three files never seen.
+    assert_eq!((null.claims.len(), null.predicted_read), (0, 1.0));
+    assert_eq!(null.score, found.null);
+    assert_eq!(null.score.held.possible, 3);
+    let printed = json!(found);
+    let expected = json!([{
+        "path": "null/f0",
+        "views": 6,
+        "files": 6,
+        "bytes": null,
+        "starts_with": "48 44 52 21",
+        "ends_with": "45 4e 44 2e",
+    }]);
+    assert_eq!(printed["kept"][0]["always"], expected);
+    // One file shows nothing that is always so.
+    let one = searched(&seen[..1], &[], 0);
+    assert_eq!(one.kept[0].outline, "f0: bytes [to the end]\n");
+    assert_eq!(one.kept[0].always, []);
+    // Files that are all the same bytes say them whole.
+    let same = searched(&vec![b"HDR!".to_vec(); 3], &[], 0);
+    assert_eq!(
+        same.kept[0].outline,
+        "f0: bytes [to the end], always 48 44 52 21\n"
+    );
+    // A candidate that claims the start says the end only.
+    let found = searched(&seen, &held, 1);
+    let prefix = &found.kept[0];
+    let words = "null/f0: starts with the 4 bytes 48 44 52 21";
+    assert_eq!(found.nodes[prefix.id].words, words);
+    assert_eq!(
+        prefix.outline,
+        "f0: constant 48 44 52 21\nf1: bytes [to the end], always ends with 45 4e 44 2e\n"
+    );
+    assert_eq!(prefix.score.held.possible, 1);
+}
+
+#[test]
+fn what_the_bodies_of_records_all_show_is_told() {
+    // Files of four records, whose bodies all start with the same two
+    // bytes: one candidate is verified, the records.
+    let mut random = Random::new(9);
+    let file = |random: &mut Random| {
+        let bodies = [9, 14, 11, 9].map(|len| [&b"ID"[..], &random.bytes(len)].concat());
+        let tags = [0xa0, 0xa1, 0xa0, 0xa2];
+        let records = [0, 1, 2, 3].map(|at| record(tags[at], &bodies[at]));
+        records.concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..32).map(|_| file(&mut random)).collect();
+    let found = searched(&seen, &[], 1);
+    let chain = &found.kept[0];
+    let lines = [
+        "f0: structure, repeated to the end",
+        "  tag: u1",
+        "  length: u2be",
+        "  f2: bytes [length - 2], always starts with 49 44",
+        "",
+    ];
+    assert_eq!(chain.outline, lines.join("\n"));
+    // The body is seen four times in each file.
+    let [told] = &chain.always[..] else {
+        panic!("{:?}", chain.always);
+    };
+    assert_eq!(
+        (told.path.as_str(), told.views, told.files),
+        ("null::t0/f2", 128, 32)
+    );
+    assert_eq!(told.starts_with.as_deref(), Some("49 44"));
+    // The claims are those of the records alone.
+    assert_eq!(chain.claims.len(), 1);
 }

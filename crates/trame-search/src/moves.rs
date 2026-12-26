@@ -66,8 +66,9 @@ use crate::chain::chains;
 use crate::shape::{self, Parts, Reach};
 use crate::views::{Counts, Leaf, Sums, View};
 
-/// The longest constant that a move writes. A longer run that every view
-/// starts or ends with is cut there ([`Reached::constant`]).
+/// The longest constant that a move writes, and the longest run of bytes
+/// that is told as always the same. A longer run that every view starts or
+/// ends with is cut there ([`Reached::constant`]).
 pub const MAX_CONSTANT: usize = 1024;
 
 /// The most records that a chain is walked for in one view. A view that has
@@ -94,7 +95,8 @@ pub const CASES_AT_ONCE: usize = 16;
 /// How many times a bound was reached, while proposing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Reached {
-    /// Constants cut at [`MAX_CONSTANT`] bytes.
+    /// Constants cut at [`MAX_CONSTANT`] bytes, and runs that the views of
+    /// a leaf of a candidate kept all show, when they are told.
     pub constant: u64,
     /// Shapes of chain given up after [`MAX_RECORDS`] records in a view.
     pub records: u64,
@@ -302,12 +304,12 @@ fn then_rest(leaf: &Leaf, mut seq: Vec<Attr>, taken: usize) -> Parts {
 }
 
 /// How many bytes two runs start with that are the same.
-fn starts(one: &[u8], other: &[u8]) -> usize {
+pub(crate) fn starts(one: &[u8], other: &[u8]) -> usize {
     one.iter().zip(other).take_while(|(a, b)| a == b).count()
 }
 
 /// How many bytes two runs end with that are the same.
-fn ends(one: &[u8], other: &[u8]) -> usize {
+pub(crate) fn ends(one: &[u8], other: &[u8]) -> usize {
     let both = one.iter().rev().zip(other.iter().rev());
     both.take_while(|(a, b)| a == b).count()
 }
@@ -315,7 +317,7 @@ fn ends(one: &[u8], other: &[u8]) -> usize {
 /// How many bytes every view shares with the first, at most
 /// [`MAX_CONSTANT`]. None when there is one view only: a constant needs two
 /// views, as nothing says of the bytes of one that they are always these.
-fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut Reached) -> usize {
+pub(crate) fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut Reached) -> usize {
     let [first, _, ..] = &leaf.views[..] else {
         return 0;
     };
