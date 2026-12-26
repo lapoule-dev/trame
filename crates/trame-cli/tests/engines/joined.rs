@@ -1,7 +1,7 @@
 //! Bytes that several elements of a list hold, read as one stream by every
 //! engine.
 
-use trame_cli::{Engine, Parser};
+use trame_cli::{Engine, Parser, given};
 use trame_codec::sums::{Algorithm, Sum, sum};
 use trame_testing::engines::{agreed, parsers, read};
 use trame_testing::files::sample;
@@ -383,4 +383,27 @@ fn elements_under_layers_hold_what_they_decode_to() {
     let data = read(source, &file.concat());
     assert!(data.ends_with(r#""all":"one two three"}"#), "{data}");
     assert_eq!(read(source, &bytes("00 05 61")), "no match");
+}
+
+/// The bytes that it joins are those of other fields, and none of the file
+/// is its own: without a word, they would be put where nothing says any.
+#[test]
+fn an_instance_that_joins_is_not_written_and_says_so() {
+    let source = "{meta: {id: t}, instances: {\
+         parts: {pos: 4, type: part, repeat: expr, repeat-expr: 2}, \
+         all: {-join: {of: parts, each: _.data}}}, \
+        types: {part: {seq: [{id: len, type: u1}, {id: data, size: len}]}}}";
+    let input = b"\0\0\0\0\x02ab\x01c";
+    let why = "all: what it joins is not written yet";
+    for parser in parsers(source) {
+        let fields = parser.fields(input).unwrap().unwrap();
+        assert_eq!(parser.rest(input, &fields).unwrap_err().to_string(), why);
+        let data = parser.data(input).unwrap().unwrap().json;
+        let values = given::values(&data).unwrap().values;
+        assert_eq!(parser.make(&values).unwrap_err().to_string(), why);
+        // Not given, it follows from the parts.
+        let (parts, _) = data.split_once(r#","all""#).unwrap();
+        let values = given::values(&format!("{parts}}}")).unwrap().values;
+        assert_eq!(parser.make(&values).unwrap().bytes, input);
+    }
 }
