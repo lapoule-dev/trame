@@ -8,8 +8,8 @@ use crate::encoding::Encoding;
 use crate::expr::Expr;
 use crate::model::store::MAX_TEXT_DEPTH;
 use crate::model::{
-    Attr, Endian, Extent, Instance, InstanceBody, Number, Path, Process, Repeat, Size, Switch,
-    Text, Type, Valid, What,
+    Attr, Endian, Extent, Instance, InstanceBody, Joined, Number, Path, Process, Repeat, Size,
+    Switch, Text, Type, Valid, What,
 };
 
 /// What a key wants of the value it is given.
@@ -33,6 +33,10 @@ const STREAM: Want = Want {
 const PARENT: Want = Want {
     said: "a structure, or `false`",
     fits: |kind| kind.is_structure(),
+};
+const BYTES: Want = Want {
+    said: "bytes",
+    fits: |kind| matches!(kind, Kind::Bytes | Kind::Unknown),
 };
 const KEY: Want = Want {
     said: "a whole number or bytes",
@@ -370,6 +374,9 @@ impl<'a> Check<'_, 'a> {
                 });
             }
         });
+        if let Some(joined) = &attr.joined {
+            self.under(key("-join"), |check| check.joined(joined));
+        }
         self.enum_of(attr.enum_name.as_ref());
         if attr.enum_name.is_some() {
             let cases = match &attr.what {
@@ -405,6 +412,28 @@ impl<'a> Check<'_, 'a> {
             self.under(key("valid"), |check| {
                 check.valid(valid, &element, attr.enum_name.is_some());
             });
+        }
+    }
+
+    /// The elements whose bytes are one stream.
+    fn joined(&mut self, joined: &Joined) {
+        let scope = Scope::of(self.ty);
+        let mut element = Kind::Unknown;
+        self.under(key("of"), |check| match check.kind(&scope, &joined.of) {
+            Some(Kind::List(of)) => element = *of,
+            Some(Kind::Unknown) | None => {}
+            Some(kind) => check.tell(Wrong::Wanted {
+                wanted: "a list",
+                is: check.typing.said(&kind),
+            }),
+        });
+        let element = Scope {
+            element: Some(element),
+            ..scope
+        };
+        self.want("each", &element, &joined.each, &BYTES);
+        if let Some(cond) = &joined.cond {
+            self.want("if", &element, cond, &CONDITION);
         }
     }
 

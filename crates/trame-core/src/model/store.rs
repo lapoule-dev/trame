@@ -39,7 +39,7 @@ use std::fmt;
 use super::enrich::{from_bitmap, to_bitmap};
 use super::{
     Algorithm, Alphabet, Attr, Codec, Coding, Constant, Endian, Enum, Evidence, Extent, Instance,
-    InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Own, Param, Path, Process,
+    InstanceBody, Joined, Knob, Layer, Level, Library, Meaning, Number, Own, Param, Path, Process,
     Quantity, Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid,
     ValueType, What,
 };
@@ -462,13 +462,18 @@ impl Writer {
             parent,
             relation,
             layers,
+            joined,
             means,
             evidence,
         } = attr;
-        // Before the tag of the name, a tag that says none of it.
+        // Before the tag of the name, tags that say none of it, in order.
         if let Some(means) = means {
             self.tag(2);
             self.meaning(means);
+        }
+        if let Some(joined) = joined {
+            self.tag(3);
+            self.joined(joined);
         }
         self.option(id.as_deref(), Self::text);
         self.what(what);
@@ -671,6 +676,13 @@ impl Writer {
                 self.word(*min);
             }
         }
+    }
+
+    fn joined(&mut self, joined: &Joined) {
+        let Joined { of, each, cond } = joined;
+        self.expr(of);
+        self.expr(each);
+        self.option(cond.as_ref(), Self::expr);
     }
 
     fn meaning(&mut self, meaning: &Meaning) {
@@ -1215,6 +1227,7 @@ impl<'a> Reader<'a> {
     fn attr(&mut self) -> Result<Attr, Error> {
         Ok(Attr {
             means: self.means()?,
+            joined: self.joined()?,
             id: self.option(Self::text)?,
             what: self.what(false)?,
             extent: self.option(Self::extent)?,
@@ -1230,13 +1243,32 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// What a piece of a text is worth, when its tag is there. If it is
-    /// not, what is there is left for what comes next.
-    fn means(&mut self) -> Result<Option<Meaning>, Error> {
-        if self.bytes.get(self.at) != Some(&2) {
+    /// Whether a tag is there, which is then passed. If it is not, what is
+    /// there is left for what comes next.
+    fn tagged(&mut self, tag: u8) -> bool {
+        let there = self.bytes.get(self.at) == Some(&tag);
+        self.at += usize::from(there);
+        there
+    }
+
+    /// The bytes of several elements that are read as one stream, when their
+    /// tag is there.
+    fn joined(&mut self) -> Result<Option<Joined>, Error> {
+        if !self.tagged(3) {
             return Ok(None);
         }
-        self.at += 1;
+        Ok(Some(Joined {
+            of: self.expr()?,
+            each: self.expr()?,
+            cond: self.option(Self::expr)?,
+        }))
+    }
+
+    /// What a piece of a text is worth, when its tag is there.
+    fn means(&mut self) -> Result<Option<Meaning>, Error> {
+        if !self.tagged(2) {
+            return Ok(None);
+        }
         Ok(Some(match self.byte()? {
             0 => Meaning::Is(self.constant()?),
             1 => Meaning::Number { base: self.base()? },

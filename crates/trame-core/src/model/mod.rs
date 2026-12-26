@@ -35,8 +35,8 @@ pub mod store;
 pub mod tree;
 
 pub use enrich::{
-    Algorithm, Alphabet, Codec, Coding, Constant, Evidence, Knob, Layer, Level, Meaning, Own,
-    Quantity, Region, Relation, Setting, Text,
+    Algorithm, Alphabet, Codec, Coding, Constant, Evidence, Joined, Knob, Layer, Level, Meaning,
+    Own, Quantity, Region, Relation, Setting, Text,
 };
 
 /// A description and those it imports, directly or not.
@@ -254,6 +254,10 @@ pub struct Attr {
     /// `what` reads what comes out of the last. A `process`, which is what
     /// a Kaitai description says, is undone before them.
     pub layers: Vec<Layer>,
+    /// Where its bytes are, when it is not in the stream around it: in what
+    /// several elements hold. Only an instance has it, and its extent says
+    /// how many of these bytes it takes.
+    pub joined: Option<Joined>,
     /// What this piece of a text is worth, when it is not the text itself.
     pub means: Option<Meaning>,
     pub evidence: Option<Evidence>,
@@ -274,22 +278,23 @@ impl Attr {
             parent: None,
             relation: None,
             layers: Vec::new(),
+            joined: None,
             means: None,
             evidence: None,
         }
     }
 
     /// Whether its bytes are decoded before anything is read of them, by a
-    /// `process` or by a layer: what it reads is then in a stream of its
-    /// own.
+    /// `process` or by a layer, or are those of several elements put end to
+    /// end: what it reads is then in a stream of its own.
     pub fn is_decoded(&self) -> bool {
         self.process.is_some() || self.is_layered()
     }
 
-    /// Whether its bytes are those of a layer: whatever it holds, numbers
-    /// and strings too, is read in what comes out of the last.
+    /// Whether whatever it holds, numbers and strings too, is read in what
+    /// comes out of its layers, or in the bytes that are joined.
     pub fn is_layered(&self) -> bool {
-        !self.layers.is_empty()
+        !self.layers.is_empty() || self.joined.is_some()
     }
 }
 

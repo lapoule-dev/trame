@@ -9,9 +9,9 @@ use trame_core::model::hash::Hashes;
 use trame_core::model::store::{ErrorKind, parse, to_bytes};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Algorithm, Alphabet, Attr, Codec, Evidence, Extent, Instance, InstanceBody, Knob, Layer, Level,
-    Library, Number, Own, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch, Text,
-    Type, What,
+    Algorithm, Alphabet, Attr, Codec, Evidence, Extent, Instance, InstanceBody, Joined, Knob,
+    Layer, Level, Library, Number, Own, Process, Quantity, Region, Relation, Repeat, Setting, Size,
+    Switch, Text, Type, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
@@ -365,6 +365,51 @@ fn layers_are_kept_and_count_in_the_hash() {
     told_apart(&all);
 }
 
+/// An instance that reads four of the bytes that these elements hold.
+fn joining(of: &str, each: &str, cond: Option<&str>) -> Library {
+    let attr = Attr {
+        joined: Some(Joined {
+            of: expr(of),
+            each: expr(each),
+            cond: cond.map(expr),
+        }),
+        ..sized(What::Bytes)
+    };
+    let list = Attr {
+        id: Some("list".into()),
+        repeat: Some(Repeat::Times(expr("2"))),
+        ..sized(What::Bytes)
+    };
+    let mut library = holding(vec![list]);
+    library.roots[0].instances = vec![Instance {
+        id: "all".into(),
+        body: InstanceBody::Read {
+            pos: Some(expr("0")),
+            io: None,
+            attr: Box::new(attr),
+        },
+    }];
+    library
+}
+
+#[test]
+fn what_is_joined_is_kept_and_counts_in_the_hash() {
+    let mut none = joining("list", "_", None);
+    let InstanceBody::Read { attr, .. } = &mut none.roots[0].instances[0].body else {
+        unreachable!("it is read");
+    };
+    attr.joined = None;
+    told_apart(&[
+        none,
+        joining("list", "_", None),
+        joining("other", "_", None),
+        joining("list", "_.data", None),
+        joining("list", "_", Some("true")),
+        joining("list", "_", Some("false")),
+        joining("list", "_.data", Some("true")),
+    ]);
+}
+
 #[test]
 fn an_unknown_codec_level_or_setting_is_refused() {
     let one = |codec| under(vec![frozen(codec)]);
@@ -419,6 +464,41 @@ fn the_lowering_refuses_by_name_the_layers_that_a_plan_cannot_say() {
     assert_eq!(
         refused(&library),
         said.map(|said| format!("t/_unnamed0: {said}"))
+    );
+}
+
+/// What a plan joins is what an instance reads, and it reads the bytes of an
+/// array of the same structure.
+#[test]
+fn the_lowering_refuses_by_name_what_a_plan_cannot_join() {
+    assert_eq!(lowered(&joining("list", "_", None)).unread, [""; 0]);
+    let why = |library: Library| {
+        let why = lowered(&library).why_unread.concat();
+        why.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let is = |library: Library, said: &str| {
+        assert_eq!(why(library), [format!("t/all: enrich/join {said}")]);
+    };
+    is(
+        joining("_io", "_", None),
+        "of what is no array of the same type",
+    );
+    is(joining("list", "_.size", None), "of what is not bytes");
+    is(joining("list", "list[0]", None), "by more than the element");
+    let by_the_first = joining("list", "_", Some("list[0].size == 1"));
+    is(by_the_first, "by more than the element");
+    let mut as_many = joining("list", "_", None);
+    as_many.roots[0].seq[0].repeat = Some(Repeat::Many { min: 0 });
+    is(as_many, "of as many as there are");
+    // Nothing in a sequence has a place among them.
+    let mut library = joining("list", "_", None);
+    let InstanceBody::Read { attr, .. } = library.roots[0].instances.remove(0).body else {
+        unreachable!("it is read");
+    };
+    library.roots[0].seq.push(*attr);
+    assert_eq!(
+        refused(&library),
+        ["t/_unnamed1: enrich/join in what is no instance"]
     );
 }
 

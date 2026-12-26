@@ -324,6 +324,7 @@ impl Lowerer<'_> {
     /// The same of an element that is one of its array.
     fn kept_of_one(&mut self, scope: &mut Scope, value: Option<usize>, ops: &mut Vec<Op>) {
         self.chained_as_read(scope, value, ops);
+        self.joined_as_read(scope, ops);
         self.noted_as_read(scope, value, ops);
         match (value, scope.which.get(&scope.place())) {
             (Some(value), _) => self.extremes(scope, value, ops),
