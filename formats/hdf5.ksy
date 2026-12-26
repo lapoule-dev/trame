@@ -6,11 +6,12 @@ meta:
   bit-endian: be
 doc: |
   The superblock, then from the root group on every object: its header with
-  every message, the names and the objects of the groups, and the data of the
-  datasets, as bytes. An object that has two names is given under both. Left
-  aside: the links and the attributes that stand in a fractal heap, as when
-  they are many, the chunks that an array or a tree of version 2 points at,
-  and the layouts of version 1 and 2.
+  every message, the names and the objects of the groups, and the elements of
+  the datasets, as bytes when they are compressed or no number and no string.
+  An object that has two names is given under both. Left aside: the links and
+  the attributes that stand in a fractal heap, as when they are many, the
+  chunks that an array or a tree of version 2 points at, and the layouts of
+  version 1 and 2.
 doc-ref: https://support.hdfgroup.org/documentation/hdf5/latest/_f_m_t3.html
 seq:
   - id: magic
@@ -347,14 +348,20 @@ types:
       - id: reserved_2
         type: u4
       - id: messages
-        type: messages_1
+        type: messages_1(0)
         size: len_messages
   messages_1:
+    params:
+      - id: element
+        type: u8
     seq:
       - id: messages
-        type: message_1
+        type: 'message_1(_index != 0 ? messages[_index - 1].body.element : element)'
         repeat: eos
   message_1:
+    params:
+      - id: element
+        type: u8
     seq:
       - id: kind
         type: u2
@@ -366,7 +373,7 @@ types:
       - id: reserved
         size: 3
       - id: body
-        type: message_body(kind, flags.is_shared, false, false)
+        type: message_body(kind, flags.is_shared, false, false, element)
         size: len_body
   header_2:
     seq:
@@ -407,15 +414,17 @@ types:
             2: u4
             3: u8
       - id: messages
-        type: messages_2(has_order)
+        type: messages_2(has_order, 0)
         size: len_messages
   messages_2:
     params:
       - id: has_order
         type: bool
+      - id: element
+        type: u8
     seq:
       - id: messages
-        type: message_2(has_order)
+        type: 'message_2(has_order, _index != 0 ? messages[_index - 1].body.element : element)'
         repeat: until
         repeat-until: '_io.size - _io.pos < (has_order ? 6 : 4)'
         if: _io.size != 0
@@ -425,6 +434,8 @@ types:
     params:
       - id: has_order
         type: bool
+      - id: element
+        type: u8
     seq:
       - id: kind
         type: u1
@@ -437,7 +448,7 @@ types:
         type: u2
         if: has_order
       - id: body
-        type: message_body(kind, flags.is_shared, true, has_order)
+        type: message_body(kind, flags.is_shared, true, has_order, element)
         size: len_body
   message_flags:
     seq:
@@ -468,6 +479,9 @@ types:
         type: bool
       - id: has_order
         type: bool
+      - id: before
+        type: u8
+        doc: The element that the messages before this one say, or 0.
     seq:
       - id: shared
         type: shared
@@ -482,11 +496,11 @@ types:
             message_kind::old_fill_value: old_fill_value
             message_kind::fill_value: fill_value
             message_kind::link: link
-            message_kind::layout: layout
+            message_kind::layout: layout(before)
             message_kind::group_info: group_info
             message_kind::filters: filters
             message_kind::attribute: attribute
-            message_kind::continuation: continuation(is_header_2, has_order)
+            message_kind::continuation: continuation(is_header_2, has_order, before)
             message_kind::symbol_table: symbol_table
             message_kind::modification_time: modification_time
             message_kind::tree_k: tree_k
@@ -496,6 +510,10 @@ types:
       - id: rest
         size-eos: true
         doc: What pads a message, or the whole of one of another kind.
+    instances:
+      element:
+        value: 'is_shared ? before : kind == message_kind::datatype ? content.as<datatype>.element : kind == message_kind::filters ? 0 : before'
+        doc: 0 when a filter changes the data, too.
   shared:
     seq:
       - id: version
@@ -618,6 +636,10 @@ types:
             datatype_class::variable_length: datatype
             datatype_class::array: array(version)
             datatype_class::complex: datatype
+    instances:
+      element:
+        value: 'len_element << 8 | (class == datatype_class::string ? 1 : class == datatype_class::variable_length ? 2 : len_element > 8 ? 0 : class == datatype_class::integer ? len_element * 10 + (bits & 8) / 4 + (bits & 1) : class == datatype_class::float ? len_element * 10 + 4 + (bits & 1) : 0)'
+        doc: The size of an element, then the kind that `elements` tells apart.
   integer:
     seq:
       - id: ofs_bits
@@ -868,6 +890,9 @@ types:
       - id: data
         size: len_data
   layout:
+    params:
+      - id: element
+        type: u8
     seq:
       - id: version
         type: u1
@@ -879,18 +904,25 @@ types:
         type:
           switch-on: 'version < 3 ? -1 : class == layout_class::chunked and version > 3 ? 4 : class.to_i'
           cases:
-            0: compact
-            1: contiguous
-            2: chunked
-            3: virtual
-            4: chunked_4
+            0: compact(element)
+            1: contiguous(element)
+            2: chunked(element)
+            3: heap_object
+            4: chunked_4(element)
   compact:
+    params:
+      - id: element
+        type: u8
     seq:
       - id: len_data
         type: u2
       - id: data
         size: len_data
+        type: elements(element)
   contiguous:
+    params:
+      - id: element
+        type: u8
     seq:
       - id: address
         type: address
@@ -901,14 +933,12 @@ types:
         io: _root._io
         pos: address.value
         size: len_data.value
+        type: elements(element)
         if: address.is_defined
-  virtual:
-    seq:
-      - id: heap_address
-        type: address
-      - id: index
-        type: u4
   chunked:
+    params:
+      - id: element
+        type: u8
     seq:
       - id: num_sizes
         type: u1
@@ -923,12 +953,14 @@ types:
       tree:
         io: _root._io
         pos: tree_address.value
-        type: chunk_tree(num_sizes)
+        type: chunk_tree(num_sizes, element)
         if: tree_address.is_defined
   chunk_tree:
     params:
       - id: num_sizes
         type: u1
+      - id: element
+        type: u8
     seq:
       - id: magic
         contents: TREE
@@ -943,7 +975,7 @@ types:
       - id: right_address
         type: address
       - id: children
-        type: chunk_child(level, num_sizes)
+        type: chunk_child(level, num_sizes, element)
         repeat: expr
         repeat-expr: num_children
       - id: last_key
@@ -956,6 +988,8 @@ types:
         type: u1
       - id: num_sizes
         type: u1
+      - id: element
+        type: u8
     seq:
       - id: key
         type: chunk_key(num_sizes)
@@ -965,12 +999,13 @@ types:
       tree:
         io: _root._io
         pos: address.value
-        type: chunk_tree(num_sizes)
+        type: chunk_tree(num_sizes, element)
         if: level != 0
       data:
         io: _root._io
         pos: address.value
         size: key.len_data
+        type: elements(element)
         if: level == 0
   chunk_key:
     params:
@@ -987,6 +1022,9 @@ types:
         repeat-expr: num_sizes
         doc: Of the first element of the chunk, then 0.
   chunked_4:
+    params:
+      - id: element
+        type: u8
     seq:
       - id: flags
         type: u1
@@ -1017,6 +1055,7 @@ types:
         io: _root._io
         pos: address.value
         size: 'flags & 2 != 0 ? len_filtered.value : sizes.last.product'
+        type: elements(element)
         if: index_kind == chunk_index::one_chunk and address.is_defined
   chunk_size:
     params:
@@ -1149,26 +1188,19 @@ types:
         size: -len_dataspace % 8
         if: version == 1
       - id: values
-        type: value(datatype.as<datatype>.class, datatype.as<datatype>.len_element, datatype.as<datatype>.bits)
-        size: datatype.as<datatype>.len_element
-        repeat: expr
-        repeat-expr: dataspace.as<dataspace>.num_elements
+        size: datatype.as<datatype>.len_element * dataspace.as<dataspace>.num_elements
+        type: elements(datatype.as<datatype>.element)
         if: not is_type_shared and not is_space_shared
-  value:
+  elements:
     params:
-      - id: class
-        type: u1
-        enum: datatype_class
-      - id: len
-        type: u4
-      - id: bits
-        type: u1
+      - id: element
+        type: u8
     seq:
-      - id: value
+      - id: elements
         type:
-          switch-on: 'class == datatype_class::integer ? len * 10 + (bits & 1) + (bits & 8 != 0 ? 2 : 0) : class == datatype_class::float ? len * 10 + (bits & 1) + 4 : class == datatype_class::string ? 1 : class == datatype_class::variable_length ? 2 : 0'
+          switch-on: element & 0xff
           cases:
-            1: string
+            1: string(element >> 8)
             2: in_heap
             10: u1
             11: u1
@@ -1190,21 +1222,35 @@ types:
             83: s8be
             84: f8le
             85: f8be
-            _: data
+            _: data(element >> 8)
+        repeat: expr
+        repeat-expr: 'element == 0 ? 0 : _io.size / (element >> 8)'
+      - id: rest
+        size-eos: true
   data:
+    params:
+      - id: len
+        type: u4
     seq:
       - id: data
-        size-eos: true
+        size: len
   string:
+    params:
+      - id: len
+        type: u4
     seq:
       - id: string
         type: strz
-        size-eos: true
+        size: len
         encoding: UTF-8
   in_heap:
     seq:
       - id: num_elements
         type: u4
+      - id: object
+        type: heap_object
+  heap_object:
+    seq:
       - id: address
         type: address
       - id: index
@@ -1215,7 +1261,7 @@ types:
         pos: address.value
         type: collection
         if: index == 1
-        doc: The objects of the heap, given where the first of them is meant.
+        doc: Every object of the heap, given where the first of them is meant.
   collection:
     seq:
       - id: magic
@@ -1264,6 +1310,8 @@ types:
         type: bool
       - id: has_order
         type: bool
+      - id: element
+        type: u8
     seq:
       - id: address
         type: address
@@ -1273,13 +1321,13 @@ types:
       messages:
         io: _root._io
         pos: address.value
-        type: messages_1
+        type: messages_1(element)
         size: len_block.value
         if: not is_header_2
       block:
         io: _root._io
         pos: address.value
-        type: block_2(has_order, len_block.value - 8)
+        type: block_2(has_order, len_block.value - 8, element)
         if: is_header_2
   block_2:
     params:
@@ -1287,11 +1335,13 @@ types:
         type: bool
       - id: len_messages
         type: u8
+      - id: element
+        type: u8
     seq:
       - id: magic
         contents: OCHK
       - id: messages
-        type: messages_2(has_order)
+        type: messages_2(has_order, element)
         size: len_messages
       - id: checksum
         type: u4
