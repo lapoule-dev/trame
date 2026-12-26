@@ -75,13 +75,16 @@ impl Scope {
         self.wanders.rounds.each && self.stands()
     }
 
-    /// Reads an instance where it is asked for, when it is not read yet.
-    pub(super) fn reads_once(&mut self, index: usize, op: Op) {
+    /// Reads an instance where it is asked for, when it is not read yet. It
+    /// may not be known from there on: it is asked for `anew` then.
+    pub(super) fn reads_once(&mut self, index: usize, op: Op, anew: bool) {
         match self.is_each() {
             true => self.wanders.rounds.first.push(op),
             false => self.before.push(op),
         }
-        self.wanders.known.insert(index);
+        if !anew {
+            self.wanders.known.insert(index);
+        }
     }
 
     /// Whether an instance that is read so is by now, for what is being
@@ -177,7 +180,13 @@ impl<'a> Lowerer<'a> {
     pub(super) fn if_unread(&mut self, scope: &mut Scope, index: usize, mut ops: Vec<Op>) -> Op {
         let id = &self.nodes[scope.ty].ty.instances[index].id;
         let known = scope.hold(Some(&known_as(id)));
-        ops.push(set(known, 1));
+        // One whose `if` says no is asked for again the next time.
+        let mark = scope.mark();
+        let holds = self.anew(scope.ty, index);
+        let holds = holds.map(|cond| self.perhaps(scope, |this, scope| this.num(scope, cond)));
+        let mut first = scope.before.split_off(mark.0);
+        first.push(set(known, holds.unwrap_or(num(1))));
+        ops.splice(0..0, first);
         switch_or(slot(known), [case(0, Op::Seq(ops))], nothing())
     }
 
@@ -212,7 +221,10 @@ impl<'a> Lowerer<'a> {
             ..Away::at(there.0.clone(), there.1.clone())
         });
         let around = std::mem::take(&mut scope.wanders.above);
+        // It runs elsewhere too, where what is known here may not be.
+        let known = std::mem::take(&mut scope.wanders.known);
         let own = self.attr(scope, attr);
+        scope.wanders.known.extend(known);
         let above = scope.wanders.above;
         scope.wanders.above |= around;
         match Written::of(own.clone(), there.clone()) {

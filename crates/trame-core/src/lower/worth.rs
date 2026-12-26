@@ -38,6 +38,7 @@ use crate::model::{Enum, InstanceBody, Type};
 use crate::plan::build::{case, num, set, slot, switch_or};
 use crate::plan::{Num, Op, Rule};
 
+use super::absent::{is_added, may_be_nothing};
 use super::fields::nothing;
 use super::paths::there;
 use super::rules::MAX_KEPT;
@@ -54,13 +55,13 @@ impl<'a> Computes<'a> for Lowerer<'a> {
     }
 
     /// Nothing for what may not be there: a field or an instance under an
-    /// `if`, and what is read elsewhere, which may be left out of a file. What
+    /// `if`, a parameter that is handed one, and what is read elsewhere, which may be left out of a file. What
     /// is read by the number of one takes it for 0 where it is not there, and
     /// there is then no number to give.
     fn member(&self, ty: usize, name: &str) -> Option<Member> {
         let node = self.nodes[ty].ty;
         if let Some(index) = node.params.iter().position(|one| one.id == name) {
-            return Some(Member::Param(index));
+            return (!may_be_nothing(node, name)).then_some(Member::Param(index));
         }
         let named = |id: Option<&String>| id.is_some_and(|id| id == name);
         if let Some(place) = node.seq.iter().position(|one| named(one.id.as_ref())) {
@@ -175,7 +176,10 @@ impl<'a> Lowerer<'a> {
         if let Some(known) = self.worths.computed.get(&ty) {
             return Rc::clone(known);
         }
-        let found = Rc::new(computes(self, ty));
+        let mut found = computes(self, ty);
+        let instances = &self.nodes[ty].ty.instances;
+        found.retain(|(index, _)| !is_added(&instances[*index].id));
+        let found = Rc::new(found);
         self.worths.computed.insert(ty, Rc::clone(&found));
         found
     }

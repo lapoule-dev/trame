@@ -271,10 +271,10 @@
 //!   structure gives back or is handed from above, which Kaitai works out
 //!   only if it is used, a second number says that the divisor was zero,
 //!   and whoever uses the value fails then.
-//! - A computed instance is a number whatever its `if` says: 0 where that
-//!   says no and the value names an instance that a file may be without.
-//!   What is asked of an instance whose `if` says no is no match, and bytes
-//!   or a string are equal to nothing (see `under_if`).
+//! - An instance whose `if` says no is nothing: it is equal to no value, a
+//!   condition that does not hold, and what is made of it is no match (see
+//!   `absent`). It is asked for again the next time, as Kaitai keeps nothing
+//!   of it.
 //! - A field that was not read, under a condition that did not hold, is 0
 //!   where it is named, and so is anything of a structure that was not read.
 //!   Bytes or a string that were not read are equal to no constant. An
@@ -308,6 +308,7 @@
 //!   its place, its size and what it is handed (see `again`). Kaitai reads
 //!   it again each time it is asked for, and finds the same.
 
+mod absent;
 mod added;
 mod again;
 mod any;
@@ -407,7 +408,7 @@ mod worth;
 use crate::encoding::Charset;
 use serde::{Deserialize, Serialize};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 pub use any::{MAX_COPIES, MAX_PASSES};
@@ -421,7 +422,7 @@ pub use given::{Given, Misfit, Unfit, Value};
 pub use made::MAX_CUTS;
 pub use meanings::Gathered;
 pub use params::MAX_NAMES;
-pub(crate) use reached::says_where;
+pub(crate) use reached::{asked_anew, names_one, says_where};
 pub use rules::MAX_KEPT;
 pub(crate) use sizes::{Sizes, bytes_for};
 pub use work::{MAX_TRY, MAX_WORK};
@@ -724,6 +725,8 @@ fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsuppo
     let source = written.as_ref().map_or(source, Rewritten::source);
     let named = streams_around::named_from_within(source);
     let source = named.as_ref().map_or(source, Rewritten::source);
+    let absent = absent::written_out(source);
+    let source = absent.as_ref().map_or(source, Rewritten::source);
     if let Some((lowered, steps)) = at_once(source) {
         *work = work.saturating_sub(steps);
         return Ok(lowered);
@@ -1037,6 +1040,9 @@ struct Lowerer<'a> {
     /// The instances that depend on where a stream is, and what asks for
     /// them from another structure.
     wandering: wandering::Wandering,
+    /// The instances that may be nothing now and something later, by their
+    /// names ([`reached::asked_anew`]).
+    anew: HashSet<String>,
     /// The instances that are read when the run first asks for them.
     by_run: by_run::ByRun,
     /// What fields ask of the structures they read, right where these end.
@@ -1154,6 +1160,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         let wandering = wandering::Wandering::of(&nodes);
+        let anew = reached::asked_anew(nodes.iter().map(|node| node.ty));
         let mut lowerer = Lowerer {
             library,
             nodes,
@@ -1179,6 +1186,7 @@ impl<'a> Lowerer<'a> {
             counted: BTreeSet::new(),
             doubtful: BTreeSet::new(),
             told_apart: BTreeSet::new(),
+            anew,
             wandering,
             by_run: by_run::ByRun::new(),
             at_last: at_last::AtLast::default(),

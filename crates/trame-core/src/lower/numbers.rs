@@ -7,8 +7,10 @@ use crate::plan::Num;
 use crate::plan::build::{float, num, set, slot};
 
 use super::Lowerer;
+use super::absent::{TOO_LONG, UNSAID};
 use super::arrays::Array;
 use super::at_last;
+use super::awaited::said_there;
 use super::bits::TAKEN;
 use super::casts::{Cast, seen};
 use super::divisions::{sound, under};
@@ -98,6 +100,11 @@ impl Lowerer<'_> {
             let it = read.then(|| self.attr_at(scope.ty, scope.place()));
             let bits = self.bits_of(scope.ty, it, of);
             return self.sized(scope, bits, name);
+        }
+        if let Some((there, value)) = said_there(expr) {
+            let there = self.num(scope, there);
+            scope.demand(there, Vec::new());
+            return self.num(scope, value);
         }
         if let Some(float) = self.float(scope, expr) {
             return float;
@@ -303,6 +310,7 @@ impl Lowerer<'_> {
             TREE => self.own_place(scope),
             "_parent" | "_root" => self.bad(scope, "expr/a structure as a value"),
             _ if seen(name).is_some() => self.bad(scope, "expr/a structure as a value"),
+            UNSAID | TOO_LONG => self.bad(scope, name),
             "_sizeof" => {
                 let bits = self.bits_of_type(scope.ty);
                 self.sized(scope, bits, "_sizeof")

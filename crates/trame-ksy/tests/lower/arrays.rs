@@ -169,7 +169,7 @@ fn an_element_that_is_not_there_is_no_match_where_it_is_looked_for() {
         n > 1 ? (n > 2 ? a[2] : a[1]) : a[0] => - 5 7
         (n > 2 ? a[2] : 1) + (n < 3 ? 1 : a[1]) => 2 2 13
         n > 2 ? a[a[1] - 5] : 4 => 4 4 6
-        maybe + 1 => 1 1 8
+        maybe + 1 => - - 8
         # It does look for these.
         n > 0 ? a[2] : 4 => 4 - 7
         (n > 0 and a[2] == 7) ? 1 : 2 => 2 - 1

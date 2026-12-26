@@ -17,9 +17,11 @@
 //! others: that one is nowhere, which is no fault until it is asked for or
 //! handed.
 //!
-//! A computed instance that is a number is one whatever its `if` says,
-//! where it is named and nothing is asked of it. Its size asks nothing of it
-//! either: the description alone says it.
+//! A computed instance that is a number is nothing where its `if` says no,
+//! as any other, and that is written before anything is lowered (see
+//! `absent`). What is lowered of it is the number that it would be, whatever
+//! its `if` says. Its size asks nothing of it either: the description alone
+//! says it.
 
 use crate::expr::Expr;
 use crate::plan::Num;
@@ -33,6 +35,7 @@ use super::reached::as_it_was;
 use super::scope::Scope;
 use super::sides::{bottom, computed, under};
 use super::strings::ALIASES;
+use super::unsigned::HIGH;
 use super::values::IN_UTF8;
 
 impl Lowerer<'_> {
@@ -101,14 +104,15 @@ fn is_of_a_size(mut expr: &Expr) -> bool {
 }
 
 /// Whether an expression asks what a comparison needs of bytes or of a
-/// string that is named, which constant it is or where it is, or where a
-/// list is that is handed. One that is not there has an answer: it is none
-/// of them, and is nowhere.
+/// string that is named, which constant it is or where it is, where a list
+/// is that is handed, or the high part of a number. One that is not there
+/// has an answer: it is none of them, and is nowhere, and a number all the
+/// same.
 fn is_compared(expr: &Expr) -> bool {
     let named = |of: &Expr| match of {
         Expr::Member(of, name) if name == IN_UTF8 => matches!(**of, Expr::Name(_)),
         _ => matches!(of, Expr::Name(_)),
     };
-    let asked = |name: &str| matches!(name, WHICH | BEGIN | BYTES | HANDED);
+    let asked = |name: &str| matches!(name, WHICH | BEGIN | BYTES | HANDED | HIGH);
     matches!(expr, Expr::Member(of, name) if asked(name) && named(of))
 }

@@ -72,12 +72,12 @@ fn a_condition_is_worked_out_only_where_what_it_asks_for_moves_the_stream() {
     // instance that has the name of an array is one of another structure.
     // The number is recorded after the fields, and that asks whether it is
     // there: the plan is looked at up to the field.
-    let plan = |cond: &str| {
+    let plan = |cond: &str, holds: &str| {
         let l = "{id: l, type: u1, repeat: expr, repeat-expr: 2}";
         let seq = format!("{l}, {{id: n, type: q}}, {{id: m, type: p, size: 2}}");
         let types = format!("p: {{instances: {{l: {{type: u1}}}}}}, q: {{seq: [{l}]}}");
         let source = format!(
-            "{{meta: {{id: t}}, seq: [{seq}, {{id: z, type: u1, if: v == 1}}],
+            "{{meta: {{id: t}}, seq: [{seq}, {{id: z, type: u1, if: '{holds} and v == 1'}}],
               instances: {{v: {{value: 1{cond}}}}}, types: {{{types}}}}}"
         );
         let Op::Seq(all) = lowered(&source).plan.rules.remove(0).body else {
@@ -99,7 +99,10 @@ fn a_condition_is_worked_out_only_where_what_it_asks_for_moves_the_stream() {
             .take(asked.expect("a field under a condition") + 1);
         upto.filter(|op| !kept(op)).collect::<Vec<_>>()
     };
-    assert_eq!(plan(", if: 'l[1] == 2'"), plan(""));
-    assert_eq!(plan(", if: 'n.l[1] == 2'"), plan(""));
-    assert_ne!(plan(", if: 'm.l == 2'"), plan(""));
+    for cond in ["l[1] == 2", "n.l[1] == 2"] {
+        let same = plan(&format!(", if: '{cond}'"), cond);
+        assert_eq!(same, plan("", cond));
+        assert_ne!(same, plan(&format!(", if: '{cond}'"), "n.l[0] == 2"));
+    }
+    assert_ne!(plan(", if: 'm.l == 2'", "m.l == 2"), plan("", "m.l == 2"));
 }

@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use super::quick::Numbers;
 use super::{Evaluated, Handle, NOTHING, Place, Source, Values, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
-use crate::lower::{Lowered, Reading, bytes_for};
+use crate::lower::{Lowered, Reading, asked_anew, bytes_for, names_one};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Type, What,
@@ -31,6 +31,9 @@ pub struct Known {
     /// what the instances of those names do. Whether one is ever that of a
     /// member of something else.
     asked: HashMap<String, bool>,
+    /// The instances that are read and may be nothing when the sequence
+    /// asks for them, and something later.
+    later: HashSet<String>,
     /// Those that reading an instance at a position may ask for once its
     /// stream has moved there, in the same way.
     moved: HashMap<String, bool>,
@@ -141,6 +144,12 @@ impl Known {
                 }
             }
         }
+        let read = |id: &String| {
+            let mut all = instances[id.as_str()].iter();
+            all.any(|one| matches!(one.body, InstanceBody::Read { .. }))
+        };
+        let anew = asked_anew(tree.nodes().iter().map(|node| node.ty));
+        known.later = anew.into_iter().filter(read).collect();
         known.asked = reached(asked, &instances);
         known.moved = reached(moved, &instances);
         known.moved_apart = reached(moved_apart, &instances);
@@ -205,6 +214,18 @@ impl Known {
     /// not, and else whether it may as for a member of something.
     pub(super) fn asked(&self, name: &str) -> Option<bool> {
         self.asked.get(name).copied()
+    }
+
+    /// Whether this names an instance that is read, and that may be there
+    /// later than it was asked for.
+    pub(super) fn comes_later(&self, name: &str) -> bool {
+        self.later.contains(name)
+    }
+
+    /// Whether an expression names an instance that is there by the end,
+    /// and may not have been when the sequence asked for this.
+    pub(super) fn is_later(&self, id: &str, expr: &Expr) -> bool {
+        !self.later.is_empty() && self.asked(id).is_some() && names_one(expr, &self.later)
     }
 
     /// Whether something may ask for this while a stream is not at rest,

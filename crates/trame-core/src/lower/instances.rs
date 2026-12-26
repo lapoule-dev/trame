@@ -111,6 +111,9 @@ impl Lowerer<'_> {
         if self.wanted.insert((self.first_of(scope.ty), index)) {
             self.changed = true;
         }
+        if named && self.anew(scope.ty, index).is_some() {
+            self.read_by_run(scope, index);
+        }
         let turn = self.turn(scope, index);
         let in_line = turn.as_ref().is_some_and(|turn| turn.in_line);
         // One that has none is read there by the run, and passed over.
@@ -286,8 +289,10 @@ impl Lowerer<'_> {
         scope.expanding.pop();
         scope.wanders.turn = around_turn;
         scope.done.extend(first);
-        // One that may not have been asked for is still looked at.
-        if !(runs && unsure) {
+        // One that may not have been asked for is still looked at, and so is
+        // one that may have said no.
+        let anew = by_run && named && self.anew(scope.ty, index).is_some();
+        if !(runs && unsure || anew) {
             scope.done.insert(index);
             match leaving {
                 true => scope.left.insert(index),
@@ -327,8 +332,9 @@ impl Lowerer<'_> {
                 ops.push(skip(slot(end) - Num::Pos));
             }
             let once = self.if_unread(scope, index, ops);
-            match passed.is_some() || runs && (unsure || here) {
-                true => scope.reads_once(index, once),
+            let again = self.anew(scope.ty, index).is_some();
+            match passed.is_some() || runs && (unsure || here) || again {
+                true => scope.reads_once(index, once, again),
                 false => scope.first([once]),
             }
             if named && leaving {
@@ -528,7 +534,11 @@ impl Lowerer<'_> {
         // Once everything is read, it may be a number that the type is handed.
         let last = index.is_some_and(|index| still(self, scope, index));
         let last = last && scope.is_over() && scope.ahead;
-        let wanders = moves(&value) || moved() || last;
+        // What it is made of may be nothing now, and something later.
+        let anew =
+            self.names_anew(written) || cond.as_ref().is_some_and(|cond| self.names_anew(cond));
+        let again = index.is_some_and(|index| self.anew(scope.ty, index).is_some());
+        let wanders = moves(&value) || moved() || last || anew;
         if wanders && let Some(construct) = self.first_named(scope) {
             return self.bad(scope, construct);
         }
@@ -543,7 +553,7 @@ impl Lowerer<'_> {
         // So is what an instance asks for that the run says when it is read.
         let unsure = scope.perhaps || made || scope.wanders.runs;
         if let Some(index) = index
-            && (late || begun && own || kept && unsure && used)
+            && (late || begun && own || kept && unsure && used || wanders && again && own)
         {
             return self.kept_when_reached(scope, (index, &instance.id), value, mark);
         }

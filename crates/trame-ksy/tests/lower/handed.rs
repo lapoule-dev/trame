@@ -58,9 +58,9 @@ fn a_quotient_given_back_by_zero_is_no_match_where_it_is_used() {
         => 03 => {"part":{"n":3},"x":""}
         1 => 00 'a' => {"part":{"n":0},"x":"61"}
         # Where the `if` of a computed instance does not hold, Kaitai does not
-        # divide: nothing fails. The instance is a number all the same, as
-        # everywhere in a plan: here 8 by 1.
-        part.guarded => 00 'abcdefgh' => {"part":{"n":0},"x":"6162636465666768"}
+        # divide: nothing fails until something is made of the instance.
+        (part.guarded == 8).to_i => 00 => {"part":{"n":0},"x":""}
+        part.guarded => 00 'abcdefgh' => no match
         => 04 'ab' => {"part":{"n":4},"x":"6162"}
         "#,
     );

@@ -624,11 +624,24 @@ fn may_read_nothing(what: &What) -> bool {
 }
 
 /// A value where this holds, and nothing at all where it does not: no match.
-fn where_it_is(value: Expr, there: &Expr) -> Expr {
+pub(super) fn where_it_is(value: Expr, there: &Expr) -> Expr {
     let place = [there.clone(), Expr::Int(0), Expr::Int(1)].map(Box::new);
     let [there, first, none] = place;
     let place = Box::new(Expr::Ternary(there, first, none));
     Expr::Index(Box::new(Expr::Array(vec![value])), place)
+}
+
+/// What such an expression says: the condition, and the value.
+pub(super) fn said_there(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let Expr::Index(list, place) = expr else {
+        return None;
+    };
+    let (Expr::Array(items), Expr::Ternary(there, first, none)) = (&**list, &**place) else {
+        return None;
+    };
+    let [value] = &items[..] else { return None };
+    let places = (&**first, &**none) == (&Expr::Int(0), &Expr::Int(1));
+    places.then_some((there, value))
 }
 
 /// What has to hold for an array to have an element: this one, or any.

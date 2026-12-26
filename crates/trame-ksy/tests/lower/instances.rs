@@ -244,8 +244,8 @@ types: {pair: {seq: [{id: a, type: u1}, {id: b, type: u1}]}}
             "seq: [{id: a, type: s1}, {id: x, size: far}]\ninstances: {far: {pos: 6 / (a - 2), type: u1$}}\n",
         ),
         r#"
-        , if: a > 2 => 02 => {"a":2,"x":""}
-        => 01 => {"a":1,"x":""}
+        , if: a > 2 => 02 => no match
+        => 01 => no match
         => 0801 => {"a":8,"x":"01","far":1}
         # Or that nothing does.
         , valid: {min: 0} => 0801 => {"a":8,"x":"01","far":1}
@@ -299,7 +299,7 @@ types: {pair: {seq: [{id: p, type: u1}]}}
         "
         a: {pos: a, type: u1} => t/a <- t/a: instance/defined by itself
         b: {pos: c, type: u1}, c: {value: b + 1} => t/b <- t/b: instance/defined by itself
-        d: {pos: 0, size: e}, e: {pos: 0, type: u1, if: 'd == [9]'} => t/d <- t/e: instance/defined by itself, t/e <- t/e: instance/defined by itself
+        d: {pos: 0, size: e}, e: {pos: 0, type: u1, if: 'd == [9]'} => t/d <- t/d: instance/defined by itself; t/e: instance/defined by itself, t/e <- t/d: instance/defined by itself; t/e: instance/defined by itself
         f: {value: g}, g: {value: f}, h: {pos: f, type: u1} => t/h <- t/h: instance/defined by itself
         ",
     );

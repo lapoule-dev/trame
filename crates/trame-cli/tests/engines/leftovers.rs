@@ -593,8 +593,7 @@ types:
         read(&with(&["id: a, type: u1", held, &z], keys), &[0, 50, 4])
     };
     let l = "id: l, type: l";
-    // A number is one all the same.
-    assert_eq!(one("id: l, type: u1", "w == 50"), r#"{"a":0,"l":50,"z":4}"#);
+    assert_eq!(one("id: l, type: u1", "w == 50"), r#"{"a":0,"l":50}"#);
     let (there, absent) = (r#"{"a":0,"l":{"b":50},"z":4}"#, r#"{"a":0,"l":{"b":50}}"#);
     assert_eq!(one(l, "a == 0 or w.b == 50"), there);
     assert_eq!(one(l, "a == 1 and w.b == 50"), absent);
@@ -607,10 +606,12 @@ types:
         ("'2' == w", absent),
         ("'2' != w", there),
         ("w == ''", absent),
-        ("w == w", absent),
+        // Nothing is equal to nothing.
+        ("w == w", there),
         ("w == l", absent),
-        ("w < '3'", absent),
-        ("w < l + 'x'", absent),
+        // It is not before another.
+        ("w < '3'", "no match"),
+        ("w < l + 'x'", "no match"),
     ] {
         assert_eq!(one(string, cond), wanted, "{cond}");
     }
@@ -632,7 +633,10 @@ types: {{k: {{seq: [{{id: s, type: str, encoding: ASCII, size: 1}}]}}}}
             let description = with(&[&fields[..], &[&z]].concat(), &keys);
             let given = |first: u8| read(&description, &[first, 50, 50, 4]);
             let read = r#""l":"2","k":{"s":"2"}"#;
-            let absent = format!("{{\"a\":0,{read}}}");
+            let absent = match cond.contains('<') {
+                true => "no match".to_string(),
+                false => format!("{{\"a\":0,{read}}}"),
+            };
             assert_eq!(given(0), absent, "{instances} {cond}");
             assert!(given(1).contains("\"z\":4"), "{instances} {cond}");
         }
@@ -641,7 +645,7 @@ types: {{k: {{seq: [{{id: s, type: str, encoding: ASCII, size: 1}}]}}}}
     let (there, absent) = (r#"{"a":0,"l":"32","z":4}"#, r#"{"a":0,"l":"32"}"#);
     for (cond, wanted) in [
         ("_root.w == l", absent),
-        ("_root.w < [90]", absent),
+        ("_root.w < [90]", "no match"),
         ("_root.w != l", there),
         ("w == [50]", absent),
     ] {

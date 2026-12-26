@@ -841,6 +841,11 @@ impl<'a, S: Source> Values<'a, S> {
             index: None,
             when: When::Asked(index),
         };
+        let id = &self.ty(ty).instances[index].id;
+        let mut parts = [Some(value), cond.as_ref()].into_iter().flatten();
+        if parts.any(|part| self.known.is_later(id, part)) {
+            return unsupported("instance made of one that may not have been there yet");
+        }
         if let Some(cond) = cond
             && !self.holds(cond, place)?
         {
