@@ -10,6 +10,13 @@ design of the judge.
 Each time with formats that exist and with the language of descriptions as it
 is. Metrics from statistics and from machine learning start being built here.
 
+Two more, the same day:
+
+- before going further, hypotheses that are scientific and recent, from the
+  theory of languages and from information theory, are verified or refuted,
+  and the work is done in Jupyter;
+- a review of the scientific literature comes before that.
+
 All that follows is a proposal, to confirm.
 
 ## Where it starts from
@@ -23,20 +30,58 @@ false, whatever the search did.
 
 ## Method
 
-- An experiment is a file of this directory: the question, the theorem or the
-  hypothesis, what is predicted and what would refute it, the files, the
-  command with its seed and its budget, the result, and a verdict: holds,
-  refuted, or not settled.
-- What is predicted is committed before the run.
-- The formats are split by family in two sets, as section 9 of the brief
-  says. Research works on the first; the second stays sealed for the judge.
+- An experiment is a notebook of `notebooks/`: the question, the theorem or
+  the hypothesis with its source and how that source was read, what is
+  predicted and what would refute it, the files, the command with its seed
+  and its budget, the result, and a verdict: holds, refuted, or not settled.
+- What is predicted is committed before the run: a notebook is committed
+  once without its results, then with them. The verdict is the only text
+  written after the run, and what a run showed that was not foreseen is
+  said there, not worked into the prediction.
+- The formats are split in two sets, as section 9 of the brief says.
+  Research works on the first; the second stays sealed for the judge. Until
+  the graph of the formats gives their families (`brief/formats.md`), the
+  split is by category of the gallery: one in three, drawn by a hash of its
+  name before any file was measured (`lab.sealed`). That draw seals
+  `firmware`, `game`, `log`, `macos` and `ml`: 30 of the 303 files. A family
+  that spans two categories, as RIFF does, is not kept whole by it.
 - What measures is an instrument and not the judge: it ranks nothing and
-  refuses nothing. It is a crate of its own, `trame-lab`, with a command for
-  each experiment.
+  refuses nothing. `trame-lab spans` says where each field of a file is, and
+  gives the bytes that were decoded; `lab.py` holds what the notebooks
+  share: the corpus, the commands, the codes, each with its decoder.
 - A rate has an interval, and a comparison between two ways has a test over
   the formats. No constant is set on the files that it is then measured on.
 - A citation is from memory until its source was read: the file of the
   experiment says which it is.
+
+## Running a notebook
+
+```sh
+cargo build --release -p trame-cli -p trame-lab
+python3 -m venv .venv && .venv/bin/pip install -r research/requirements.txt
+export TRAME_CORPUS=<store>       # where `trame corpus fetch` put the files
+cd research/notebooks
+../../.venv/bin/jupyter nbconvert --to notebook --execute --inplace 00-codes.ipynb
+```
+
+The binaries are looked for in `target/release`, or where `TRAME` and
+`TRAME_LAB` say. A notebook writes nothing but itself.
+
+## What the literature says
+
+`literature.md`: the review made on 2026-12-26 over five fields, with the
+level at which each source was read, what it says of the judge as it is
+drawn, what must be read at the source before it is cited, and 26 hypotheses
+in the order to test them.
+
+## The notebooks
+
+| Notebook | Question | Verdict |
+|---|---|---|
+| `00-codes` | Are the lengths counted in bits those of messages that a decoder reads back? Does a gate on entropy depend on the size of the window? | |
+| `01-acceptance` | Does it tell the format of a file that a description reads it? (rank 6 of the review) | |
+| `02-boundaries` | Do the statistics of neighbouring bytes find the fields? (rank 22) | |
+| `03-description-against-compressors` | Does the true description shorten the file, with the files there are? (rank 7) | |
 
 ## The instrument
 
@@ -104,8 +149,35 @@ is the size of a message:
   a signed-rank test over formats between two ways.
 - **Generalisation:** bits a byte on files that were kept out.
 
+## A metric made for the problem (to confirm)
+
+Proposed on 2026-12-26, not decided. A structure that is true says what
+happens when a value changes; one that only compresses does not. Since a
+description both reads and writes, this can be measured, with the true
+description T of a known format and a candidate C:
+
+- *completeness*: the share of the files that T writes after a change that
+  C accepts;
+- *soundness*: the share of the files that C writes after a change that T
+  accepts, and that the real program of the format accepts where there is
+  one;
+- *regret*: the bits that C takes more than T on the files both accept;
+- *what moves with what*: which fields of C change when one value of T
+  does.
+
+The hypothesis that goes with it: the cost in bits predicts this fidelity.
+The review qualifies both. No theorem ties a description length to what
+holds under a change without an assumption on causes; and a measure made by
+changing one field of a real file is far more favourable than one made by
+writing whole files (0.65 against 0.02 in one study of 2026), so both are to
+be measured. They are ranks 11, 12 and 19 of the review.
+
 ## Order
 
-The instrument in its first form; then T2 and T4, which need nothing else;
-then T5 and T6, which need false structures made from true ones; then the
-hypotheses. The questions of `design/judge.md` wait for the results.
+Done first, since they need the files and the true descriptions only:
+notebooks 00 to 03. Next, in the order of the review: the writer against
+itself, file by file (rank 1); the null inputs, with the choice of the
+structure paid for (rank 2); the census of constructs over the gallery and
+of the occurrences of each rule (ranks 3 and 4); then what needs false
+structures made from true ones (ranks 6 to 12). The questions of
+`design/judge.md` wait for the results.
