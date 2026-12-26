@@ -27,6 +27,9 @@ types:
     instances: {j: {pos: 0, type: asked}}
   asked: {seq: [{id: g, type: u1}], instances: {w: {pos: 0, size: 0, process: said(_root.z), type: words}}}
   both: {seq: [{id: b, type: u1}, {id: j, type: later, size-eos: true}]}
+  pads:
+    seq: [{id: b, type: u1}, {id: j, type: later, size-eos: true, pad-right: 7}]
+    instances: {p: {value: _io.pos}}
 ";
 
 /// What a parser gives of a file, and all that it tells of it.
@@ -87,6 +90,9 @@ fn what_a_structure_computes_from_the_rest_is_what_kaitai_has_then() {
             {"m":5,"z":{"c":2,"x":4},"k":{"b":3,"a":{"g":4},"e":5,"r":5,"w":{"s":"{'c':2,'x':4}"},"y":5},"q":6,"i":5}
         => {id: k, type: later} => 0502010506070809 =>
             {"m":5,"z":{"c":2},"k":{"b":1,"e":5,"r":5,"w":{"s":"{'c':2}"},"y":5},"q":6,"i":5} / z/x (t::c/x): it cannot be worked out: `g` of what was not read
+        # The `if` that did not hold says something else by then.
+        _root.u.g => {id: u, type: in, if: _io.pos == 9}, {id: k, type: now} => 050203040506070809 =>
+            {"m":5,"z":{"c":2},"k":{"b":3,"w":{"s":"{'c':2}"},"e":4},"q":5,"i":5} / z/x (t::c/x): it cannot be worked out: `g` of what was not read
         # An instance is there when it is read, or when its `if` does not hold.
         _root.k.r => {id: k, type: later} => 050203040506070809 =>
             {"m":5,"z":{"c":2,"x":5},"k":{"b":3,"a":{"g":4},"e":5,"r":5,"w":{"s":"{'c':2,'x':5}"},"y":5},"q":6,"i":5}
@@ -167,6 +173,8 @@ fn the_size_of_a_stream_that_is_still_read_is_known() {
             no match
         => {id: k, type: both, process: xor(1), size: 5} => 05020304050706070708 =>
             {"m":5,"z":{"c":2,"x":4},"k":{"b":2,"j":{"b":5,"a":{"g":4},"e":6,"r":5,"w":{"s":"{'c':2,'x':4}"},"y":5}},"q":7,"i":5}
+        => {id: k, type: pads, size: 7} => 05020304050706070708 =>
+            {"m":5,"z":{"c":2,"x":4},"k":{"b":3,"j":{"b":4,"a":{"g":5},"e":7,"r":4,"w":{"s":"{'c':2,'x':4}"},"y":4},"p":7},"q":8,"i":5}
         "#,
     );
 }
@@ -192,6 +200,16 @@ fn where_a_stream_stands_is_known_once_its_sequence_is_read() {
             {"m":5,"z":{"c":2},"k":{"b":3,"a":{"g":4},"e":5,"r":5,"w":{"s":"{'c':2}"},"y":5},"q":6,"i":5} / z/x (t::c/x): not known how to work it out: `_io.pos` that depends on when it is asked
         "#,
     );
+    // `j` is over by then, and the structure that it is read in is not.
+    hands(
+        HANDING,
+        r#"
+        _root.k._io.pos => {id: k, type: both, size: 6} => 05020304050706070708 =>
+            {"m":5,"z":{"c":2,"x":6},"k":{"b":3,"j":{"b":4,"a":{"g":5},"e":7,"r":4,"y":4}},"q":7,"i":5} / k/j/w (t::later/w): a function, or what reads its type, gave up
+        _root.k.p => {id: k, type: pads, size: 7} => 05020304050706070708 =>
+            {"m":5,"z":{"c":2,"x":7},"k":{"b":3,"j":{"b":4,"a":{"g":5},"e":7,"r":4,"y":4},"p":7},"q":8,"i":5} / k/j/w (t::later/w): a function, or what reads its type, gave up
+        "#,
+    );
 }
 
 /// Whether the sequences are read then depends on what asked for it.
@@ -204,6 +222,25 @@ fn an_instance_that_something_asks_for_is_handed_what_is_there_in_any_case() {
             {"m":5,"z":{"c":2,"x":5},"k":{"b":3,"a":{"g":4},"e":5,"r":5,"w":{"s":"{'c':2,'x':5}"},"y":5},"u":6,"q":7,"i":5}
         _root.k.b => {id: k, type: later}, {id: u, type: u1, if: k.w.s.length == 13} => 050203040506070809 =>
             `said` is handed a structure that is not whole: z/x (t::c/x): it is not known yet: `k`, which is being read
+        "#,
+    );
+    // The last field of the first structure is begun, and asks for `w`.
+    let asked = "
+meta: {id: t, encoding: ASCII}
+seq: [{id: m, type: u1}, {id: z, type: c, size: 1}, $K]
+instances: {w: {pos: 0, size: 0, process: said(z), type: words}}
+types:
+  words: {seq: [{id: s, type: str, size-eos: true}]}
+  c: {seq: [{id: c, type: u1}], instances: {x: {value: '$X'}}}
+  ask: {seq: [{id: v, type: u1, if: _root.w.s.length > 2}, {id: r, type: u1}]}
+";
+    hands(
+        asked,
+        r#"
+        _root._io.pos => {id: u, type: ask} => 0502030405 =>
+            `said` is handed a structure that is not whole: z/x (t::c/x): it is not known yet: where a stream that is still read stands
+        _root.m => {id: u, type: ask} => 0502030405 =>
+            {"m":5,"z":{"c":2,"x":5},"u":{"v":3,"r":4},"w":{"s":"{'c':2,'x':5}"}}
         "#,
     );
 }
