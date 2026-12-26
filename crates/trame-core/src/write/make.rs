@@ -44,8 +44,8 @@ use unplaced::is_unplaced;
 use window::Windows;
 
 /// How many bytes of a file may be said by no value: the room that a size or
-/// a position leaves, and the zeros up to the length that is given for a file
-/// ([`Rest::long`]).
+/// a position leaves, with the padding that the description fills it with,
+/// and the zeros up to the length that is given for a file ([`Rest::long`]).
 pub(super) const ROOM: usize = 1 << 28;
 
 /// Why so many bytes more that no value says are not made, where there is
@@ -1584,14 +1584,16 @@ impl<'m, 'a> Maker<'m, 'a> {
         if long >= size {
             return Ok(());
         }
+        if terminator.is_none() && pad_right.is_none() {
+            return self.reach(window, size, node);
+        }
+        // No value says them: there is room for them before one is made.
+        self.has_room(window, size, node)?;
         let mut rest = vec![pad_right.unwrap_or(0); size - long];
         if let Some(ender) = terminator {
             rest[0] = ender.byte;
         }
-        match terminator.is_some() || pad_right.is_some() {
-            true => self.put(window, long, &rest, None, node),
-            false => self.reach(window, size, node),
-        }
+        self.put(window, long, &rest, None, node)
     }
 
     /// Writes the end of a field that stops at a terminator of so many
@@ -1813,6 +1815,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         };
         let room = room.filter(|_| undo.is_none());
         let lowered = self.writer.lowered;
+        let room = room.map(|room| (room, &mut self.room));
         let bytes = match &to {
             Cow::Borrowed(to) => leaf::fresh(lowered, of, to, room),
             Cow::Owned(to) => leaf::fresh(lowered, of, to, room).map(|one| one.into_owned().into()),
