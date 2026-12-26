@@ -3,7 +3,7 @@
 //! Kaitai's compiler writes gives.
 
 use trame_testing::agreement;
-use trame_testing::engines::{parsers, read};
+use trame_testing::engines::{self, parsers, read};
 use trame_testing::lowering::refuses;
 use trame_testing::tables::{bytes, table};
 
@@ -18,8 +18,41 @@ fn reads(source: &str, lines: &str) {
 }
 
 /// Kaitai keeps the value that an instance has where it is first asked for:
-/// what follows it here is what it gives, and a run that would work it out
-/// again at each element would give another.
+/// a run that would work it out again at each element would give another. The
+/// data does not say of what is no size what it was.
+#[test]
+fn an_instance_that_a_key_asks_for_is_what_it_was_then() {
+    engines::reads(
+        r#"
+        seq: [{id: x, type: u1, repeat: until, repeat-until: x.size == 3 or m == 2}, {id: z, type: u1, if: m == 1}], instances: {m: {value: x.size}}
+            => 05 06 07 08 09 => {"x":[5,6,7],"z":8,"m":1}
+        seq: [{id: x, type: u1, repeat: until, repeat-until: 'x.size == 4 or x.size > 1 and m == 9'}, {id: z, type: u1, if: m == 6}], instances: {m: {value: x.last}}
+            => 05 06 07 08 09 0a => {"x":[5,6,7,8],"z":9}
+        => 05 06 09 08 07 06 => {"x":[5,6,9,8],"z":7}
+        seq: [{id: n, type: u1}, {id: x, type: u1, repeat: expr, repeat-expr: 3, valid: {expr: 'n == 1 or k == 6'}}, {id: z, type: u1, if: k == 8}], instances: {m: {value: x.last}, k: {value: m + 1}}
+            => 01 05 06 07 08 => {"n":1,"x":[5,6,7],"z":8}
+        => 02 05 06 07 08 => {"n":2,"x":[5,6,7]}
+        => 02 06 06 07 08 => no match
+        seq: [{id: n, type: u1}, {id: x, type: {switch-on: 'n > 1 ? m : 1', cases: {1: u1, _: u2le}}, repeat: expr, repeat-expr: 2}, {id: z, type: u1, if: m == 2}], instances: {m: {value: x.size}}
+            => 01 05 06 07 08 => {"n":1,"x":[5,6],"z":7,"m":2}
+        => 02 05 06 07 08 09 => {"n":2,"x":[1541,2055],"m":0}
+        seq: [{id: x, size: 'x.size == 0 ? 1 : m', repeat: expr, repeat-expr: 3}, {id: z, type: u1, if: m == 1}], instances: {m: {value: x.size}}
+            => 05 06 07 08 => {"x":["05","06","07"],"z":8,"m":1}
+        seq: [{id: x, type: p, repeat: until, repeat-until: x.size == 3 or m == 7}, {id: z, type: u1, if: m == 5}], instances: {m: {value: x.last.a}}, types: {p: {seq: [{id: a, type: u1}]}}
+            => 05 06 07 08 => {"x":[{"a":5},{"a":6},{"a":7}],"z":8}
+        => 07 05 => {"x":[{"a":7}]}
+        seq: [{id: s, type: q, repeat: expr, repeat-expr: 2}, {id: z, type: u1, if: 's[0].m == 1 and s.last.m == 1'}], types: {q: {seq: [{id: x, type: u1, repeat: until, repeat-until: x.size == 2 or m == 2}], instances: {m: {value: x.size}}}}
+            => 05 06 07 08 09 => {"s":[{"x":[5,6],"m":1},{"x":[7,8],"m":1}],"z":9}
+        seq: [{id: x, type: u1, repeat: until, repeat-until: x.size == 3 or k == 1}, {id: z, type: u1, if: j == 1}], instances: {k: {value: m - 1}, m: {value: j}, j: {value: x.size}}
+            => 05 06 07 08 09 => {"x":[5,6,7],"z":8,"k":0,"m":1,"j":1}
+        seq: [{id: n, type: u1}, {id: x, type: u1, if: n > 0, repeat: until, repeat-until: x.size == 3 or m == 2}], instances: {m: {value: x.size}}
+            => 01 05 06 07 => {"n":1,"x":[5,6,7]}
+        "#,
+    );
+}
+
+/// The same where a run would work it out again: what follows it here is
+/// what Kaitai gives.
 #[test]
 fn an_instance_that_an_element_asks_for_is_not_worked_out_again() {
     refuses(
@@ -39,16 +72,11 @@ types:
   r: {seq: [{id: a, type: u1}], instances: {v: {value: _parent.j}}}
 ",
         "
-        # It is 1 at each element.
-        {id: x, type: u1, repeat: until, repeat-until: j == 2} => t/x: STILL
-        {id: x, type: u1, repeat: until, repeat-until: x.size == 3 or k == 1} => t/x: STILL
+        # It is 4 at each element, whatever its `if` says by then.
         {id: x, type: u1, repeat: until, repeat-until: x.size == 3 or o != 4} => t/x: STILL
-        # It is the first that is read, at each.
-        {id: x, type: u1, repeat: until, repeat-until: l == 0} => t/x: STILL
+        # It is the bytes of the first that is read, at each.
         {id: x, size: 1, repeat: until, repeat-until: 'l[0] == 0'} => t/x: STILL
-        # It is 0 at each.
-        {id: x, size: j + 1, repeat: expr, repeat-expr: 3} => t/x: STILL
-        {id: x, type: u1, valid: {expr: j == 0}, repeat: expr, repeat-expr: 3} => t/x: STILL
+        # It is 0 at each, where an element may ask for it or not.
         {id: x, type: p, repeat: expr, repeat-expr: 3} => t/x: STILL
         {id: x, type: q(j), repeat: expr, repeat-expr: 3} => t/x: STILL
         # It is the same whenever it is asked for.

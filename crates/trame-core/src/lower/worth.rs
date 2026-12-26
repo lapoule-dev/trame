@@ -54,6 +54,11 @@ impl<'a> Computes<'a> for Lowerer<'a> {
         Lowerer::find_enum(self, from, path)
     }
 
+    /// The plan keeps one from where it is first asked for.
+    fn is_settled(&self, _: usize, _: usize) -> bool {
+        true
+    }
+
     /// Nothing for what may not be there: a field or an instance under an
     /// `if`, a parameter that is handed one, and what is read elsewhere, which may be left out of a file. What
     /// is read by the number of one takes it for 0 where it is not there, and

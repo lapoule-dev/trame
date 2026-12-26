@@ -835,6 +835,9 @@ impl<'a, S: Source> Values<'a, S> {
         else {
             return unsupported("instance that is not computed");
         };
+        if self.known.is_so_far(ty, index) {
+            return unsupported("array that was being read when asked");
+        }
         let place = Place {
             within: at,
             field: None,

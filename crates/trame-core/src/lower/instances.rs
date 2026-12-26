@@ -538,6 +538,10 @@ impl Lowerer<'_> {
         let anew =
             self.names_anew(written) || cond.as_ref().is_some_and(|cond| self.names_anew(cond));
         let again = index.is_some_and(|index| self.anew(scope.ty, index).is_some());
+        let so_far = self.changes_now(scope, &instance.id);
+        if so_far && let Some(construct) = self.not_kept_so_far(scope, instance) {
+            return self.bad(scope, construct);
+        }
         let wanders = moves(&value) || moved() || last || anew;
         if wanders && let Some(construct) = self.first_named(scope) {
             return self.bad(scope, construct);
@@ -553,7 +557,7 @@ impl Lowerer<'_> {
         // So is what an instance asks for that the run says when it is read.
         let unsure = scope.perhaps || made || scope.wanders.runs;
         if let Some(index) = index
-            && (late || begun && own || kept && unsure && used || wanders && again && own)
+            && (late || so_far || begun && own || kept && unsure && used || wanders && again && own)
         {
             return self.kept_when_reached(scope, (index, &instance.id), value, mark);
         }
