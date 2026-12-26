@@ -39,6 +39,8 @@ fn what_is_left_to_the_reference_is_little() {
         seq: [{id: a, type: b3}] => t/a
         seq: [{id: a, type: b3}, {id: c, type: b5, if: a == 1}, {id: d, type: u1}] => t/a, t/c
         seq: [{id: a, type: b4, repeat: expr, repeat-expr: 2}, {id: d, type: u1}] => t/a
+        ## A type that ends inside a byte, and what starts there.
+        seq: [{id: a, type: a}, {id: b, type: b4}, {id: c, type: u1}], types: {a: {seq: [{id: x, type: b4}]}} => t/a, t/b, t::a/x
         ## What repeats.
         seq: [{id: n, type: u1}, {id: a, type: u2, repeat: expr, repeat-expr: n}] => nothing
         seq: [{id: a, type: u2, repeat: eos}] => nothing

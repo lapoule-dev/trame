@@ -8,6 +8,7 @@ use trame_core::contents;
 use trame_core::lower::Lowered;
 use trame_core::model::Library;
 use trame_core::plan::{self, Parsed};
+use trame_core::prim::Prim;
 use trame_core::write::{DEEPEST, Made, Put, Rest, Unmade, Writer};
 use trame_testing::descriptions;
 use trame_testing::drawn::{Choices, drawn};
@@ -188,6 +189,32 @@ fn structures_nest_as_deep_as_values_do_and_no_deeper() {
     }
 }
 
+/// Values are not what bounds these: nothing is given.
+#[test]
+fn structures_nest_no_deeper_where_nothing_is_given() {
+    for how in ["", ", parent: _parent"] {
+        let both = Both::new(&format!(
+            "{{meta: {{id: t}}, seq: [{{id: x, contents: [7]}}, {{id: a, type: t{how}}}]}}"
+        ));
+        assert_eq!(bytes(&both, &map(&[])), None, "{how:?}");
+    }
+}
+
+/// What two fields say of the same bytes is the same, or there is no file.
+#[test]
+fn what_the_window_has_is_not_written_over() {
+    let both = Both::new(
+        "{meta: {id: t}, seq: [{id: n, type: u1}, {id: m, type: u1}], \
+         instances: {a: {pos: 1, type: a}}, \
+         types: {a: {seq: [{id: x, type: u1}, {id: y, type: u1}]}}}",
+    );
+    for (x, is) in [(2, Some(&[1, 2, 3][..])), (5, None)] {
+        let a = map(&[("x", Put::Int(x)), ("y", Put::Int(3))]);
+        let data = map(&[("n", Put::Int(1)), ("m", Put::Int(2)), ("a", a)]);
+        assert_eq!(bytes(&both, &data).as_deref(), is);
+    }
+}
+
 #[test]
 fn there_is_room_for_many_values() {
     let both = Both::new(
@@ -214,13 +241,145 @@ fn there_is_room_for_many_values() {
     assert_eq!(both.asked(), []);
 }
 
+/// What an expression takes for a structure of a type is one, or is left to
+/// the reference.
+#[test]
+fn a_structure_of_another_type_is_not_taken_for_one() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be}, seq: [{id: k, type: u1}, \
+         {id: a, type: {switch-on: k, cases: {1: b, 2: c}}}, \
+         {id: d, type: u1, if: a.as<b>.x == 1}], \
+         types: {b: {seq: [{id: x, type: u1}]}, \
+         c: {seq: [{id: y, type: u1}, {id: z, type: u1}]}}}",
+    );
+    let given = |k: i128, a: Put| {
+        let d = Put::Int(5);
+        bytes(&both, &map(&[("k", Put::Int(k)), ("a", a), ("d", d)]))
+    };
+    let of_b = |x: i128| map(&[("x", Put::Int(x))]);
+    assert_eq!(given(1, of_b(1)).as_deref(), Some(&[1, 1, 5][..]));
+    assert_eq!(given(1, of_b(2)), None);
+    assert_eq!(both.asked(), [("t/d".to_string(), 1)]);
+    given(2, map(&[("y", Put::Int(1)), ("z", Put::Int(1))]));
+    assert_eq!(both.asked(), [("t/d".to_string(), 2)]);
+}
+
+/// The numbers at the edges of what each type holds, each told in the ways
+/// there are: a file has the number that is given, or there is none.
+#[test]
+fn a_number_is_never_cut() {
+    let edges = [0, 7, 8, 15, 16, 31, 32, 63, 64].map(|bits| 1i128 << bits);
+    let wholes: Vec<i128> = (edges.iter())
+        .flat_map(|edge| [edge - 1, *edge, -edge, -edge - 1])
+        .collect();
+    let floats = [
+        0.0,
+        -0.0,
+        1.5,
+        1e39,
+        -1e39,
+        1e-60,
+        f64::MAX,
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    let mut made = 0;
+    for prim in Prim::ALL {
+        let both = Both::new(&format!(
+            "{{meta: {{id: t}}, seq: [{{id: a, type: {}}}, {{id: b, type: u1}}]}}",
+            prim.name()
+        ));
+        let words = wholes
+            .iter()
+            .flat_map(|one| [Put::Int(*one), Put::Word(one.to_string())]);
+        let parts = floats
+            .iter()
+            .flat_map(|one| [Put::Float(*one), Put::Word(one.to_string())]);
+        for value in words.chain(parts) {
+            let data = map(&[("a", value), ("b", Put::Int(7))]);
+            made += usize::from(bytes(&both, &data).is_some());
+        }
+    }
+    assert!(made > 400, "{made}");
+}
+
+/// A number that an expression is, of the fields `n`, `m`, `k` and `t`.
+fn a_number(c: &mut Choices, deep: usize) -> String {
+    let more = |c: &mut Choices| a_number(c, deep - 1);
+    match c.below(if deep == 0 { 4 } else { 9 }) {
+        0 => c.pick(&["n", "m"]).into(),
+        1 => c.below(4).to_string(),
+        2 => c.pick(&["n", "m", "t.to_i", "k.size"]).into(),
+        3 => c.pick(&["9223372036854775807", "64", "255"]).into(),
+        4 => format!("({}{})", c.pick(&["-", "~"]), more(c)),
+        5 => format!("k[{}]", more(c)),
+        6 => format!("({} ? {} : {})", a_truth(c, deep - 1), more(c), more(c)),
+        _ => {
+            let op = c.pick(&["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"]);
+            format!("({} {op} {})", more(c), more(c))
+        }
+    }
+}
+
+fn a_truth(c: &mut Choices, deep: usize) -> String {
+    let more = |c: &mut Choices| a_truth(c, deep - 1);
+    match c.below(if deep == 0 { 5 } else { 8 }) {
+        0 => c.pick(&["t == \"12\"", "t != \"ab\""]).into(),
+        5 => format!("(not {})", more(c)),
+        6 | 7 => {
+            let op = c.pick(&["and", "or"]);
+            format!("({} {op} {})", more(c), more(c))
+        }
+        _ => {
+            let op = c.pick(&["==", "!=", "<", "<=", ">", ">="]);
+            format!("({} {op} {})", a_number(c, deep), a_number(c, deep))
+        }
+    }
+}
+
+/// An expression is what it is for the reference, or is left to it. Nothing
+/// reads the file again here: what code gets wrong is seen.
+#[tag(drawn)]
+#[test]
+fn an_expression_is_worked_out_as_by_the_reference() {
+    let [made, asked] = [0; 2].map(Cell::new);
+    drawn(400, 300, |c| {
+        let cond = a_truth(c, 3);
+        let both = Both::new(&format!(
+            "{{meta: {{id: t}}, seq: [{{id: n, type: s8le}}, {{id: m, type: s8le}}, \
+             {{id: k, type: s8le, repeat: expr, repeat-expr: 3}}, \
+             {{id: t, type: strz, encoding: UTF-8}}, {{id: a, type: u1, if: '{cond}'}}]}}"
+        ));
+        for _ in 0..8 {
+            let any = |c: &mut Choices| {
+                let near = c.pick(&[0, 0, 0, 63, -64, i64::MAX, i64::MIN]);
+                Put::Int(near.wrapping_add(c.below(4) as i64).into())
+            };
+            let k = Put::List(vec![any(c), any(c), any(c)]);
+            let t = Put::Str(c.pick(&["12", "ab", "-3", ""]).into());
+            let mut data = vec![("n", any(c)), ("m", any(c)), ("k", k), ("t", t)];
+            let not = bytes(&both, &map(&data));
+            data.push(("a", Put::Int(1)));
+            let is = bytes(&both, &map(&data));
+            made.set(made.get() + u64::from(is.is_some()) + u64::from(not.is_some()));
+        }
+        let of = both.asked();
+        asked.set(asked.get() + of.iter().map(|(_, times)| times).sum::<u64>());
+    });
+    // It is asked of the reference when a number leaves 64 bits on the way,
+    // when a text is no number, and when there is no such element.
+    let [made, asked] = [made.get(), asked.get()];
+    assert!(made > 2_000 && asked < made, "{made} {asked}");
+}
+
 /// What a value is not is found, wherever it stands.
 #[test]
 fn a_value_of_another_kind_is_refused() {
     let both = Both::new(
         "{meta: {id: t, endian: le}, seq: [{id: n, type: u4}, {id: f, type: f4}, \
          {id: b, type: b1}, {id: c, type: b7}, {id: s, type: strz, encoding: UTF-8}, \
-         {id: k, size: 2}, {id: l, type: u2, repeat: expr, repeat-expr: 2}, {id: a, type: a}], \
+         {id: k, size: 2}, {id: l, type: u2, repeat: expr, repeat-expr: 2}, {id: a, type: a}, \
+         {id: w, type: {switch-on: n, cases: {1: u1}}}], \
          types: {a: {seq: [{id: x, type: u1}]}}}",
     );
     let right = [
@@ -232,11 +391,12 @@ fn a_value_of_another_kind_is_refused() {
         ("k", Put::Bytes(vec![1, 2])),
         ("l", list([1, 2])),
         ("a", map(&[("x", Put::Int(9))])),
+        ("w", Put::Int(5)),
     ];
     let made = bytes(&both, &map(&right)).unwrap();
     assert_eq!(
         made,
-        b"\x01\0\0\0\0\0\xc0\x3f\x83\xc3\xa9\0\x01\x02\x01\0\x02\0\x09"
+        b"\x01\0\0\0\0\0\xc0\x3f\x83\xc3\xa9\0\x01\x02\x01\0\x02\0\x09\x05"
     );
     assert_eq!(both.asked(), []);
     // Each in the place of each other: what is made is what the reference
