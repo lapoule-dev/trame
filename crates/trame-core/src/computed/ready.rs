@@ -909,6 +909,11 @@ impl<'a> Walk<'_, 'a> {
         // What is looked at may be the innermost structure by now.
         let last = self.around.all.len() - 1;
         let by = last - usize::from(last > 0 && self.around.all[last].at == at);
+        // Those around a field hold it, and one that holds a field is known
+        // by it for what it is: the evaluator opens them without a step, but
+        // where a composite is given its types. A field that is not kept
+        // because the steps ran out there is not left out in silence: the
+        // evaluator gave up, which who writes the file asks.
         if !self.open(by)? {
             return Ok(());
         }
@@ -920,6 +925,9 @@ impl<'a> Walk<'_, 'a> {
             place,
             index,
         };
+        // One that holds nothing may take steps to be known for what it is.
+        // Without them it is kept all the same, and the evaluator gave up:
+        // what is said of the fields that are kept is lost from the first.
         let lacks = is_structure && self.open_one(at, held);
         let met = Met {
             index: field,

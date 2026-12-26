@@ -654,6 +654,19 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
         Said::Position => format!("stand at {wanted}"),
         Said::Condition | Said::End => format!("hold: {}", *wanted == 1),
     };
+    // An element of a field, or one of the fields of a structure that is
+    // not there.
+    let named = |field: &Option<usize>, number: &Option<usize>, name: &Option<String>| {
+        let mut path = field.map_or(String::new(), |field| path(&field));
+        if let Some(number) = number {
+            path += &format!("[{number}]");
+        }
+        if let Some(name) = name {
+            path += if path.is_empty() { "" } else { "." };
+            path += name;
+        }
+        path
+    };
     match refused {
         Refused::Value { field, why } => format!("{}: {why}", path(field)),
         Refused::Given { path, why } if path.is_empty() => why.clone(),
@@ -691,14 +704,7 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
             expr,
             why,
         } => {
-            let mut path = field.map_or(String::new(), |field| path(&field));
-            if let Some(number) = number {
-                path += &format!("[{number}]");
-            }
-            if let Some(name) = name {
-                path += if path.is_empty() { "" } else { "." };
-                path += name;
-            }
+            let path = named(field, number, name);
             let why = why.map_or(String::new(), |why| format!(": {why}"));
             let told = match (said, holds) {
                 (Said::End, true) => "is not the last, and what ends its list holds",
@@ -737,6 +743,17 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
                 "{}: its bytes are made by what cannot be undone",
                 path(field)
             )
+        }
+        Refused::TooMuch {
+            field,
+            number,
+            name,
+        } => {
+            let of = match named(field, number, name) {
+                path if path.is_empty() => "what is said of the file cannot all be".into(),
+                path => format!("{path}: what is said of it cannot be"),
+            };
+            format!("{of} worked out: more work than there is for this file")
         }
         Refused::OtherRest => format!("{REST}: {OTHER}"),
         Refused::Length { .. } | Refused::Pieces { .. } => {
@@ -807,6 +824,31 @@ seq: [{id: len, type: u1}, {id: text, size: len % 4}, {id: rest, size-eos: true}
 
     fn works(parser: &Parser) -> Works {
         parser.writes(parser.described().unwrap()).works()
+    }
+
+    /// Steps that ran out are told of the field that they ran out at, and of
+    /// the file where none is named.
+    #[test]
+    fn steps_that_ran_out_are_told_of_a_field_or_of_the_file() {
+        let parser = parser(SAYS_ONLY);
+        let fields = parser.fields(FILES[0]).unwrap().expect("a match");
+        let told = |field| {
+            let refused = Refused::TooMuch {
+                field,
+                number: None,
+                name: None,
+            };
+            told(&parser.lowered, &fields, &refused)
+        };
+        const WHY: &str = "worked out: more work than there is for this file";
+        assert_eq!(
+            told(None),
+            format!("what is said of the file cannot all be {WHY}")
+        );
+        assert_eq!(
+            told(Some(1)),
+            format!("text: what is said of it cannot be {WHY}")
+        );
     }
 
     #[test]

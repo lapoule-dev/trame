@@ -166,6 +166,8 @@ impl Writer<'_> {
     /// Every size, count, position, condition and end of a list that is not
     /// what the file says: what it is, and of which field, or in which one
     /// what it is of is not there. That one is nothing for the file itself.
+    /// They are those that the steps of a file leave to work out: a file is
+    /// not written without the others ([`Refused::TooMuch`](super::Refused)).
     pub fn not_so(&self, input: &[u8], parsed: &Parsed) -> Vec<(Option<usize>, Said)> {
         let seen = self.seen((input, parsed), Looked::RULES);
         let wrong = seen.wrong().iter().map(|rule| (rule.field(), rule.said));
@@ -262,6 +264,8 @@ fn follow<'v>(
         Err(why) if settled && matches!(stays, Stays::Before(_)) => {
             return Err(unknown(one, &why));
         }
+        // One that the steps ran out for is not left at that: who writes
+        // the file asks whether they did.
         Ok(None) | Err(_) => return Ok(false),
     };
     if values.is_worth(one).as_ref() == Ok(&wanted) {

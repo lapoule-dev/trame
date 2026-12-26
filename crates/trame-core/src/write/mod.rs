@@ -329,6 +329,16 @@ pub enum Refused {
     Endless,
     /// What the values do not say of the file is of other values.
     OtherRest,
+    /// What the description says of the file is not all worked out: the
+    /// steps that a file has ([`most_work`](crate::computed::most_work)) ran
+    /// out at this field, as [`Refused::Untrue`] names one, or at none that
+    /// is known. A file is held to all that is said of it, or it is not
+    /// written.
+    TooMuch {
+        field: Option<usize>,
+        number: Option<usize>,
+        name: Option<String>,
+    },
     /// The length that is given for the file ([`Rest::long`]) is not one that
     /// it can have, with the bytes that its values `made`: it is shorter, and
     /// nothing says which of them go, or it is longer than `most`, which is
@@ -686,10 +696,7 @@ impl Rule<'_> {
 
     /// The field that it is of, or what holds it when it is not there.
     fn field(&self) -> Option<usize> {
-        match self.of {
-            Of::Read((field, _)) => Some(field),
-            Of::Absent(by, _) => (by as usize).checked_sub(1),
-        }
+        field_of(self.of)
     }
 }
 
@@ -758,7 +765,7 @@ impl<'a> Writer<'a> {
         for Change { field, number, to } in changes {
             edits.insert((*field, *number), Edit::new(to.clone(), By::Hand));
         }
-        let was = self.was(input, parsed);
+        let was = self.was(input, parsed)?;
         let none = Free::default();
         let settled = self.settled((input, parsed), edits, true, was, (&|_| false, &none));
         let (settled, moves) = settled?;
@@ -774,17 +781,24 @@ impl<'a> Writer<'a> {
     }
 
     /// What this says of a file as it is and is not so: it is no business of
-    /// a change.
-    fn was(&self, input: &[u8], parsed: &Parsed) -> Was {
+    /// a change. A file of which that cannot all be worked out is refused.
+    fn was(&self, input: &[u8], parsed: &Parsed) -> Result<Was, Box<Unmade>> {
         let seen = self.seen((input, parsed), Looked::ALL);
         let wrong = seen.wrong().iter().map(|one| (one.of, one.said));
+        let wrong = wrong.collect();
         let not_held = seen.not_held().1;
-        Was {
-            wrong: wrong.collect(),
+        // A relation that is not worked out for want of steps is not one
+        // that did not hold.
+        whole(&seen).map_err(|refused| {
+            let fields = parsed.clone();
+            Box::new(Unmade { refused, fields })
+        })?;
+        Ok(Was {
+            wrong,
             stays: Stays::before(&not_held),
             not_held: Some(not_held),
             is_other: false,
-        }
+        })
     }
 
     /// A file made from its values, as those that a file gives: a structure
@@ -1108,6 +1122,8 @@ impl<'a> Writer<'a> {
             };
             let seen = self.seen(of, Looked::ALL);
             let new = self.keys(parsed, &seen);
+            // A key that is not worked out is not one that there is none of.
+            whole(&seen)?;
             let is_same = now.is_none() || new == keys;
             keys = new;
             // The first look is at what is changed: nothing may have to be.
@@ -1120,14 +1136,26 @@ impl<'a> Writer<'a> {
                 let is_right = !seen.wrong().iter().any(|one| is_asked(&one));
                 if !is_right {
                     let rules: Vec<&Rule> = seen.rules().iter().filter(is_asked).collect();
-                    self.follow((input, parsed), &seen, &rules, &mut edits, kept)?;
+                    // What follows goes by all of them, and by how each is
+                    // turned round: one that is not, for want of steps, is
+                    // not one that cannot be.
+                    whole(&seen)?;
+                    let followed = self.follow((input, parsed), &seen, &rules, &mut edits, kept);
+                    whole(&seen)?;
+                    followed?;
                 }
                 let is_same = is_same && is_right;
-                related = self.relate(&seen, was, is_same, &mut edits)?;
+                // So it is with what a relation asks for.
+                let moved = self.relate(&seen, was, is_same, &mut edits);
+                whole(&seen)?;
+                related = moved?;
                 if is_same && related.is_none() {
                     let mut told = self.told((input, parsed), &edits, &seen, was, must);
                     let said = self.said(free, &seen, &mut told.chosen, must);
+                    // So does what is settled, with what is told of it.
+                    let known = whole(&seen);
                     drop(seen);
+                    known?;
                     if let Err(why) = said {
                         let fields = now.map(|(_, fields)| fields);
                         return Err(Stop::Unsaid(Box::new((why, fields))));
@@ -1349,13 +1377,14 @@ impl<'a> Writer<'a> {
         let holds = |field: Leaf| {
             let held = held.get_or_init(|| {
                 let right = rules.iter().filter(|rule| !rule.is_wrong());
-                let fields =
-                    right.filter_map(
-                        |rule| match &turn(values, rule, &|_| 0, true).ways.ok()?[..] {
-                            [only] => Some(only.iter().map(|one| one.leaf).collect::<Vec<_>>()),
-                            _ => None,
-                        },
-                    );
+                let fields = right.filter_map(|rule| {
+                    let turned = turn(values, rule, &|_| 0, true).ways;
+                    seen.asked(rule.of);
+                    match &turned.ok()?[..] {
+                        [only] => Some(only.iter().map(|one| one.leaf).collect::<Vec<_>>()),
+                        _ => None,
+                    }
+                });
                 fields.flatten().collect::<HashSet<Leaf>>()
             });
             held.contains(&field)
@@ -1393,6 +1422,7 @@ impl<'a> Writer<'a> {
                 true => Err(why),
                 false => turn(values, one, &held, false).ways,
             });
+            seen.asked(one.of);
             let free = |way: &&Numbers| !way.iter().any(|one| holds(one.leaf));
             let padding = |edits: &mut BTreeMap<Leaf, Edit>| {
                 let field = one.field().filter(|field| !kept(*field));
@@ -1450,6 +1480,7 @@ impl<'a> Writer<'a> {
             };
             // The same, were every field free: one that is not is why.
             let asked = turn(values, one, &|_| 0, false).ways;
+            seen.asked(one.of);
             let why = match asked {
                 Err(Unturned::Several) => SEVERAL,
                 _ => why,
@@ -1643,11 +1674,29 @@ impl<'a> Writer<'a> {
     }
 
     /// The same as [`Writer::keys`], for a file that nothing else is asked of.
+    /// A key that is not worked out for want of steps is not known: the
+    /// bytes that it encodes are then kept as they are.
     fn keys_of(&self, input: &[u8], parsed: &Parsed) -> Vec<Option<(usize, Undo)>> {
         match parsed.streams.is_empty() {
             true => Vec::new(),
             false => self.keys(parsed, &self.seen((input, parsed), Looked::KEYS)),
         }
+    }
+
+    /// The same, for a file whose streams are encoded again: one whose keys
+    /// are not all worked out for want of steps is refused.
+    fn keys_known(
+        &self,
+        input: &[u8],
+        parsed: &Parsed,
+    ) -> Result<Vec<Option<(usize, Undo)>>, Refused> {
+        if parsed.streams.is_empty() {
+            return Ok(Vec::new());
+        }
+        let seen = self.seen((input, parsed), Looked::KEYS);
+        let keys = self.keys(parsed, &seen);
+        whole(&seen)?;
+        Ok(keys)
     }
 
     /// How the bytes of each stream are encoded, with the field that they
@@ -1682,6 +1731,7 @@ impl<'a> Writer<'a> {
                     key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0].wrapping_neg() & 7))
                 }
             };
+            seen.asked(Of::Read((index, None)));
             keys[place].get_or_insert((index, undo));
         }
         keys
@@ -1895,6 +1945,7 @@ fn choices(seen: &Seen<'_>, must: bool) -> Choices {
     let rules = rules.filter(|rule| (rule.must || !must) && !rule.is_wrong());
     for rule in rules {
         let turned = turn(&seen.values, rule, &|_| 0, true);
+        seen.asked(rule.of);
         let ways = turned.ways.unwrap_or_default();
         // One of several holds, and nothing says which.
         if rule.said.is_truth() && ways.len() > 1 {
@@ -1918,7 +1969,11 @@ fn choices(seen: &Seen<'_>, must: bool) -> Choices {
 fn numbers(seen: &Seen<'_>, must: bool) -> HashSet<Leaf> {
     let rules = seen.rules().iter();
     let rules = rules.filter(|rule| (rule.must || !must) && !rule.said.is_truth());
-    let ways = rules.filter_map(|rule| turn(&seen.values, rule, &|_| 0, true).ways.ok());
+    let ways = rules.filter_map(|rule| {
+        let turned = turn(&seen.values, rule, &|_| 0, true).ways;
+        seen.asked(rule.of);
+        turned.ok()
+    });
     let numbers = ways.flatten().flatten();
     numbers.map(|one| one.leaf).collect()
 }
@@ -1943,13 +1998,7 @@ fn untrue<'v>(
     rule: &Rule<'v>,
     why: Option<&'static str>,
 ) -> Refused {
-    let (number, name) = match rule.of {
-        Of::Read((_, number)) => (number, None),
-        Of::Absent(by, place) => {
-            let name = values.name_at(values.type_at(by).0, place);
-            (None, Some(name.into_owned()))
-        }
-    };
+    let (number, name) = named(values, rule.of);
     Refused::Untrue {
         field: rule.field(),
         number,
@@ -1961,10 +2010,57 @@ fn untrue<'v>(
     }
 }
 
+/// Which element of a field something is of, or the name of the field that is
+/// not there.
+fn named(values: &Values<'_, Spans<'_>>, of: Of) -> (Option<usize>, Option<String>) {
+    match of {
+        Of::Read((_, number)) => (number, None),
+        Of::Absent(by, place) => {
+            let name = values.name_at(values.type_at(by).0, place);
+            (None, Some(name.into_owned()))
+        }
+    }
+}
+
+/// The field that something is of, or what holds it when it is not there.
+fn field_of(of: Of) -> Option<usize> {
+    match of {
+        Of::Read((field, _)) => Some(field),
+        Of::Absent(by, _) => (by as usize).checked_sub(1),
+    }
+}
+
+/// Refuses a file of which not all that is said was worked out: the steps
+/// ran out, and a rule that is not there is one that nothing holds it to.
+/// So it is with a key, a relation, and how a rule is turned round: what is
+/// not worked out for want of steps reads as what cannot be.
+fn whole(seen: &Seen<'_>) -> Result<(), Refused> {
+    let (field, number, name) = match seen.lost() {
+        Some(of) => {
+            let (number, name) = named(&seen.values, of);
+            (field_of(of), number, name)
+        }
+        // Whatever it was of.
+        None if seen.gave_up() => (None, None, None),
+        None => return Ok(()),
+    };
+    Err(Refused::TooMuch {
+        field,
+        number,
+        name,
+    })
+}
+
+/// The rules of some fields, and what the first one is of that was not worked
+/// out because the evaluator had no step left ([`Values::gave_up`]): none of
+/// those after it is there either.
+type Rules<'v> = (Vec<Rule<'v>>, Option<Of>);
+
 /// What the expressions of a description say of each field: of its size, its
 /// count and its position, and that it is there, or is the last.
-fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &Reads<'v>) -> Vec<Rule<'v>> {
+fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &Reads<'v>) -> Rules<'v> {
     let mut rules = Vec::new();
+    let mut lost = None;
     for one in reads {
         let (field, read) = (one.index, &one.read);
         let attr = read.attr();
@@ -2003,8 +2099,13 @@ fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &Reads<'v>) -> Vec<Rule<'v>>
         {
             hold(Said::Size, expr, i128::from(taken.end - taken.start));
         }
+        if lost.is_none() && values.gave_up() {
+            lost = Some(Of::Read((field, None)));
+        }
     }
-    let truths = values.truths(reads).into_iter();
+    let truths = values.truths(reads);
+    let lost = lost.or(truths.lost);
+    let truths = truths.all.into_iter();
     rules.extend(truths.map(|one: Truth<'v>| Rule {
         of: one.of,
         said: if one.is_end {
@@ -2019,7 +2120,7 @@ fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &Reads<'v>) -> Vec<Rule<'v>>
         must: one.must,
         is_only_told: !one.must,
     }));
-    rules
+    (rules, lost)
 }
 
 #[cfg(test)]
