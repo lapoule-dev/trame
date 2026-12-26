@@ -140,6 +140,16 @@ fn a_stream_is_its_bytes_and_where_it_stands() {
         => 010708 => no match
         n == 2 ? h._io : _io => 020708 => 07@1
         => 010708 => 010708@2
+        # Nor is what is made of it, in a list or not.
+        h.v + 1 => 020708 => Int(8)
+        => 010708 => no match
+        [h.v + 1, 300] => 020708 => [Int(8),Int(300)]
+        => 010708 => no match
+        n == 2 ? [h.v + 1, 300] : [n, 301] => 020708 => [Int(8),Int(300)]
+        => 010708 => [Int(1),Int(301)]
+        # What is said of a string stops at its first quote.
+        [h.v.to_s, n.to_s] => 020708 => [Str(\\
+        => 010708 => no match
         ",
     );
 }

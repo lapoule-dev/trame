@@ -349,8 +349,11 @@ types:
   node: {seq: [{id: len, type: u1}, {id: next, type: node, if: len != 0}]}
   walk: {params: [{id: p, type: node}], seq: [{id: x, size: p.len}, {id: more, type: walk(p.next), if: p.len != 0}]}
 ";
-    let kept = format!("t::walk: type/more than {MAX_KEPT} values kept");
-    assert_eq!(refused(walk), [kept, format!("t::walk/more: {long}")]);
+    let kept = |ty: &str| format!("{ty}: type/more than {MAX_KEPT} values kept");
+    let given = format!("t::node: type/more than {MAX_KEPT} values given back");
+    let more = format!("t::walk/more: {long}");
+    let all = [kept("t"), given, kept("t::node"), kept("t::walk"), more];
+    assert_eq!(refused(walk), all);
     // Structures one inside another, and a taker that asks the first for the
     // number in the last. As many names as the bound is read, and one more is
     // refused.

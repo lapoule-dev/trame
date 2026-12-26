@@ -38,16 +38,14 @@ types:
 
 #[test]
 fn a_choice_of_one_structure_has_the_members_of_that_structure() {
-    // One that reads nothing has members that are not read: they are 0
-    // where they are named, as those of a field that is not read, but for
-    // one that a cast looks for.
+    // Where it reads nothing, nothing can be asked of it.
     whether(
         &asking("{id: x, type: {switch-on: n, cases: {1: one, 2: one}}}"),
         "01 07 | 02 07 | 03",
         "
-        x.a == 7 => true true false
-        x.b == 8 => true true false
-        x.a + x.b == 0 => false false true
+        x.a == 7 => true true -
+        x.b == 8 => true true -
+        x.a + x.b == 0 => false false -
         x.as<one>.b == 8 => true true -
         ",
     );

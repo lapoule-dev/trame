@@ -14,7 +14,8 @@
 //! `f._io.pos` is then `_io.pos`, once `f` is known to be there. Where the
 //! field has a size, what its stream says is what the rule that read it gives
 //! back, and rules are written by type: each type is asked, by which one was
-//! read. `f._io.pos` is `f.as<a>._io.pos` where `f` was read as `a`, and
+//! read. So is whether it was read at all, which is asked beside what is
+//! made of it (see `absent`). `f._io.pos` is `f.as<a>._io.pos` where `f` was read as `a`, and
 //! `f.as<b>._io.pos` where it was read as `b`.
 
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ use crate::plan::Num;
 use crate::plan::build::slot;
 
 use super::Lowerer;
+use super::absent::READ;
 use super::casts::seen_as;
 use super::names::Found;
 use super::refusals::NOT_YET;
@@ -58,7 +60,7 @@ impl Lowerer<'_> {
         let (mut at, mut next) = (expr, None);
         let (of, name, owner, field) = loop {
             if let Expr::Member(of, name) = at
-                && matches!(name.as_str(), "_io" | "_parent")
+                && matches!(name.as_str(), "_io" | "_parent" | READ)
                 && let Some(Found::Choice(owner, field, _)) = self.find(scope, of)
             {
                 break (&**of, name.as_str(), owner, field);
