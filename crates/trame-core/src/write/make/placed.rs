@@ -52,7 +52,7 @@ pub(in crate::write) fn placed(
 /// A type whose values are text all together.
 const TEXT: &str = "it is a text, which is given whole";
 
-impl<'a> Maker<'_, 'a> {
+impl<'m> Maker<'m, '_> {
     /// Makes it, and gives where it ends.
     fn placed(&mut self, here: &Here<'_>, levels: usize) -> Result<usize, Refused> {
         let file = self.open(None, None, None, None);
@@ -90,7 +90,7 @@ impl<'a> Maker<'_, 'a> {
     }
 
     /// The field that a value of a structure is of.
-    fn named_slot(&self, at: At, step: usize) -> Result<Slot<'a>, Refused> {
+    fn named_slot(&self, at: At, step: usize) -> Result<Slot<'m>, Refused> {
         let (ty, of) = self.values.type_at(at);
         let mut places = 0..of.seq.len() + of.instances.len();
         let place = match self.values.source().get(at) {
@@ -109,7 +109,7 @@ impl<'a> Maker<'_, 'a> {
     }
 
     /// Makes a structure known that has what is made in it.
-    fn around(&mut self, slot: Slot<'a>, at: At) -> Result<(), Refused> {
+    fn around(&mut self, slot: Slot<'m>, at: At) -> Result<(), Refused> {
         let what = self.values.read_as(at, slot).ok().flatten();
         let what = what.and_then(|what| Some(self.values.said_by(slot.by(), what)?.1));
         let Some(what) = what else {
@@ -129,7 +129,7 @@ impl<'a> Maker<'_, 'a> {
 
     fn element(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         at: At,
         cursor: &mut Cursor,
         levels: usize,

@@ -13,6 +13,7 @@
 //! - [`directory`]: files that a test writes, and that go with it.
 //! - [`drawn`]: properties, held for inputs drawn at random.
 //! - [`files`]: the samples of the repository, and those of Kaitai Struct.
+//! - [`grammars`]: descriptions of texts drawn at random, of any syntax.
 //! - [`inputs`]: many small inputs.
 //! - [`libraries`]: libraries drawn at random, of all that the model says.
 //! - `looked` (feature `engines`): what a file says of itself, looked for in
@@ -37,6 +38,7 @@ pub mod drawn;
 #[cfg(feature = "engines")]
 pub mod engines;
 pub mod files;
+pub mod grammars;
 pub mod inputs;
 pub mod libraries;
 #[cfg(feature = "engines")]

@@ -784,7 +784,7 @@ impl NumOp {
 }
 
 /// A set of byte values.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ByteSet([u64; 4]);
 
 impl ByteSet {
@@ -820,6 +820,12 @@ impl ByteSet {
         self
     }
 
+    /// The bytes of this set and those of another.
+    pub const fn or(self, other: ByteSet) -> ByteSet {
+        let (a, b) = (self.0, other.0);
+        ByteSet([a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]])
+    }
+
     /// Every byte that is not in this set.
     pub const fn inverted(self) -> ByteSet {
         ByteSet([!self.0[0], !self.0[1], !self.0[2], !self.0[3]])
@@ -827,6 +833,21 @@ impl ByteSet {
 
     pub const fn has(self, byte: u8) -> bool {
         self.0[(byte >> 6) as usize] >> (byte & 63) & 1 == 1
+    }
+
+    /// How many of these bytes, from the first, are of the set before one that
+    /// is not.
+    pub fn run_of(self, bytes: &[u8]) -> usize {
+        // Eight at a time, with one question for all of them.
+        let is_all = |chunk: &&[u8]| {
+            let each = chunk
+                .iter()
+                .map(|byte| self.0[usize::from(byte >> 6)] >> (byte & 63));
+            each.fold(1, |all, one| all & one) == 1
+        };
+        let long = 8 * bytes.chunks_exact(8).take_while(is_all).count();
+        let left = bytes[long..].iter();
+        long + left.take_while(|byte| self.has(**byte)).count()
     }
 
     /// Number of bytes in the set.

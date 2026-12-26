@@ -2,9 +2,10 @@
 //! what they are given among them.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{Frame, Sort};
+use super::straight::Straight;
+use super::{Frame, Of, Sort};
 use crate::expr::Expr;
 use crate::hash::Hash;
 use crate::model::hash::Hashes;
@@ -15,7 +16,14 @@ use crate::model::{Attr, Library, Text, Type, What};
 pub struct Types<'a> {
     pub tree: Tree<'a>,
     roots: HashMap<Hash, usize>,
+    /// What writes each text straight on, once it is made. Without it, the
+    /// printer writes them all.
+    made: Option<Mutex<HashMap<Made, Option<Arc<Straight<'a>>>>>>,
 }
+
+/// What a text is of: its type, with what that is given, the field or none,
+/// whether it is worth something, and whether what it is handed is known.
+type Made = (Vec<(usize, usize)>, Option<usize>, bool, bool);
 
 /// A type that a composite is given, and who names it.
 #[derive(Clone)]
@@ -25,10 +33,16 @@ pub struct Given<'a> {
 }
 
 /// A type as something reads it, what it is handed, and by whom.
-struct Read<'f, 'a> {
-    frame: Frame<'a>,
-    args: &'a [Expr],
-    by: &'f Frame<'a>,
+pub struct Reads<'f, 'a> {
+    pub frame: Frame<'a>,
+    pub args: &'a [Expr],
+    /// Who hands it that. It is not who reads it when a composite was given
+    /// the type: which of those that it is given, then which of those that
+    /// who gave it is given.
+    pub who: &'f Frame<'a>,
+    pub by: Vec<usize>,
+    /// How many types are given with it, when it is a composite.
+    pub gives: Option<usize>,
 }
 
 impl<'a> Types<'a> {
@@ -37,7 +51,30 @@ impl<'a> Types<'a> {
         let hashes = Hashes::of(&tree);
         let roots = tree.roots().iter().map(|root| (hashes.get(*root), *root));
         let roots = roots.collect();
-        Types { tree, roots }
+        let made = Some(Mutex::default());
+        Types { tree, roots, made }
+    }
+
+    /// The same, whose texts the printer writes alone.
+    pub fn printed(self) -> Types<'a> {
+        Types { made: None, ..self }
+    }
+
+    /// What writes a text straight on, made when it is first asked for.
+    pub(super) fn straight(&self, of: &Of<'a>, is_worth: bool) -> Option<Arc<Straight<'a>>> {
+        let (Of::Type(frame) | Of::Field(frame, _)) = of;
+        let field = match of {
+            Of::Type(_) => None,
+            Of::Field(_, attr) => Some(std::ptr::from_ref(*attr) as usize),
+        };
+        let mut marks = Vec::new();
+        frame.marks(&mut marks);
+        let key = (marks, field, is_worth, self.has_all_params(frame));
+        let made = self.made.as_ref()?;
+        // What was made is whole, whoever left it.
+        let mut made = made.lock().unwrap_or_else(PoisonError::into_inner);
+        let make = || Straight::new(self, of, is_worth).map(Arc::new);
+        made.entry(key).or_insert_with(make).clone()
     }
 
     pub fn ty(&self, ty: usize) -> &'a Type {
@@ -57,31 +94,38 @@ impl<'a> Types<'a> {
         !self.top(ty).type_params.is_empty()
     }
 
-    /// What is read where this is said: what a type parameter stands for is
-    /// said by who gives it.
-    fn said<'f>(&self, by: &'f Frame<'a>, what: &'a What) -> Option<(&'f Frame<'a>, &'a What)> {
-        let (mut by, mut what) = (by, what);
-        while let What::TypeParam(name) = what {
-            let params = &self.top(by.ty).type_params;
-            let given = by.given.get(params.iter().position(|one| one == name)?)?;
-            (by, what) = (&given.by, given.what);
-        }
-        Some((by, what))
+    /// Whether a type is handed all that it asks for, and so is who gives
+    /// it what it is given.
+    pub fn has_all_params(&self, frame: &Frame<'a>) -> bool {
+        let params = &self.ty(frame.ty).params;
+        let has = |id: &str| frame.params.iter().any(|(one, _)| one == id);
+        params.iter().all(|param| has(&param.id))
+            && (frame.given.iter()).all(|given| self.has_all_params(&given.by))
     }
 
-    fn read<'f>(&self, by: &'f Frame<'a>, what: &'a What) -> Option<Read<'f, 'a>> {
-        let (by, what) = self.said(by, what)?;
-        let (ty, given, args) = match what {
+    /// What is read where this is said: what a type parameter stands for is
+    /// said by who gives it.
+    pub fn reads<'f>(&self, by: &'f Frame<'a>, what: &'a What) -> Option<Reads<'f, 'a>> {
+        let (mut who, mut what, mut by) = (by, what, Vec::new());
+        while let What::TypeParam(name) = what {
+            let params = &self.top(who.ty).type_params;
+            let place = params.iter().position(|one| one == name)?;
+            let given = who.given.get(place)?;
+            by.push(place);
+            (who, what) = (&given.by, given.what);
+        }
+        let (ty, given, args, gives) = match what {
             What::User { path, args } => {
-                let ty = self.tree.find_type(by.ty, path)?;
-                (ty, Arc::clone(&by.given), args)
+                let ty = self.tree.find_type(who.ty, path)?;
+                (ty, Arc::clone(&who.given), args, None)
             }
             What::Composite { hash, args, types } => {
                 let given = types.iter().map(|what| Given {
                     what,
-                    by: by.clone(),
+                    by: who.clone(),
                 });
-                (*self.roots.get(hash)?, given.collect(), args)
+                let ty = *self.roots.get(hash)?;
+                (ty, given.collect(), args, Some(types.len()))
             }
             _ => return None,
         };
@@ -89,20 +133,28 @@ impl<'a> Types<'a> {
             given,
             ..Frame::new(ty)
         };
-        (self.tree.opaque(ty).is_none()).then_some(Read { frame, args, by })
+        (self.tree.opaque(ty).is_none()).then_some(Reads {
+            frame,
+            args,
+            who,
+            by,
+            gives,
+        })
     }
 
     /// The type that something reads, before it is handed anything.
     pub fn of(&self, by: &Frame<'a>, what: &'a What) -> Option<Frame<'a>> {
-        Some(self.read(by, what)?.frame)
+        Some(self.reads(by, what)?.frame)
     }
 
     /// The same, with what it is handed.
     pub fn inside(&self, by: &Frame<'a>, what: &'a What) -> Option<Frame<'a>> {
-        let Read { frame, args, by } = self.read(by, what)?;
+        let Reads {
+            frame, args, who, ..
+        } = self.reads(by, what)?;
         let params = &self.ty(frame.ty).params;
         let handed = params.iter().zip(args);
-        let handed = handed.map(|(param, arg)| Some((param.id.clone(), by.number(arg)?)));
+        let handed = handed.map(|(param, arg)| Some((param.id.clone(), who.number(arg)?)));
         let handed: Vec<(String, i128)> = handed.collect::<Option<_>>()?;
         (handed.len() == params.len()).then_some(Frame {
             params: handed,
