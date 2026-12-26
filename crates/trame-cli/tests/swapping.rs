@@ -88,6 +88,9 @@ fn an_element_comes_and_another_goes() {
         ## What is decoded from no byte stays before what comes there.
         seq: [{id: n, type: u1}, {id: v, size: 0, process: xor(1)}, {id: k, type: u1, repeat: expr, repeat-expr: n}] => 00 => +k[0] 5 => 0105 n
         seq: [{id: n, type: u1}, {id: k, type: u1, repeat: expr, repeat-expr: n}, {id: v, size: 0, process: xor(1)}, {id: e, type: u1}] => 00 ee => +k[0] 5; e: 7 => 010507 n
+        ## What has another key is encoded again where nothing else follows.
+        seq: [{id: a, type: u1, repeat: until, repeat-until: _ == 0}, {id: b, size-eos: true, process: xor(a.size)}] => 0100 0706 => -a[0] => 000405
+        => 0100 0706 => +a[0] 3 => 0301000607
         ## An array of numbers is one field.
         seq: [{id: n, type: u1}, {id: a, type: u2, repeat: expr, repeat-expr: n}, {id: e, type: u1}] => 02 0001 0002 ee => +a[1] 9 => 03000100090002ee n
         => 02 0001 0002 ee => +a[] 9; +a[0] 7; +a[0] 8 => 0500070008000100020009ee n
