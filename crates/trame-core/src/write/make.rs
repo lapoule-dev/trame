@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
 
 use super::beside::{Original, gaps, gathered};
 use super::given::{DEEPEST, Given};
@@ -20,11 +21,15 @@ use super::{Dropped, Gap, Left, Put, Refused, Rest, Run, Undo, Unsaid, Writer, l
 use crate::computed::{At, FIRST, Known, Slot, Values, most_work};
 use crate::expr::Value;
 use crate::hash::Hash;
-use crate::lower::{Reading, ender_width};
+use crate::lower::{Lowered, Reading, ender_width};
 use crate::model::tree::Tree;
-use crate::model::{Extent, InstanceBody, Number, Process, Repeat, Size, Terminator, What};
+use crate::model::{
+    Attr, Extent, InstanceBody, Library, Number, Process, Repeat, Size, Terminator, What,
+};
 use crate::plan::{Parsed, Span, Stream};
 use crate::prim::Order;
+
+pub mod code;
 
 /// How many bytes of a file may be said by no value: the room that a size or
 /// a position leaves.
@@ -161,6 +166,8 @@ const NONE: usize = usize::MAX;
 
 struct Maker<'m, 'a> {
     writer: &'m Writer<'a>,
+    /// What writes the structures, when it is code.
+    run: Option<Rc<dyn code::Run + 'm>>,
     values: Values<'a, Given<'m>>,
     fields: Fields,
     windows: Vec<Window>,
@@ -188,11 +195,11 @@ struct Maker<'m, 'a> {
 }
 
 /// The fields of a plan, by the fields of the description.
-pub(super) fn fields(writer: &Writer<'_>) -> Fields {
-    let tree = Tree::with_opaque(writer.library);
-    let holders = Known::holders(&tree, writer.lowered);
+pub(super) fn fields_of(library: &Library, lowered: &Lowered) -> Fields {
+    let tree = Tree::with_opaque(library);
+    let holders = Known::holders(&tree, lowered);
     let mut all = Fields::new();
-    for (id, (field, ty)) in writer.lowered.fields.iter().zip(holders).enumerate() {
+    for (id, (field, ty)) in lowered.fields.iter().zip(holders).enumerate() {
         let Some(ty) = ty else {
             continue;
         };
@@ -214,7 +221,15 @@ pub(super) fn fields(writer: &Writer<'_>) -> Fields {
 ///
 /// It is made again when it is found, once it is there, that it had to be
 /// longer, or that something in it had to be.
-pub(super) fn make(writer: &Writer<'_>, data: &Put, rest: Option<&Rest>) -> Result<Made, Refused> {
+///
+/// `code` writes the structures that it can, and leaves the others here.
+pub(super) fn make(
+    writer: &Writer<'_>,
+    code: Option<&dyn code::Code>,
+    data: &Put,
+    rest: Option<&Rest>,
+) -> Result<Made, Refused> {
+    let writer = (writer, code);
     if let Some(rest) = rest {
         // As long as the file was, when it still is.
         let made = make_from(writer, data, Some(rest), Some(rest.long));
@@ -248,7 +263,7 @@ pub(super) fn left(
             ..With::default()
         };
         let mut more = Rooms::new();
-        let made = once(writer, data, with, &mut more);
+        let made = once((writer, None), data, with, &mut more);
         if more.is_empty() {
             return Ok(made?.0.found);
         }
@@ -264,7 +279,7 @@ fn by_hash(encoded: &[(Hash, Vec<u8>)]) -> HashMap<Hash, &[u8]> {
 
 /// The same as [`make`], of a file that is this long when that is known.
 fn make_from(
-    writer: &Writer<'_>,
+    writer: (&Writer<'_>, Option<&dyn code::Code>),
     data: &Put,
     rest: Option<&Rest>,
     mut long: Option<usize>,
@@ -321,7 +336,7 @@ fn make_from(
 /// how many bytes it lacks for them. When `more` has windows, it is to be
 /// made again with these rooms.
 fn once(
-    writer: &Writer<'_>,
+    (writer, code): (&Writer<'_>, Option<&dyn code::Code>),
     data: &Put,
     with: With<'_>,
     more: &mut Rooms,
@@ -330,7 +345,7 @@ fn once(
         path: String::new(),
         why: format!("values nest deeper than {DEEPEST}"),
     })?;
-    let count = given.len();
+    let count = given.how_many();
     let known = std::sync::Arc::clone(&writer.known);
     let steps = most_work(count * 8, count);
     let beside = with.left.map_or(HashMap::new(), |left| given.beside(left));
@@ -340,7 +355,8 @@ fn once(
     let mut maker = Maker {
         writer,
         values,
-        fields: fields(writer),
+        run: code.map(|code| code.start()),
+        fields: fields_of(writer.library, writer.lowered),
         windows: Vec::new(),
         nodes: Vec::new(),
         first: Vec::new(),
@@ -400,7 +416,8 @@ impl<'a> Maker<'_, 'a> {
     fn path(&self, node: usize) -> String {
         let mut steps = Vec::new();
         let mut next = node;
-        while next != NONE {
+        // One that code wrote may not be there yet.
+        while next != NONE && next < self.nodes.len() {
             let holder = self.nodes[next].holder;
             let is_array = |one: usize| {
                 let field = self.nodes[one].field as usize;
@@ -724,9 +741,26 @@ impl<'a> Maker<'_, 'a> {
         };
         self.values.source().is_in(at, cursor.window);
         self.values.hand(at);
+        if let Some(done) = self.by_code(at, holder, cursor, deep) {
+            return done;
+        }
         let (ty, of) = self.values.type_at(at);
         self.all_known(at, ty, holder)?;
-        for place in 0..of.seq.len() {
+        self.in_sequence(at, 0..of.seq.len(), holder, cursor, deep)?;
+        self.left_for_later(at, holder, cursor, deep)
+    }
+
+    /// Writes the fields of a structure at these places of its sequence.
+    fn in_sequence(
+        &mut self,
+        at: At,
+        places: Range<usize>,
+        holder: usize,
+        cursor: &mut Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        let ty = self.values.type_at(at).0;
+        for place in places {
             let slot = self
                 .values
                 .slot(at, place)
@@ -735,6 +769,19 @@ impl<'a> Maker<'_, 'a> {
             let value = self.values.source().under(at, &name);
             self.attr(slot, value, holder, cursor, deep)?;
         }
+        Ok(())
+    }
+
+    /// Leaves the instances of a structure that are given for when what they
+    /// stand in is over, but for those that have no position of their own.
+    fn left_for_later(
+        &mut self,
+        at: At,
+        holder: usize,
+        cursor: &Cursor,
+        deep: usize,
+    ) -> Result<(), Refused> {
+        let of = self.values.type_at(at).1;
         for (index, one) in of.instances.iter().enumerate() {
             let place = of.seq.len() + index;
             let value = self.values.source().under(at, &one.id);
@@ -942,23 +989,7 @@ impl<'a> Maker<'_, 'a> {
                     ..node
                 },
             );
-            if let Some(bytes) = self.column(&fields[each as usize].reading, &items) {
-                self.put(cursor.window, cursor.at, &bytes, None, node)?;
-                cursor.at += bytes.len();
-                self.nodes[node].end = cursor.at;
-                return Ok(());
-            }
-            for (index, at) in items.iter().enumerate() {
-                let given = self.values.source().get(*at).unwrap_or(&Put::Null);
-                let of = &fields[each as usize];
-                let bytes = match leaf::fresh(self.writer.lowered, of, given, None) {
-                    Ok(bytes) => bytes,
-                    Err(why) => return self.at(node, &format!("[{index}]"), why),
-                };
-                let bytes = self.spelled(Some(*at), bytes);
-                self.put(cursor.window, cursor.at, &bytes, None, node)?;
-                cursor.at += bytes.len();
-            }
+            self.numbers(each, &items, cursor, node)?;
             self.nodes[node].end = cursor.at;
             return Ok(());
         }
@@ -977,6 +1008,33 @@ impl<'a> Maker<'_, 'a> {
             self.nodes[node].start = first.start;
         }
         self.nodes[node].end = cursor.end();
+        Ok(())
+    }
+
+    /// Writes numbers that follow one another, and are one field.
+    fn numbers(
+        &mut self,
+        each: u32,
+        items: &[At],
+        cursor: &mut Cursor,
+        node: usize,
+    ) -> Result<(), Refused> {
+        let of = &self.writer.lowered.fields[each as usize];
+        if let Some(bytes) = self.column(&of.reading, items) {
+            self.put(cursor.window, cursor.at, &bytes, None, node)?;
+            cursor.at += bytes.len();
+            return Ok(());
+        }
+        for (index, at) in items.iter().enumerate() {
+            let given = self.values.source().get(*at).unwrap_or(&Put::Null);
+            let bytes = match leaf::fresh(self.writer.lowered, of, given, None) {
+                Ok(bytes) => bytes,
+                Err(why) => return self.at(node, &format!("[{index}]"), why),
+            };
+            let bytes = self.spelled(Some(*at), bytes);
+            self.put(cursor.window, cursor.at, &bytes, None, node)?;
+            cursor.at += bytes.len();
+        }
         Ok(())
     }
 
@@ -1230,25 +1288,6 @@ impl<'a> Maker<'_, 'a> {
         Ok(())
     }
 
-    /// What ends a field that holds no other, and how wide it is, when it
-    /// is read up to that.
-    fn ender(slot: Slot<'a>, what: &What) -> Option<(Terminator, usize)> {
-        let (encoding, zero_ended) = match what {
-            What::Str {
-                encoding,
-                zero_ended,
-            } => (encoding.as_deref(), *zero_ended),
-            _ => (None, false),
-        };
-        let ender = match &slot.attr().extent {
-            Some(Extent::Terminated(ender)) => *ender,
-            None if zero_ended => Terminator::new(0),
-            _ => return None,
-        };
-        let width = ender_width(ender.byte, encoding, zero_ended);
-        Some((ender, width.into()))
-    }
-
     /// The value of a field that is not given: nothing when only a file says
     /// it. The second says that it is to be worked out.
     fn missing(&self, slot: Slot<'a>, what: &What) -> Option<(Put, bool)> {
@@ -1458,7 +1497,7 @@ impl<'a> Maker<'_, 'a> {
             self.put(window, 0, &bytes, None, node)?;
             self.close(window, node, 0)?;
             cursor.at += self.windows[window].long;
-            if let Some((ender, width)) = Self::ender(slot, what) {
+            if let Some((ender, width)) = ender(slot.attr(), what) {
                 self.ended(&ender, width, cursor, node)?;
             }
             return Ok(());
@@ -1466,7 +1505,7 @@ impl<'a> Maker<'_, 'a> {
         let node = self.add(holder, node);
         self.put(cursor.window, cursor.at, &bytes, None, node)?;
         cursor.at += bytes.len();
-        if let Some((ender, width)) = Self::ender(slot, what) {
+        if let Some((ender, width)) = ender(slot.attr(), what) {
             self.ended(&ender, width, cursor, node)?;
         }
         if is_free {
@@ -1579,6 +1618,25 @@ impl<'a> Maker<'_, 'a> {
             found,
         }
     }
+}
+
+/// What ends a field that holds no other, and how wide it is, when it is read
+/// up to that.
+pub(super) fn ender(attr: &Attr, what: &What) -> Option<(Terminator, usize)> {
+    let (encoding, zero_ended) = match what {
+        What::Str {
+            encoding,
+            zero_ended,
+        } => (encoding.as_deref(), *zero_ended),
+        _ => (None, false),
+    };
+    let ender = match &attr.extent {
+        Some(Extent::Terminated(ender)) => *ender,
+        None if zero_ended => Terminator::new(0),
+        _ => return None,
+    };
+    let width = ender_width(ender.byte, encoding, zero_ended);
+    Some((ender, width.into()))
 }
 
 /// How many bytes there are in each place.

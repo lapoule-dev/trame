@@ -67,7 +67,8 @@ impl<'p> Given<'p> {
         Some(at)
     }
 
-    pub fn len(&self) -> usize {
+    /// How many values there are.
+    pub fn how_many(&self) -> usize {
         self.nodes.len()
     }
 
@@ -147,9 +148,9 @@ impl<'p> Given<'p> {
         self.stands.borrow()[stream].1?.checked_sub(at)
     }
 
-    /// Says where a stream stands.
-    pub fn stand(&self, stream: usize, at: usize) {
-        self.stands.borrow_mut()[stream].0 = at;
+    /// Says where a stream stands, and gives where it stood.
+    pub fn stand(&self, stream: usize, at: usize) -> usize {
+        std::mem::replace(&mut self.stands.borrow_mut()[stream].0, at)
     }
 
     /// Says in which stream a structure is written.
