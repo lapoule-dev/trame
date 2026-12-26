@@ -113,6 +113,22 @@ impl Put {
         count
     }
 
+    /// Whether it has more than so many levels.
+    fn nests_deeper(&self, than: usize) -> bool {
+        let mut left = vec![(self, than)];
+        while let Some((one, than)) = left.pop() {
+            let Some(than) = than.checked_sub(1) else {
+                return true;
+            };
+            match one {
+                Put::List(items) => left.extend(items.iter().map(|one| (one, than))),
+                Put::Map(items) => left.extend(items.iter().map(|(_, one)| (one, than))),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// What is written, for one that is.
     fn written(&self) -> Option<&str> {
         match self {
