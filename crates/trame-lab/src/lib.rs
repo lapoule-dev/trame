@@ -35,9 +35,19 @@
 //! An address below `len` is in the file. Any other is in the stream that
 //! starts at or before it.
 
+//!
+//! # What follows
+//!
+//! [`follows`] gives, for one file, the values that can be left out of it:
+//! the writer works them out again from the rest ([`follows`](mod@follows)).
+
 #![forbid(unsafe_code)]
 
+pub mod follows;
+
 use std::collections::BTreeMap;
+
+pub use follows::follows;
 
 use serde_json::{Map, Value, json};
 use trame_cli::Parser;
