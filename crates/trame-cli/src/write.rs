@@ -12,7 +12,7 @@ use trame_core::write::{
 use crate::formats::Damaged;
 use crate::given::REST;
 use crate::relations::{NotSo, Unheld, shown};
-use crate::{Failed, Parser, why};
+use crate::{Failed, Parser, Wrote, why};
 
 /// Why a file is not written.
 #[derive(Debug, PartialEq)]
@@ -240,6 +240,40 @@ impl Parser {
     pub fn make_with(&self, data: &Put, how: &Making<'_>) -> Result<Made, NotWritten> {
         let library = self.described()?;
         let writer = self.writer(library);
+        // A text is printed, whatever the engine.
+        let code = match writer.is_text() {
+            true => self.scribe.none(),
+            false => self.scribe.code(library, &self.lowered, data),
+        };
+        let Some(code) = code else {
+            return self.made_by(&writer, data, how);
+        };
+        let why = match self.made_by(&writer.clone().with_code(code), data, how) {
+            Ok(made) => {
+                self.scribe.done(None);
+                return Ok(made);
+            }
+            Err(why) => why,
+        };
+        // The reference says why there is no such file, or makes it.
+        let made = self.made_by(&writer, data, how);
+        if made.is_ok() {
+            self.scribe.done(Some(why.to_string()));
+        }
+        made
+    }
+
+    /// What each engine wrote of the files made so far.
+    pub fn wrote(&self) -> Wrote {
+        self.scribe.wrote()
+    }
+
+    fn made_by(
+        &self,
+        writer: &Writer<'_>,
+        data: &Put,
+        how: &Making<'_>,
+    ) -> Result<Made, NotWritten> {
         let mut made = writer.make(data, how.rest);
         let mut dropped = Vec::new();
         if let (Err(why), Some(rest), true) = (&made, how.rest, how.adjust)

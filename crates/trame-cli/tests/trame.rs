@@ -809,6 +809,10 @@ fn write_makes_a_file_from_what_parse_prints() {
         (code, bytes, told.replace(from, "VALUES"))
     };
     assert_eq!(write(&whole, &[]), (Some(0), old.clone(), String::new()));
+    for engine in ["reference", "compiled", "tiered"] {
+        let made = write(&whole, &["--engine", engine]);
+        assert_eq!(made, (Some(0), old.clone(), String::new()), "{engine}");
+    }
 
     // Without its sizes, and as YAML.
     let (_, alone, _) = run(&["parse", &riff, &wav]);

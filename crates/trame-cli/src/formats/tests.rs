@@ -40,10 +40,16 @@ fn made(test: &str, files: &[(&str, &str)]) -> Result<Made, String> {
 }
 
 /// All that a parser compiles was in the pack: what reads the fields, what
-/// checks and what checks a file that is too deep for that.
+/// checks, what checks a file that is too deep for that, and what makes a file
+/// from its values.
 fn compiled_nothing(parser: &Parser) -> bool {
     parser.marks();
     parser.bare();
+    let library = parser.described().unwrap();
+    let writes = parser
+        .scribe
+        .code(library, &parser.lowered, &crate::Put::Null);
+    assert!(writes.is_some());
     let counts = parser.units.counts();
     counts.compiled == 0 && counts.taken > 0
 }

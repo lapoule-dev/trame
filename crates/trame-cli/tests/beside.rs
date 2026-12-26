@@ -33,6 +33,9 @@ fn made(parser: &Parser, text: &str, adjust: bool) -> Result<(Vec<u8>, Vec<Strin
     };
     let again = parser.make_with(&again.values, &how).unwrap();
     assert_eq!(again.bytes, made.bytes, "{text}");
+    // Code makes all that the reference makes.
+    let gave_up = parser.wrote().gave_up;
+    assert!(gave_up.is_empty(), "{gave_up:?} for {text}");
     let told = made.dropped.iter().map(|one| one.told(given::REST));
     let unsaid = made.unsaid.iter();
     let unsaid =

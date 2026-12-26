@@ -92,12 +92,14 @@ pub mod given;
 mod marks;
 pub mod parquet;
 mod relations;
+mod scribe;
 mod told;
 mod types;
 mod why;
 mod write;
 
 pub use relations::{NotSo, Relations, Unheld};
+pub use scribe::Wrote;
 pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
 pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
@@ -109,6 +111,7 @@ pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
 pub use write::{Made, Making, NotWritten, Rewritten};
 
+use scribe::Scribe;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,7 +131,7 @@ use trame_ksy::check::{self, Refused, check_from};
 use trame_ksy::load::LoadError;
 use trame_ksy::relations::table;
 
-/// What runs the plan of a description.
+/// What runs the plan of a description, and makes files from their values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
     /// The reference engine first, and compiled code once that is the
@@ -501,6 +504,8 @@ pub struct Parser {
     expected: AtomicU64,
     engine: Engine,
     units: Arc<Units>,
+    /// Makes files from their values.
+    scribe: Scribe,
     /// Those that the description names, and any other it was given.
     functions: Functions,
 }
@@ -675,6 +680,7 @@ impl Parser {
             bare: OnceLock::new(),
             expected: AtomicU64::new(0),
             engine,
+            scribe: Scribe::new(engine, Arc::clone(&units)),
             units,
             functions,
         })

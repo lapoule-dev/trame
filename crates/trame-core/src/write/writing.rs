@@ -406,9 +406,13 @@ impl Writing {
         (left, in_cases)
     }
 
-    /// The field at a place of a type, as `type/field`.
+    /// The field at a place of a type, as `type/field`. The instances of a
+    /// type are asked for together, and have no name of their own.
     pub fn name(&self, ty: usize, place: usize) -> String {
         let of = &self.rules[ty];
+        if place >= of.first_instance {
+            return format!("{}/instances", of.path);
+        }
         let is = |(_, one): &&(String, Option<usize>)| *one == Some(place);
         let name = of.names.iter().find(is).map_or("", |(name, _)| name);
         format!("{}/{name}", of.path)

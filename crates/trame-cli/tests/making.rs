@@ -22,6 +22,9 @@ fn made(parser: &Parser, values: &str, adjust: bool) -> String {
     let read = parser.values(&made.bytes, &made.fields).unwrap();
     let again = parser.make(&Put::from(read.contents.root())).unwrap();
     assert_eq!((&again.bytes, again.others), (&made.bytes, vec![]));
+    // Code makes all that the reference makes.
+    let gave_up = parser.wrote().gave_up;
+    assert!(gave_up.is_empty(), "{gave_up:?}");
     let hex = made.bytes.iter().map(|byte| format!("{byte:02x}"));
     let unsaid = made.unsaid;
     let unsaid = unsaid.map(|Unsaid { count, path, at }| {
