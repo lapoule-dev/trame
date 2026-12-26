@@ -319,7 +319,7 @@ fn the_commands_write_to_standard_output_and_to_no_file() {
 #[test]
 fn arguments_that_make_no_command_are_refused() {
     let (format, png) = (description("png.ksy"), sample("tiny.png"));
-    let cases: [(&[&str], &str); 31] = [
+    let cases: [(&[&str], &str); 34] = [
         (&[], "no command"),
         (&["read", &format, &png], "unknown command: read"),
         (
@@ -396,6 +396,15 @@ fn arguments_that_make_no_command_are_refused() {
         (
             &["write", "--adjust", "--set", "a=1", &format, &png],
             "--adjust is for write --from",
+        ),
+        (&["parse", "--each"], "--each: no field"),
+        (
+            &["check", "--each", "chunks", &format, &png],
+            "--each is for parse, without --whole nor --format parquet",
+        ),
+        (
+            &["parse", "--each", "chunks", &format, &png, &png],
+            "--each: one file at a time",
         ),
         (
             &["check", "--whole", &format, &png],

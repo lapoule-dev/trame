@@ -68,3 +68,4 @@ gives no other date.
 | Two engines write, as two read: one of reference and one compiled, equivalent to the one that reads (2026-12-25) | 5.10 |
 | For every format, what is read can be made again, and that is checked (2026-12-25) | 5.10 |
 | Nothing is done in silence, and what is written can be relied on (2026-12-25) | 5.10 |
+| `trame parse` reads a file while it comes, as a capture of a network does, and the commands follow one another in a pipe (2026-12-25) | point 119 |

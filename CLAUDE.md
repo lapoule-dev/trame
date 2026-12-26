@@ -246,7 +246,8 @@ crates/
                 instances, parameters, enums; the types of a library in
                 one list with what each name means there (`tree`), the
                 content hash of each (`hash`), what each depends on
-                (`deps`), and the stored form of a library, versioned
+                (`deps`), whether a file can be read element by element
+                (`elements`), and the stored form of a library, versioned
                 (`store`); what Kaitai's grammar cannot say: relations,
                 checksums, opaque regions, text, layers, composites and
                 the types they take, evidence (`enrich`), what of it

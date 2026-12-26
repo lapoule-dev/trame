@@ -184,3 +184,39 @@ start and end as one event, and `trame parse` writes its JSON from these.
   lowering read and on fields changed at random.
 - To come: passing over what is not asked for, which the fields already
   allow, as each says how many it holds.
+
+## Point 119. A file read while it comes (5.9, points 26, 41 and 117)
+
+Asked by the maintainer: `trame parse` reads a stream, a capture of a
+network that goes on among them. As built, to confirm:
+
+- `trame parse --each FIELD` prints a line for each element of the last
+  field of a file, as soon as the last of its bytes is there. In the
+  library it is `Parser::each`, which is given bytes in pieces of any
+  size.
+- It is the same plan but for one thing: the last field, repeated to the
+  end of the file, is repeated as often as it can be. What was read is
+  dropped, but for what stands before the first element: that and the
+  bytes that are left are read as a file of their own. Both engines read
+  so.
+- Before it starts, the description says whether that gives the same
+  elements (`model::elements`): none may ask where the stream ends or
+  where it stands in it, look at another element, or end within a byte.
+  A description of which one of these cannot be ruled out is refused,
+  with the field that is in the way.
+- An element that does not match is told apart from one that is not
+  whole yet by why the run stopped (point 41): at the end of the bytes
+  for want of more, or on what is there. The first ends the reading at
+  once, with the number of the element and its place in the file.
+- An element that says how long it is (a packet) is read once, when it is
+  all there. One that does not is read again from its start each time more
+  of it comes, and one that never ends is kept in memory for as long as it
+  grows.
+
+`corpus each corpus/manifest.tsv <store> <descriptions>` reads so
+the 258 files that have a description, in pieces of 1 to 65 536 bytes: 14 types can be, and the 61 455
+elements of their 29 files are those of the whole files. Of the 222 formats
+that the command carries, 28 can be.
+
+Not done: elements repeated until a condition holds, as the chunks of a
+PNG file are; writing a file element by element.

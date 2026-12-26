@@ -86,6 +86,7 @@
 #![forbid(unsafe_code)]
 
 pub mod batch;
+pub mod each;
 pub mod formats;
 pub mod given;
 mod marks;
@@ -451,8 +452,9 @@ pub struct Parser {
     /// The same as it is stored, when `library` may be empty because
     /// nothing is computed with it.
     stored: Option<&'static [u8]>,
-    /// What each parameter of its first type was given.
+    /// What each parameter of its first type was given, and by what name.
     given: Vec<trame_core::expr::Value>,
+    params: Vec<(String, Value)>,
     warnings: Vec<Fault>,
     /// What is known of what the description computes, with what each
     /// parameter of its first type was: it gives the data of a structure
@@ -582,6 +584,7 @@ impl Parser {
         let units = Units::new().side_by_side(batch::cores());
         let mut parser = Parser::start((library, lowered), given, engine, functions, units)?;
         parser.warnings = warnings;
+        parser.params = params.to_vec();
         Ok(parser)
     }
 
@@ -618,6 +621,7 @@ impl Parser {
             library,
             stored: None,
             given,
+            params: Vec::new(),
             warnings: Vec::new(),
             pass: Pass::of(&lowered, shown.known().map(|known| &**known)),
             shown,

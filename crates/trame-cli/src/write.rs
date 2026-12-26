@@ -241,7 +241,7 @@ impl Parser {
     }
 
     /// The description, which one of the program is not read for before.
-    fn described(&self) -> Result<Cow<'_, Library>, NotWritten> {
+    pub(crate) fn described(&self) -> Result<Cow<'_, Library>, NotWritten> {
         Ok(match self.stored {
             // What is in the program was checked when it was put there.
             Some(stored) => Cow::Owned(store::parse(stored).map_err(|_| NotWritten::Damaged)?),
