@@ -5,6 +5,8 @@ use std::io::Write;
 use std::num::NonZero;
 use std::process::{Command, Stdio};
 
+use trame_bench::battery::families::Family;
+use trame_bench::battery::format::parser;
 use trame_bench::battery::labels::Part;
 use trame_bench::battery::measure::{Boundaries, Reach, TIME_LIMIT, each, saved, searched};
 use trame_bench::battery::rng::Rng;
@@ -186,7 +188,10 @@ fn a_run(seen: usize, held_read: usize, saved: f64, f1: f64) -> Run {
             exact: f1 / 2.0,
             counts: Boundaries::default(),
         },
-        truth: measured(100, 0.5),
+        truth: Measured {
+            wrong_refused: 40,
+            ..measured(100, 0.5)
+        },
     }
 }
 
@@ -271,10 +276,10 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
         .iter()
         .filter(|line| line.starts_with("| b_") || line.starts_with("| a_"));
     assert_eq!(of_format.count(), 6);
-    let run = "| b_1_1 | 5 | 100/100 | 40.0 | 20.0 | 50.0 | 25.0 | 100.0 | 100.0 | 100.0 | 50.0 | 10/40 | 10/40 | yes | nothing left |";
+    let run = "| b_1_1 | 5 | 100/100 | 40.0 | 20.0 | 50.0 | 25.0 | 100.0 | 100.0 | 100.0 | 50.0 | 10/40 | 40/40 | yes | nothing left |";
     assert!(lines.contains(&run), "{table}");
     // No held file read: no bits saved on them, and it is not a nought.
-    let none = "| b_1_1 | 1 | 0/100 | 20.0 | - | 50.0 | 25.0 | 100.0 | 0.0 | 0.0 | 0.0 | 10/40 | 10/40 | no | nothing left |";
+    let none = "| b_1_1 | 1 | 0/100 | 20.0 | - | 50.0 | 25.0 | 100.0 | 0.0 | 0.0 | 0.0 | 10/40 | 40/40 | no | nothing left |";
     assert!(lines.contains(&none), "{table}");
     let mean =
         "| b | 2 | 1 | 25.0 | 30.0 | 20.0 | 50.0 | 25.0 | 100.0 | 25.0 | 25.0 | 12.5 | 25.0 |";
@@ -282,6 +287,71 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     assert!(table.contains("verifies 30 candidates at most, 6 of one candidate"));
     assert!(table.contains("stopped after 1800 seconds"));
     assert!(!table.contains("sealed") && !table.contains("no format"));
+}
+
+#[test]
+fn a_description_is_measured_on_the_held_files_that_it_does_not_refuse() {
+    let checked = |entry: &&trame_bench::battery::table::Entry| {
+        entry.family == Family::Checked && entry.level == 1
+    };
+    let format = DEVELOPMENT.iter().find(checked).unwrap().format().unwrap();
+    let files = format.files(30, NonZero::new(2).unwrap());
+    let files: Vec<_> = files.into_iter().map(Result::unwrap).collect();
+    let tags = format.tags(&files);
+    let wrong = format.wrong(&files[20..], &tags, 16);
+    // Among the wrong files, some that are read to their last byte and
+    // are refused for what does not hold in them.
+    let unheld = wrong.iter().filter(|one| format.leaves(&one.bytes).is_ok());
+    assert!(unheld.count() > 0);
+    let seen: Vec<&[u8]> = files[..10].iter().map(|file| &file.bytes[..]).collect();
+    let real: Vec<&[u8]> = files[10..20].iter().map(|file| &file.bytes[..]).collect();
+    let wrong: Vec<&[u8]> = wrong.iter().map(|one| &one.bytes[..]).collect();
+    let held = [&real[..], &wrong[..]].concat();
+    // The truth reads the files of the format, and no wrong one.
+    let truth = run::measured(&format.truth, format.reader(), &seen, &held, &wrong);
+    assert_eq!((truth.held_read, truth.wrong_refused), (10, wrong.len()));
+    assert!(truth.saved_seen.is_some() && truth.saved_held.is_some());
+    // Its bits on the held files are those of the files that it reads.
+    let alone = run::measured(&format.truth, format.reader(), &seen, &real, &[]);
+    assert_eq!(alone.saved_held, truth.saved_held);
+    assert_eq!((alone.held_read, alone.wrong_refused), (10, 0));
+    // It reads none: there are no bits to save a share of.
+    let none = run::measured(&format.truth, format.reader(), &seen, &wrong, &wrong);
+    assert_eq!((none.held_read, none.saved_held), (0, None));
+    assert_eq!(none.saved_seen, truth.saved_seen);
+    // The null reads every file, refuses none and saves nothing.
+    let null = trame_score::null();
+    let reader = parser(&null).unwrap();
+    let nothing = run::measured(&null, &reader, &seen, &held, &wrong);
+    assert_eq!((nothing.held_read, nothing.wrong_refused), (held.len(), 0));
+    assert_eq!(nothing.saved_held, Some(0.0));
+    // Less than nothing on the files seen, where its own bits are counted.
+    assert!(nothing.saved_seen < Some(0.0), "{:?}", nothing.saved_seen);
+
+    // The fields of the truth against its own: all of them, on the files
+    // that it reads.
+    let own = run::against(format.reader(), format.reader(), &held);
+    assert_eq!(
+        (own.precision, own.recall, own.f1, own.exact),
+        (1.0, 1.0, 1.0, 1.0)
+    );
+    assert_eq!(own, run::against(format.reader(), format.reader(), &real));
+    assert!(own.counts.fields >= 10 && own.counts.exact == own.counts.fields);
+    // A candidate that reads no file has nothing counted.
+    let unread = run::against(format.reader(), format.reader(), &wrong);
+    assert_eq!(unread.counts, Boundaries::default());
+    // The null against the truth: one field for a file, on every file.
+    let one = run::against(format.reader(), &reader, &real);
+    assert_eq!((one.counts.proposed, one.counts.common), (0, 0));
+    assert_eq!(one.counts.real + 10, one.counts.fields);
+    assert_eq!((one.precision, one.recall, one.f1), (1.0, 0.0, 0.0));
+    // The truth against the null: it cuts where nothing is.
+    let cut = run::against(&reader, format.reader(), &real);
+    assert_eq!(
+        (cut.counts.real, cut.counts.fields, cut.counts.exact),
+        (0, 10, 0)
+    );
+    assert_eq!((cut.precision, cut.recall), (0.0, 1.0));
 }
 
 fn reach(budget: usize) -> Reach {

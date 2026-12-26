@@ -49,8 +49,10 @@ pub struct Measured {
     /// How many of the held files it reads.
     pub held_read: usize,
     /// The share of the bits of the null that it saves on the files seen,
-    /// its own bits counted, and on the held files that it reads.
+    /// its own bits counted.
     pub saved_seen: Option<f64>,
+    /// The same on the held files that it reads, coded after the files
+    /// seen: none when it reads none.
     pub saved_held: Option<f64>,
     /// How many of the wrong files it refuses.
     pub wrong_refused: usize,
@@ -151,15 +153,20 @@ pub struct Document {
     pub means: Vec<Mean>,
 }
 
-/// What a description does on files seen, held and wrong.
-fn measured(
+/// What a description does on files seen, held and wrong. A held file is
+/// read when the description does not refuse it ([`refuses`]): the same
+/// that makes a wrong file refused.
+pub fn measured(
     library: &Library,
     with: &Parser,
     seen: &[&[u8]],
     held: &[&[u8]],
     wrong: &[&[u8]],
 ) -> Measured {
-    let files = Files { seen, held };
+    // The bits are those of the held files that it reads and of no other.
+    let is_read = |file: &&[u8]| !refuses(with, file);
+    let held: Vec<&[u8]> = held.iter().copied().filter(is_read).collect();
+    let files = Files { seen, held: &held };
     let one = NonZero::<usize>::MIN;
     let score = trame_score::score_on(library, &files, one).ok();
     let seen_bits = score
@@ -169,7 +176,7 @@ fn measured(
         .as_ref()
         .map(|score| (score.held.bits, score.held.null_bits));
     Measured {
-        held_read: score.as_ref().map_or(0, |score| score.held.possible),
+        held_read: held.len(),
         saved_seen: seen_bits.and_then(|(bits, null)| saved(bits, null)),
         saved_held: held_bits.and_then(|(bits, null)| saved(bits, null)),
         wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
@@ -178,9 +185,12 @@ fn measured(
 
 /// The fields of a candidate against those of the truth, on the held files
 /// that the candidate reads.
-fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
+pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
     let mut counts = Boundaries::default();
     for file in held {
+        if refuses(candidate, file) {
+            continue;
+        }
         let (Ok(found), Ok(real)) = (read(candidate, file), read(truth, file)) else {
             continue;
         };
@@ -428,11 +438,7 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                     Some(share(run.candidate.wrong_refused, of.wrong))
                 }),
                 saved_seen: of_all(&|_, run| run.candidate.saved_seen),
-                saved_held: mean(&over(&|_, run| {
-                    run.candidate
-                        .saved_held
-                        .filter(|_| run.candidate.held_read > 0)
-                })),
+                saved_held: mean(&over(&|_, run| run.candidate.saved_held)),
                 truth_saved_seen: of_all(&|_, run| run.truth.saved_seen),
                 truth_saved_held: of_all(&|_, run| run.truth.saved_held),
                 precision: of_all(&|_, run| Some(run.boundaries.precision)),
@@ -482,7 +488,7 @@ impl Document {
                     found.held_read,
                     of.held,
                     percent(found.saved_seen),
-                    percent(found.saved_held.filter(|_| found.held_read > 0)),
+                    percent(found.saved_held),
                     percent(truth.saved_seen),
                     percent(truth.saved_held),
                     percent(Some(edges.precision)),
