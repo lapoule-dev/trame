@@ -200,7 +200,7 @@ impl<'a> Values<'a, Spans<'a>> {
                 index,
                 read,
                 holder: by.and_then(|by| by.held.index),
-                lacks: structures.contains_key(&(index as At + 1)),
+                lacks: structures.get(index as At + 1).is_some(),
             })
         };
         reads.iter().enumerate().filter_map(met).collect()
@@ -233,7 +233,7 @@ impl<'a> Values<'a, Spans<'a>> {
                     Some(Holding { index, ..read.held })
                 }
                 None => {
-                    let ty = self.structures.borrow().get(&by).map(|one| one.ty);
+                    let ty = self.structures.borrow().get(by).map(|one| one.ty);
                     ty.and_then(|ty| {
                         let place = *places
                             .entry((ty, span.field))
@@ -676,7 +676,7 @@ impl<'a> Values<'a, Spans<'a>> {
 
     /// The same for a member of a structure.
     fn leads_to(&self, at: At, name: &str) -> Leads<'a> {
-        let Some(one) = self.structures.borrow().get(&at).copied() else {
+        let Some(one) = self.structures.borrow().get(at).copied() else {
             return Leads::Nowhere;
         };
         let ty = self.ty(one.ty);
