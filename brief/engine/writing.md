@@ -279,3 +279,83 @@ compiled, equivalent to the one that reads. As built, to confirm:
   the same bytes, and code gives up on none.
 - Code gains where a file has many small fields. One long column, and bytes
   that are copied, cost the same by both. The times are in the README.
+
+## Point 128. A file made faster: relations settled once, columns, windows (5.10, 13)
+
+Decisions of the maintainer (2026-12-26): writing JSON, YAML or WAV far
+behind the parsers made for them is not acceptable, given the goal; what makes
+a format faster is general, and names no format. Two lots answer it for every
+description. Neither names a format outside the benchmark. As built, to
+confirm:
+
+- **Relations are settled in one pass.** A file that is settled is looked at
+  once for each version of it. What follows from the library alone is worked
+  out once for a description and shared by the threads. A walk of the file
+  says of each thing that a description states whether it can fail to hold,
+  and the evaluator of expressions is asked of those only: the walk and the
+  evaluator find the same things not so, and tests draw files to compare
+  them. A file that is read back as it was made has its relations worked out
+  once.
+- **The walk has bounds**, each an error and not a crash: 32 for the nest of
+  an expression, 128 for that of parts that are worked out, 1024 structures
+  kept aside, 65536 in all.
+- **A list of whole numbers is kept together**, in the narrowest type that
+  holds them all, and equals the same list kept one by one. It is compared
+  with the file all at once.
+- **A closed window is written where it stands** by compiled code, when it
+  starts at the open end of what holds it: one copy of its bytes. The
+  reference still writes each window apart, and stays the witness.
+- **Values that are JSON are read in one pass** by `write --from`. What that
+  reader does not take goes to the reader of YAML, which words the errors as
+  before. A character written as two `\u` halves is still refused, and `1.`
+  is still a number.
+- **A stream is decoded once** while a file is made, where it was three
+  times: a function that is handed nothing is taken to give the same bytes of
+  the same bytes.
+- `foldhash` is a dependency of `trame-core`, for the names that are looked
+  up while a file is made.
+- The benchmark of writing takes the names of the formats to time, and has a
+  file that is no known format, beside a loop written by hand.
+
+**The goal is not reached.** By the workers, each on its own branch, on a
+machine that other work shared:
+
+- `chrt -f 50 trame corpus times corpus/manifest.tsv <store> <descriptions>
+  20`, release without LTO, best of two runs taken in turn: the 119 types are
+  made in 3961 ms before the first lot and 2477 ms after, and read in 763 and
+  764 ms. 95 of the 119 types still take more than 5 times their reading to
+  make; they were 115.
+- `TRAME_BENCH_MS=10 TRAME_BENCH_SAMPLES=15 cargo bench -p trame-bench
+  --bench writing -- WAV PNG JPEG Base64 Tracks`, least of 6 rounds, in
+  microseconds, before and after the second lot: WAV 79890 and 454 (`hound`
+  1410), PNG 3030 and 722 (`img-parts` 104), JPEG 1200 and 403 (`img-parts`
+  32), Base64 4100 and 699 (`base64-simd` 68), the file of no known format
+  11770 and 298 (the loop by hand 37). WAV is ahead of the crate beside it;
+  the others are 7 to 13 times behind.
+
+The two lots are yet to be measured together, with the lot on texts. The
+tables of the README wait for that.
+
+**Faults that reading these lots showed, and that were there before them.**
+Each is for a pull request of its own:
+
+- Compiled code takes an empty list for `repeat: until`, where the reference
+  refuses it.
+- `list.size` asked in a `repeat-until` is one too many while the list is
+  read: with `x.size == 3`, the end is found at the second element.
+- A length given by hand in `_rest` is not bounded: an enormous one ends the
+  process, and one shorter than what was made cuts the file without a word.
+- When the evaluator runs out of steps on a large file, the rules that are
+  left are not looked at, and nothing tells of it. Since these lots the rules,
+  keys, relations and choices of one version share one count of steps, where
+  each question had its own.
+- The walk takes a field as decoded only for `process`, where the evaluator
+  takes a layer too: for a field under a layer with a size, the two may not
+  measure the same bytes. No description in the tests has both. To check
+  with the lot that writes under layers.
+
+Breaks by hand that no test sees, of 40 on the first lot: a type cast where
+the number does not fit, two fields of one name, a parent across
+descriptions, the bound of 65536 structures, the start of streams when a file
+is laid out again. A closed window made longer is reached only by the tests
+of `trame-jit`.
