@@ -340,6 +340,7 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
                 Unhanded::Nowhere => "is not there",
                 Unhanded::NotText => "is not text",
                 Unhanded::NoValue => "holds what has no value",
+                Unhanded::NotYet { what, .. } => what,
             };
             let place = place + 1;
             format!("the argument {place} of `{name}` {why}")

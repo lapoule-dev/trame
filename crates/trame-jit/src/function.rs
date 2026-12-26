@@ -5,7 +5,8 @@
 //! constant in a call of it, that name included, is written among the
 //! tables of the unit ([`written`]). The numbers are worked out by the code
 //! and left where a rule leaves what it gives back, in the order of the
-//! arguments, and one number more follows them: how deep the run is there.
+//! arguments, and two numbers more follow them: how deep the run is there,
+//! and the first field that is read in what the function gives.
 //! The host puts the two together ([`read`]) and asks for the function in
 //! those the run was given.
 //!
@@ -108,23 +109,46 @@ pub(crate) fn written_type(name: &str, args: &[Given], asked: &[Vec<String>]) ->
     out
 }
 
-/// The name of the function, what it is handed and how deep the run is, from
+/// The number that stands for no field.
+pub(crate) const NO_FIELD: i64 = -1;
+
+/// Where a run calls a function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Where {
+    /// How deep the run is there.
+    pub(crate) depth: i64,
+    /// The first field that is read in what the function gives.
+    pub(crate) called_for: Option<u32>,
+}
+
+impl Where {
+    /// From the number at this place and the one after it.
+    fn read(number: impl Fn(usize) -> i64, place: usize) -> Where {
+        Where {
+            depth: number(place),
+            called_for: u32::try_from(number(place + 1)).ok(),
+        }
+    }
+}
+
+/// The name of the function, what it is handed and where it is called, from
 /// what [`written`] wrote and the numbers that were worked out, each asked
 /// for once, by its place and in order. Nothing when it is not what
 /// [`written`] writes.
 pub(crate) fn read(
     written: &[u8],
     number: impl Fn(usize) -> i64,
-) -> Option<(&str, Vec<Handed<'_>>, i64)> {
+) -> Option<(&str, Vec<Handed<'_>>, Where)> {
     let mut rest = written;
-    let (name, args, depth) = take_called(&mut rest, &number)?;
-    rest.is_empty().then(|| (name, args, number(depth)))
+    let (name, args, after) = take_called(&mut rest, &number)?;
+    rest.is_empty()
+        .then(|| (name, args, Where::read(&number, after)))
 }
 
 /// The same for what [`written_type`] wrote.
 pub(crate) fn read_type(written: &[u8], number: impl Fn(usize) -> i64) -> Option<Type<'_>> {
     let mut rest = written;
-    let (name, args, depth) = take_called(&mut rest, &number)?;
+    let (name, args, after) = take_called(&mut rest, &number)?;
     let mut asked = Vec::new();
     for _ in 0..take_count(&mut rest)? {
         let mut path = Vec::new();
@@ -137,7 +161,7 @@ pub(crate) fn read_type(written: &[u8], number: impl Fn(usize) -> i64) -> Option
         name,
         args,
         asked,
-        depth: number(depth),
+        at: Where::read(&number, after),
     })
 }
 
@@ -148,8 +172,7 @@ pub(crate) struct Type<'a> {
     pub(crate) args: Vec<Handed<'a>>,
     /// The members asked for.
     pub(crate) asked: Vec<Vec<String>>,
-    /// How deep the run is there.
-    pub(crate) depth: i64,
+    pub(crate) at: Where,
 }
 
 /// A name, what goes with it, and how many numbers were asked for.

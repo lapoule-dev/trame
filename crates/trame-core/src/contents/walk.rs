@@ -228,9 +228,10 @@ pub fn contents<'a>(
 enum Part<'a> {
     /// All that a run found.
     Whole(Recorded<'a>),
-    /// The structure at a place, in a run that goes on: [`FIRST`] is still
-    /// being read then.
-    One(Recorded<'a>, At),
+    /// The structure at a place, in a run that goes on, where a function is
+    /// called for this field, when it is known: [`FIRST`] is still being read
+    /// then.
+    One(Recorded<'a>, At, Option<u32>),
 }
 
 use Part::{One, Whole};
@@ -238,7 +239,15 @@ use Part::{One, Whole};
 impl<'a> Part<'a> {
     fn run(self) -> Recorded<'a> {
         match self {
-            Whole(run) | One(run, _) => run,
+            Whole(run) | One(run, ..) => run,
+        }
+    }
+
+    /// The field that a function is called for, in a run that goes on.
+    fn goes_on(self) -> Option<Option<u32>> {
+        match self {
+            Whole(_) => None,
+            One(_, _, called_for) => Some(called_for),
         }
     }
 }
@@ -284,7 +293,8 @@ pub fn with_computed<'a>(
 ) -> Result<Filled<'a>, Unwritten> {
     let steps = most_work(input.len(), parsed.spans.len());
     let run = parsed.recorded();
-    let mut computing = Computing::of((library, known), lowered, run, input, steps);
+    let of = (library, known);
+    let mut computing = Computing::of(of, lowered, Whole(run), input, steps);
     let contents = walk(lowered, Whole(run), input, Some(&mut computing), None)?;
     match computing.values.gave_up() {
         true => Err(Unwritten::TooMuch(TooMuch { steps })),
@@ -306,20 +316,40 @@ pub(crate) fn within<'a>(
     input: &'a [u8],
     steps: &mut u64,
 ) -> Result<Contents<'a>, Unwritten> {
-    part(computed, lowered, Whole(parsed.recorded()), input, steps)
+    let given = part(computed, lowered, Whole(parsed.recorded()), input, steps);
+    Ok(given?.0)
+}
+
+/// What a structure computes that is not known while the file is read.
+pub(crate) struct NotYet {
+    pub(crate) what: Uncomputed,
+    /// Whether what is read with a sequence may need it.
+    pub(crate) needed: bool,
 }
 
 /// The data of the structure at a place, in a run that goes on, as
 /// [`within`] gives that of a file. What holds it is gone through too, when
-/// what it computes may name that: each field on the way takes a step.
+/// what it computes may name that: each field on the way takes a step. A
+/// function is called for the field `called_for`, when it is known.
 pub(crate) fn one_within<'a>(
     computed: Option<(&'a Library, &Arc<Known>)>,
     lowered: &'a Lowered,
-    (run, at): (Recorded<'a>, At),
+    (run, at, called_for): (Recorded<'a>, At, Option<u32>),
     input: &'a [u8],
     steps: &mut u64,
-) -> Result<Contents<'a>, Unwritten> {
-    part(computed, lowered, One(run, at), input, steps)
+) -> Result<Result<Contents<'a>, NotYet>, Unwritten> {
+    let (contents, computing) = part(computed, lowered, One(run, at, called_for), input, steps)?;
+    let Some(computing) = computing else {
+        return Ok(Ok(contents));
+    };
+    let not_yet = |one: &&Uncomputed| matches!(one.why, EvalError::NotYet(_));
+    Ok(match computing.uncomputed.iter().find(not_yet) {
+        Some(what) => Err(NotYet {
+            what: what.clone(),
+            needed: computing.values.may_be_needed(),
+        }),
+        None => Ok(contents),
+    })
 }
 
 fn part<'a>(
@@ -328,12 +358,12 @@ fn part<'a>(
     part: Part<'a>,
     input: &'a [u8],
     steps: &mut u64,
-) -> Result<Contents<'a>, Unwritten> {
+) -> Result<(Contents<'a>, Option<Computing<'a>>), Unwritten> {
     let run = part.run();
     let most = most_work(input.len(), run.spans.len()).min(*steps);
     let mut computing = computed.map(|of| Computing {
         holding: true,
-        ..Computing::of(of, lowered, run, input, most)
+        ..Computing::of(of, lowered, part, input, most)
     });
     let mut room = *steps;
     let contents = walk(lowered, part, input, computing.as_mut(), Some(&mut room));
@@ -350,7 +380,7 @@ fn part<'a>(
         Err(Unwritten::TooMuch(_)) => 0,
         _ => left.unwrap_or(0),
     };
-    contents
+    Ok((contents?, computing))
 }
 
 /// What works out the computed instances while the data is read.
@@ -388,7 +418,7 @@ fn walk<'a>(
     let spans = parsed.spans;
     let whole = room.as_deref().copied().unwrap_or(u64::MAX);
     let mut room = Room { left: room, whole };
-    if let One(_, at @ 1..) = part
+    if let One(_, at @ 1.., _) = part
         && let Some(item) = opaque_at(lowered, parsed, input, at as usize - 1)
     {
         return found_alone(lowered, spans, (item, at), &mut room);
@@ -396,8 +426,8 @@ fn walk<'a>(
     // The first structure holds every field and is closed last. What holds
     // another one is not given.
     let (open, first) = match part {
-        Whole(_) | One(_, FIRST) => (Vec::new(), (FIRST, spans.len(), Holds::Named, None)),
-        One(_, at) => {
+        Whole(_) | One(_, FIRST, _) => (Vec::new(), (FIRST, spans.len(), Holds::Named, None)),
+        One(_, at, _) => {
             let named = computing.is_some() || names_its_way(lowered, spans, at);
             let holding = match named {
                 true => holding(lowered, spans, at, &mut room)?,
@@ -440,8 +470,8 @@ fn walk<'a>(
     };
     let still = match part {
         Whole(_) => false,
-        One(_, FIRST) => true,
-        One(_, at) => spans[at as usize - 1].is_open(),
+        One(_, FIRST, _) => true,
+        One(_, at, _) => spans[at as usize - 1].is_open(),
     };
     walk.open(None, first)?;
     if let Some(open) = walk.open.last_mut() {
@@ -1147,13 +1177,14 @@ impl<'a> Computing<'a> {
     fn of(
         (library, known): (&'a Library, &Arc<Known>),
         lowered: &'a Lowered,
-        run: Recorded<'a>,
+        part: Part<'a>,
         input: &'a [u8],
         steps: u64,
     ) -> Computing<'a> {
-        let spans = Spans::of(lowered, run, input, Arc::clone(known));
+        let (run, known) = (part.run(), Arc::clone(known));
+        let spans = Spans::of(lowered, run, input, Arc::clone(&known), part.goes_on());
         Computing {
-            values: Values::new(library, Arc::clone(known), spans, &lowered.unread, steps),
+            values: Values::new(library, known, spans, &lowered.unread, steps),
             lowered,
             run,
             uncomputed: Vec::new(),

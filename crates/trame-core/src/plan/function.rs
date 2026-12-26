@@ -292,7 +292,7 @@ pub enum Handed<'a> {
 }
 
 /// Why something that a function was to be handed is not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unhanded {
     /// It is not bytes of the run, nor a list that the run made, nor a
     /// structure that it read.
@@ -302,6 +302,15 @@ pub enum Unhanded {
     /// The structure holds what has no value, as a text that its encoding
     /// does not read.
     NoValue,
+    /// What the structure computes from the rest of the file, which is not
+    /// known where the function is called.
+    NotYet {
+        /// Which it is, and why.
+        what: String,
+        /// Whether the file may need what the function is called for: it is
+        /// no instance that nothing asks for.
+        needed: bool,
+    },
 }
 
 /// A run as it is where a function is called.
@@ -313,6 +322,9 @@ pub struct SoFar<'a> {
     pub found: Recorded<'a>,
     /// How many levels of [`MAX_DEPTH`](super::MAX_DEPTH) the run is not in.
     pub levels: usize,
+    /// The first field that is read in what the function gives, when one is:
+    /// index into [`Plan::fields`].
+    pub called_for: Option<u32>,
 }
 
 /// What gives the data of a structure while a file is read, for the
@@ -613,11 +625,30 @@ pub enum Broken {
     /// handed a structure, and the engine was given nothing that gives the
     /// data of one ([`Functions::telling`]).
     NotTold(String),
+    /// The function of that name, or what reads the type of that name, is
+    /// handed a structure that computes something from the rest of the file.
+    NotYet {
+        name: String,
+        what: String,
+        /// As in [`Unhanded::NotYet`].
+        needed: bool,
+    },
     /// It panicked, saying this.
     Panicked { name: String, said: String },
     /// What reads the type of that name gave up, for this reason: it says
     /// nothing of the bytes.
     GaveUp { name: String, why: String },
+}
+
+impl Broken {
+    /// Whether an instance that a file may do without is left out for this,
+    /// and the run goes on ([`Bound::Reader`](super::Bound::Reader)).
+    pub fn gave_up(&self) -> bool {
+        matches!(
+            self,
+            Broken::GaveUp { .. } | Broken::NotYet { needed: false, .. }
+        )
+    }
 }
 
 impl fmt::Display for Broken {
@@ -631,6 +662,12 @@ impl fmt::Display for Broken {
                 f,
                 "`{name}` is handed a structure, and nothing was given that tells its data"
             ),
+            Broken::NotYet { name, what, .. } => {
+                write!(
+                    f,
+                    "`{name}` is handed a structure that is not whole: {what}"
+                )
+            }
             Broken::GaveUp { name, why } => {
                 write!(f, "reading the type `{name}` was given up: {why}")
             }
@@ -705,7 +742,7 @@ type Names<'a> = fn(&'a Decoder) -> Option<&'a str>;
 impl Op {
     /// The first field that this operation is written with, in the rule
     /// that it is in.
-    fn first_field(&self) -> Option<u32> {
+    pub fn first_field(&self) -> Option<u32> {
         match self {
             Op::Field { field, .. } => Some(*field),
             _ => self.parts().find_map(Op::first_field),

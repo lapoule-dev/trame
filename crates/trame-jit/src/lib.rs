@@ -689,7 +689,7 @@ impl Host<'_> {
             Over::Steps => emit::TOO_LONG,
             Over::Bytes => emit::TOO_MUCH,
             Over::Function(broken) => {
-                let gave_up = matches!(broken, Broken::GaveUp { .. });
+                let gave_up = broken.gave_up();
                 self.broken = Some(broken);
                 match gave_up {
                     true => emit::GAVE_UP,
@@ -850,7 +850,7 @@ unsafe extern "C" fn decode(
         context.steps -= steps;
         return found.map_or(emit::FAIL, |spans| spans as i64);
     }
-    let (named, args, depth, typed);
+    let (named, args, at, typed);
     // What the run recorded so far, for a function that is handed some of
     // it.
     let spans = match kind {
@@ -891,7 +891,7 @@ unsafe extern "C" fn decode(
             // `written`, one after the other, and no other is asked for. As
             // for the number of a codec below: there is no other writing.
             match function::read(written, number) {
-                Some(read) => (named, args, depth) = read,
+                Some(read) => (named, args, at) = read,
                 None => return emit::FAIL,
             }
             How::Function {
@@ -899,13 +899,14 @@ unsafe extern "C" fn decode(
                 name: named,
                 args: &args,
                 spans,
-                levels: levels(depth),
+                levels: levels(at.depth),
+                called_for: at.called_for,
             }
         }
         decoding::TYPE => {
             // SAFETY: as for a function, in `Emit::op`.
             let written = unsafe { std::slice::from_raw_parts(a as *const u8, b as usize) };
-            // As for a function, and after those how deep the run is.
+            // As for a function, and after those where the run calls it.
             match function::read_type(written, number) {
                 Some(read) => typed = read,
                 None => return emit::FAIL,
@@ -916,7 +917,8 @@ unsafe extern "C" fn decode(
                 args: &typed.args,
                 asked: &typed.asked,
                 spans,
-                levels: levels(typed.depth),
+                levels: levels(typed.at.depth),
+                called_for: typed.at.called_for,
             })
         }
         // The number of a codec is its place among all of them.
@@ -1224,9 +1226,9 @@ impl Program {
         // these are the address and the length of what `emit` wrote for
         // that call in the same tables, and the code has just written
         // in `given` the one or two numbers of each argument that says,
-        // and how deep the run is: a checked plan hands `MAX_ARGS`
-        // arguments at most, and `given` has more places than two for
-        // each and that one, which `emit` asserts. A type that is not in
+        // and the two that say where it is: a checked plan hands
+        // `MAX_ARGS` arguments at most, and `given` has places for two
+        // of each and these, which `emit` asserts. A type that is not in
         // the plan is said the same way. For both, `decode` reads the
         // spans below `span_len`, each of which the code wrote whole
         // before it counted it.

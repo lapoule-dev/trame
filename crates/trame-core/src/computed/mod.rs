@@ -74,6 +74,7 @@ mod places;
 mod quick;
 mod related;
 mod spans;
+mod still;
 mod streams;
 mod told;
 mod truths;
@@ -398,6 +399,8 @@ pub struct Values<'a, S> {
     /// What may be asked for while an array is read, by the type that has the
     /// array and the place of its field there.
     asked_with: RefCell<Places<(usize, usize), growing::Asked<'a>>>,
+    /// The structures that are still being read, once one was asked for.
+    still: RefCell<Option<Vec<still::Still>>>,
 
     /// How deep the expressions in progress nest.
     depth: Cell<usize>,
@@ -462,6 +465,7 @@ impl<'a, S: Source> Values<'a, S> {
             naming: OnceCell::new(),
             may_ask: RefCell::default(),
             asked_with: RefCell::default(),
+            still: RefCell::default(),
             depth: Cell::new(0),
             left: Cell::new(steps),
             gave_up: Cell::new(false),
@@ -937,7 +941,7 @@ impl<'a, S: Source> Values<'a, S> {
         if instance.is_some() && self.may_hide(&name) {
             return Err(EvalError::TooDeep);
         }
-        let Some(found) = self.source.member(at, &name, instance)? else {
+        let Some(found) = self.found_in(at, place)? else {
             // An instance that could not be read is an error.
             return Ok(Value::Obj(instance.map_or(NOTHING, |_| NONE)));
         };
@@ -1300,8 +1304,7 @@ impl<'a, S: Source> Values<'a, S> {
                 Ok(value)
             }
             Handle::Array(at) => {
-                let count = self.source.count(at);
-                self.spend(count)?;
+                let count = self.count_once_more(at)?;
                 let element = |index| self.given_within(self.element_of(at, index)?, lists + 1);
                 Ok(Value::Array(
                     (0..count).map(element).collect::<Result<_, _>>()?,

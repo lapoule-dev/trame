@@ -48,9 +48,11 @@
 //!   sequence asks for, or by a structure beside.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use super::names::{asked_by, each_name, name_of};
 use super::spans::Spans;
+use super::still::not_yet;
 use super::{
     At, DEPTH, Evaluated, Handle, Held, Holding, Item, NONE, Place, STREAM, Source, Stop, Values,
     When, handle, unsupported,
@@ -64,6 +66,9 @@ use crate::model::{Attr, Extent, InstanceBody, Terminator, What};
 /// How many structures inside one another are walked along to find who asks
 /// first. An expression of the innermost still fits in [`DEPTH`].
 const INSIDE: usize = DEPTH - MAX_DEPTH;
+
+/// Where the stream of a structure that is still being read stands.
+const STANDS: &str = "where a stream that is still read stands";
 
 /// Where a stream stands.
 #[derive(Clone, Copy)]
@@ -104,16 +109,21 @@ impl<'a, S: Source> Values<'a, S> {
                 return Ok(at);
             }
             if self.elsewhere(held).is_some() {
-                let stream = self.beside(Item::Io(at), || self.named_stream(at))?;
-                return match stream {
-                    Value::Obj(stream) => match Handle::of(stream) {
-                        Handle::Stream(owner) => Ok(owner),
-                        _ => unsupported("`io` that is no stream"),
-                    },
-                    _ => unsupported("`io` that is no stream"),
-                };
+                return self.named_owner(at);
             }
             at = held.by;
+        }
+    }
+
+    /// The structure whose stream the key `io` names, for the one read in it.
+    pub(super) fn named_owner(&self, at: At) -> Result<At, EvalError> {
+        let stream = self.beside(Item::Io(at), || self.named_stream(at))?;
+        match stream {
+            Value::Obj(stream) => match Handle::of(stream) {
+                Handle::Stream(owner) => Ok(owner),
+                _ => unsupported("`io` that is no stream"),
+            },
+            _ => unsupported("`io` that is no stream"),
         }
     }
 
@@ -255,7 +265,10 @@ impl<'a, S: Source> Values<'a, S> {
                 false => return Ok(said(found, held.attr)),
             }
         }
-        Ok(!spans.range(at).is_empty())
+        match spans.is_open(at) {
+            true => not_yet(STANDS),
+            false => Ok(!spans.range(at).is_empty()),
+        }
     }
 
     /// What a stream says of itself, asked from a place.
@@ -338,6 +351,7 @@ impl<'a, S: Source> Values<'a, S> {
     /// ([`Stand::told`]).
     pub(super) fn rest(&self, at: At) -> Evaluated {
         match self.source.spans() {
+            Some(_) if self.reads_on(at)? => not_yet(STANDS),
             Some(spans) => self.last_read(spans, at)?.told(),
             None => unknown("pos"),
         }
@@ -427,28 +441,14 @@ impl<'a, S: Source> Values<'a, S> {
     }
 
     /// The addresses of the stream of a structure that has one of its own.
-    pub(super) fn stream_range(
-        &self,
-        spans: &Spans,
-        owner: At,
-    ) -> Result<std::ops::Range<u64>, EvalError> {
-        if spans.is_open(owner) {
-            return unsupported("the size of a stream that is still read");
-        }
-        let all = spans.range(owner);
-        let held = self.structure(owner).held;
-        let Some((extent, None)) =
-            held.and_then(|held| Some((held.attr.extent.as_ref()?, held.attr.process.as_ref())))
-        else {
-            return Ok(all);
-        };
-        // The bytes that are counted, less what is taken off their end.
-        match (extent, spans.between(all.start, all.end)) {
-            (Extent::Sized { .. }, Some(bytes)) => {
-                let kept = kept(bytes, &cut(extent, false, 1)).len();
-                Ok(all.start..all.start + kept as u64)
-            }
-            _ => Ok(all),
+    pub(super) fn stream_range(&self, spans: &Spans, owner: At) -> Result<Range<u64>, EvalError> {
+        match spans.is_open(owner) {
+            true => Ok(self.still_given(spans, owner)?.1),
+            false => Ok(kept_of(
+                spans,
+                spans.range(owner),
+                self.structure(owner).held,
+            )),
         }
     }
 
@@ -485,6 +485,9 @@ impl<'a, S: Source> Values<'a, S> {
         let Some(spans) = self.source.spans() else {
             return Err(asked_when("pos"));
         };
+        if self.reads_on(at)? {
+            return not_yet(STANDS);
+        }
         let ty = self.ty(self.structure(at).ty);
         let naming = self.naming(&ty.instances[index].id);
         let through = |name: &&str| self.known.asked(name) == Some(true);
@@ -774,9 +777,11 @@ impl<'a, S: Source> Values<'a, S> {
         at: At,
         held: Holding<'a>,
     ) -> Result<Stand, EvalError> {
-        let range = taken_from(spans, at, held.attr);
-        let (Some(std::ops::Range { start, mut end }), Some(field)) = (range, spans.field(at))
-        else {
+        let range = match held.attr.process {
+            None if spans.is_open(at) => Some(self.still_given(spans, at)?.0),
+            _ => taken_from(spans, at, held.attr),
+        };
+        let (Some(Range { start, mut end }), Some(field)) = (range, spans.field(at)) else {
             return Err(asked_when("pos"));
         };
         let bits_left = match field.reading {
@@ -897,6 +902,20 @@ enum Part<'a> {
     Elements(At, usize, Holding<'a>),
 }
 
+/// The addresses that a stream has of those of the field it is given: less
+/// what is taken off their end, when they are counted.
+pub(super) fn kept_of(spans: &Spans, all: Range<u64>, held: Option<Holding>) -> Range<u64> {
+    let counted = held.filter(|held| held.attr.process.is_none());
+    let extent = counted.and_then(|held| held.attr.extent.as_ref());
+    match (extent, spans.between(all.start, all.end)) {
+        (Some(extent @ Extent::Sized { .. }), Some(bytes)) => {
+            let kept = kept(bytes, &cut(extent, false, 1)).len();
+            all.start..all.start + kept as u64
+        }
+        _ => all,
+    }
+}
+
 /// Whether a field is a number or bits. One that a choice takes stands by
 /// itself in its stream, whatever is said of the bytes of its field.
 fn is_number(reading: &Reading) -> bool {
@@ -910,7 +929,7 @@ fn is_undecoded(reading: &Reading) -> bool {
 }
 
 /// The addresses that a field takes, in the stream it is read from.
-pub(super) fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<std::ops::Range<u64>> {
+pub(super) fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<Range<u64>> {
     let undecoded = (spans.field(at)).is_some_and(|field| is_undecoded(&field.reading));
     match attr.process {
         Some(_) if !undecoded => spans.decoded_from(at),

@@ -62,6 +62,8 @@ pub enum EvalError {
     /// number, bytes that are not valid in the encoding.
     Invalid(String),
     Unsupported(String),
+    /// A value that a file has, asked for before that is read.
+    NotYet(String),
     TooDeep,
 }
 
@@ -78,6 +80,7 @@ impl fmt::Display for EvalError {
             }
             EvalError::Invalid(what) => write!(f, "invalid {what}"),
             EvalError::Unsupported(what) => write!(f, "unsupported {what}"),
+            EvalError::NotYet(what) => write!(f, "not known yet: {what}"),
             EvalError::TooDeep => f.write_str("expression too deep"),
         }
     }

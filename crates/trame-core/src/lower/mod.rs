@@ -588,7 +588,8 @@ pub enum Missing {
     /// all that is tried in the file.
     TooMuch,
     /// What reads a type that the description does not define gave up: it
-    /// met a bound of its own.
+    /// met a bound of its own. Or a function is handed a structure that
+    /// computes something from what is not read yet.
     GaveUp,
 }
 

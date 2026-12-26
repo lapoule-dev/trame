@@ -550,10 +550,7 @@ impl Stop {
             Stop::TooDeep => Some(Bound::Depth),
             Stop::TooLong => Some(Bound::Steps),
             Stop::TooMuch => Some(Bound::Decoded),
-            Stop::Broken => match broken {
-                Some(Broken::GaveUp { .. }) => Some(Bound::Reader),
-                _ => None,
-            },
+            Stop::Broken => broken.is_some_and(Broken::gave_up).then_some(Bound::Reader),
             Stop::Fail | Stop::TooMany => None,
         }
     }
@@ -1191,7 +1188,7 @@ impl<W: Watch> Machine<'_, W> {
         slots: &mut F,
         at: Place,
     ) -> Step {
-        let index = self.stream::<S, F>(decoder, slots, at)?;
+        let index = self.stream::<S, F>(decoder, body, slots, at)?;
         let (pos, limit) = (at.pos as u64, at.limit as u64);
         let stream = self.streams.get(index);
         let (start, len) = (stream.start as usize, stream.bytes.len());
@@ -1234,6 +1231,7 @@ impl<W: Watch> Machine<'_, W> {
     fn stream<const S: bool, F: Slots + ?Sized>(
         &mut self,
         decoder: &Decoder,
+        body: &Op,
         slots: &F,
         at: Place,
     ) -> Step {
@@ -1257,6 +1255,7 @@ impl<W: Watch> Machine<'_, W> {
                     args: &args,
                     spans: &self.spans,
                     levels,
+                    called_for: body.first_field(),
                 }
             }
             Decoder::Type {
@@ -1272,6 +1271,7 @@ impl<W: Watch> Machine<'_, W> {
                     asked,
                     spans: &self.spans,
                     levels,
+                    called_for: body.first_field(),
                 })
             }
         };
