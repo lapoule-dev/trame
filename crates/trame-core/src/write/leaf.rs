@@ -172,19 +172,8 @@ fn number(lowered: &Lowered, field: &Field, prim: Prim, value: &Put) -> Result<V
                 Put::Int(whole) => number as i128 == *whole,
                 _ => true,
             };
-            // A value says that one is no number, and not which of these it is.
-            let value = if number.is_nan() { f64::NAN } else { number };
-            let single = value as f32;
-            let is_lost = prim.size() == 4
-                && (single.is_infinite() != value.is_infinite()
-                    || (single == 0.0) != (value == 0.0));
-            if is_lost || !is_exact {
-                return Err(format!("{value:?} does not fit in {}", prim.name()));
-            }
-            match prim.size() {
-                4 => u64::from((value as f32).to_bits()),
-                _ => value.to_bits(),
-            }
+            let word = prim.float(number).filter(|_| is_exact);
+            word.ok_or_else(|| format!("{number:?} does not fit in {}", prim.name()))?
         }
         (Kind::Unsigned, value) => {
             let number = whole(lowered, field, value)?;
@@ -200,6 +189,32 @@ fn number(lowered: &Lowered, field: &Field, prim: Prim, value: &Put) -> Result<V
         Ok(()) => Ok(bytes),
         Err(_) => Err(does_not_fit(whole(lowered, field, value)?, prim)),
     }
+}
+
+/// The bytes of numbers that follow one another, at once. Nothing when one of
+/// them is told in another way than as a number, in digits of ten for a whole
+/// one, or does not fit: each by itself then says.
+pub(super) fn column<'p>(prim: Prim, values: impl Iterator<Item = &'p Put>) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let written = match prim.kind() {
+        Kind::Float => {
+            let float = |value: &Put| match value {
+                Put::Float(number) => Some(*number),
+                value => value.written()?.parse().ok(),
+            };
+            let all: Vec<f64> = values.map(float).collect::<Option<_>>()?;
+            prim.write_floats(&all, &mut bytes)
+        }
+        _ => {
+            let whole = |value: &Put| match value {
+                Put::Int(number) => i64::try_from(*number).ok(),
+                value => value.written()?.parse().ok(),
+            };
+            let all: Vec<i64> = values.map(whole).collect::<Option<_>>()?;
+            prim.write_wholes(&all, &mut bytes)
+        }
+    };
+    written.ok().map(|()| bytes)
 }
 
 fn does_not_fit(number: i128, prim: Prim) -> String {

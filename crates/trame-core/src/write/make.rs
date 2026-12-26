@@ -942,6 +942,12 @@ impl<'a> Maker<'_, 'a> {
                     ..node
                 },
             );
+            if let Some(bytes) = self.column(&fields[each as usize].reading, &items) {
+                self.put(cursor.window, cursor.at, &bytes, None, node)?;
+                cursor.at += bytes.len();
+                self.nodes[node].end = cursor.at;
+                return Ok(());
+            }
             for (index, at) in items.iter().enumerate() {
                 let given = self.values.source().get(*at).unwrap_or(&Put::Null);
                 let of = &fields[each as usize];
@@ -972,6 +978,23 @@ impl<'a> Maker<'_, 'a> {
         }
         self.nodes[node].end = cursor.end();
         Ok(())
+    }
+
+    /// The bytes of all the elements of a column at once, when none of them is
+    /// to be looked at by itself.
+    fn column(&self, each: &Reading, items: &[At]) -> Option<Vec<u8>> {
+        let Reading::Number(prim) = each else {
+            return None;
+        };
+        let is_spelled = |at: &At| {
+            let left = self.beside.get(at);
+            left.is_some_and(|left| left.spelled.is_some())
+        };
+        if self.original.is_some() || !self.beside.is_empty() && items.iter().any(is_spelled) {
+            return None;
+        }
+        let given = |at: &At| self.values.source().get(*at).unwrap_or(&Put::Null);
+        leaf::column(*prim, items.iter().map(given))
     }
 
     /// Writes a field that is not repeated, or an element.

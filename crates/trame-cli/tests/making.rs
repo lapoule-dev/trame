@@ -102,6 +102,14 @@ fn a_value_gives_the_bytes_of_its_field() {
         seq: [{id: a, type: a}], types: {a: {seq: [{id: b, type: u1}]}} => {a: {b: 7}} => 07
         => {a: 7} => a: it holds others: they are asked for
         seq: [{size: 1}, {id: a, type: u1}] => {_unnamed0: ff, a: 1} => ff01
+        ## Numbers that follow one another, each told in its own way.
+        seq: [{id: a, type: u2, repeat: expr, repeat-expr: 3}] => {a: [1, -2, 3]} => a[1]: -2 does not fit in u2be
+        => {a: [1, 2, 65535]} => 00010002ffff
+        => {a: [1, 0x10, 3]} => 000100100003
+        => {a: [1, 65536, 3]} => a[1]: 65536 does not fit in u2be
+        => {a: [1, two, 3]} => a[1]: a whole number is asked for
+        seq: [{id: a, type: f4le, repeat: eos}] => {a: [1, -0.5, 1e2]} => 0000803f000000bf0000c842
+        => {a: [1, 1e99]} => a[1]: 1e99 does not fit in f4le
         ",
     );
 }
