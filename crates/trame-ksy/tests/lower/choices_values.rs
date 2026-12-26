@@ -765,7 +765,7 @@ fn a_copy_is_the_type_that_is_handed_and_seen() {
             "",
         ),
         r#"
-        n => 02 02 01 '.' => refused: t/z: expr/cast to a type that is handed values of several sorts
+        n => 02 02 01 '.' => {"n":2,"a":{"a":2},"x":{"v":1},"z":"2e"}
         a => 02 02 01 '.' => {"n":2,"a":{"a":2},"x":{"v":1},"z":"2e"}
         => 03 02 01 => no match
         "#,

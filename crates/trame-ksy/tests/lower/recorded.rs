@@ -419,6 +419,23 @@ fn a_number_is_not_counted_as_one_more_field() {
     assert_eq!(row("v: {value: a + 1}"), row("v: {value: '\"v\"'}"));
 }
 
+/// Which copy of a type a file has read is asked by an instance that the
+/// lowering adds: the description has none of that name.
+#[test]
+fn what_asks_which_copy_of_a_type_was_read_is_not_recorded() {
+    let source = r#"
+seq:
+  - {id: n, type: u1}
+  - {id: x, type: {switch-on: n, cases: {1: taker(5), 2: 'taker("a")'}}}
+  - {id: z, size: x.as<taker>.len}
+instances:
+  v: {value: '$'}
+types:
+  taker: {params: [{id: p, type: any}], seq: [{id: len, type: u1}]}
+"#;
+    records(&described(source), "02 01 07", "n + 1 => t/v 3");
+}
+
 /// Fields of several widths, at the bounds of 64 bits more often than not,
 /// and instances made of them and of one another.
 fn drawn_numbers(c: &mut Choices) -> (String, Vec<u8>) {
