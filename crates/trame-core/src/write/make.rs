@@ -44,8 +44,16 @@ use unplaced::is_unplaced;
 use window::Windows;
 
 /// How many bytes of a file may be said by no value: the room that a size or
-/// a position leaves.
-const ROOM: usize = 1 << 28;
+/// a position leaves, and the zeros up to the length that is given for a file
+/// ([`Rest::long`]).
+pub(super) const ROOM: usize = 1 << 28;
+
+/// Why so many bytes more that no value says are not made, where there is
+/// `room` for fewer: how many there would be in all, which is past [`ROOM`].
+pub(super) fn no_room(more: usize, room: usize) -> String {
+    let all = more.saturating_sub(room).saturating_add(ROOM);
+    format!("{all} bytes that no value says: a file is made with {ROOM} of them at most")
+}
 
 /// How many times a file is made to find how long it is, when positions are
 /// counted from its end.
@@ -365,8 +373,10 @@ fn make_from(
         again -= 1;
         let (made, last, short) = match made {
             // They stand on others, which are at the end too.
+            // A length that was given is not added to: nothing is placed
+            // then. The others are those of what was made.
             Err(_) if held > 0 && again > 0 => {
-                long = long.map(|long| long + held);
+                long = long.map(|long| long.saturating_add(held));
                 continue;
             }
             made => made?,
@@ -624,7 +634,7 @@ impl<'m, 'a> Maker<'m, 'a> {
         }
         match self.room.checked_sub(more) {
             Some(room) => self.room = room,
-            None => return self.at(node, "", "there is no room for it where it stands"),
+            None => return self.at(node, "", no_room(more, self.room)),
         }
         Ok(())
     }
@@ -785,7 +795,10 @@ impl<'m, 'a> Maker<'m, 'a> {
             self.drop_beside(of, false, why);
             return Ok(());
         }
-        self.reach(window, end + after, node)?;
+        let Some(all) = end.checked_add(after) else {
+            return self.at(node, "", no_room(after, self.room));
+        };
+        self.reach(window, all, node)?;
         self.windows[window].is_filled = true;
         let places = places.into_iter().map(|place| place.start).chain([end]);
         for (at, gap) in places.zip(given.gaps.iter().chain(&given.after)) {

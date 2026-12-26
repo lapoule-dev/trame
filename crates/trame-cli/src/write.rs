@@ -397,15 +397,22 @@ impl Parser {
     ) -> Result<Made, NotWritten> {
         let mut made = writer.make(data, how.rest);
         let mut dropped = Vec::new();
+        // The bytes that are given by their place in the file go when they
+        // are of other values, and when the file is not as long with them as
+        // it is said to be.
+        let unplaced = |why: &Unmade| match &why.refused {
+            Refused::OtherRest => Some(OTHER.to_string()),
+            long => not_long(long).map(|why| format!("its bytes, with its size: {why}")),
+        };
         if let (Err(why), Some(rest), true) = (&made, how.rest, how.adjust)
-            && why.refused == Refused::OtherRest
+            && let Some(why) = unplaced(why)
         {
             let rest = Rest {
                 other: None,
                 ..rest.clone()
             };
             made = writer.make(data, Some(&rest));
-            let (path, why) = (String::new(), OTHER.into());
+            let path = String::new();
             dropped.push(Dropped {
                 path,
                 is_spelled: false,
@@ -612,6 +619,31 @@ pub(crate) fn path(lowered: &Lowered, parsed: &Parsed, field: usize) -> String {
     out
 }
 
+/// Why the length that is given for a file is not one that it has, when that
+/// is why it is refused.
+fn not_long(refused: &Refused) -> Option<String> {
+    let bytes = |made: &usize| if *made == 1 { "byte" } else { "bytes" };
+    match refused {
+        Refused::Length { given, made, most } => {
+            let why = match given < made {
+                true => "which of them go is not said".to_string(),
+                false => format!("it is {most} at most"),
+            };
+            let bytes = bytes(made);
+            Some(format!(
+                "{given} is given, and the values make {made} {bytes}: {why}"
+            ))
+        }
+        Refused::Pieces { given, made } => {
+            let bytes = bytes(made);
+            Some(format!(
+                "{given} is given, and the values make {made} {bytes} with {REST}.bytes"
+            ))
+        }
+        _ => None,
+    }
+}
+
 fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
     let path = |field: &usize| path(lowered, parsed, *field);
     let number = |said: &Said, wanted: &i128| match said {
@@ -707,6 +739,10 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
             )
         }
         Refused::OtherRest => format!("{REST}: {OTHER}"),
+        Refused::Length { .. } | Refused::Pieces { .. } => {
+            let why = not_long(refused).unwrap_or_default();
+            format!("{REST}.size: {why}")
+        }
         Refused::Endless => "sizes and positions that never settle".into(),
     }
 }

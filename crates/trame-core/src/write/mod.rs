@@ -329,6 +329,20 @@ pub enum Refused {
     Endless,
     /// What the values do not say of the file is of other values.
     OtherRest,
+    /// The length that is given for the file ([`Rest::long`]) is not one that
+    /// it can have, with the bytes that its values `made`: it is shorter, and
+    /// nothing says which of them go, or it is longer than `most`, which is
+    /// as far as the zeros that no value says may go.
+    Length {
+        given: usize,
+        made: usize,
+        most: usize,
+    },
+    /// The length that is given for the file is not that of what its values
+    /// make with the pieces that are given for it in their places, which is
+    /// `made`: one of them is not as long as what it stands for, so that they
+    /// say how long the file is.
+    Pieces { given: usize, made: usize },
 }
 
 /// A file that was made from its values.
@@ -791,7 +805,7 @@ impl<'a> Writer<'a> {
             return Ok(made);
         };
         let file = rest.put_in(made.written.bytes);
-        made.written.bytes = file.ok_or_else(|| Unmade::early(Refused::OtherRest))?;
+        made.written.bytes = file.map_err(Unmade::early)?;
         if rest.other.is_some() {
             made.unsaid = None;
             made.is_whole = false;
