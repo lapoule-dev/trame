@@ -55,7 +55,9 @@
 //! named, `packets` for a capture, and what is before it is not printed. A
 //! format whose elements cannot be read without the whole file is refused,
 //! with what needs it. A file that ends within an element, or that has bytes
-//! that are none, is told once what is before was printed.
+//! that are none, is told once what is before was printed. Where the elements
+//! end by a condition, as the chunks of an image do, the bytes that come
+//! after the last one are told once the file ends: they are not read.
 //!
 //! `check` builds no data. It prints one line for each file: how many of
 //! its bytes the description reads, or that it is not what the description
@@ -712,6 +714,14 @@ fn elements(field: &str, parser: &Parser, file: &Path) -> ExitCode {
         if let Some(why) = failed {
             return fail(&why);
         }
+    }
+    let after = each.after();
+    if !after.is_empty() {
+        let (count, at) = (after.len(), after.start);
+        let file = file.display();
+        eprintln!(
+            "trame: {file}: {count} bytes after the last element, at byte {at}, are not read"
+        );
     }
     match each.end() {
         Ok(_) => ExitCode::SUCCESS,

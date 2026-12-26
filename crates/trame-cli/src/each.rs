@@ -10,14 +10,20 @@
 //! more of it, once there are as many bytes as it is known to want. The
 //! packets of a capture say how long they are, and are read once.
 //!
+//! A list may end at an element that a condition finds, as the chunks of an
+//! image do. What comes after that one is not read, and
+//! [`Each::after`] says where it is.
+//!
 //! Not every description can be read so: [`elements`] says which, and why
 //! not. Those that can give the same elements as the whole file does.
 
 use std::fmt;
+use std::ops::Range;
 
 use trame_core::computed::Uncomputed;
 use trame_core::contents::Item;
 use trame_core::lower::{Field, Given, LeftOut, Reading, lower_given};
+use trame_core::model::Library;
 use trame_core::model::elements::{Whole, elements};
 use trame_core::plan::Parsed;
 
@@ -102,6 +108,13 @@ pub struct Each<'p> {
     whole: &'p Parser,
     /// What reads the elements that are whole, and leaves the rest.
     parser: Parser,
+    /// What reads the last one, when a condition says which it is: the one
+    /// before leaves it.
+    last: Option<Parser>,
+    /// Whether the elements may end where the file does.
+    is_to_end: bool,
+    /// How many bytes came after the last element, once it was read.
+    after: Option<usize>,
     field: String,
     /// The bytes before the first element, once they are there, then those
     /// that are not read yet.
@@ -125,23 +138,25 @@ impl Parser {
         if field.is_some_and(|field| field != elements.field) {
             return Err(NotEach::Other { is: elements.field });
         }
-        // They were given to the same type.
-        let given = Given::of(&elements.library, &self.params);
-        let given = given.map_err(|_| NotEach::Damaged)?;
-        let refused = |refused| NotEach::Parser(Error::Refused(refused));
-        let lowered = lower_given(&given).map_err(refused)?;
-        let units = Units::new().side_by_side(batch::cores());
-        let held = (elements.library.clone(), lowered);
-        let parser = Parser::start(
-            held,
-            self.given.clone(),
-            self.engine,
-            &self.functions,
-            units,
-        );
+        let parser = |library: Library| {
+            // They were given to the same type.
+            let given = Given::of(&library, &self.params);
+            let given = given.map_err(|_| NotEach::Damaged)?;
+            let refused = |refused| NotEach::Parser(Error::Refused(refused));
+            let lowered = lower_given(&given).map_err(refused)?;
+            drop(given);
+            let units = Units::new().side_by_side(batch::cores());
+            let held = (library, lowered);
+            let given = self.given.clone();
+            let parser = Parser::start(held, given, self.engine, &self.functions, units);
+            parser.map_err(NotEach::Parser)
+        };
         Ok(Each {
             whole: self,
-            parser: parser.map_err(NotEach::Parser)?,
+            parser: parser(elements.library)?,
+            last: elements.last.map(parser).transpose()?,
+            is_to_end: elements.is_to_end,
+            after: None,
             field: elements.field,
             bytes: Vec::new(),
             head: None,
@@ -165,52 +180,90 @@ impl Each<'_> {
         self.bytes.len()
     }
 
+    /// The bytes of the file that came after its last element, which are not
+    /// read: none while there may be another element.
+    pub fn after(&self) -> Range<usize> {
+        let end = self.gone + self.bytes.len();
+        end..end + self.after.unwrap_or(0)
+    }
+
     /// The elements that are whole once these bytes are there, after those
     /// that were given before.
     pub fn more(&mut self, bytes: &[u8]) -> Read {
-        self.bytes.extend(bytes);
         let mut read = Read::default();
+        if let Some(after) = &mut self.after {
+            *after += bytes.len();
+            return read;
+        }
+        self.bytes.extend(bytes);
         let went = self.go_on(&mut read).and_then(|()| self.wait());
         read.stopped = went.err();
         read
     }
 
-    /// Reads what elements there are.
+    /// Reads what elements there are, and then the one that ends them.
     fn go_on(&mut self, read: &mut Read) -> Result<(), Stopped> {
         if self.bytes.len() < self.wants {
             return Ok(());
         }
+        self.read_by(false, read)?;
+        if let (Some(_), Some(head)) = (&self.last, self.head)
+            && self.bytes.len() > head
+            && self.read_by(true, read)?
+        {
+            self.after = Some(self.bytes.len() - head);
+            self.bytes.truncate(head);
+        }
+        Ok(())
+    }
+
+    /// Reads what elements there are before the last one, or the last one:
+    /// not when what is there is not whole, or is something else.
+    fn read_by(&mut self, is_last: bool, read: &mut Read) -> Result<bool, Stopped> {
         let failed = |why| Stopped::Failed(Failed::Run(why));
-        let Some(fields) = self.parser.fields(&self.bytes).map_err(failed)? else {
-            return Ok(());
+        let by = match &self.last {
+            Some(last) if is_last => last,
+            _ => &self.parser,
+        };
+        let Some(fields) = by.fields(&self.bytes).map_err(failed)? else {
+            return Ok(false);
         };
         let head = match self.head {
             Some(head) => head,
             None => self.start(&fields),
         };
+        let mut count = 0;
         if fields.end > head || self.head.is_none() {
-            *read = self.read(&fields)?;
+            let more = self.read(by, &fields)?;
+            count = more.elements.len();
+            read.elements.extend(more.elements);
+            read.told.extend(more.told);
         }
         if fields.end > head {
             self.bytes.drain(head..fields.end);
             self.gone += fields.end - head;
-            self.count += read.elements.len();
+            self.count += count;
             (self.wants, self.look) = (0, 0);
         }
         self.head = Some(head);
-        Ok(())
+        Ok(true)
     }
 
     /// Says that no more bytes come: how many elements there were, or what
     /// the file ends in.
     pub fn end(self) -> Result<usize, Stopped> {
-        if self.head == Some(self.bytes.len()) {
+        let is_between = self.head == Some(self.bytes.len());
+        let is_over = self.after.is_some() || self.is_to_end && self.count > 0;
+        if is_between && is_over {
             return Ok(self.count);
         }
         let failed = |why| Stopped::Failed(Failed::Run(why));
-        let why = self.whole.explain(&self.bytes).map_err(failed)?;
-        // It is not whole, whatever is told of it.
-        Err(self.not(why))
+        match self.whole.explain(&self.bytes).map_err(failed)? {
+            // It has no elements, and needs none.
+            None if is_between => Ok(self.count),
+            // It is not whole, whatever is told of it.
+            why => Err(self.not(why)),
+        }
     }
 
     /// Where the first element starts, or would.
@@ -230,8 +283,8 @@ impl Each<'_> {
         fields.end
     }
 
-    fn read(&self, fields: &Parsed) -> Result<Read, Stopped> {
-        let values = self.parser.values(&self.bytes, fields);
+    fn read(&self, by: &Parser, fields: &Parsed) -> Result<Read, Stopped> {
+        let values = by.values(&self.bytes, fields);
         let values = values.map_err(Stopped::Failed)?;
         let all = values.contents.root().get(&self.field);
         let items = || -> Box<dyn Iterator<Item = Item<'_>>> {
