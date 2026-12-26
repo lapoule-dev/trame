@@ -1,0 +1,21 @@
+[package]
+name = "trame-score"
+version = "0.0.0"
+description = "The scorer: what a description gains on files, in bits, criterion by criterion"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "trame-score"
+path = "src/main.rs"
+
+[dependencies]
+libm = "0.2.16"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+trame-cli = { path = "../trame-cli" }
+trame-core = { path = "../trame-core" }
+
+[dev-dependencies]
+trame-testing = { path = "../trame-testing" }
