@@ -15,7 +15,7 @@ use trame_core::hash::Hash;
 use trame_core::prim::{Order, Prim};
 use trame_score::Leaf;
 
-use super::format::{Format, Made};
+use super::format::{Format, Made, refuses};
 use super::labels::Kind;
 use super::piece::Role;
 use super::rng::{Rng, mix};
@@ -106,21 +106,9 @@ pub fn stepped(bytes: &mut [u8], order: Order, up: bool) {
 }
 
 impl Format {
-    /// Whether the truth refuses a file: it does not read it to its last
-    /// byte and write it again the same, with all that it reads at a
-    /// position ([`Format::leaves`]), or something that it states of it
-    /// does not hold.
+    /// Whether the truth refuses a file ([`refuses`]).
     pub fn refuses(&self, file: &[u8]) -> bool {
-        if self.leaves(file).is_err() {
-            return true;
-        }
-        let reader = self.reader();
-        match reader.fields(file) {
-            Ok(Some(parsed)) => reader
-                .unheld(file, &parsed)
-                .map_or(true, |unheld| !unheld.is_empty()),
-            _ => true,
-        }
+        refuses(self.reader(), file)
     }
 
     /// The tags that files of the format have.

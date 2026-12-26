@@ -1,0 +1,499 @@
+//! The measures, each on cases written by hand, and the run of a search on
+//! a battery that was written.
+
+use std::io::Write;
+use std::num::NonZero;
+use std::process::{Command, Stdio};
+
+use trame_bench::battery::labels::Part;
+use trame_bench::battery::measure::{Boundaries, Reach, TIME_LIMIT, each, saved, searched};
+use trame_bench::battery::rng::Rng;
+use trame_bench::battery::run::{self, Against, Asked, Document, Measured, Of, Run, mean, means};
+use trame_bench::battery::table::{Battery, DEVELOPMENT};
+use trame_bench::battery::written;
+use trame_testing::tag;
+
+use crate::command::{Scratch, battery};
+
+/// Fields that follow one another from the first byte, by where each ends.
+fn fields(ends: &[usize]) -> Vec<Part> {
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (leaf, end) in ends.iter().enumerate() {
+        parts.push(Part {
+            start,
+            end: *end,
+            leaf: Some(leaf),
+        });
+        start = *end;
+    }
+    parts
+}
+
+fn counted(truth: &[usize], candidate: &[usize]) -> Boundaries {
+    let mut counts = Boundaries::default();
+    counts.add(&fields(truth), &fields(candidate));
+    counts
+}
+
+fn close(one: f64, other: f64) -> bool {
+    (one - other).abs() < 1e-12
+}
+
+#[test]
+fn the_bits_saved_are_a_share_of_those_of_the_null() {
+    assert_eq!(saved(50.0, 100.0), Some(0.5));
+    assert_eq!(saved(100.0, 100.0), Some(0.0));
+    assert_eq!(saved(0.0, 100.0), Some(1.0));
+    // A description that takes more than the null saves less than nothing.
+    assert_eq!(saved(150.0, 100.0), Some(-0.5));
+    // No file: nothing to save a share of.
+    assert_eq!(saved(0.0, 0.0), None);
+    assert_eq!(saved(10.0, 0.0), None);
+}
+
+#[test]
+fn a_candidate_that_is_the_truth_has_every_boundary_and_every_field() {
+    // Three fields of 4, 2 and 4 bytes.
+    let counts = counted(&[4, 6, 10], &[4, 6, 10]);
+    let exact = Boundaries {
+        proposed: 2,
+        real: 2,
+        common: 2,
+        fields: 3,
+        exact: 3,
+    };
+    assert_eq!(counts, exact);
+    assert_eq!((counts.precision(), counts.recall()), (1.0, 1.0));
+    assert_eq!((counts.f1(), counts.exact_share()), (1.0, 1.0));
+}
+
+#[test]
+fn a_candidate_that_cuts_a_field_in_two_has_a_boundary_that_is_not_real() {
+    // The field of 2 bytes is cut after its first.
+    let counts = counted(&[4, 6, 10], &[4, 5, 6, 10]);
+    let cut = Boundaries {
+        proposed: 3,
+        real: 2,
+        common: 2,
+        fields: 3,
+        exact: 2,
+    };
+    assert_eq!(counts, cut);
+    assert!(close(counts.precision(), 2.0 / 3.0));
+    assert_eq!(counts.recall(), 1.0);
+    assert!(close(counts.f1(), 0.8));
+    assert!(close(counts.exact_share(), 2.0 / 3.0));
+}
+
+#[test]
+fn a_candidate_that_merges_two_fields_misses_a_boundary() {
+    // The first two fields are one.
+    let counts = counted(&[4, 6, 10], &[6, 10]);
+    let merged = Boundaries {
+        proposed: 1,
+        real: 2,
+        common: 1,
+        fields: 3,
+        exact: 1,
+    };
+    assert_eq!(counts, merged);
+    assert_eq!((counts.precision(), counts.recall()), (1.0, 0.5));
+    assert!(close(counts.f1(), 2.0 / 3.0));
+    assert!(close(counts.exact_share(), 1.0 / 3.0));
+}
+
+#[test]
+fn a_candidate_that_is_one_field_for_the_file_finds_nothing() {
+    let counts = counted(&[4, 6, 10], &[10]);
+    let one = Boundaries {
+        proposed: 0,
+        real: 2,
+        common: 0,
+        fields: 3,
+        exact: 0,
+    };
+    assert_eq!(counts, one);
+    // None of its boundaries is wrong, as it has none.
+    assert_eq!((counts.precision(), counts.recall()), (1.0, 0.0));
+    assert_eq!((counts.f1(), counts.exact_share()), (0.0, 0.0));
+    // When the truth is one field too, that is all there is to find.
+    let counts = counted(&[10], &[10]);
+    assert_eq!((counts.precision(), counts.recall()), (1.0, 1.0));
+    assert_eq!((counts.f1(), counts.exact_share()), (1.0, 1.0));
+}
+
+#[test]
+fn boundaries_that_are_all_elsewhere_are_all_wrong() {
+    let counts = counted(&[4, 6, 10], &[3, 7, 10]);
+    assert_eq!((counts.common, counts.exact), (0, 0));
+    assert_eq!(
+        (counts.precision(), counts.recall(), counts.f1()),
+        (0.0, 0.0, 0.0)
+    );
+    // The start of a file is no boundary, and its end none either: a
+    // candidate is not credited with them.
+    assert_eq!(counts.proposed, 2);
+    // The ends of a field are found, but not as those of one field.
+    let counts = counted(&[4, 10], &[2, 4, 10]);
+    assert_eq!((counts.common, counts.exact, counts.fields), (1, 1, 2));
+}
+
+#[test]
+fn boundaries_are_counted_over_files_and_not_averaged_file_by_file() {
+    let mut counts = Boundaries::default();
+    // Nothing was counted: nothing is wrong and nothing is missed.
+    assert_eq!((counts.precision(), counts.recall()), (1.0, 1.0));
+    assert_eq!((counts.f1(), counts.exact_share()), (1.0, 1.0));
+    // A file with one boundary, found, and one with nine, of which one.
+    counts.add(&fields(&[4, 8]), &fields(&[4, 8]));
+    let nine: Vec<usize> = (1..=10).collect();
+    counts.add(&fields(&nine), &fields(&[1, 10]));
+    let both = Boundaries {
+        proposed: 2,
+        real: 10,
+        common: 2,
+        fields: 12,
+        exact: 3,
+    };
+    assert_eq!(counts, both);
+    assert_eq!((counts.precision(), counts.recall()), (1.0, 0.2));
+    assert_eq!(counts.exact_share(), 0.25);
+}
+
+fn measured(held_read: usize, saved: f64) -> Measured {
+    Measured {
+        held_read,
+        saved_seen: Some(saved),
+        saved_held: (held_read > 0).then_some(saved / 2.0),
+        wrong_refused: 10,
+    }
+}
+
+fn a_run(seen: usize, held_read: usize, saved: f64, f1: f64) -> Run {
+    Run {
+        seen,
+        stopped: "nothing left".into(),
+        verified: 3,
+        possible: 2,
+        is_null: held_read == 100,
+        outline: "f0: bytes [to the end]\n".into(),
+        candidate: measured(held_read, saved),
+        boundaries: Against {
+            precision: 1.0,
+            recall: f1,
+            f1,
+            exact: f1 / 2.0,
+            counts: Boundaries::default(),
+        },
+        truth: measured(100, 0.5),
+    }
+}
+
+fn of(format: &str, family: &str, runs: Vec<Run>) -> Of {
+    Of {
+        format: format.into(),
+        family: family.into(),
+        level: 1,
+        held: 100,
+        wrong: 40,
+        runs,
+    }
+}
+
+fn document() -> Document {
+    let formats = vec![
+        of(
+            "b_1_1",
+            "b",
+            vec![a_run(1, 0, 0.2, 0.0), a_run(5, 100, 0.4, 1.0)],
+        ),
+        of(
+            "a_1_1",
+            "a",
+            vec![a_run(1, 50, 0.1, 0.5), a_run(5, 50, 0.1, 0.5)],
+        ),
+        of(
+            "b_2_2",
+            "b",
+            vec![a_run(1, 50, 0.4, 0.5), a_run(5, 0, 0.0, 0.0)],
+        ),
+    ];
+    Document {
+        battery: "development".into(),
+        sealed_opened: false,
+        budget: 30,
+        each: 6,
+        time_limit_seconds: 1800,
+        seen: vec![1, 5],
+        means: means(&formats),
+        formats,
+        none: Vec::new(),
+    }
+}
+
+#[test]
+fn the_means_are_by_family_and_by_count_of_files_seen() {
+    assert_eq!(mean(&[]), None);
+    assert_eq!(mean(&[1.0, 2.0, 6.0]), Some(3.0));
+    let document = document();
+    let told: Vec<(&str, usize, usize)> = (document.means.iter())
+        .map(|mean| (mean.family.as_str(), mean.seen, mean.formats))
+        .collect();
+    // The families in the order of the formats, each at each count.
+    assert_eq!(told, [("b", 1, 2), ("b", 5, 2), ("a", 1, 1), ("a", 5, 1)]);
+    let first = &document.means[0];
+    assert_eq!(first.held_read, 0.25);
+    assert!(close(first.saved_seen, 0.3));
+    // Only the format of which a held file is read saves bits on them.
+    assert_eq!(first.saved_held, Some(0.2));
+    assert_eq!((first.f1, first.recall, first.exact), (0.25, 0.25, 0.125));
+    assert_eq!((first.precision, first.wrong_refused), (1.0, 0.25));
+    assert_eq!(
+        (first.truth_saved_seen, first.truth_saved_held),
+        (0.5, 0.25)
+    );
+    assert_eq!(document.means[1].held_read, 0.5);
+    // A family of which no format reads a held file has no bits saved there.
+    let none = means(&[of("c_1_1", "c", vec![a_run(1, 0, 0.2, 0.0)])]);
+    assert_eq!(none[0].saved_held, None);
+}
+
+#[test]
+fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
+    let document = document();
+    let text = serde_json::to_string(&document).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    assert!(!text.contains("sealed"));
+    let table = document.table();
+    let lines: Vec<&str> = table.lines().collect();
+    let of_format = lines
+        .iter()
+        .filter(|line| line.starts_with("| b_") || line.starts_with("| a_"));
+    assert_eq!(of_format.count(), 6);
+    let run = "| b_1_1 | 5 | 100/100 | 40.0 | 20.0 | 50.0 | 25.0 | 100.0 | 100.0 | 100.0 | 50.0 | 10/40 | 10/40 | yes | nothing left |";
+    assert!(lines.contains(&run), "{table}");
+    // No held file read: no bits saved on them, and it is not a nought.
+    let none = "| b_1_1 | 1 | 0/100 | 20.0 | - | 50.0 | 25.0 | 100.0 | 0.0 | 0.0 | 0.0 | 10/40 | 10/40 | no | nothing left |";
+    assert!(lines.contains(&none), "{table}");
+    let mean =
+        "| b | 2 | 1 | 25.0 | 30.0 | 20.0 | 50.0 | 25.0 | 100.0 | 25.0 | 25.0 | 12.5 | 25.0 |";
+    assert!(lines.contains(&mean), "{table}");
+    assert!(table.contains("verifies 30 candidates at most, 6 of one candidate"));
+    assert!(table.contains("stopped after 1800 seconds"));
+    assert!(!table.contains("sealed") && !table.contains("no format"));
+}
+
+fn reach(budget: usize) -> Reach {
+    Reach {
+        budget,
+        threads: NonZero::new(2).unwrap(),
+    }
+}
+
+#[test]
+fn a_search_gives_its_best_candidate_and_says_what_stopped_it() {
+    // Files that start with the same bytes, then differ.
+    let mut rng = Rng::new(5);
+    let files: Vec<Vec<u8>> = (0..6)
+        .map(|_| [&b"\x89same start\x00"[..], &rng.bytes(40)].concat())
+        .collect();
+    let seen: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let found = searched(&seen, &reach(40)).unwrap();
+    assert!(!found.is_null);
+    assert_ne!(found.best, trame_search::start());
+    assert!(trame_search::outline(&found.best).contains("constant"));
+    assert!(found.verified > 0 && found.possible <= found.verified);
+    assert!(["nothing left", "budget"].contains(&found.stopped));
+    // The same again, on another number of threads.
+    let alone = Reach {
+        budget: 40,
+        threads: NonZero::<usize>::MIN,
+    };
+    assert_eq!(searched(&seen, &alone).unwrap(), found);
+    // No candidate may be verified: the search is stopped by its budget,
+    // and its best is where it starts.
+    let none = searched(&seen, &reach(0)).unwrap();
+    assert_eq!(
+        (none.is_null, none.stopped, none.verified),
+        (true, "budget", 0)
+    );
+    assert_eq!(none.best, trame_search::start());
+    // The limit of a search that would not end is stated, and is long.
+    assert!(TIME_LIMIT.as_secs() >= 600);
+    assert_eq!(each(), trame_search::Limits::default().each);
+}
+
+fn asked(seen: &[usize], jobs: usize, only: Option<&str>) -> Asked {
+    Asked {
+        seen: seen.to_vec(),
+        budget: 12,
+        jobs: NonZero::new(jobs).unwrap(),
+        only: only.map(str::to_string),
+    }
+}
+
+#[tag(slow)]
+#[test]
+fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
+    let scratch = Scratch::new();
+    let battery = Battery::Development;
+    let entries = [DEVELOPMENT[0]];
+    let threads = NonZero::new(2).unwrap();
+    written::write_entries(&scratch.0, battery, &entries, None, threads).unwrap();
+    let document = run::run(&scratch.0, battery, &asked(&[1, 5], 2, None)).unwrap();
+    assert_eq!(document.battery, "development");
+    assert!(!document.sealed_opened);
+    assert_eq!((document.budget, document.each), (12, each()));
+    assert_eq!(document.time_limit_seconds, TIME_LIMIT.as_secs());
+    assert_eq!(document.formats.len(), 1);
+    let of = &document.formats[0];
+    assert_eq!(
+        (of.format.as_str(), of.family.as_str(), of.level),
+        ("plain_1_101", "plain", 1)
+    );
+    assert_eq!(of.held, 100);
+    assert!(of.wrong > 0);
+    let seen: Vec<usize> = of.runs.iter().map(|run| run.seen).collect();
+    assert_eq!(seen, [1, 5]);
+    for run in &of.runs {
+        // The truth reads every held file and refuses every wrong one.
+        assert_eq!(run.truth.held_read, of.held);
+        assert_eq!(run.truth.wrong_refused, of.wrong);
+        assert!(run.candidate.held_read <= of.held);
+        assert!(run.candidate.wrong_refused <= of.wrong);
+        assert!(run.verified <= 12);
+        assert!(["nothing left", "budget"].contains(&run.stopped.as_str()));
+        assert_eq!(
+            run.is_null,
+            run.outline == "f0: bytes [to the end]\n",
+            "{}",
+            run.outline
+        );
+        let edges = &run.boundaries;
+        assert_eq!(edges.precision, edges.counts.precision());
+        assert_eq!(edges.f1, edges.counts.f1());
+        // Every file of the format has the same fields.
+        if run.candidate.held_read > 0 {
+            assert_eq!(edges.counts.fields % run.candidate.held_read as u64, 0);
+        }
+    }
+    // The files of no format: one search for each sort.
+    let sorts: Vec<&str> = document.none.iter().map(|one| one.sort.as_str()).collect();
+    assert_eq!(sorts, ["uniform", "keyed", "packed"]);
+    for one in &document.none {
+        assert_eq!(one.seen, run::NONE_SEEN);
+        assert_eq!(one.is_null, one.outline.is_none());
+    }
+    // In even bytes there is nothing to find.
+    assert!(document.none[0].is_null, "{:?}", document.none[0].outline);
+    assert_eq!(document.means.len(), 2);
+    // The same again, with another number of searches at the same time.
+    let again = run::run(&scratch.0, battery, &asked(&[1, 5], 1, None)).unwrap();
+    assert_eq!(again, document);
+    // One format alone: no file of no format.
+    let only = run::run(&scratch.0, battery, &asked(&[1], 2, Some("plain_1_101"))).unwrap();
+    assert!(only.none.is_empty());
+    assert_eq!(only.formats[0].runs[0], document.formats[0].runs[0]);
+    // What is not there is an error.
+    let none = run::run(&scratch.0, battery, &asked(&[1], 2, Some("plain_2_102")));
+    assert_eq!(none.unwrap_err(), "plain_2_102: no such format was written");
+    let many = run::run(&scratch.0, battery, &asked(&[201], 2, Some("plain_1_101")));
+    assert!(
+        many.unwrap_err()
+            .contains("200 files are seen, and 201 are asked for")
+    );
+    let nothing = Scratch::new();
+    let unwritten = run::run(&nothing.0, battery, &asked(&[1], 2, None));
+    assert!(unwritten.unwrap_err().contains("formats.tsv"));
+}
+
+#[tag(slow)]
+#[test]
+fn the_command_runs_one_small_format_and_gives_a_document_that_reads() {
+    let scratch = Scratch::new();
+    let out = scratch.0.to_str().unwrap();
+    let (_, error, code) = battery(&["write", out, "--only", "ranged_1_1c1"]);
+    assert_eq!((error.as_str(), code), ("", Some(0)));
+    let run = [
+        "run",
+        out,
+        "--only",
+        "ranged_1_1c1",
+        "--seen",
+        "1,5",
+        "--budget",
+        "10",
+    ];
+    let (text, error, code) = battery(&[&run[..], &["--jobs", "2"]].concat());
+    assert_eq!((error.as_str(), code), ("", Some(0)));
+    let document: Document = serde_json::from_str(&text).unwrap();
+    assert_eq!((document.budget, &document.seen[..]), (10, &[1, 5][..]));
+    assert_eq!(document.formats[0].format, "ranged_1_1c1");
+    assert_eq!(document.formats[0].runs.len(), 2);
+    assert!(document.none.is_empty());
+    // Nothing of the machine or of the time is in it.
+    assert!(!text.contains(out));
+    for word in ["seconds\":", "elapsed", "duration", "took"] {
+        let stated = text.matches(word).count();
+        assert_eq!(stated, usize::from(word == "seconds\":"), "{word}");
+    }
+    // The same again, on one search at a time.
+    let (again, _, _) = battery(&[&run[..], &["--jobs", "1"]].concat());
+    assert_eq!(again, text);
+    // As a table, by the run or from the document.
+    let (table, _, code) = battery(&[&run[..], &["--table"]].concat());
+    assert_eq!(code, Some(0));
+    assert!(table.contains("| ranged_1_1c1 | 5 |"), "{table}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_battery"));
+    let child = child
+        .arg("table")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = child.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let made = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&made.stdout), table);
+    assert_eq!(document.table(), table);
+    // What is asked wrongly is refused.
+    for (args, why) in [
+        (
+            &["run", out, "--seen", "0"][..],
+            "--seen: a search sees a file at least",
+        ),
+        (
+            &["run", out, "--seen", "a,b"][..],
+            "--seen: not counts between commas",
+        ),
+        (
+            &["run", out, "--budget", "much"][..],
+            "--budget: not a number",
+        ),
+        (
+            &["run", out, "--jobs", "0"][..],
+            "--jobs: not a number above zero",
+        ),
+        (&["run"][..], "usage"),
+    ] {
+        let (out, error, code) = battery(args);
+        assert_eq!((out.as_str(), code), ("", Some(2)), "{args:?}");
+        assert!(error.contains(why), "{args:?}: {error}");
+    }
+}
+
+#[test]
+fn a_table_is_made_of_a_document_and_of_nothing_else() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_battery"));
+    let child = child.arg("table").stdin(Stdio::piped());
+    let child = child.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = child.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    let made = child.wait_with_output().unwrap();
+    assert_eq!(made.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&made.stderr).contains("not a document"));
+}
