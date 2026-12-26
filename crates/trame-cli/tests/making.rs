@@ -35,7 +35,8 @@ fn made(parser: &Parser, values: &str, adjust: bool) -> String {
     let others = others.map(|other| format!("{}: {}, not {}", other.path, other.is, other.given));
     let unheld = made.unheld.iter().map(|one| format!("({one})"));
     let not_so = made.not_so.iter().map(|one| format!("({one})"));
-    let unheld = unheld.chain(not_so);
+    let chosen = made.chosen.iter().map(|one| format!("({one})"));
+    let unheld = unheld.chain(not_so).chain(chosen);
     let all = [hex.collect()].into_iter().chain(unsaid).chain(others);
     let all = all.chain(unheld);
     all.collect::<Vec<String>>().join(" ")
@@ -148,6 +149,28 @@ fn what_is_not_given_and_follows_is_worked_out() {
         seq: [{id: a, type: u1}], instances: {b: {value: a + 1}} => {a: 1, b: 2} => 01
         => {a: 1, b: 3} => b: 3 is given, and 2 follows from the rest / 01 b: 2, not 3
         "#,
+    );
+}
+
+/// One that is not given is the least of those that do, and it is told: one
+/// that is given stays when it does.
+#[test]
+fn what_is_divided_is_chosen_and_told() {
+    makes(
+        "
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n / 2}] => {t: abc} => 06616263 (n is 6, and any number up to 7 would do)
+        => {n: 7, t: abc} => 07616263
+        => {n: 8, t: abc} => n: 8 is given, and 6 follows from the rest / 06616263 n: 6, not 8 (n is 6, and any number up to 7 would do)
+        => {t: ''} => 00 (n is 0, and any number up to 1 would do)
+        ## Another says which.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n / 2}, {id: r, size: n}] => {t: abc, r: '01020304050607'} => 0761626301020304050607
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n / 2}, {id: r, size: n / 3}] => {t: abcd, r: '010203'} => 0961626364010203
+        => {t: abc, r: '0102'} => 066162630102 (n is 6, and any number up to 7 would do)
+        seq: [{id: w, type: u1}, {id: h, type: u1}, {id: a, size: (w + 7) / 8 * h}] => {w: 9, a: '01020304'} => 090201020304
+        => {h: 2, a: '01020304'} => 090201020304 (w is 9, and any number up to 16 would do)
+        => {h: 3, a: '01020304'} => a would take 4 bytes, and its size is 0: what says it cannot say that
+        => {a: '01020304'} => a would take 4 bytes, and its size is 0: what says it cannot say that
+        ",
     );
 }
 

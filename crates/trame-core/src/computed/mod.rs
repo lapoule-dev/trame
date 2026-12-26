@@ -65,6 +65,7 @@ use crate::model::{
     Attr, Endian, Enum, InstanceBody, Library, Param, Path, Switch, Type, ValueType, What,
 };
 
+mod fits;
 mod growing;
 mod loose;
 mod names;
@@ -85,7 +86,8 @@ pub use spans::Spans;
 pub(crate) use spans::same;
 pub(crate) use told::{Needs, Seen, brief, of_the_file};
 pub use told::{TooMuch, Uncomputed};
-pub(crate) use turned::{Leaf, Numbers, Read, Unturned};
+pub use turned::Among;
+pub(crate) use turned::{Becomes, Leaf, Numbers, Read, Turned, Unturned};
 pub(crate) use written::{Slot, is_name};
 
 use places::Places;

@@ -98,7 +98,7 @@ mod types;
 mod why;
 mod write;
 
-pub use relations::{NotSo, Relations, Unheld};
+pub use relations::{Chosen, NotSo, Relations, Unheld};
 pub use scribe::Wrote;
 pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
@@ -106,7 +106,7 @@ pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
 pub use trame_core::plan::{Arg, BothWays, Function, Functions, Left, NotRead, Reader};
-pub use trame_core::write::{Change, Dropped, Other, Put, Rest, Unsaid};
+pub use trame_core::write::{Among, Change, Dropped, Other, Put, Rest, Unsaid};
 pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
 pub use write::{Made, Making, NotWritten, Rewritten};

@@ -2,11 +2,12 @@
 //! what for one to be worth a number. Who writes a file again asks
 //! ([`crate::write`]); who reads one never does.
 
+use super::fits::Fits;
 use super::names::Member;
 use super::{At, FIRST, Handle, Held, Holding, Place, Source, Spans, Values, When, names};
-use crate::expr::{BinOp, Expr, UnOp, Value};
+use crate::expr::{self, BinOp, Expr, UnOp, Value};
 use crate::lower::Reading;
-use crate::model::{Attr, InstanceBody, Process};
+use crate::model::{Attr, InstanceBody, Process, What};
 use crate::prim::Kind;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -36,18 +37,66 @@ impl<'a> Read<'a> {
 /// which of its numbers for an array of numbers that is one field.
 pub(crate) type Leaf = (usize, Option<usize>);
 
-/// Fields, each with the number that it has to be, and in which base for a
-/// text that says it in digits.
-pub(crate) type Numbers = Vec<(Leaf, i128, Option<u32>)>;
+/// A field and the number that it has to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Becomes {
+    pub leaf: Leaf,
+    pub to: i128,
+    /// In which base, for a text that says it in digits.
+    pub base: Option<u32>,
+    /// What else it may be, when it is not the only one.
+    pub among: Option<Among>,
+}
+
+/// Fields that change together.
+pub(crate) type Numbers = Vec<Becomes>;
+
+/// Which other numbers would do as well as the one that a field takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Among {
+    /// Every one from it to this one: it is the least of them, or was there.
+    To(i128),
+    /// Some others. It was there.
+    Any,
+}
+
+impl Among {
+    /// Whether another number would do as well as `is`.
+    pub(crate) fn takes(self, is: i128, other: i128) -> bool {
+        match self {
+            Among::To(last) => (is..=last).contains(&other),
+            Among::Any => is == other,
+        }
+    }
+
+    /// Which numbers do as well for two that ask.
+    pub(crate) fn and(self, other: Among) -> Among {
+        match (self, other) {
+            (Among::To(one), Among::To(other)) => Among::To(one.min(other)),
+            (Among::Any, one) | (one, Among::Any) => one,
+        }
+    }
+}
 
 /// Why an expression cannot be turned round.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Unturned {
     /// It names no field that may change.
     Fixed,
     /// It does with a field what cannot be undone, or no field can say the
     /// number.
     OneWay,
+    /// Several numbers of a field would do, and nothing says which.
+    Several,
+}
+
+/// An expression that was turned round.
+pub(crate) struct Turned {
+    /// Every way that was found, one at least.
+    pub ways: Result<Vec<Numbers>, Unturned>,
+    /// Whether it does with a field what leaves something out, as a division
+    /// does: several numbers may give one.
+    pub rounds: bool,
 }
 
 /// What an expression that only leads somewhere leads to.
@@ -69,7 +118,17 @@ struct Aim<'s> {
     settled: &'s dyn Fn(Leaf) -> bool,
     /// Each way that was found to have the number that is wanted.
     ways: Vec<Numbers>,
-    one_way: bool,
+    /// Why there is none, as far as was seen.
+    why: Unturned,
+    rounds: bool,
+}
+
+/// Bits that a field takes in a number.
+struct Digits {
+    at: At,
+    leaf: Leaf,
+    shift: u32,
+    width: u32,
 }
 
 impl<'a> Values<'a, Spans<'a>> {
@@ -257,7 +316,7 @@ impl<'a> Values<'a, Spans<'a>> {
     /// Every way for an expression of the attribute of a field to be worth
     /// `wanted` by changing what one part of it names: the fields that have
     /// to be other numbers, all together. `settled` says which fields may
-    /// not change. There is one way at least.
+    /// not change.
     pub(crate) fn turn(
         &self,
         index: usize,
@@ -265,49 +324,147 @@ impl<'a> Values<'a, Spans<'a>> {
         expr: &'a Expr,
         wanted: i128,
         settled: &dyn Fn(Leaf) -> bool,
-    ) -> Result<Vec<Numbers>, Unturned> {
+    ) -> Turned {
         let mut aim = Aim {
             settled,
             ways: Vec::new(),
-            one_way: false,
+            why: Unturned::Fixed,
+            rounds: false,
         };
         let at = self.beside_field(index, read);
-        self.aim(expr, at, Some(wanted), &mut aim, FAR);
-        match (aim.ways.is_empty(), aim.one_way) {
-            (false, _) => Ok(aim.ways),
-            (true, true) => Err(Unturned::OneWay),
-            (true, false) => Err(Unturned::Fixed),
+        self.aim(expr, at, Ok(Fits::one(wanted)), &mut aim, FAR);
+        Turned {
+            ways: match aim.ways.is_empty() {
+                true => Err(aim.why),
+                false => Ok(aim.ways),
+            },
+            rounds: aim.rounds,
         }
     }
 
-    fn aim(&self, expr: &'a Expr, at: Place, wanted: Option<i128>, aim: &mut Aim<'_>, far: usize) {
-        let (Some(wanted), Some(far)) = (wanted, far.checked_sub(1)) else {
-            // Whatever is in it: a number alone has nothing to undo.
-            aim.one_way |= !expr.parts().is_empty() || matches!(expr, Expr::Name(_));
-            return;
+    fn aim(
+        &self,
+        expr: &'a Expr,
+        at: Place,
+        fits: Result<Fits, Unturned>,
+        aim: &mut Aim<'_>,
+        far: usize,
+    ) {
+        let far = far.checked_sub(1).ok_or(Unturned::OneWay);
+        let (fits, far) = match (fits, far) {
+            (Ok(fits), Ok(far)) => (fits, far),
+            (Err(why), _) | (_, Err(why)) => {
+                if names(expr) {
+                    aim.fails(why);
+                }
+                return;
+            }
         };
         match self.leads(expr, at) {
-            Leads::Leaf(at, leaf) => return aim.leaf(leaf, wanted, self.width(at)),
-            Leads::Digits(leaf, base) => return aim.text(leaf, wanted, base),
-            Leads::Expr(expr, at) => return self.aim(expr, at, Some(wanted), aim, far),
+            Leads::Leaf(at, leaf) => return self.aim_leaf(at, leaf, fits, aim),
+            Leads::Digits(leaf, base) => return self.aim_text(leaf, base, fits, aim),
+            Leads::Expr(expr, at) => return self.aim(expr, at, Ok(fits), aim, far),
             Leads::Nowhere => return,
             Leads::Computes => {}
         }
         match expr {
-            Expr::Unary(UnOp::Neg, inner) => self.aim(inner, at, wanted.checked_neg(), aim, far),
+            Expr::Unary(UnOp::Neg, inner) => self.aim(inner, at, fits.negated(), aim, far),
             Expr::Binary(op, left, right) => {
                 let mut digits = Vec::new();
                 if self.digits(expr, at, 0, &mut digits, far).is_some() && apart(&mut digits) {
-                    return aim.digits(&digits, wanted);
+                    return self.aim_digits(&digits, fits, aim);
                 }
-                let of_left = self.whole_number(right, at);
-                let of_left = of_left.and_then(|right| left_of(*op, right, wanted));
-                let of_right = self.whole_number(left, at);
-                let of_right = of_right.and_then(|left| right_of(*op, left, wanted));
+                aim.rounds |= rounds(*op);
+                let undone = |of: &'a Expr, undo: &dyn Fn(i128) -> Result<Fits, Unturned>| {
+                    undo(self.whole_number(of, at).ok_or(Unturned::OneWay)?)
+                };
+                let of_left = undone(right, &|right| fits.of_left(*op, right));
+                let of_right = undone(left, &|left| fits.of_right(*op, left));
                 self.aim(left, at, of_left, aim, far);
                 self.aim(right, at, of_right, aim, far);
             }
-            _ => aim.one_way |= !expr.parts().is_empty(),
+            _ if names(expr) => aim.fails(Unturned::OneWay),
+            _ => {}
+        }
+    }
+
+    /// A field that is to be one of some numbers.
+    fn aim_leaf(&self, at: At, leaf: Leaf, fits: Fits, aim: &mut Aim<'_>) {
+        if (aim.settled)(leaf) {
+            return;
+        }
+        let Some(within) = self.ends(at) else {
+            return aim.fails(Unturned::OneWay);
+        };
+        let base = None;
+        let one = |(to, among)| {
+            vec![Becomes {
+                leaf,
+                to,
+                base,
+                among,
+            }]
+        };
+        aim.found(fits.pick(within, self.number_at(at)).map(one));
+    }
+
+    /// A text that is to say one of some numbers.
+    fn aim_text(&self, leaf: Leaf, base: u32, fits: Fits, aim: &mut Aim<'_>) {
+        if (aim.settled)(leaf) {
+            return;
+        }
+        let text = self.source().whole(leaf.0 as At + 1);
+        let now = text.ok().and_then(|text| {
+            let args = [Value::Int(i128::from(base))];
+            match expr::method(text, "to_i", &args).ok()? {
+                Value::Int(number) => Some(number),
+                _ => None,
+            }
+        });
+        let base = Some(base);
+        let one = |(to, among)| {
+            vec![Becomes {
+                leaf,
+                to,
+                base,
+                among,
+            }]
+        };
+        aim.found(fits.pick((0, i128::MAX), now).map(one));
+    }
+
+    /// Fields that are side by side in a number.
+    fn aim_digits(&self, digits: &[Digits], fits: Fits, aim: &mut Aim<'_>) {
+        if digits.iter().any(|one| (aim.settled)(one.leaf)) {
+            return;
+        }
+        let mask = |one: &Digits| (1i128 << one.width) - 1;
+        let most = digits.iter().map(|one| mask(one) << one.shift).sum();
+        let now = digits.iter().map(|one| {
+            let number = self.number_at(one.at)?;
+            Some((number & mask(one)) << one.shift)
+        });
+        let picked = fits.pick((0, most), now.sum());
+        aim.found(picked.and_then(|(number, among)| {
+            let one = |one: &Digits| Becomes {
+                leaf: one.leaf,
+                to: number >> one.shift & mask(one),
+                base: None,
+                among,
+            };
+            match number & !most {
+                0 => Ok(digits.iter().map(one).collect()),
+                _ => Err(Unturned::OneWay),
+            }
+        }));
+    }
+
+    /// The number that a field is.
+    fn number_at(&self, leaf: At) -> Option<i128> {
+        match self.source().value(leaf, &What::Bytes).ok()?? {
+            Value::Int(number) => Some(number),
+            Value::Bool(truth) => Some(i128::from(truth)),
+            _ => None,
         }
     }
 
@@ -319,13 +476,19 @@ impl<'a> Values<'a, Spans<'a>> {
         expr: &'a Expr,
         at: Place,
         shift: u32,
-        to: &mut Vec<(Leaf, u32, u32)>,
+        to: &mut Vec<Digits>,
         far: usize,
     ) -> Option<()> {
         let far = far.checked_sub(1)?;
         match self.leads(expr, at) {
             Leads::Leaf(at, leaf) => {
-                to.push((leaf, shift, self.width(at)?));
+                let width = self.width(at)?;
+                to.push(Digits {
+                    at,
+                    leaf,
+                    shift,
+                    width,
+                });
                 return Some(());
             }
             Leads::Expr(expr, at) => return self.digits(expr, at, shift, to, far),
@@ -367,6 +530,19 @@ impl<'a> Values<'a, Spans<'a>> {
             Reading::Bits { width, .. } => Some(u32::from(width)),
             _ => None,
         }
+    }
+
+    /// The least and the greatest number that a field holds.
+    fn ends(&self, leaf: At) -> Option<(i128, i128)> {
+        let (bits, has_sign) = match self.source().field(leaf)?.reading {
+            Reading::Number(prim) => (8 * prim.size() as u32, prim.kind() == Kind::Signed),
+            Reading::Bits { width, .. } => (u32::from(width), false),
+            _ => return None,
+        };
+        Some(match has_sign {
+            true => (-1 << (bits - 1), (1 << (bits - 1)) - 1),
+            false => (0, (1 << bits) - 1),
+        })
     }
 
     /// Where an expression leads when it only names something.
@@ -486,80 +662,35 @@ impl<'a> Values<'a, Spans<'a>> {
 
 /// Puts in order the bits that fields take in a number: whether there are
 /// several, and none is in the bits of another.
-fn apart(digits: &mut [(Leaf, u32, u32)]) -> bool {
-    digits.sort_by_key(|(_, shift, _)| *shift);
-    let follows = |pair: &[(Leaf, u32, u32)]| pair[0].1 + pair[0].2 <= pair[1].1;
+fn apart(digits: &mut [Digits]) -> bool {
+    digits.sort_by_key(|one| one.shift);
+    let follows = |pair: &[Digits]| pair[0].shift + pair[0].width <= pair[1].shift;
     digits.len() > 1 && digits.windows(2).all(follows)
 }
 
+/// Whether something of the file may be in an expression: one of numbers
+/// alone has nothing to undo.
+fn names(expr: &Expr) -> bool {
+    matches!(expr, Expr::Name(_)) || expr.parts().into_iter().any(names)
+}
+
+/// Whether an operation may give one number from several.
+fn rounds(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Div | BinOp::Rem | BinOp::Shr | BinOp::BitAnd | BinOp::BitOr
+    )
+}
+
 impl Aim<'_> {
-    /// A field that is to be a number, in so many bits.
-    fn leaf(&mut self, leaf: Leaf, wanted: i128, width: Option<u32>) {
-        if (self.settled)(leaf) {
-            return;
-        }
-        let fits = width.is_none_or(|width| wanted >= 0 && wanted >> width == 0);
-        match fits {
-            true => self.ways.push(vec![(leaf, wanted, None)]),
-            false => self.one_way = true,
-        }
+    fn fails(&mut self, why: Unturned) {
+        self.why = self.why.max(why);
     }
 
-    /// A text that is to say a number.
-    fn text(&mut self, leaf: Leaf, wanted: i128, base: u32) {
-        match ((self.settled)(leaf), wanted < 0) {
-            (true, _) => {}
-            (false, true) => self.one_way = true,
-            (false, false) => self.ways.push(vec![(leaf, wanted, Some(base))]),
+    fn found(&mut self, way: Result<Numbers, Unturned>) {
+        match way {
+            Ok(way) => self.ways.push(way),
+            Err(why) => self.fails(why),
         }
     }
-
-    /// Fields that are side by side in a number.
-    fn digits(&mut self, digits: &[(Leaf, u32, u32)], wanted: i128) {
-        let mut left = wanted;
-        let mut numbers = Vec::new();
-        for (leaf, shift, width) in digits {
-            let number = wanted >> shift & ((1i128 << width) - 1);
-            left -= number << shift;
-            numbers.push((*leaf, number, None));
-        }
-        if numbers.iter().any(|(field, ..)| (self.settled)(*field)) {
-            return;
-        }
-        match left {
-            0 => self.ways.push(numbers),
-            _ => self.one_way = true,
-        }
-    }
-}
-
-/// What the left side is for the whole to be `wanted`: nothing when no
-/// number, or more than one, does it.
-fn left_of(op: BinOp, right: i128, wanted: i128) -> Option<i128> {
-    match op {
-        BinOp::Add => wanted.checked_sub(right),
-        BinOp::Sub => wanted.checked_add(right),
-        BinOp::Mul => divided(wanted, right),
-        BinOp::BitXor => Some(wanted ^ right),
-        BinOp::Shl => {
-            let one = 1i128.checked_shl(u32::try_from(right).ok()?)?;
-            divided(wanted, one)
-        }
-        _ => None,
-    }
-}
-
-/// The same of the right side.
-fn right_of(op: BinOp, left: i128, wanted: i128) -> Option<i128> {
-    match op {
-        BinOp::Add => wanted.checked_sub(left),
-        BinOp::Sub => left.checked_sub(wanted),
-        BinOp::Mul => divided(wanted, left),
-        BinOp::BitXor => Some(wanted ^ left),
-        _ => None,
-    }
-}
-
-fn divided(whole: i128, by: i128) -> Option<i128> {
-    (whole.checked_rem(by)? == 0).then(|| whole / by)
 }

@@ -15,10 +15,14 @@
 //! - A field that was changed by hand is never changed again, and neither is
 //!   one that chooses (`switch-on`, `if`): a description does not say what it
 //!   comes from.
+//! - Several numbers may give the size that is wanted, once divided as in
+//!   `size: len / 2`. The one that is there stays when it does. Else the
+//!   least is taken, and it is told ([`Written::chosen`]).
 //! - Where an expression cannot be turned round, or could be in two ways,
 //!   the change is refused ([`Refused`]).
-//! - Bytes that are all the same and whose size cannot be turned round are
-//!   padding: they take the size that they are to have.
+//! - Bytes that are all the same and whose size cannot be turned round, or
+//!   comes from a number that is rounded, are padding: they take the size
+//!   that they are to have.
 //! - Where a description states what a field has to be, a checksum among
 //!   others, the field follows too (`sums`).
 //! - Bytes that decode to others are encoded again when these change.
@@ -35,7 +39,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::computed::{At, Known, Leaf, Numbers, Read, Spans, Unturned, Values, most_work};
+pub use crate::computed::Among;
+use crate::computed::{
+    At, Becomes, Known, Leaf, Numbers, Read, Spans, Turned, Unturned, Values, most_work,
+};
 use crate::contents::Item;
 use crate::expr::{Expr, Value};
 use crate::hash::Hash;
@@ -72,7 +79,7 @@ pub const ROUNDS: usize = 64;
 pub const PADDING: usize = 1 << 16;
 
 /// A new value for a field.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Put {
     Int(i128),
     Float(f64),
@@ -95,6 +102,7 @@ pub enum Put {
     /// in its encoding with its `encoding` and its `bytes`.
     Map(Vec<(String, Put)>),
     /// What is not said.
+    #[default]
     Null,
 }
 
@@ -166,6 +174,9 @@ pub struct Written {
     /// The fields that changed because of others, by their places among
     /// those of the run, in order.
     pub followed: Vec<usize>,
+    /// The numbers that follow from others and that could be different ones:
+    /// nothing in the file says which.
+    pub chosen: Vec<Chosen>,
     /// The relations that did not hold before the change. The field of each
     /// is as it was, unless it is among those that followed or was given a
     /// value.
@@ -174,6 +185,17 @@ pub struct Written {
     /// so: no engine looks at them. In a file that changed, they are as they
     /// were or as they were asked to be.
     pub not_so: Vec<NotSo>,
+}
+
+/// A number that was taken where others would do as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chosen {
+    /// Its field, by its place among those of the run, and which number for
+    /// an array of numbers that is one field.
+    pub field: usize,
+    pub number: Option<usize>,
+    pub is: i128,
+    pub among: Among,
 }
 
 /// A size, a count or a position that is not what a file says.
@@ -375,10 +397,65 @@ enum By {
     Relation,
 }
 
+#[derive(Default)]
 struct Edit {
     to: Put,
-    by: By,
+    /// What asks for that: several do when each leaves a choice.
+    asked: Vec<Asked>,
 }
+
+/// What asks for a value, and which others it would take as well.
+struct Asked {
+    by: By,
+    to: i128,
+    among: Option<Among>,
+}
+
+impl Edit {
+    /// One that takes no other value.
+    fn new(to: Put, by: By) -> Edit {
+        let mut edit = Edit::default();
+        edit.takes(by, to, 0, None);
+        edit
+    }
+
+    fn is_by_hand(&self) -> bool {
+        self.is_by(By::Hand)
+    }
+
+    fn is_by(&self, by: By) -> bool {
+        self.asked.iter().any(|one| one.by == by)
+    }
+
+    /// Takes another value, which is asked by `by`: a number that others
+    /// take too, or the only one that asks.
+    fn takes(&mut self, by: By, to: Put, number: i128, among: Option<Among>) {
+        self.to = to;
+        self.asked.retain(|one| one.by != by);
+        let to = number;
+        self.asked.push(Asked { by, to, among });
+    }
+
+    /// What asks for a value and does not take this one, but for `by`.
+    fn against(&self, by: By, to: i128) -> Option<By> {
+        let takes = |one: &Asked| one.among.is_some_and(|among| among.takes(one.to, to));
+        let mut others = self.asked.iter().filter(|one| one.by != by);
+        others.find(|one| !takes(one)).map(|one| one.by)
+    }
+
+    /// Whether something else than `by` asks for it and takes no other.
+    fn is_closed(&self, by: By) -> bool {
+        let is_closed = |one: &Asked| one.by != by && one.among.is_none();
+        self.asked.iter().any(is_closed)
+    }
+}
+
+/// Why nothing says one of several numbers.
+const SEVERAL: &str = "several numbers would say it";
+
+/// The number that each field is said to be, with what else it could be:
+/// nothing when it is the only one.
+type Choices = HashMap<Leaf, Option<(i128, Among)>>;
 
 /// Something of a field that an expression says.
 struct Rule<'a> {
@@ -448,11 +525,7 @@ impl<'a> Writer<'a> {
     ) -> Result<Written, Refused> {
         let mut edits = BTreeMap::new();
         for Change { field, number, to } in changes {
-            let edit = Edit {
-                to: to.clone(),
-                by: By::Hand,
-            };
-            edits.insert((*field, *number), edit);
+            edits.insert((*field, *number), Edit::new(to.clone(), By::Hand));
         }
         // What this says of the file as it is and is not so is no business
         // of a change.
@@ -557,6 +630,7 @@ impl<'a> Writer<'a> {
                     fields: no_fields(bytes.len()),
                     bytes,
                     followed: Vec::new(),
+                    chosen: Vec::new(),
                 },
                 unsaid: None,
                 dropped: Vec::new(),
@@ -586,8 +660,8 @@ impl<'a> Writer<'a> {
             let (edits, before) = (BTreeMap::new(), HashSet::new());
             let how = (&before, must);
             let written = self.settle(&made.bytes, &made.fields, edits, how, &kept, Some(&stays));
-            let written = written?;
-            self.said(&written, &made.free, must)?;
+            let mut written = written?;
+            self.said(&mut written, &made.free, must)?;
             Ok(written)
         };
         let written = settle(true).or_else(|_| settle(false)).map_err(unmade)?;
@@ -618,28 +692,68 @@ impl<'a> Writer<'a> {
     }
 
     /// Refuses the first of these fields that nothing in the file says, or
-    /// nothing that `must` be so.
-    fn said(&self, written: &Written, free: &[usize], must: bool) -> Result<(), Refused> {
+    /// nothing that `must` be so. One that several numbers fit was chosen.
+    fn said(&self, written: &mut Written, free: &[usize], must: bool) -> Result<(), Refused> {
         if free.is_empty() {
             return Ok(());
         }
+        let file = (&written.bytes[..], &written.fields);
+        let mut said = self.choices(file, must);
         let related = self.related((&written.bytes, &written.fields), free)?;
-        let said: HashSet<usize> = self.look(&written.bytes, &written.fields, |values, reads| {
-            let mut said = HashSet::from_iter(related);
-            for rule in rules(values, reads) {
-                let read = reads[rule.field].as_ref();
-                let read = read.filter(|_| rule.must || !must);
-                let ways = read
-                    .map(|read| values.turn(rule.field, read, rule.expr, rule.wanted, &|_| false));
-                let fields = ways.into_iter().flatten().flatten().flatten();
-                said.extend(fields.map(|((field, _), ..)| field));
+        said.extend(related.into_iter().map(|field| ((field, None), None)));
+        let free: Vec<Leaf> = free.iter().map(|field| (*field, None)).collect();
+        if let Some((field, _)) = free.iter().find(|leaf| !said.contains_key(leaf)) {
+            return Err(Refused::Missing { field: *field });
+        }
+        written
+            .chosen
+            .retain(|one| !free.contains(&(one.field, one.number)));
+        let more = self.chosen(&said, free.iter().copied());
+        written.chosen.extend(more);
+        written.chosen.sort_by_key(|one| (one.field, one.number));
+        Ok(())
+    }
+
+    /// The numbers that the sizes, the counts and the positions of a file say,
+    /// with what else each could be for all of these to be the same.
+    fn choices(&self, (bytes, fields): (&[u8], &Parsed), must: bool) -> Choices {
+        self.look(bytes, fields, |values, reads| {
+            let mut said = Choices::new();
+            let rules = rules(values, reads);
+            let rules = rules
+                .iter()
+                .filter(|rule| (rule.must || !must) && !rule.is_wrong());
+            for rule in rules {
+                let Some(read) = &reads[rule.field] else {
+                    continue;
+                };
+                let turned = values.turn(rule.field, read, rule.expr, rule.wanted, &|_| false);
+                for one in turned.ways.into_iter().flatten().flatten() {
+                    if one.among == Some(Among::Any) {
+                        continue;
+                    }
+                    let among = one.among.map(|among| (one.to, among));
+                    let all = said.entry(one.leaf).or_insert(among);
+                    let both = all.zip(among);
+                    *all = both.map(|((is, one), (_, other))| (is, one.and(other)));
+                }
             }
             said
+        })
+    }
+
+    /// Those of some fields that could be other numbers.
+    fn chosen(&self, choices: &Choices, of: impl Iterator<Item = Leaf>) -> Vec<Chosen> {
+        let chosen = of.filter_map(|(field, number)| {
+            let (is, among) = (*choices.get(&(field, number))?)?;
+            (among != Among::To(is)).then_some(Chosen {
+                field,
+                number,
+                is,
+                among,
+            })
         });
-        match free.iter().find(|field| !said.contains(field)) {
-            Some(field) => Err(Refused::Missing { field: *field }),
-            None => Ok(()),
-        }
+        chosen.collect()
     }
 
     /// Changes what says a size, a number of elements or a position that is
@@ -684,7 +798,7 @@ impl<'a> Writer<'a> {
             if settled {
                 let mut followed: Vec<usize> = edits
                     .iter()
-                    .filter(|(_, edit)| edit.by != By::Hand)
+                    .filter(|(_, edit)| !edit.is_by_hand())
                     .map(|((field, _), _)| *field)
                     .collect();
                 // One may have come back to what it was.
@@ -694,6 +808,22 @@ impl<'a> Writer<'a> {
                 followed.dedup();
                 followed
                     .retain(|field| bytes(parsed, input, *field) != bytes(&now.1, &now.0, *field));
+                // The other bits of one are those that were there.
+                let is_open = |edit: &Edit| {
+                    let mut all = edit.asked.iter().map(|one| one.among);
+                    all.all(|among| matches!(among, Some(Among::To(_))))
+                };
+                let open = edits.iter().filter(|(leaf, edit)| {
+                    followed.binary_search(&leaf.0).is_ok() && is_open(edit)
+                });
+                let mut open = open.map(|(leaf, _)| *leaf).peekable();
+                let chosen = match open.peek() {
+                    Some(_) => {
+                        let choices = self.choices((&now.0, &now.1), must);
+                        self.chosen(&choices, open)
+                    }
+                    None => Vec::new(),
+                };
                 let not_held = match is_made {
                     true => self.not_held(&now.0, &now.1).1,
                     false => not_held,
@@ -710,6 +840,7 @@ impl<'a> Writer<'a> {
                 });
                 return Ok(Written {
                     followed,
+                    chosen,
                     not_so,
                     unheld: not_held.into_iter().map(|(unheld, _)| unheld).collect(),
                     bytes: now.0,
@@ -883,8 +1014,13 @@ impl<'a> Writer<'a> {
         kept: &dyn Fn(usize) -> bool,
     ) -> Result<(), Refused> {
         let turn = |rule: &Rule<'v>, settled: &dyn Fn(Leaf) -> bool| {
-            let read = reads[rule.field].as_ref().ok_or(Unturned::OneWay)?;
-            values.turn(rule.field, read, rule.expr, rule.wanted, settled)
+            let none = Turned {
+                ways: Err(Unturned::OneWay),
+                rounds: false,
+            };
+            reads[rule.field].as_ref().map_or(none, |read| {
+                values.turn(rule.field, read, rule.expr, rule.wanted, settled)
+            })
         };
         // The fields that what is right as it is depends on, once a choice
         // asks for them.
@@ -892,10 +1028,11 @@ impl<'a> Writer<'a> {
         let holds = |field: Leaf| {
             let held = held.get_or_init(|| {
                 let right = rules.iter().filter(|rule| !rule.is_wrong());
-                let fields = right.filter_map(|rule| match &turn(rule, &|_| false).ok()?[..] {
-                    [only] => Some(only.iter().map(|(field, ..)| *field).collect::<Vec<_>>()),
-                    _ => None,
-                });
+                let fields =
+                    right.filter_map(|rule| match &turn(rule, &|_| false).ways.ok()?[..] {
+                        [only] => Some(only.iter().map(|one| one.leaf).collect::<Vec<_>>()),
+                        _ => None,
+                    });
                 fields.flatten().collect::<HashSet<Leaf>>()
             });
             held.contains(&field)
@@ -904,14 +1041,31 @@ impl<'a> Writer<'a> {
         let mut moved = false;
         for one in rules.iter().filter(|rule| rule.is_wrong()) {
             let by = By::Field(one.field, one.said);
-            let edited = |edits: &BTreeMap<Leaf, Edit>, field: Leaf| {
-                let edit = edits.get(&field).map(|edit| edit.by);
-                edit.filter(|of| *of != by)
+            let edited = |edits: &BTreeMap<Leaf, Edit>, field: Leaf, to: i128| {
+                edits.get(&field).and_then(|edit| edit.against(by, to))
             };
-            let settled = |field| edited(edits, field).is_some();
+            let settled = |field| {
+                edits
+                    .get(&field)
+                    .is_some_and(|edit: &Edit| edit.is_closed(by))
+            };
             let turned = turn(one, &|field| settled(field) || kept(field.0));
-            let turned = turned.or_else(|_| turn(one, &settled));
-            let free = |way: &&Numbers| !way.iter().any(|(field, ..)| holds(*field));
+            let rounds = turned.rounds;
+            let turned = turned.ways.or_else(|_| turn(one, &settled).ways);
+            let free = |way: &&Numbers| !way.iter().any(|one| holds(one.leaf));
+            let padding = |edits: &mut BTreeMap<Leaf, Edit>| {
+                let long = match kept(one.field) {
+                    true => None,
+                    false => self.padding(input, parsed, one, edits),
+                };
+                let long = long.map(|long| Edit::new(Put::Bytes(long), by));
+                long.map(|edit| edits.insert((one.field, None), edit))
+                    .is_some()
+            };
+            if rounds && padding(edits) {
+                moved = true;
+                continue;
+            }
             let chosen = match turned.as_ref().map(|ways| &ways[..]) {
                 Ok([only]) => Ok(only),
                 Ok(ways) => {
@@ -923,29 +1077,42 @@ impl<'a> Writer<'a> {
                 }
                 Err(Unturned::Fixed) => Err("no field of the file says it"),
                 Err(Unturned::OneWay) => Err("what says it cannot say that"),
+                Err(Unturned::Several) => Err(SEVERAL),
             };
+            let is_against = |one: &Becomes| edited(edits, one.leaf, one.to).is_some();
             let why = match chosen {
+                Ok(way) if way.iter().any(is_against) => "what says it cannot say that",
                 Ok(way) => {
-                    for (field, number, base) in way {
+                    for Becomes {
+                        leaf,
+                        to: number,
+                        base,
+                        among,
+                    } in way
+                    {
                         let to = match base {
-                            Some(base) => self.digits(input, parsed, *field, *number, *base),
+                            Some(base) => self.digits(input, parsed, *leaf, *number, *base),
                             None => Put::Int(*number),
                         };
-                        let edit = Edit { to: to.clone(), by };
-                        let before = edits.insert(*field, edit);
-                        moved |= before.is_none_or(|before| before.to != to);
+                        let edit = edits.entry(*leaf).or_default();
+                        moved |= edit.to != to;
+                        edit.takes(by, to, *number, *among);
                     }
                     continue;
                 }
                 Err(why) => why,
             };
             // The same, were every field free: one that is not is why.
-            let mut asked = turn(one, &|_| false)
-                .unwrap_or_default()
-                .into_iter()
-                .flatten();
-            let taken =
-                asked.find_map(|(field, wanted, _)| Some((field, wanted, edited(edits, field)?)));
+            let asked = turn(one, &|_| false).ways;
+            let why = match asked {
+                Err(Unturned::Several) => SEVERAL,
+                _ => why,
+            };
+            let mut asked = asked.into_iter().flatten().flatten();
+            let taken = asked.find_map(|one| {
+                let by = edited(edits, one.leaf, one.to)?;
+                Some((one.leaf, one.to, by))
+            });
             if let Some((field, wanted, of)) = taken {
                 let wrong_too = |at, said| {
                     let mut all = rules.iter().filter(|rule| rule.is_wrong());
@@ -964,13 +1131,7 @@ impl<'a> Writer<'a> {
                     }
                 }
             }
-            let padding = || self.padding(input, parsed, one, edits);
-            if let Some(long) = Some(())
-                .filter(|()| !kept(one.field))
-                .and_then(|()| padding())
-            {
-                let to = Put::Bytes(long);
-                edits.insert((one.field, None), Edit { to, by });
+            if padding(edits) {
                 moved = true;
                 continue;
             }
@@ -1007,9 +1168,7 @@ impl<'a> Writer<'a> {
     ) -> Option<Vec<u8>> {
         let span = &parsed.spans[rule.field];
         let plain = Reading::Bytes(Cut::default());
-        let by_hand = edits
-            .get(&(rule.field, None))
-            .is_some_and(|edit| edit.by == By::Hand);
+        let by_hand = edits.get(&(rule.field, None)).is_some_and(Edit::is_by_hand);
         if rule.said != Said::Size
             || self.lowered.fields[span.field as usize].reading != plain
             || by_hand

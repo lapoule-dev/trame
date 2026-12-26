@@ -5,8 +5,8 @@ use trame_cli::Parser;
 use trame_testing::engines::parsers;
 use trame_testing::tables::{bytes, table};
 
-/// What a file becomes: its bytes, then the fields that changed too, or why
-/// it is not written.
+/// What a file becomes: its bytes, then the fields that changed too, and
+/// those that could be other numbers as well, or why it is not written.
 fn written(parser: &Parser, input: &[u8], changes: &str) -> String {
     let changes: Vec<(&str, &str)> = changes
         .split_terminator("; ")
@@ -19,7 +19,8 @@ fn written(parser: &Parser, input: &[u8], changes: &str) -> String {
     let hex = written.bytes.iter().map(|byte| format!("{byte:02x}"));
     let followed = written.followed.iter();
     let paths = followed.map(|field| parser.path_of(&written.fields, *field));
-    let all = [hex.collect()].into_iter().chain(paths);
+    let chosen = written.chosen.iter().map(|one| format!("({one})"));
+    let all = [hex.collect()].into_iter().chain(paths).chain(chosen);
     all.collect::<Vec<String>>().join(" ")
 }
 
@@ -109,6 +110,49 @@ fn what_says_a_size_a_count_or_a_position_follows() {
         seq: [{id: at, type: u1}, {id: t, type: strz}], instances: {b: {pos: at, size: 1}} => 05 'abc' 00 aa => t: abcd => 066162636400aa at
         ## What has the size already stays.
         seq: [{id: n, type: u1}, {id: t, type: str, size: n}] => 02 'ab' => t: cd => 026364
+        ",
+    );
+}
+
+/// One number of several: the one that is there when it does, and else the
+/// least, which is told.
+#[test]
+fn what_says_a_size_that_is_divided_follows() {
+    writes(
+        "
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n / 2}] => 05 'ab' => t: abc => 06616263 n (n is 6, and any number up to 7 would do)
+        ## What does already stays.
+        => 05 'ab' => t: cd => 056364
+        => 05 'ab' => n: 4 => 046162
+        => 05 'ab' => n: 6 => n is asked to be 4 by the size of t, and to be something else
+        => 05 'ab' => t: abc; n: 7 => 07616263
+        ## One alone does, at the end of what the field holds.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: (n + 1) / 256 + 1}] => 00 'a' => t: ab => ff6162 n
+        => 00 'a' => t: abc => t would take 3 bytes, and its size is 1: what says it cannot say that
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n >> 3}] => 17 'ab' => t: abc => 18616263 n (n is 24, and any number up to 31 would do)
+        ## Of bits, the least that take as many bytes.
+        seq: [{id: n, type: u1}, {id: a, size: (n + 7) / 8}] => 09 0102 => a: 010203 => 11010203 n (n is 17, and any number up to 24 would do)
+        => 09 0102 => a: 01 => 0101 n (n is 1, and any number up to 8 would do)
+        seq: [{id: w, type: u1}, {id: h, type: u1}, {id: b, type: u1}, {id: a, size: (w * b + 7) / 8 * h}] => 0a0208 00*20 => w: 11; a: 0102030405060708090a0b0c0d0e0f10111213141516 => 0b02080102030405060708090a0b0c0d0e0f10111213141516
+        => 0a0201 00*4 => h: 2; w: 1; a: 01020304 => 01020901020304 b (b is 9, and any number up to 16 would do)
+        ## In two fields side by side, and in digits.
+        seq: [{id: h, type: u1}, {id: l, type: u1}, {id: a, size: (h << 8 | l) / 2}] => 0005 0102 => a: 010203 => 0006010203 l (l is 6, and any number up to 7 would do)
+        seq: [{id: n, type: str, size: 2}, {id: t, type: str, size: n.to_i / 2}] => '05' 'ab' => t: abc => 3036616263 n (n is 6, and any number up to 7 would do)
+        ## Of those that one size leaves, those that another does.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: n / 2}, {id: r, type: str, size: n / 3}] => 06 'abcde' => t: abcd; r: xyz => 096162636478797a n
+        => 06 'abcde' => t: abcd => 08616263646465 n
+        => 06 'abcde' => r: x => n is asked to be 6 by the size of t, and to be something else
+        => 06 'abcde' => t: abcd; r: x => n is asked to be 3 by the size of r, and to be something else
+        ## By how much, and in which order.
+        seq: [{id: n, type: u1}, {id: t, type: str, size: 12 / n}] => 06 'ab' => t: abc => 04616263 n
+        seq: [{id: n, type: u1}, {id: t, type: str, size: 1 << n}] => 00 'a' => t: abcd => 0261626364 n
+        => 00 'a' => t: abc => t would take 3 bytes, and its size is 1: what says it cannot say that
+        ## A count, a position, and one under zero.
+        seq: [{id: n, type: u1}, {id: a, type: a, repeat: expr, repeat-expr: n / 2}], types: {a: {seq: [{id: b, type: u1}]}} => 05 0102 => n: 4 => 040102
+        seq: [{id: at, type: u1}, {id: t, type: strz}], instances: {b: {pos: at * 2 / 3, size: 1}} => 08 'abc' 00 aa => t: abcd => 096162636400aa at (at is 9, and any number up to 10 would do)
+        seq: [{id: n, type: s1}, {id: t, type: str, size: 4 - n / 2}] => 04 'ab' => t: abcde => fe6162636465 n (n is -2, and any number up to -1 would do)
+        ## Padding whose size is divided takes the size that is said.
+        seq: [{id: n, type: u1}, {id: a, size: n}, {id: p, size: n / 2}] => 02 0102 00 => a: 01020304 => 04010203040000 n p
         ",
     );
 }

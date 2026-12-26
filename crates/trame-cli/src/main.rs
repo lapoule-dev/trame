@@ -79,12 +79,14 @@
 //! its path in the data (`chunks[2].body.width`, and `[-1]` for the last), and
 //! gives its value as `--param` does. The sizes, the numbers of elements, the
 //! positions and the checksums that depend on it are changed too, and standard
-//! error names each. A value that is given to one of these is refused when it
-//! is not the one that follows from the rest. A checksum that was wrong before
-//! is told: it is left as it is while the bytes that it is of are the same,
-//! and worked out again when they are not. The bytes are printed once they
-//! were read again and gave the same fields with these values: nothing is
-//! printed otherwise, and standard error says why.
+//! error names each. Where several numbers would do, as for a size that is
+//! `len / 2`, the least is taken unless the one that is there does, and
+//! standard error says which others would. A value that is given to one of
+//! these is refused when it is not the one that follows from the rest. A
+//! checksum that was wrong before is told: it is left as it is while the bytes
+//! that it is of are the same, and worked out again when they are not. The
+//! bytes are printed once they were read again and gave the same fields with
+//! these values: nothing is printed otherwise, and standard error says why.
 //!
 //! With `--from`, `write` prints a file that is made from its values: those
 //! of a file of JSON or of YAML, or of the standard input for `-`, as `parse`
@@ -833,6 +835,9 @@ fn followed(parser: &Parser, input: &[u8], set: &Set) -> Written {
     for field in &written.followed {
         tell("changed too", &parser.path_of(&written.fields, *field));
     }
+    for one in &written.chosen {
+        tell("chosen", one);
+    }
     Ok((written.bytes, told))
 }
 
@@ -915,6 +920,9 @@ fn made(from: &Path, adjust: bool, parser: &Parser) -> ExitCode {
     let not_so = made.not_so.iter().map(ToString::to_string);
     for one in unheld.chain(not_so) {
         eprintln!("trame: {}: does not hold: {one}", from.display());
+    }
+    for one in made.chosen {
+        eprintln!("trame: {}: chosen: {one}", from.display());
     }
     if let Some(Unsaid { count, path, at }) = made.unsaid {
         let are = match count {

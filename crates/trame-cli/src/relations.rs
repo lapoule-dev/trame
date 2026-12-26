@@ -4,7 +4,7 @@ use std::fmt;
 
 use trame_core::lower::{Lowered, Reading};
 use trame_core::plan::Parsed;
-use trame_core::write::{self, Put};
+use trame_core::write::{self, Among, Put};
 
 use crate::formats::Damaged;
 use crate::{Parser, write::path};
@@ -30,6 +30,26 @@ impl fmt::Display for Unheld {
             (_, Err(why)) => {
                 write!(f, "{path}: what it should be cannot be worked out: {why}")
             }
+        }
+    }
+}
+
+/// A number that follows from others and that could be a different one:
+/// nothing in the file says which, and this one was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chosen {
+    /// The path of the field, as [`Parser::write`] takes it.
+    pub path: String,
+    pub is: i128,
+    pub among: Among,
+}
+
+impl fmt::Display for Chosen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Chosen { path, is, among } = self;
+        match among {
+            Among::To(last) => write!(f, "{path} is {is}, and any number up to {last} would do"),
+            Among::Any => write!(f, "{path} is {is}, and others would do"),
         }
     }
 }
