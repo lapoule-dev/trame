@@ -10,7 +10,9 @@
 //! - [`format`]: a format, its truth and its files;
 //! - [`table`]: the formats of the battery.
 //!
-//! Nothing here names or knows an existing format.
+//! No format of the battery is an existing one. The two syntaxes of text
+//! that the model knows as descriptions are the truth of the formats of
+//! text that hold records in them ([`families::text`]).
 
 pub mod families;
 pub mod format;

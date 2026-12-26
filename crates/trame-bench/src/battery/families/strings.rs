@@ -144,7 +144,7 @@ pub fn one(rng: &mut Rng, names: &mut Names) -> Piece {
 /// records of strings after its count as well.
 pub fn piece(ask: &mut Ask<'_>) -> Result<Piece, Bound> {
     let (rng, names) = (&mut *ask.rng, &mut *ask.names);
-    let count = rng.count(4, 8);
+    let count = rng.count(6, 10);
     let mut pieces: Vec<Piece> = (0..count).map(|_| one(rng, names)).collect();
     if ask.level == 1 {
         return Ok(joined(pieces)?.note(

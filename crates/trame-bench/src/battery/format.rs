@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::num::NonZero;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use trame_cli::{Engine, Parser, batch};
 use trame_core::hash::Hash;
@@ -18,7 +19,7 @@ use trame_core::write::Put;
 use trame_score::Leaf;
 
 use super::families::Family;
-use super::piece::{Bound, Draw, Fields, Piece, Place, Role, Says};
+use super::piece::{Bound, Draw, Piece, Place, Role, Says, Values};
 use super::rng::{Rng, mix};
 
 /// The longest that a file of the battery is, in bytes.
@@ -62,7 +63,7 @@ pub struct Format {
     pub rare: Vec<String>,
     /// What it is made of, in words.
     pub notes: Vec<String>,
-    fields: Fields,
+    values: Values,
     reader: Parser,
     writer: Parser,
 }
@@ -105,9 +106,10 @@ impl std::error::Error for Fault {}
 
 /// The path of a field as the scorer tells it.
 fn path(root: &str, place: &Place) -> String {
-    match place.holder.as_str() {
-        "" => format!("{root}/{}", place.field),
-        holder => format!("{root}::{holder}/{}", place.field),
+    match (place.holder.as_str(), place.holder.strip_prefix('=')) {
+        ("", _) => format!("{root}/{}", place.field),
+        (_, Some(composite)) => format!("{composite}/{}", place.field),
+        (holder, None) => format!("{root}::{holder}/{}", place.field),
     }
 }
 
@@ -133,14 +135,60 @@ fn field_mut<'a>(ty: &'a mut Type, name: &str) -> Option<&'a mut Attr> {
     named.chain(read).next()
 }
 
-/// A type of the first description, by its name: the first type itself when
-/// the name is empty.
+/// A type of a library by the name that a place gives it: the first type
+/// when the name is empty, a composite after `=`, else a type of the first.
 fn type_mut<'a>(library: &'a mut Library, holder: &str) -> Option<&'a mut Type> {
+    if let Some(composite) = holder.strip_prefix('=') {
+        let others = library.roots.iter_mut().skip(1);
+        return others.into_iter().find(|ty| ty.id == composite);
+    }
     let first = library.roots.first_mut()?;
     match holder {
         "" => Some(first),
         holder => first.types.iter_mut().find(|ty| ty.id == holder),
     }
+}
+
+/// The description that a first type and composites make, and the same as
+/// the writer is given it: the fields that code encodes are plain bytes
+/// there, and those that only the truth has are not there.
+pub fn described(
+    first: Type,
+    composites: &[Type],
+    coded: &[Place],
+    unwritten: &[Place],
+) -> Result<(Library, Library), Bound> {
+    let name = first.id.clone();
+    let mut truth = Library::alone(first);
+    for composite in composites {
+        truth.define(composite.clone());
+    }
+    let mut written = truth.clone();
+    let no_field = |place: &Place| {
+        let place = path(&name, place);
+        Bound::NotDrawn(format!("{place}: no such field"))
+    };
+    for place in coded {
+        let attr = type_mut(&mut written, &place.holder);
+        let attr = attr.and_then(|ty| field_mut(ty, &place.field));
+        plainly(attr.ok_or_else(|| no_field(place))?);
+    }
+    for place in unwritten {
+        let ty = type_mut(&mut written, &place.holder).ok_or_else(|| no_field(place))?;
+        let before = ty.seq.len();
+        ty.seq
+            .retain(|attr| attr.id.as_deref() != Some(place.field.as_str()));
+        if ty.seq.len() == before {
+            return Err(no_field(place));
+        }
+    }
+    Ok((truth, written))
+}
+
+/// A parser that the reference engine runs, or why the description gives
+/// none.
+pub fn parser(library: &Library) -> Result<Parser, Bound> {
+    Parser::new(library, Engine::Reference).map_err(|error| Bound::Refused(error.to_string()))
 }
 
 impl Format {
@@ -158,30 +206,7 @@ impl Format {
             enums: piece.enums,
             ..Type::default()
         };
-        let truth = Library::alone(root);
-        let mut written = truth.clone();
-        let no_field = |place: &Place| {
-            let place = path(&name, place);
-            Bound::NotDrawn(format!("{place}: no such field"))
-        };
-        for place in &piece.coded {
-            let attr = type_mut(&mut written, &place.holder);
-            let attr = attr.and_then(|ty| field_mut(ty, &place.field));
-            plainly(attr.ok_or_else(|| no_field(place))?);
-        }
-        for place in &piece.unwritten {
-            let ty = type_mut(&mut written, &place.holder).ok_or_else(|| no_field(place))?;
-            let before = ty.seq.len();
-            ty.seq
-                .retain(|attr| attr.id.as_deref() != Some(place.field.as_str()));
-            if ty.seq.len() == before {
-                return Err(no_field(place));
-            }
-        }
-        let parser = |library: &Library| {
-            Parser::new(library, Engine::Reference)
-                .map_err(|error| Bound::Refused(error.to_string()))
-        };
+        let (truth, written) = described(root, &piece.composites, &piece.coded, &piece.unwritten)?;
         let roles = piece.roles.iter();
         let relations = piece.relations.iter();
         Ok(Format {
@@ -198,7 +223,37 @@ impl Format {
                 .collect(),
             rare: piece.rare,
             notes: piece.notes,
-            fields: piece.fields,
+            values: {
+                let fields = piece.fields;
+                Arc::new(move |draw| Ok(Put::Map(fields(draw)?)))
+            },
+            name,
+            family,
+            level,
+            seed,
+        })
+    }
+
+    /// A format whose truth is a description that is given whole, with what
+    /// draws the values of a file of it.
+    pub fn whole(
+        name: String,
+        (family, level, seed): (Family, u8, u64),
+        truth: Library,
+        values: Values,
+        notes: Vec<String>,
+    ) -> Result<Format, Bound> {
+        Ok(Format {
+            reader: parser(&truth)?,
+            writer: parser(&truth)?,
+            truth,
+            by_writer: true,
+            coded: Vec::new(),
+            roles: BTreeMap::new(),
+            relations: Vec::new(),
+            rare: Vec::new(),
+            notes,
+            values,
             name,
             family,
             level,
@@ -239,8 +294,8 @@ impl Format {
                 rare: self.is_rare(index),
                 scale,
             };
-            let values = (self.fields)(&mut draw).map_err(Fault::NotDrawn)?;
-            let made = self.writer.make(&Put::Map(values));
+            let values = (self.values)(&mut draw).map_err(Fault::NotDrawn)?;
+            let made = self.writer.make(&values);
             let made = made.map_err(|why| Fault::NotMade(why.to_string()))?;
             if let Some(unheld) = made.unheld.first() {
                 return Err(Fault::Unheld(format!("{unheld:?}")));

@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use trame_core::model::{Attr, Enum, Instance, Type};
+use trame_core::model::{Attr, Enum, Instance, Library, Type};
 use trame_core::write::Put;
 
 use super::rng::Rng;
@@ -107,7 +107,8 @@ impl Says {
 }
 
 /// A field, by the type that holds it and its name. A type with no name is
-/// the one that the piece is put in.
+/// the one that the piece is put in, and a name after `=` is that of a
+/// composite, which stands by itself in the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub holder: String,
@@ -125,6 +126,11 @@ impl Place {
             holder: holder.into(),
             field: field.into(),
         }
+    }
+
+    /// A field of a composite.
+    pub fn of_composite(composite: &str, field: &str) -> Place {
+        Place::of(&format!("={composite}"), field)
     }
 }
 
@@ -174,6 +180,9 @@ pub struct Piece {
     /// side by side in its first type.
     pub types: Vec<Type>,
     pub enums: Vec<Enum>,
+    /// The composites that its fields use: each is a description of its own
+    /// in the library, which a field names by its hash.
+    pub composites: Vec<Type>,
     pub fields: Fields,
     pub roles: Vec<(Place, Role)>,
     pub relations: Vec<Related>,
@@ -200,6 +209,7 @@ impl Default for Piece {
             instances: Vec::new(),
             types: Vec::new(),
             enums: Vec::new(),
+            composites: Vec::new(),
             fields: Arc::new(|_| Ok(Vec::new())),
             roles: Vec::new(),
             relations: Vec::new(),
@@ -276,6 +286,7 @@ impl Piece {
         let other = held.bag.clone();
         self.types.extend(other.types);
         self.enums.extend(other.enums);
+        self.composites.extend(other.composites);
         self.roles.extend(other.roles);
         self.relations.extend(other.relations);
         self.rare.extend(other.rare);
@@ -300,6 +311,7 @@ pub fn joined(pieces: Vec<Piece>) -> Result<Piece, Bound> {
         all.instances.extend(piece.instances);
         all.types.extend(piece.types);
         all.enums.extend(piece.enums);
+        all.composites.extend(piece.composites);
         all.roles.extend(piece.roles);
         all.relations.extend(piece.relations);
         all.rare.extend(piece.rare);
@@ -360,6 +372,28 @@ pub fn held(id: &str, pieces: Vec<Piece>) -> Result<Held, Bound> {
 }
 
 impl Held {
+    /// The structure as a description of its own: its truth, and what the
+    /// writer is given of it, for who makes its bytes apart.
+    pub fn alone(&self) -> Result<(Library, Library), Bound> {
+        let mut types = self.bag.types.clone();
+        let own = types
+            .pop()
+            .ok_or_else(|| Bound::NotDrawn("no type".into()))?;
+        let first = Type {
+            types,
+            enums: self.bag.enums.clone(),
+            ..own
+        };
+        // What was said of its type is said of the first type here.
+        let first_of = |place: &Place| match place.holder == self.id {
+            true => Place::here(&place.field),
+            false => place.clone(),
+        };
+        let coded: Vec<Place> = self.bag.coded.iter().map(first_of).collect();
+        let unwritten: Vec<Place> = self.bag.unwritten.iter().map(first_of).collect();
+        super::format::described(first, &self.bag.composites, &coded, &unwritten)
+    }
+
     /// The type itself, to be given what a sequence of fields does not say:
     /// an order of bytes, parameters.
     pub fn ty_mut(&mut self) -> &mut Type {

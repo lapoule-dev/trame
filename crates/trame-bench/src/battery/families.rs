@@ -13,6 +13,8 @@ pub mod bits;
 pub mod checked;
 pub mod counted;
 pub mod ended;
+pub mod layered;
+pub mod mixed;
 pub mod optional;
 pub mod ordered;
 pub mod plain;
@@ -20,10 +22,12 @@ pub mod pointed;
 pub mod processed;
 pub mod ranged;
 pub mod rows;
+pub mod shared;
 pub mod sized;
 pub mod strings;
 pub mod switched;
 pub mod tagged;
+pub mod text;
 
 /// A family of formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,10 +138,7 @@ impl Family {
     /// Whether a piece of it can stand among pieces of other families: one
     /// that is a whole file by itself cannot.
     fn mixes(self) -> bool {
-        !matches!(
-            self,
-            Family::Text | Family::Mixed | Family::Layered | Family::Shared
-        )
+        !matches!(self, Family::Text | Family::Mixed)
     }
 }
 
@@ -169,8 +170,11 @@ pub fn piece(family: Family, ask: &mut Ask<'_>) -> Result<Piece, Bound> {
         Family::Checked => checked::piece(ask),
         Family::Ranged => ranged::piece(ask),
         Family::Processed => processed::piece(ask),
+        Family::Layered => layered::piece(ask),
+        Family::Text => text::piece(ask),
+        Family::Mixed => mixed::piece(ask),
+        Family::Shared => shared::piece(ask),
         Family::Ordered => ordered::piece(ask),
-        other => Err(Bound::NotDrawn(format!("{}: not there yet", other.name()))),
     }
 }
 
@@ -189,6 +193,22 @@ pub fn format(family: Family, level: u8, seed: u64) -> Result<Format, Bound> {
         return Err(Bound::NoSuchLevel(level));
     }
     let mut rng = Rng::new(mix(seed, (family as u64) << 8 | u64::from(level)));
+    let about = (family, level, seed);
+    // A text is a whole file by itself, with no binary field around it.
+    if family == Family::Text || (family == Family::Mixed && level > 1) {
+        let name = name(family, level, seed);
+        if family == Family::Text && level > 1 {
+            let (truth, values, note) = text::known(&mut rng, &name);
+            return Format::whole(name, about, truth, values, vec![note]);
+        }
+        let mut ask = Ask {
+            rng: &mut rng,
+            names: &mut Names::default(),
+            level,
+            last: true,
+        };
+        return Format::of(name, about, piece(family, &mut ask)?);
+    }
     let mut order = vec![family];
     if level == 3 {
         let mut others: Vec<Family> = Family::ALL.into_iter().collect();

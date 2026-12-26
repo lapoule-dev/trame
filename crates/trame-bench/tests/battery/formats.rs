@@ -63,7 +63,11 @@ possible! {
     twenty_files_of_each_checked_format_are_possible: Checked,
     twenty_files_of_each_ranged_format_are_possible: Ranged,
     twenty_files_of_each_processed_format_are_possible: Processed,
+    twenty_files_of_each_layered_format_are_possible: Layered,
+    twenty_files_of_each_format_of_text_are_possible: Text,
+    twenty_files_of_each_shared_format_are_possible: Shared,
     twenty_files_of_each_ordered_format_are_possible: Ordered,
+    twenty_files_of_each_mixed_format_are_possible: Mixed,
 }
 
 #[test]
