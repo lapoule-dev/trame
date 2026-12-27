@@ -160,15 +160,15 @@ const CONSTRUCTS: &[(&str, &str, &[&[u8]], Is)] = &[
     ("a type that a value chooses", "seq:\n  - {id: tag, type: u1}\n  - id: body\n    type:\n      switch-on: tag\n      cases:\n        1: one\n        _: two\ntypes:\n  one:\n    seq:\n      - {id: n, type: u1}\n  two:\n    seq:\n      - {id: n, type: u2be}", &[b"\x01\x07", b"\x02xy", b"\x01\x07"], Scored),
     ("a type that a value chooses in bytes of a size", "seq:\n  - {id: tag, type: u1}\n  - id: body\n    size: 2\n    type:\n      switch-on: tag\n      cases:\n        1: one\ntypes:\n  one:\n    seq:\n      - {id: n, type: u1}", &[b"\x01\x07z", b"\x02xy", b"\x01\x07z"], Left(2, 0, 0)),
     ("an enum on a field", "seq:\n  - {id: n, type: u1, enum: kind}\nenums:\n  kind:\n    1: one\n    2: two", &[b"\x01", b"\x02", b"\x03"], Same(", enum: kind", "")),
-    ("valid: in-enum", "seq:\n  - {id: n, type: u1, enum: kind, valid: {in-enum: true}}\nenums:\n  kind:\n    1: one\n    2: two", &[b"\x01", b"\x02", b"\x01"], Stops("`valid/in-enum`")),
+    ("valid: in-enum", "seq:\n  - {id: n, type: u1, enum: kind, valid: {in-enum: true}}\nenums:\n  kind:\n    1: one\n    2: two", &[b"\x01", b"\x02", b"\x01"], Fewer(", valid: {in-enum: true}", "")),
     ("valid: a constant", "seq:\n  - {id: n, type: u1, valid: 7}", &[b"\x07", b"\x07"], Fewer(", valid: 7", "")),
     ("valid: eq", "seq:\n  - {id: a, type: u1}\n  - {id: n, type: u1, valid: {eq: a + 1}}", &[b"\x07\x08", b"\x01\x02"], Fewer(", valid: {eq: a + 1}", "")),
     ("valid: eq on bytes", "seq:\n  - {id: n, size: 2, valid: {eq: '[65, 66]'}}", &[b"AB", b"AB"], Fewer(", valid: {eq: '[65, 66]'}", "")),
     ("valid: eq on text", "seq:\n  - {id: n, type: str, size: 2, encoding: ASCII, valid: {eq: '\"AB\"'}}", &[b"AB", b"AB"], Stops("text")),
-    ("valid: min", "seq:\n  - {id: n, type: u1, valid: {min: 250}}", &[b"\xfa", b"\xfb", b"\xfa"], Stops("`valid/min`")),
-    ("valid: max", "seq:\n  - {id: n, type: u1, valid: {max: 3}}", &[b"\x01", b"\x02", b"\x01"], Stops("`valid/max`")),
-    ("valid: min and max", "seq:\n  - {id: n, type: u1, valid: {min: 1, max: 2}}", &[b"\x01", b"\x02", b"\x01"], Stops("`valid/min`")),
-    ("valid: any-of", "seq:\n  - {id: n, type: u1, valid: {any-of: [1, 2, 9]}}", &[b"\x01", b"\x02", b"\x01"], Stops("`valid/any-of`")),
+    ("valid: min", "seq:\n  - {id: n, type: u1, valid: {min: 250}}", &[b"\xfa", b"\xfb", b"\xfa"], Fewer(", valid: {min: 250}", "")),
+    ("valid: max", "seq:\n  - {id: n, type: u1, valid: {max: 3}}", &[b"\x01", b"\x02", b"\x01"], Fewer(", valid: {max: 3}", "")),
+    ("valid: min and max", "seq:\n  - {id: n, type: u1, valid: {min: 1, max: 2}}", &[b"\x01", b"\x02", b"\x01"], Fewer(", valid: {min: 1, max: 2}", "")),
+    ("valid: any-of", "seq:\n  - {id: n, type: u1, valid: {any-of: [1, 2, 9]}}", &[b"\x01", b"\x02", b"\x01"], Fewer(", valid: {any-of: [1, 2, 9]}", "")),
     ("valid: expr", "seq:\n  - {id: n, type: u1, valid: {expr: _ % 2 == 1}}", &[b"\x01", b"\x03", b"\x01"], Stops("`valid/expr`")),
     ("repeat: expr", "seq:\n  - {id: n, type: u1}\n  - {id: all, type: u1, repeat: expr, repeat-expr: n}", &[b"\x02ab", b"\x01c"], Scored),
     ("repeat: eos", "seq:\n  - {id: all, type: u1, repeat: eos}", &[b"ab", b"c"], Scored),
@@ -201,7 +201,7 @@ const CONSTRUCTS: &[(&str, &str, &[&[u8]], Is)] = &[
     ("parameters on the first type", "meta: {id: t}\nparams:\n  - {id: len, type: u1}\nseq:\n  - {id: body, size: len}", &[b"ab", b"cd"], Refused("no parser")),
     ("a type that nothing reaches", "seq:\n  - {id: n, type: u1}\ntypes:\n  unused:\n    seq:\n      - {id: s, type: strz, encoding: ASCII}", &[b"\x01", b"\x02"], Scored),
     ("a number in an order that a value chooses", "seq:\n  - {id: order, type: u1}\n  - {id: body, type: sub}\ntypes:\n  sub:\n    meta:\n      endian:\n        switch-on: _parent.order\n        cases:\n          1: le\n          2: be\n    seq:\n      - {id: n, type: u2}", &[b"\x01\x01\x00", b"\x02\x00\x01"], Scored),
-    ("valid on each of a repeat", "seq:\n  - {id: all, type: u1, repeat: eos, valid: {max: 9}}", &[b"\x01\x02", b"\x03"], Stops("`valid/max`")),
+    ("valid on each of a repeat", "seq:\n  - {id: all, type: u1, repeat: eos, valid: {max: 9}}", &[b"\x01\x02", b"\x03"], Fewer(", valid: {max: 9}", "")),
     ("valid eq on each of a repeat", "seq:\n  - {id: all, type: u1, repeat: eos, valid: {eq: _index}}", &[b"\x00\x01", b"\x00"], Stops("`valid/eq` with a name that is not a field read before")),
     ("text to a zero in UTF-16", "seq:\n  - {id: s, type: strz, encoding: UTF-16LE}\n  - {id: rest, size-eos: true}", &[b"a\x00\x00\x00x", b"\x00\x00"], Stops("text")),
     ("an instance that some files are without", "seq:\n  - {id: at, type: u1}\n  - {id: rest, size-eos: true}\ninstances:\n  far:\n    pos: at\n    type: u2be", &[b"\x01abc", b"\x09ab"], Stops("an instance that is read")),
@@ -289,9 +289,14 @@ fn node_is(place: &str, node: &str) -> Is {
             "Int" | "Name" | "Unary" | "Binary" => Fewer(", valid: {eq: 'E'}", ""),
             _ => Stops("`valid/eq` with "),
         },
-        "valid/min" => Stops("`valid/min`"),
-        "valid/max" => Stops("`valid/max`"),
-        "valid/any-of" => Stops("`valid/any-of`"),
+        // A bound or a value of a list is a constant, whatever its nodes
+        // are: an expression that names something has no score.
+        "valid/min" | "valid/max" | "valid/any-of" => match node {
+            "Name" | "EnumLit" | "Binary" | "Ternary" | "Member" | "Cast" | "SizeOf" | "Interp" => {
+                Stops("that is not a constant")
+            }
+            _ => Scored,
+        },
         "valid/expr" => Stops("`valid/expr`"),
         "instance/pos" => Stops("an instance that is read at a position"),
         "process" => Stops("`process: xor`"),
@@ -401,8 +406,23 @@ fn what_has_no_rule_is_named_with_the_field_where_it_stands() {
         assert_eq!(why, words, "{text}");
     };
     named(
-        "seq:\n  - {id: n, type: u1, valid: {min: 2}}",
-        "`valid/min`",
+        "seq:\n  - {id: a, type: u1}\n  - {id: n, type: u1, valid: {min: a}}",
+        "`valid/min` that is not a constant",
+        "t/n",
+    );
+    named(
+        "seq:\n  - {id: n, type: u1, valid: {max: '\"a\"'}}",
+        "`valid/max` that is not a whole number",
+        "t/n",
+    );
+    named(
+        "seq:\n  - {id: n, type: f4le, valid: {min: 1}}",
+        "`valid/min` on a float",
+        "t/n",
+    );
+    named(
+        "seq:\n  - {id: n, type: u1, valid: {expr: _ > 1}}",
+        "`valid/expr`",
         "t/n",
     );
     named(

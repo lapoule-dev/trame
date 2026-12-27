@@ -41,8 +41,10 @@
 //! | `parent` | rule | known |
 //! | `valid` that is an equality with what is known when the field is read | rule: free | the run refuses another value: see below |
 //! | bytes that nothing explains (`-opaque`) | rule | it says that nothing is said: bytes |
+//! | `valid`: `min`, `max`, `any-of`, `in-enum`, of a whole number or of bits, with constants | rule: one of the values allowed | the run refuses another value: see below |
 //! | `valid` that is an equality with anything else, or of a float | **no score** | |
-//! | `valid`: `min`, `max`, `any-of`, `expr`, `in-enum` | **no score** | |
+//! | `valid`: `min`, `max`, `any-of` that are not constants, or of a float, of bytes | **no score** | |
+//! | `valid`: `expr` | **no score** | |
 //! | `valid` on a structure, on a `switch-on`, on numbers read in a row | **no score** | |
 //! | text (`type: str`, `strz`), in any encoding | **no score** | |
 //! | a terminator, a size with a terminator, a size with padding | **no score** | |
@@ -75,6 +77,30 @@
 //! A float is not its value: `0.0` and `-0.0` are equal and are two
 //! patterns of bits.
 //!
+//! # A value that is one of some
+//!
+//! A `valid` with `min`, `max`, `any-of` or `in-enum` says which values of
+//! its type a whole number or bits may take: those from `min` to `max`,
+//! that are in the list, and that the enum names, all at once. The run
+//! refuses a file where the field is worth anything else, so the decoder,
+//! which has the description, has the set, and the value is one of its
+//! `K` values:
+//!
+//! - under the code of what the description allows, it costs `log2 K`
+//!   bits, whatever its width: the `K` values share one, and nothing is
+//!   given away. One value allowed costs nothing;
+//! - under the code that learns, the coder of the field learns among the
+//!   `K` values ([`code::Whole::among`](crate::code::Whole::among)): a
+//!   value never seen costs `log2 K` where it cost its width, and the
+//!   values that may come still add up to one. A claim of a set or of a
+//!   range gives away nothing more than the first code already holds.
+//!
+//! `K` is counted in the type of the field: a bound outside it changes
+//! nothing. The bounds and the values of the list are constants: an
+//! expression that names something has no score here, since nothing of the
+//! core gives what it is worth where the run checks it. A float has no
+//! score either (its value is not its bits), nor bytes and text.
+//!
 //! # An expression anywhere else
 //!
 //! In a size, a count, the condition of a repeat, `if`, `switch-on` and
@@ -86,13 +112,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::Serialize;
-use trame_core::expr::Expr;
+use trame_core::expr::{Env, EvalError, Expr, Value, eval};
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::deps::Deps;
 use trame_core::model::tree::Tree;
 use trame_core::model::{
     Attr, Codec, Coding, Endian, Extent, InstanceBody, Library, Number, Process, Quantity, Repeat,
-    Size, Text, Type, ValueType, What,
+    Size, Text, Type, Valid, ValueType, What,
 };
 use trame_core::prim::Kind as NumberKind;
 
@@ -184,6 +210,63 @@ pub(crate) enum Pay {
     Read,
     /// Nothing: the description fixes its bytes, or gives its value.
     Fixed,
+    /// A value that is one of so many that the description allows, by the
+    /// coder of its field among them.
+    Among(u128),
+}
+
+/// The values that a `valid` allows, beside those of the type.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Allowed {
+    least: Option<i128>,
+    most: Option<i128>,
+    /// The values of `any-of`, and those that an enum names.
+    listed: Option<Vec<i128>>,
+    named: Option<Vec<i128>>,
+}
+
+impl Allowed {
+    /// How many values from `low` to `high`, which are those of a type, are
+    /// allowed.
+    fn count(&self, low: i128, high: i128) -> u128 {
+        let low = self.least.map_or(low, |least| least.max(low));
+        let high = self.most.map_or(high, |most| most.min(high));
+        if low > high {
+            return 0;
+        }
+        let within = |values: &[i128], other: Option<&Vec<i128>>| {
+            let mut kept: Vec<i128> = values.to_vec();
+            kept.retain(|value| (low..=high).contains(value));
+            kept.retain(|value| other.is_none_or(|other| other.contains(value)));
+            kept.sort_unstable();
+            kept.dedup();
+            kept.len() as u128
+        };
+        match (&self.listed, &self.named) {
+            (None, None) => high.abs_diff(low) + 1,
+            (Some(listed), named) => within(listed, named.as_ref()),
+            (None, Some(named)) => within(named, None),
+        }
+    }
+}
+
+/// An environment that names nothing: what an expression is worth when it
+/// is a constant.
+struct Constant;
+
+impl Env for Constant {
+    fn name(&self, name: &str) -> Result<Value, EvalError> {
+        Err(EvalError::UnknownName(name.to_string()))
+    }
+}
+
+/// The whole number that a constant is.
+fn constant(expr: &Expr, of: &str, at: &str) -> Result<i128, Unscored> {
+    match eval(expr, &Constant) {
+        Ok(Value::Int(value)) => Ok(value),
+        Ok(_) => Err(no(format!("{of} that is not a whole number"), at)),
+        Err(_) => Err(no(format!("{of} that is not a constant"), at)),
+    }
 }
 
 /// What a description says, once every thing it says has a rule.
@@ -193,6 +276,8 @@ pub(crate) struct Said<'a> {
     places: HashMap<String, &'a Attr>,
     /// The instances that are computed, by the same path.
     computed: HashSet<String>,
+    /// The values that a `valid` allows, by the same path.
+    allowed: HashMap<String, Allowed>,
 }
 
 /// Whether everything that a description says has a rule. It reads no file.
@@ -209,6 +294,52 @@ pub fn ruled(library: &Library) -> Result<(), Unscored> {
 /// What each field of the plan of a description pays.
 pub(crate) fn rules(library: &Library, lowered: &Lowered) -> Result<Vec<Pay>, Unscored> {
     Said::of(library)?.rules(lowered)
+}
+
+/// The first form of a `valid` that says which values are allowed, by its
+/// name.
+fn set_of(valid: &Valid) -> Option<&'static str> {
+    match valid {
+        _ if valid.min.is_some() => Some("`valid/min`"),
+        _ if valid.max.is_some() => Some("`valid/max`"),
+        _ if !valid.any_of.is_empty() => Some("`valid/any-of`"),
+        _ if valid.in_enum => Some("`valid/in-enum`"),
+        _ => None,
+    }
+}
+
+/// The values that the `valid` of a field allows, when it says so.
+fn allowed(tree: &Tree, ty: usize, attr: &Attr, at: &str) -> Result<Option<Allowed>, Unscored> {
+    let Some(valid) = &attr.valid else {
+        return Ok(None);
+    };
+    if set_of(valid).is_none() {
+        return Ok(None);
+    }
+    let bound = |bound: &Option<Expr>, of: &str| match bound {
+        None => Ok(None),
+        Some(bound) => constant(bound, of, at).map(Some),
+    };
+    let listed = valid.any_of.iter();
+    let listed: Result<Vec<i128>, Unscored> = listed
+        .map(|one| constant(one, "`valid/any-of`", at))
+        .collect();
+    let named = match (valid.in_enum, &attr.enum_name) {
+        (false, _) => None,
+        (true, None) => return Err(no("`valid/in-enum` without an enum", at)),
+        (true, Some(name)) => {
+            let found = tree.find_enum(ty, name);
+            let found =
+                found.ok_or_else(|| no("`valid/in-enum` of an enum that is not found", at))?;
+            Some(found.values.iter().map(|(value, _)| *value).collect())
+        }
+    };
+    Ok(Some(Allowed {
+        least: bound(&valid.min, "`valid/min`")?,
+        most: bound(&valid.max, "`valid/max`")?,
+        listed: (!valid.any_of.is_empty()).then_some(listed?),
+        named,
+    }))
 }
 
 /// The name of a node of an expression.
@@ -255,6 +386,7 @@ impl<'a> Said<'a> {
         let mut said = Said {
             places: HashMap::new(),
             computed: HashSet::new(),
+            allowed: HashMap::new(),
         };
         let Some(&first) = tree.roots().first() else {
             return Ok(said);
@@ -265,12 +397,14 @@ impl<'a> Said<'a> {
             read.push(first);
         }
         for ty in read {
-            said.ty(tree.nodes()[ty].ty, &tree.path(ty))?;
+            said.ty(&tree, ty)?;
         }
         Ok(said)
     }
 
-    fn ty(&mut self, ty: &'a Type, at: &str) -> Result<(), Unscored> {
+    fn ty(&mut self, tree: &Tree<'a>, index: usize) -> Result<(), Unscored> {
+        let ty: &'a Type = tree.nodes()[index].ty;
+        let at = &tree.path(index);
         match &ty.endian {
             // How a number is read, which its reading holds.
             None | Some(Endian::Fixed(_)) => {}
@@ -303,6 +437,9 @@ impl<'a> Said<'a> {
             let path = format!("{at}/{name}");
             let before = &ty.seq[..place];
             self.attr(attr, before, &path)?;
+            if let Some(allowed) = allowed(tree, index, attr, &path)? {
+                self.allowed.insert(path.clone(), allowed);
+            }
             self.places.insert(path, attr);
         }
         for instance in &ty.instances {
@@ -358,23 +495,16 @@ impl<'a> Said<'a> {
             }
         }
         if let Some(valid) = &attr.valid {
-            if valid.min.is_some() {
-                return Err(no("`valid/min`", at));
-            }
-            if valid.max.is_some() {
-                return Err(no("`valid/max`", at));
-            }
-            if !valid.any_of.is_empty() {
-                return Err(no("`valid/any-of`", at));
-            }
             if valid.expr.is_some() {
                 return Err(no("`valid/expr`", at));
             }
-            if valid.in_enum {
-                return Err(no("`valid/in-enum`", at));
-            }
             match &attr.what {
-                What::Magic(_) | What::Bytes | What::Number(_) | What::Bits { .. } => {}
+                What::Number(_) | What::Bits { .. } => {}
+                What::Magic(_) | What::Bytes => {
+                    if let Some(form) = set_of(valid) {
+                        return Err(no(format!("{form} on bytes"), at));
+                    }
+                }
                 What::Str { .. } | What::Text(_) => return Err(no("`valid` on text", at)),
                 What::User { .. } | What::Composite { .. } | What::TypeParam(_) => {
                     return Err(no("`valid` on a structure", at));
@@ -501,6 +631,30 @@ impl<'a> Said<'a> {
             Reading::Number(of) if equal.is_some() => match of.kind() {
                 NumberKind::Unsigned | NumberKind::Signed => Ok(Pay::Fixed),
                 NumberKind::Float => Err(no("`valid/eq` on a float", path)),
+            },
+            Reading::Number(of) => match (self.allowed.get(&plain), of.kind()) {
+                (None, _) => Ok(Pay::Read),
+                (Some(_), NumberKind::Float) => {
+                    let form = attr.valid.as_ref().and_then(set_of).unwrap_or("`valid`");
+                    Err(no(format!("{form} on a float"), path))
+                }
+                (Some(allowed), kind) => {
+                    // The values of the type: a whole number of so many
+                    // bits, signed or not.
+                    let bits = 8 * of.size() as u32;
+                    let (low, high) = match kind {
+                        NumberKind::Signed => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+                        _ => (0, (1i128 << bits) - 1),
+                    };
+                    Ok(Pay::Among(allowed.count(low, high)))
+                }
+            },
+            Reading::Bits { width, .. } if equal.is_none() => match self.allowed.get(&plain) {
+                None => Ok(Pay::Read),
+                Some(allowed) => {
+                    let high = (1i128 << u32::from(*width).min(64)) - 1;
+                    Ok(Pay::Among(allowed.count(0, high)))
+                }
             },
             Reading::Column { .. } if attr.valid.is_some() => {
                 Err(no("`valid` on numbers read in a row", path))
