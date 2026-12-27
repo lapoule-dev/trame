@@ -2,17 +2,18 @@
 //! search on them.
 //!
 //! ```sh
-//! battery list [--battery development|sealed] [--only NAME] [--files N]
+//! battery list [--only NAME] [--files N]
 //! battery write OUT [--battery development|sealed] [--only NAME]
 //! battery run OUT [--battery development|sealed] [--only NAME]
 //!     [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
 //! battery table < DOCUMENT
 //! ```
 //!
-//! `list` prints the table of the formats. With `--files N` it draws the
-//! first N files of each and tells their sizes, and how many are faults:
-//! files that the writer does not make, or that the truth does not read to
-//! the last byte and write again the same.
+//! `list` prints the table of the formats of the battery that is worked
+//! on. With `--files N` it draws the first N files of each and tells their
+//! sizes, and how many are faults: files that the writer does not make, or
+//! that the truth refuses: it does not read one to the last byte and write
+//! it again the same, or states of it something that does not hold.
 //!
 //! `write` writes a battery under `OUT`: for each format its truth, its
 //! notes, its files in a store with their manifests, what is known of each
@@ -32,10 +33,11 @@
 //! table from a document on its standard input. Neither says anything of
 //! the time or of the machine.
 //!
-//! A search that fails, or a truth or a candidate that the scorer gives no
-//! score, is told in the document with why, and nothing is counted in its
-//! place: the other runs are done, each is named on standard error, and
-//! the command ends with a failure.
+//! A search that fails, that panics or that the clock stopped, or a truth
+//! or a candidate that the scorer gives no score, is told in the document
+//! with why, and nothing is counted in its place: the other runs are done,
+//! each is named on standard error, and the command ends with a failure.
+//! A count of files seen is given once.
 //!
 //! The sealed battery is written and measured only when it is asked for by
 //! name, and the output then says that it was opened. It is not listed.
@@ -55,7 +57,7 @@ use trame_bench::battery::table::{Battery, Entry};
 use trame_bench::battery::written;
 use trame_cli::batch;
 
-const USAGE: &str = "usage: battery list [--battery development|sealed] [--only NAME] [--files N]
+const USAGE: &str = "usage: battery list [--only NAME] [--files N]
        battery write OUT [--battery development|sealed] [--only NAME]
        battery run OUT [--battery development|sealed] [--only NAME] [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
        battery table < DOCUMENT";
