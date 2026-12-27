@@ -466,7 +466,7 @@ impl<'a> Making<'_, 'a> {
         let asks = |is_said: bool| {
             let all = [
                 (is_said, Looked::RULES),
-                (attr.process.is_some(), Looked::KEYS),
+                (attr.is_decoded(), Looked::KEYS),
                 (attr.relation.is_some(), Looked::RELATED),
                 (reads_bits, Looked::BITS),
             ];

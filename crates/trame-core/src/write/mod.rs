@@ -65,6 +65,7 @@ use trame_codec::{Codec, Settings};
 mod beside;
 mod given;
 mod kept;
+mod layers;
 mod layout;
 mod leaf;
 mod list;
@@ -81,6 +82,7 @@ pub mod writing;
 pub use given::DEEPEST;
 use given::Given;
 pub use kept::Kept;
+pub use layers::{DEEPEST as DEEPEST_LAYERS, MORE as LAYER_MORE, TIMES as LAYER_TIMES};
 use layout::{Patch, Source};
 pub use list::List;
 pub use make::code;
@@ -1751,31 +1753,43 @@ impl<'a> Writer<'a> {
         }
         for one in seen.decoded().iter().filter(|one| !one.read.array) {
             let (index, read) = (one.index, &one.read);
-            let Some(process) = &read.attr().process else {
-                continue;
-            };
+            let attr = read.attr();
             let stream = layout::stream_of(parsed, parsed.spans[index].start);
-            let Some(place) = stream.checked_sub(1) else {
+            // The stream of each of what decodes it: a `process` first, then
+            // each layer.
+            let last = stream.checked_sub(1);
+            let Some(places) = last.and_then(|last| layers::streams(parsed, last, attr)) else {
                 continue;
             };
-            if parsed.streams[place].is_made() || parsed.streams[place].read.is_empty() {
-                continue;
+            let mut places = places.into_iter();
+            if let Some(process) = &attr.process {
+                let Some(place) = places.next() else {
+                    continue;
+                };
+                let key = || values.key_of(index, read).filter(|key| !key.is_empty());
+                let undo = match process {
+                    Process::Zlib => Undo::Zlib,
+                    Process::Custom { name, args } => {
+                        Undo::Function(name.clone(), values.args_of(index, read, args))
+                    }
+                    Process::Xor(_) => key().map_or(Undo::NoKey, Undo::Xor),
+                    Process::Rol(_) => key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0] & 7)),
+                    Process::Ror(_) => {
+                        key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0].wrapping_neg() & 7))
+                    }
+                };
+                keys[place].get_or_insert((index, undo));
             }
-            let key = || values.key_of(index, read).filter(|key| !key.is_empty());
-            let undo = match process {
-                Process::Zlib => Undo::Zlib,
-                Process::Custom { name, args } => {
-                    Undo::Function(name.clone(), values.args_of(index, read, args))
-                }
-                Process::Xor(_) => key().map_or(Undo::NoKey, Undo::Xor),
-                Process::Rol(_) => key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0] & 7)),
-                Process::Ror(_) => {
-                    key().map_or(Undo::NoKey, |by| Undo::Rotate(by[0].wrapping_neg() & 7))
-                }
-            };
+            for (layer, place) in attr.layers.iter().zip(places) {
+                let value = |expr| values.said_beside(index, read, expr);
+                let coded = layers::Coded::of(layer, &value);
+                let undo = coded.map_or_else(Undo::NoLayer, Undo::Layer);
+                keys[place].get_or_insert((index, undo));
+            }
+            // Neither a key nor a codec is known when the steps ran out.
             seen.asked(Of::Read((index, None)));
-            keys[place].get_or_insert((index, undo));
         }
+        layers::bound(parsed, &mut keys);
         keys
     }
 }
@@ -1884,6 +1898,10 @@ enum Undo {
     Function(String, Option<Vec<Value>>),
     /// Its key is not known.
     NoKey,
+    /// A layer, by its codec and what its encoder is told.
+    Layer(layers::Coded),
+    /// A layer of which that cannot be worked out, and why.
+    NoLayer(layers::Uncoded),
 }
 
 impl Undo {
@@ -1936,6 +1954,15 @@ impl Undo {
                 made.ok_or(Refused::Made { field })?.map_err(refused)?
             }
             Undo::NoKey => return Err(Refused::Made { field }),
+            Undo::Layer(coded) => {
+                let refused = |why| Refused::Value { field, why };
+                return coded.encode(read, old, new).map_err(refused);
+            }
+            Undo::NoLayer(no) if new.is_none() && !no.is_wrong => return Ok(None),
+            Undo::NoLayer(no) => {
+                let why = no.why.clone();
+                return Err(Refused::Value { field, why });
+            }
         }))
     }
 }

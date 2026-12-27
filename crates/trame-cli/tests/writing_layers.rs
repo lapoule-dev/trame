@@ -9,79 +9,20 @@
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use layered::{FILES, Levelled, at_level, recorded, under};
 use trame_cli::{Edit, Engine, Making, Parser, given};
 use trame_codec::sums::{Algorithm, Sum, sum};
-use trame_codec::{Settings, encode};
-use trame_core::model::{Attr, InstanceBody, Knob, Layer, Level, Library, Setting, Type, known};
+use trame_core::model::{Level, Library, known};
 use trame_ksy::layers::CODECS;
 use trame_testing::files::sample;
 use trame_testing::lowering::library;
 use trame_testing::tables::bytes;
 
 mod holding;
+mod layered;
 
 /// What is under the layers of the field `a`: a number, then a text.
 const UNDER: &[u8] = b"\x07warp and weft, warp and weft";
-
-/// These bytes under layers, by the names that a description gives them, the
-/// outer one first, as the encoders write them when they are told nothing.
-fn under(layers: &str, content: &[u8]) -> Vec<u8> {
-    let mut all = content.to_vec();
-    let names = layers.split([' ', ',']).filter(|name| !name.is_empty());
-    for name in names.rev() {
-        let codec = CODECS.iter().find(|(known, _)| *known == name);
-        let codec = codec.and_then(|(_, codec)| codec.of_bytes());
-        let (codec, content) = (codec.expect(name), all.clone());
-        encode(codec, &content, &Settings::default(), &mut all).unwrap();
-    }
-    all
-}
-
-/// What gives the level of a layer.
-type Levelled = dyn Fn(&Layer) -> Level;
-
-/// Sets the level of every layer of a library.
-fn at_level(mut library: Library, level: &Levelled) -> Library {
-    fn of_attr(attr: &mut Attr, level: &Levelled) {
-        for layer in &mut attr.layers {
-            layer.level = level(layer);
-        }
-    }
-    fn of_type(ty: &mut Type, level: &Levelled) {
-        ty.seq.iter_mut().for_each(|attr| of_attr(attr, level));
-        for instance in &mut ty.instances {
-            if let InstanceBody::Read { attr, .. } = &mut instance.body {
-                of_attr(attr, level);
-            }
-        }
-        ty.types.iter_mut().for_each(|ty| of_type(ty, level));
-    }
-    library.roots.iter_mut().for_each(|ty| of_type(ty, level));
-    library
-}
-
-/// The level exact, with every setting that the encoder of the codec takes
-/// recorded with the data.
-fn recorded(layer: &Layer) -> Level {
-    let codec = layer.codec.codecs().next();
-    let codec = codec.and_then(|codec| codec.of_bytes());
-    let knobs = codec.map_or(&[][..], |codec| codec.knobs());
-    let knob = |knob: &trame_codec::Knob| match knob {
-        trame_codec::Knob::Padding => Knob::Padding,
-        trame_codec::Knob::LineWidth => Knob::LineWidth,
-        trame_codec::Knob::LineEnd => Knob::LineEnd,
-        trame_codec::Knob::Upper => Knob::Upper,
-        trame_codec::Knob::Effort => Knob::Effort,
-        trame_codec::Knob::Window => Knob::Window,
-        trame_codec::Knob::Memory => Knob::Memory,
-        trame_codec::Knob::Strategy => Knob::Strategy,
-    };
-    let setting = |one| Setting {
-        knob: knob(one),
-        value: None,
-    };
-    Level::Exact(knobs.iter().map(setting).collect())
-}
 
 /// The structure that is under the layers.
 const P: &str = "p: {seq: [{id: x, type: u1}, {id: s, type: str, size-eos: true}]}";
@@ -394,37 +335,13 @@ fn one_layer() -> Vec<Case> {
 /// The files that other programs wrote, each under its codec, frozen and
 /// then exact with its settings recorded.
 fn of_others() -> Vec<Case> {
-    let files = [
-        ("base64", "base64-76.txt"),
-        ("base64", "base64-crlf.txt"),
-        ("base64url", "base64url.txt"),
-        ("hex", "hex.txt"),
-        ("hex", "hex-60.txt"),
-        ("hex", "hex-upper.txt"),
-        ("zlib", "zlib-9.bin"),
-        ("zlib", "zlib-runs.bin"),
-        ("zlib", "zlib-ng-3.bin"),
-        ("zlib", "zlib-ng-8.bin"),
-        ("deflate", "deflate.bin"),
-        ("gzip", "gzip-name.bin"),
-        ("gzip", "gzip-stdin.bin"),
-        ("lz4", "lz4-linked.bin"),
-        ("lz4", "lz4-size.bin"),
-        ("lz4", "lz4-high.bin"),
-        ("zstd", "zstd-3.bin"),
-        ("zstd", "zstd-19.bin"),
-    ];
     let mut cases = Vec::new();
-    for (codec, name) in files {
+    for (codec, name) in FILES {
         let source = format!(
             "{{meta: {{id: t}}, seq: [{{id: a, size-eos: true, type: p, -layers: [{codec}]}}], \
              types: {{p: {{seq: [{{id: x, type: u1}}, {{id: rest, size-eos: true}}]}}}}}}"
         );
-        let path = format!(
-            "{}/../trame-codec/tests/data/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let input = std::fs::read(path).unwrap();
+        let input = layered::data(name);
         let ops = || vec![Op::Again, Op::Whole, Op::Set("a.x", "33", r#""x":33"#)];
         let frozen = library(&source);
         let exact = at_level(frozen.clone(), &recorded);
@@ -533,7 +450,7 @@ fn chosen() -> Vec<Case> {
         set(
             "pages[3].values.all[1]",
             "9",
-            r#"{"codec":6,"len":15,"values":{"all":[1,9,3]}}]"#,
+            r#"{"codec":6,"len":19,"values":{"all":[1,9,3]}}]"#,
         ),
         Op::Add(
             "pages[1].values.all[]",
@@ -555,12 +472,50 @@ fn chosen() -> Vec<Case> {
         set(
             "pages[1].codec",
             "6",
-            r#"{"codec":6,"len":15,"values":{"all":[1,2,3]}},{"codec":2"#,
+            r#"{"codec":6,"len":19,"values":{"all":[1,2,3]}},{"codec":2"#,
         ),
         set("pages[1].codec", "3", r#"{"codec":3"#),
     ];
     let name = "pages under none, snappy, gzip and zstd";
-    vec![Case::of(name, source, input, ops)]
+    // The cases are the values of an enum, and one is for any other.
+    let named = "{meta: {id: t, endian: le}, seq: [{id: codec, type: u1, enum: codec}, \
+         {id: n, type: u1}, {id: a, size: n, type: values, -layers: [{switch-on: codec, \
+          cases: {codec::none: none, codec::zlib: zlib, _: hex}}]}], \
+         types: {values: {seq: [{id: all, type: u2, repeat: eos}]}}, \
+         enums: {codec: {0: none, 1: zlib, 2: hex}}}";
+    let file = |number: u8, layers: &str| {
+        let packed = under(layers, &values);
+        [&[number, packed.len() as u8], &packed[..]].concat()
+    };
+    let of_enum = |name: &str, number: u8, layers: &str| {
+        let ops = three(vec![
+            Op::Set("a.all[1]", "9", r#""all":[1,9,3]"#),
+            Op::Set("codec", "0", r#""n":6,"a":{"all":[1,2,3]}"#),
+            Op::Set("codec", "1", r#""n":14,"a":{"all":[1,2,3]}"#),
+            Op::Set("codec", "7", r#""codec":7,"n":12,"a":{"all":[1,2,3]}"#),
+        ]);
+        Case::of(name, named, file(number, layers), ops)
+    };
+    // Settings go with the choice: they are for the codecs that take them.
+    let told = "{meta: {id: t, endian: le}, seq: [{id: codec, type: u1}, {id: n, type: u1}, \
+         {id: a, size: n, type: values, -layers: [{codec: {switch-on: codec, \
+          cases: {0: none, 1: zlib, 2: snappy}}, effort: 1}]}], \
+         types: {values: {seq: [{id: all, type: u2, repeat: eos}]}}}";
+    let more = three(vec![
+        Op::Set("a.all[1]", "9", r#""all":[1,9,3]"#),
+        Op::Set("codec", "0", r#""n":6,"a":{"all":[1,2,3]}"#),
+        Op::Set("codec", "1", r#""codec":1,"n":14,"a":{"all":[1,2,3]}"#),
+        Op::Set("codec", "2", r#""codec":2,"n":8,"a":{"all":[1,2,3]}"#),
+    ]);
+    let of_told = "a codec that is chosen, with a setting";
+    let of_told = Case::of(of_told, told, file(1, "zlib"), more);
+    vec![
+        Case::of(name, source, input, ops),
+        of_enum("a codec named by an enum: none", 0, ""),
+        of_enum("a codec named by an enum: zlib", 1, "zlib"),
+        of_enum("a codec named by an enum: any other", 5, "hex"),
+        of_told,
+    ]
 }
 
 /// Layers in one another, and a layer in a structure that is under one.
@@ -600,6 +555,29 @@ fn deep() -> Vec<Case> {
     ];
     let name = "a layer in a structure under a layer, three deep";
     cases.push(Case::of(name, &source, file("base64", &outer), ops));
+    // A field under a layer that is there several times.
+    let source = "{meta: {id: t, endian: le}, seq: [{id: k, type: u1}, \
+         {id: a, size: 8, type: q, -layers: [hex], repeat: expr, repeat-expr: k}, \
+         {id: b, size: 4, type: str, encoding: ASCII, -layers: [hex], repeat: expr, \
+          repeat-expr: k}], \
+         types: {q: {seq: [{id: v, type: u2}, {id: w, type: u2}]}}}";
+    let input = [
+        &[2][..],
+        &under("hex", &[1, 0, 2, 0]),
+        &under("hex", &[3, 0, 4, 0]),
+        &under("hex", b"ab"),
+        &under("hex", b"cd"),
+    ]
+    .concat();
+    let ops = vec![
+        Op::Again,
+        Op::Whole,
+        Op::Made,
+        Op::Set("a[1].w", "9", r#"{"v":3,"w":9}"#),
+        Op::Set("b[0]", "hi", r#""b":["hi","cd"]"#),
+    ];
+    let name = "a field under a layer, there several times";
+    cases.push(Case::of(name, source, input, ops));
     cases
 }
 
