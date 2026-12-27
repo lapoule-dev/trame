@@ -16,20 +16,22 @@
 //! was chosen in a choice that is over, this stops and the printer writes the
 //! text. So does it where nothing can be written: the printer says why.
 //!
-//! What is written here is what the printer writes, but where that gives up a
-//! way too soon: it tries alternatives that cannot take the value, and one of
-//! them may go against what was before the choice. Here they are not tried,
-//! and that way is taken.
+//! What is written here is what the printer writes. An alternative that is
+//! left out here is one that the printer tries for nothing, and what it goes
+//! against matters only where the choice has no other: then this stops too,
+//! when something else than another alternative may follow from it.
 
 use std::borrow::Cow;
 use std::rc::Rc;
 
 use super::worth::{self, Form, Forms, Is};
-use super::{Of as Start, Put, Sort, Types};
+use super::{LONG, LOOKS, Of as Start, Put, Sort, Types, work};
 use crate::model::Meaning;
+use crate::plan::ByteSet;
 
 mod ahead;
 mod choices;
+mod costs;
 mod own;
 mod program;
 mod steps;
@@ -38,43 +40,29 @@ mod tests;
 
 use ahead::{Ahead, Asks, Has};
 use choices::{Least, Tried};
+use costs::Cost;
 use own::{Owed, Own, Rest};
 use program::{Id, Often, Program, Scope, What};
 use steps::{Block, Named, Pick, Step, Steps, Text, Unit, Units};
 
-/// How many types are written, and alternatives and lengths tried, for a value
-/// or a byte of the values.
-const WORK: u64 = 64;
-
-/// How many bytes are written before something is looked at that they may
-/// settle, the first time. It is twice as many each time after that.
-const SOON: usize = 64;
-
 /// Why it is not written.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {
-    /// The values are not what is asked for.
+    /// The values are not what is asked for, or what is written does not go
+    /// with what is before it: the choice that is being made goes on with
+    /// another alternative.
     No,
-    /// What a choice led to is wrong. Another alternative of a choice inside
-    /// it may do, when that is not said to be in doubt.
-    Wrong { by: u32, doubt: bool },
     /// The printer is to say it.
     Unsure,
 }
 
-impl Stop {
-    /// The same, or one that is against what this choice led to.
-    fn or(self, by: u32) -> Stop {
-        match self {
-            Stop::No => Stop::Wrong { by, doubt: false },
-            Stop::Wrong { by: one, .. } => Stop::Wrong {
-                by: one.min(by),
-                doubt: false,
-            },
-            Stop::Unsure => Stop::Unsure,
-        }
-    }
-}
+/// How many bytes of a text are looked at once more with each byte that may
+/// follow.
+const SHORT: usize = 64;
+
+/// How much less is looked at here than the printer may: what is counted for
+/// it is not all that it looks at.
+const SAFE: u64 = 2;
 
 type Done = Result<(), Stop>;
 
@@ -85,6 +73,8 @@ struct Due {
     /// The choice that it is of, and how many were made then.
     by: u32,
     made: u32,
+    /// What was left to count then.
+    left: u64,
 }
 
 /// The same where the first of these bytes does not say it.
@@ -95,20 +85,40 @@ struct Late {
     by: u32,
     made: u32,
     doubt: bool,
-    /// How many bytes there were when it was looked at.
+    /// How many ways had been taken when it was looked at and was not wrong.
+    taken: u32,
+    /// How many bytes there were when it was looked at, and how many there
+    /// are when it is looked at again: twice as many past where it is.
     seen: usize,
+    next: usize,
     /// How many choices were made when it was found to hold.
     held: Option<u32>,
+    /// What was left to count when it was looked at, and how many pieces that
+    /// took.
+    left: u64,
+    looked: u64,
 }
 
 impl Late {
     fn is_open(&self) -> bool {
         self.held.is_none()
     }
+
+    /// It is not known yet, where there are so many bytes and so many ways
+    /// were taken.
+    fn waits(&mut self, now: usize, taken: u32) {
+        self.next = now + (now - self.at).max(1);
+        (self.seen, self.taken) = (now, taken);
+    }
 }
 
-/// The choice of what is in another that is over.
+/// How many things that are due are copied in the time of one piece.
+const COPIED: u64 = 64;
+
+/// The choice of what was written in one that is over, and that of what is
+/// written for a character.
 const OVER: u32 = u32::MAX;
+const CHAR: u32 = OVER - 1;
 
 /// Values that are written one after the other.
 #[derive(Clone, Copy)]
@@ -198,23 +208,30 @@ struct Writer<'p, 'a> {
     late: Vec<Late>,
     /// How many of them there were where the innermost choice goes back to.
     kept: usize,
-    /// How many bytes there are when they are looked at again.
+    /// How many bytes there are when one of them is looked at again.
     soon: usize,
     /// The choices that are being made where another alternative may do, and
     /// the lengths that are guessed.
     active: Vec<u32>,
     guesses: Vec<u32>,
     made: u32,
+    /// How many ways were taken for good, whatever turns out wrong after:
+    /// alternatives, lengths, digits, and one more element.
+    taken: u32,
     nested: usize,
     /// How many numbers are written in another base than ten.
     based: usize,
+    /// How many pieces may still be written, and be looked at ahead.
     work: u64,
+    looks: u64,
     /// How many values were taken of each name of the structures that are
     /// being written, one inside the other.
     named: Vec<Vec<usize>>,
     alone: Rc<Scope>,
     digits: Vec<u8>,
     owed: Vec<Owed>,
+    /// Why it cannot go on, when that is what was written before.
+    wrong: Option<Stop>,
 }
 
 /// A description, or a field of one, ready to write texts.
@@ -246,13 +263,16 @@ impl<'a> Straight<'a> {
             active: Vec::new(),
             guesses: Vec::new(),
             made: 0,
+            taken: 0,
             nested: 1,
             based: 0,
-            work: WORK.saturating_mul(data.map_or(1, worth::count)),
+            work: work(data) / SAFE,
+            looks: work(data).saturating_mul(LOOKS) / SAFE,
             named: Vec::new(),
             alone: Rc::default(),
             digits: Vec::new(),
             owed: Vec::new(),
+            wrong: None,
         };
         let mut values = match (data, self.program.sort) {
             (None, _) => Values::none(),
@@ -262,96 +282,182 @@ impl<'a> Straight<'a> {
         };
         let (Start::Type(frame) | Start::Field(frame, _)) = start;
         let scope = Rc::new(Scope::of(types, frame));
-        let written = writer.steps(self.steps.start, &mut values, &scope);
+        let cost = self.program.cost();
+        let written = writer.go(cost, &scope, 0);
+        let written = written.and_then(|()| writer.steps(self.steps.start, &mut values, &scope));
         let is_right = written.is_ok() && values.is_whole() && writer.holds_to_the_end();
         is_right.then_some(writer.out)
     }
 }
 
 impl Writer<'_, '_> {
-    /// Counts what is tried. Past what there is for these values, the printer
-    /// is to say what there is to say.
+    /// Counts what the printer may look at. Past what it may look at for these
+    /// values, it is to say what there is to say.
     fn spend(&mut self, work: u64) -> Done {
         self.work = self.work.checked_sub(work).ok_or(Stop::Unsure)?;
         Ok(())
     }
 
-    fn put(&mut self, bytes: &[u8]) -> Done {
-        if let Some(first) = bytes.first() {
-            self.out.extend_from_slice(bytes);
-            if !self.dues.is_empty() || self.out.len() >= self.soon {
-                return self.look(*first, bytes.len());
-            }
-        }
+    /// The same for what is looked at ahead: the printer looks again with each
+    /// piece that puts bytes, and there are no more of these than are counted.
+    fn looked(&mut self, looks: u64) -> Done {
+        self.looks = self.looks.checked_sub(looks).ok_or(Stop::Unsure)?;
         Ok(())
     }
 
-    /// Looks at what was to hold, now that so many bytes more are there.
-    fn look(&mut self, first: u8, long: usize) -> Done {
-        let at = self.out.len() - long;
-        let ahead = Ahead::new(self.program, &self.out, false);
-        let mut wrong = None;
-        for due in &self.dues {
-            let rest = due.rest;
-            let is = match ahead.after(rest.has, Some(first)) {
-                None if long > 1 => ahead.holds(rest.has, &self.alone, at),
-                is => is,
-            };
-            match is {
-                Some(true) => {}
-                Some(false) => {
-                    wrong = Some((due.by, rest.doubt));
-                    break;
-                }
-                None => {
-                    self.soon = self.soon.min(self.out.len() + SOON);
-                    self.late.push(Late {
-                        asks: Asks::Has(rest.has),
-                        scope: Rc::clone(&self.alone),
-                        at,
-                        by: due.by,
-                        made: due.made,
-                        doubt: rest.doubt,
-                        seen: self.out.len(),
-                        held: None,
-                    });
-                }
-            }
-        }
-        self.dues.clear();
-        match wrong.is_some() || self.out.len() >= self.soon {
-            true => self.settle(wrong),
+    /// Counts an alternative that is not tried, but by the printer, which
+    /// looks at what is before it with what it puts.
+    fn leave(&mut self, cost: Cost, scope: &Scope, long: usize, mark: &Mark) -> Done {
+        let before = self.work;
+        self.go(cost, scope, long)?;
+        let reads = |due: &Due| self.program.costs.reads[due.rest.has.piece()];
+        let dues = self.saved[mark.dues..].iter().map(reads);
+        let late = self.late[..mark.late].iter();
+        let late = late.filter(|late| late.held.is_none_or(|made| made >= mark.made));
+        let all = dues.chain(late.map(|late| late.looked));
+        let all = all.fold(0, u64::saturating_add);
+        self.looked(all.saturating_mul(before - self.work))
+    }
+
+    /// The same for something that costs this, with a text of so many bytes.
+    fn go(&mut self, cost: Cost, scope: &Scope, long: usize) -> Done {
+        self.spend(match cost.alone() {
+            Some(all) => all,
+            None => cost.at(scope.widest(), long),
+        })
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> Done {
+        self.out.extend_from_slice(bytes);
+        let is_due = !self.dues.is_empty() || self.out.len() >= self.soon;
+        match is_due && !bytes.is_empty() {
+            true => self.look(bytes.len()),
             false => Ok(()),
         }
     }
 
-    /// Looks at all that is not known yet. `last`: what is wrong of what was
-    /// asked for last, of which choice and whether that is in doubt. What was
-    /// asked for first is told, as the printer does.
-    fn settle(&mut self, last: Option<(u32, bool)>) -> Done {
+    /// Looks at what was to hold, now that so many bytes more are there.
+    fn look(&mut self, long: usize) -> Done {
+        let (at, now) = (self.out.len() - long, self.out.len());
         let ahead = Ahead::new(self.program, &self.out, false);
-        let (mut wrong, mut soon) = (None, usize::MAX);
-        let now = self.out.len();
-        for late in self.late.iter_mut().filter(|late| late.is_open()) {
-            let is = match late.seen == now {
-                true => None,
-                false => ahead.is(&late.asks, &late.scope, late.at),
+        let mut is_wrong = false;
+        let mut looked = 0u64;
+        for due in &self.dues {
+            let rest = due.rest;
+            let is = ahead.holds(rest.has, &self.alone, at);
+            let reads = self.program.costs.reads[rest.has.piece()];
+            let reads = reads.max(ahead.looked());
+            // Where it was asked for too.
+            let times = (due.left - self.work).saturating_add(1);
+            looked = looked.saturating_add(reads.saturating_mul(times));
+            let is = match is {
+                Some(true) => continue,
+                None if ahead.was_past() => return Err(Stop::Unsure),
+                is => is,
             };
-            late.seen = now;
+            let mut late = Late {
+                asks: Asks::Has(rest.has),
+                scope: Rc::clone(&self.alone),
+                at,
+                by: due.by,
+                made: due.made,
+                doubt: rest.doubt,
+                taken: self.taken,
+                seen: 0,
+                next: now,
+                held: None,
+                left: self.work,
+                looked: reads,
+            };
+            match is {
+                None => late.waits(now, self.taken),
+                _ => is_wrong = true,
+            }
+            self.soon = self.soon.min(late.next);
+            self.late.push(late);
+        }
+        self.dues.clear();
+        self.looked(looked)?;
+        match is_wrong || now >= self.soon {
+            true => self.look_again(is_wrong),
+            false => Ok(()),
+        }
+    }
+
+    /// Looks at all that is not known yet.
+    fn settle(&mut self) -> Done {
+        self.look_again(true)
+    }
+
+    /// The same, but for what is to be looked at later when not all are.
+    fn look_again(&mut self, is_all: bool) -> Done {
+        let ahead = Ahead::new(self.program, &self.out, false);
+        let now = self.out.len();
+        self.soon = usize::MAX;
+        // Whether some of them are wrong, and whether that is to go on with
+        // another alternative of a choice that is being made.
+        let (mut is_wrong, mut is_sure) = (false, true);
+        let mut looked = 0u64;
+        for late in &mut self.late {
+            if !late.is_open() {
+                continue;
+            }
+            let is = match late.seen == now || !is_all && late.next > now {
+                true => None,
+                false => {
+                    let is = ahead.is(&late.asks, &late.scope, late.at);
+                    late.looked = late.looked.max(ahead.looked());
+                    let times = late.left - self.work;
+                    looked = looked.saturating_add(late.looked.saturating_mul(times));
+                    late.left = self.work;
+                    is
+                }
+            };
             match is {
                 Some(true) => late.held = Some(self.made),
                 Some(false) => {
-                    wrong = Some((late.by, late.doubt));
-                    break;
+                    // A way that was taken since may be one that the printer
+                    // does not take.
+                    let by = late.by;
+                    let is_active =
+                        by == 0 || self.active.contains(&by) || self.guesses.contains(&by);
+                    is_sure &= is_active && late.taken == self.taken;
+                    is_wrong = true;
                 }
-                None => soon = soon.min(late.at + 2 * (now - late.at)),
+                None => {
+                    if is_all || late.next <= now {
+                        late.waits(now, self.taken);
+                    }
+                    self.soon = self.soon.min(late.next);
+                }
             }
         }
-        self.drop_held();
-        self.soon = soon.max(self.out.len() + SOON);
-        match wrong.or(last) {
-            Some((by, doubt)) => Err(self.wrong(by, doubt)),
-            None => Ok(()),
+        if ahead.was_past() {
+            return Err(Stop::Unsure);
+        }
+        self.looked(looked)?;
+        if !is_wrong {
+            self.drop_held();
+            return Ok(());
+        }
+        if !is_all {
+            return self.look_again(true);
+        }
+        let stop = match is_sure {
+            true => Stop::No,
+            false => Stop::Unsure,
+        };
+        self.wrong = Some(stop);
+        Err(stop)
+    }
+
+    /// Why the last way was not written: something that was before it may
+    /// have turned out wrong already.
+    fn told(&mut self, stop: Stop) -> Stop {
+        match self.wrong {
+            _ if stop == Stop::Unsure => stop,
+            Some(wrong) => wrong,
+            None => self.settle().err().unwrap_or(stop),
         }
     }
 
@@ -364,40 +470,50 @@ impl Writer<'_, '_> {
         });
     }
 
-    /// What it is to have been wrong in what a choice led to.
-    fn wrong(&self, by: u32, doubt: bool) -> Stop {
-        match by {
-            0 => Stop::No,
-            by if self.active.contains(&by) || self.guesses.contains(&by) => Stop::Wrong {
-                by,
-                doubt: doubt || self.active.last() == Some(&by),
-            },
-            _ => Stop::Unsure,
-        }
+    /// Whether a choice is being made, or is none: what goes against it goes
+    /// on with another alternative. The printer goes back to one that is over.
+    fn is_active(&self, by: u32) -> bool {
+        by == 0 || self.active.contains(&by) || self.guesses.contains(&by)
     }
 
-    /// What it is that no alternative of the next choice can be written, where
-    /// those that are not tried may be against what was before them.
-    fn none(&self) -> Stop {
-        let last = |all: &[u32]| all.last().copied().unwrap_or(0);
-        let (choice, guess) = (last(&self.active), last(&self.guesses));
-        let mut against: Option<u32> = None;
-        let late = self.late.iter().filter(|late| late.is_open());
-        let late = late.map(|late| (late.by, late.doubt));
-        let dues = self.dues.iter().map(|due| (due.by, due.rest.doubt));
-        for (by, doubt) in dues.chain(late) {
-            // Who made that choice goes on with another one in any case.
-            if by == 0 || by == choice.max(guess) && by != OVER {
-                continue;
-            }
-            if doubt || guess > by || !self.active.contains(&by) || by == OVER {
-                return Stop::Unsure;
-            }
-            against = Some(against.map_or(by, |one| one.min(by)));
+    /// Why alternatives that are not tried would not be written, which start
+    /// with one of these bytes: they may go against something that a choice
+    /// that is over led to, and that such a byte does not settle.
+    fn left_out(&self, first: ByteSet) -> Stop {
+        let is_over = |by: u32| !self.is_active(by);
+        let mut dues = self.dues.iter().filter(|due| is_over(due.by)).peekable();
+        let late = self
+            .late
+            .iter()
+            .filter(|late| late.is_open() && is_over(late.by));
+        let mut late = late.peekable();
+        if first.is_empty() || dues.peek().is_none() && late.peek().is_none() {
+            return Stop::No;
         }
-        match against {
-            Some(by) => Stop::Wrong { by, doubt: false },
-            None => Stop::No,
+        let ahead = Ahead::new(self.program, &self.out, false);
+        let is_apart = |has: Has, byte: u8| ahead.after(has, Some(byte)) == Some(true);
+        let bytes = || (0..=255).filter(|byte| first.has(*byte));
+        // What was written since is looked at with that byte.
+        let mut text = Vec::new();
+        let mut is_settled = |late: &Late, byte: u8| {
+            let left = &self.out[late.at..];
+            if let (Asks::Has(has), true) = (&late.asks, left.is_empty())
+                && is_apart(*has, byte)
+            {
+                return true;
+            }
+            text.clear();
+            text.extend_from_slice(left);
+            text.push(byte);
+            left.len() < SHORT
+                && Ahead::new(self.program, &text, false).is(&late.asks, &late.scope, 0)
+                    == Some(true)
+        };
+        let is_known = dues.all(|due| bytes().all(|byte| is_apart(due.rest.has, byte)))
+            && late.all(|late| bytes().all(|byte| is_settled(late, byte)));
+        match is_known {
+            true => Stop::No,
+            false => Stop::Unsure,
         }
     }
 
@@ -418,11 +534,6 @@ impl Writer<'_, '_> {
         self.dues.iter().all(holds) && !self.late.iter().any(Late::is_open)
     }
 
-    /// Whether something is not known yet.
-    fn is_open(&self) -> bool {
-        !self.dues.is_empty() || self.late.iter().any(Late::is_open)
-    }
-
     fn rest(&mut self, rest: usize, scope: &Rc<Scope>) -> Done {
         let rest = self.steps.rests[rest];
         if self.program.pieces[rest.has.piece()].is_fixed {
@@ -434,10 +545,16 @@ impl Writer<'_, '_> {
 
     /// The same for what no expression is asked for.
     fn due(&mut self, rest: Rest) {
+        let by = self.active.last().copied().unwrap_or(0);
+        self.due_by(rest, by);
+    }
+
+    fn due_by(&mut self, rest: Rest, by: u32) {
         self.dues.push(Due {
             rest,
-            by: self.active.last().copied().unwrap_or(0),
+            by,
             made: self.made,
+            left: self.work,
         });
     }
 
@@ -447,19 +564,27 @@ impl Writer<'_, '_> {
         let by = self.active.last().copied().unwrap_or(0);
         match is {
             Some(true) => {}
-            Some(false) => return Err(self.wrong(by, true)),
+            // The choice that is being made asks for it.
+            Some(false) => return Err(Stop::No),
+            None if ahead.was_past() => return Err(Stop::Unsure),
             None => {
-                self.soon = self.soon.min(self.out.len() + SOON);
-                self.late.push(Late {
+                let mut late = Late {
                     asks,
                     scope: Rc::clone(scope),
                     at,
                     by,
                     made: self.made,
                     doubt,
-                    seen: self.out.len(),
+                    taken: 0,
+                    seen: 0,
+                    next: 0,
                     held: None,
-                });
+                    left: self.work,
+                    looked: ahead.looked(),
+                };
+                late.waits(self.out.len(), self.taken);
+                self.soon = self.soon.min(late.next);
+                self.late.push(late);
             }
         }
         Ok(())
@@ -471,6 +596,7 @@ impl Writer<'_, '_> {
             match step {
                 Step::Put(bytes) => self.put(bytes)?,
                 Step::Rest(rest) => self.rest(*rest, scope)?,
+                Step::Past(rest) => self.due_by(steps.rests[*rest], OVER),
                 Step::Pick(pick) => self.pick(&steps.picks[*pick], values, scope)?,
                 Step::Least(first, block, pick) => match self.is_free(*first) {
                     true => self.steps(*block, values, scope)?,
@@ -481,6 +607,9 @@ impl Writer<'_, '_> {
                     let (Some(is), Some(means)) = (values.take(), means) else {
                         return Err(Stop::No);
                     };
+                    let long = is.text().map_or(0, |text| text.len()) as u64;
+                    let each = program.costs.each[*piece];
+                    self.spend(each.saturating_mul(long + 1))?;
                     self.text(&is, means, &steps.texts[*text])?;
                 }
                 Step::Meant(piece, block) => {
@@ -496,17 +625,17 @@ impl Writer<'_, '_> {
                     self.rest(*rest, scope)?;
                 }
                 Step::Named(piece, how) => self.by_name(*piece, *how, values, scope)?,
-                Step::Same(block) => self.inside(*block, values, scope)?,
-                Step::Alone(block) => {
+                Step::Same(piece, block) => self.inside(*piece, *block, values, scope)?,
+                Step::Alone(piece, block) => {
                     let alone = Rc::clone(&self.alone);
-                    self.inside(*block, values, &alone)?;
+                    self.inside(*piece, *block, values, &alone)?;
                 }
                 Step::Handed(piece, block) => {
                     let What::Type(call) = &program.pieces[*piece].what else {
                         return Err(Stop::Unsure);
                     };
                     let inside = program.inside(call, scope).ok_or(Stop::Unsure)?;
-                    self.inside(*block, values, &Rc::new(inside))?;
+                    self.inside(*piece, *block, values, &Rc::new(inside))?;
                 }
                 Step::Times(piece, one) => {
                     let Often::Times(times) = &program.pieces[*piece].often else {
@@ -520,8 +649,8 @@ impl Writer<'_, '_> {
                             self.spend(times.saturating_mul(each) / 16)?;
                             let at = self.out.len();
                             (0..times).for_each(|_| self.out.extend_from_slice(bytes));
-                            if let Some(first) = self.out.get(at) {
-                                self.look(*first, self.out.len() - at)?;
+                            if self.out.len() > at {
+                                self.look(self.out.len() - at)?;
                             }
                         }
                         Err(block) => {
@@ -559,12 +688,14 @@ impl Writer<'_, '_> {
     }
 
     /// A type that is not written where it is named, which may be in itself.
-    fn inside(&mut self, block: Block, values: &mut Values, scope: &Rc<Scope>) -> Done {
+    fn inside(&mut self, piece: Id, block: Block, values: &mut Values, scope: &Rc<Scope>) -> Done {
         self.nested += 1;
         if self.nested > self.steps.most {
             return Err(Stop::Unsure);
         }
-        self.spend(1)?;
+        if let What::Type(call) = &self.program.pieces[piece].what {
+            self.go(self.program.costs.bodies[call.body], scope, 0)?;
+        }
         self.steps(block, values, scope)?;
         self.nested -= 1;
         Ok(())
@@ -605,6 +736,9 @@ impl Writer<'_, '_> {
             };
             count += 1;
             values.done += 1;
+            let long = Is::of(next).text().map_or(0, |text| text.len());
+            self.go(self.program.costs.own[id], scope, 0)?;
+            self.spend(self.program.costs.each[id].saturating_mul(long as u64))?;
             match how {
                 Named::Value(block) => self.whole(block, Values::one(Is::of(next)), scope)?,
                 Named::Names(block) => {
@@ -645,15 +779,21 @@ impl Writer<'_, '_> {
         loop {
             let is_enough = count >= min;
             if is_enough && !piece.element.takes.meets(Forms::of(&[values.form()])) {
-                return Ok(());
+                return match values.is_whole() {
+                    true => Ok(()),
+                    false => self.go(self.program.costs.past[id], scope, 0),
+                };
             }
             let before = values.done;
-            self.spend(1)?;
+            self.go(self.program.costs.own[id], scope, 0)?;
             match self.steps(block, values, scope) {
                 Ok(()) if !is_enough || values.done > before => count += 1,
-                Ok(()) | Err(Stop::No) if is_enough => return Err(Stop::Unsure),
+                Err(Stop::Unsure) => return Err(Stop::Unsure),
+                // The printer goes on with what follows.
+                _ if is_enough => return Err(Stop::Unsure),
                 written => return written,
             }
+            self.taken += 1;
         }
     }
 
@@ -679,15 +819,20 @@ impl Writer<'_, '_> {
         mark: &Mark,
     ) -> Done {
         let (program, start) = (self.program, *values);
+        let mut is_left_out = false;
         for guess in 0.. {
-            let long = long(scope, guess).ok_or(Stop::No)?;
+            let Some(long) = long(scope, guess) else {
+                break;
+            };
+            // An expression that asks for its length has all of it.
+            self.spend(long as u64 / LONG)?;
             let found = program.found(of, long, 0).ok_or(Stop::Unsure)?;
             let mut inside = Scope::clone(scope);
             inside.found.push((name, found.clone()));
             let inside = Rc::new(inside);
-            if !self.may_go_on(then, values, &inside) {
-                // One look at a condition is less than an alternative.
-                self.spend(u64::from(guess % 64 == 63))?;
+            if let Some(cost) = self.goes_past(then, values, &inside) {
+                self.go(cost, scope, 0)?;
+                is_left_out = true;
                 continue;
             }
             self.spend(1)?;
@@ -697,41 +842,50 @@ impl Writer<'_, '_> {
             self.active.push(number);
             let found = Asks::Found(of, found);
             let waits = self.wait(found, scope, self.out.len(), true);
-            // A wrong one is seen with the first bytes.
-            self.soon = self.out.len();
             self.active.pop();
             let written = waits.and_then(|()| self.steps(then, values, &inside));
             let is_open = |late: &Late| late.by == number && late.is_open();
             let written = match self.late.iter().any(is_open) {
-                true => written.and_then(|()| self.settle(None)),
+                true => written.and_then(|()| self.settle()),
                 false => written,
             };
+            let written = written.map_err(|stop| self.told(stop));
             self.guesses.pop();
-            match written {
-                Err(Stop::No) => {}
-                Err(Stop::Wrong { by, .. }) if by == number => {}
-                written => return written,
+            if written.is_ok() {
+                self.taken += 1;
+            }
+            if written != Err(Stop::No) {
+                return written;
             }
             *values = start;
             self.back_to(mark);
         }
-        Err(Stop::No)
+        Err(match is_left_out {
+            true => self.left_out(ByteSet::EMPTY.inverted()),
+            false => Stop::No,
+        })
     }
 
-    /// Whether one of the alternatives that come first may be there.
-    fn may_go_on(&self, then: Block, values: &mut Values, scope: &Scope) -> bool {
+    /// What it costs the printer to see that none of the alternatives that
+    /// come first is there, when that is so.
+    fn goes_past(&self, then: Block, values: &mut Values, scope: &Scope) -> Option<Cost> {
         let Some(Step::Pick(pick)) = self.steps.blocks[then].first() else {
-            return true;
+            return None;
         };
         let pick = &self.steps.picks[*pick];
         let tried = &pick.lists[usize::from(pick.of[values.form() as usize])];
         let mut all = tried.all.iter().map(|at| pick.all[*at].piece);
-        all.any(|one| self.program.holds(&self.program.pieces[one], scope) == Some(true))
+        let holds = |one| self.program.holds(&self.program.pieces[one], scope) == Some(true);
+        let looked = Cost::of(pick.all.len() as u64 + 2);
+        (!all.any(holds)).then(|| tried.cost.and(looked))
     }
 
     /// Where to go back to. What is due there is forgotten with
     /// [`Writer::forget`].
     fn mark(&mut self) -> Mark {
+        // Copying what is due is quick, but there may be many.
+        let copied = (self.dues.len() + self.late.len()) as u64 / COPIED;
+        self.work = self.work.saturating_sub(copied);
         let dues = self.saved.len();
         self.saved.extend_from_slice(&self.dues);
         Mark {
@@ -740,7 +894,7 @@ impl Writer<'_, '_> {
             late: self.late.len(),
             kept: std::mem::replace(&mut self.kept, self.late.len()),
             made: self.made,
-            soon: self.soon,
+            taken: self.taken,
             based: self.based,
             nested: self.nested,
             named: self.named.len(),
@@ -748,16 +902,31 @@ impl Writer<'_, '_> {
     }
 
     fn back_to(&mut self, mark: &Mark) {
+        self.wrong = None;
         self.out.truncate(mark.out);
         self.dues.clear();
         self.dues.extend_from_slice(&self.saved[mark.dues..]);
         self.late.truncate(mark.late);
+        self.soon = usize::MAX;
         for late in &mut self.late {
+            let was_open = late.is_open();
             late.held = late.held.filter(|made| *made < mark.made);
-            late.seen = 0;
+            if !late.is_open() {
+                continue;
+            }
+            // What is not known with more bytes is not known here either, and
+            // what was not wrong there is not wrong here.
+            if late.seen > mark.out {
+                late.waits(mark.out, late.taken.min(mark.taken));
+            }
+            if !was_open {
+                late.seen = 0;
+            }
+            self.soon = self.soon.min(late.next);
         }
+        self.taken = mark.taken;
         self.named.truncate(mark.named);
-        (self.soon, self.based, self.nested) = (mark.soon, mark.based, mark.nested);
+        (self.based, self.nested) = (mark.based, mark.nested);
     }
 
     fn forget(&mut self, mark: &Mark) {
@@ -768,32 +937,32 @@ impl Writer<'_, '_> {
 
     fn pick(&mut self, pick: &Pick, values: &mut Values, scope: &Rc<Scope>) -> Done {
         self.made += 1;
-        let number = self.made;
         let form = values.form();
         let tried = &pick.lists[usize::from(pick.of[form as usize])];
-        if let [one] = tried.all[..] {
-            let is_open = self.is_open();
-            let none = match is_open {
-                true => self.none(),
-                false => Stop::No,
-            };
-            if is_open {
-                self.active.push(number);
-            }
-            let written = self.alternative(pick, one, values, scope);
-            if is_open {
-                self.active.pop();
-            }
-            return match written {
-                Err(Stop::No) => Err(none),
-                Err(Stop::Wrong { by, .. }) if by == number => Err(none),
-                Err(Stop::Wrong { by, doubt: false }) => Err(none.or(by)),
-                written => written,
-            };
-        }
+        self.go(tried.cost, scope, 0)?;
         let mark = self.mark();
-        let written = self.best(pick, tried, values, scope, &mark);
+        let written = match tried.all[..] {
+            [one] => self.only(pick, one, values, scope),
+            _ => self.best(pick, tried, values, scope, &mark),
+        };
+        let written = written.map_err(|stop| match stop {
+            Stop::Unsure => stop,
+            Stop::No => {
+                self.back_to(&mark);
+                self.left_out(tried.left)
+            }
+        });
         self.forget(&mark);
+        written
+    }
+
+    /// Writes the only alternative that is tried.
+    fn only(&mut self, pick: &Pick, one: usize, values: &mut Values, scope: &Rc<Scope>) -> Done {
+        self.active.push(self.made);
+        let written = self.alternative(pick, one, values, scope);
+        let written = written.map_err(|stop| self.told(stop));
+        self.active.pop();
+        self.taken += u32::from(written.is_ok());
         written
     }
 
@@ -829,15 +998,16 @@ impl Writer<'_, '_> {
             false => None,
         };
         let mut best: Option<Best> = None;
-        let mut against: Option<u32> = None;
         for (turn, alternative) in tried.all.iter().copied().enumerate() {
             if best.as_ref().is_some_and(|best| is_beaten(best.rank, turn)) {
+                self.leave(tried.costs[turn], scope, kind.long(), mark)?;
                 continue;
             }
             self.active.push(number);
             let written = self.alternative(pick, alternative, values, scope);
             // It goes with what is before it, as far as that is known.
-            let written = written.and_then(|()| self.settle(None));
+            let written = written.and_then(|()| self.settle());
+            let written = written.map_err(|stop| self.told(stop));
             self.active.pop();
             match written {
                 Ok(()) => {
@@ -847,6 +1017,7 @@ impl Writer<'_, '_> {
                     let is_idle = !kind.is_whole && values.done == start.done;
                     let is_least = is_alone || is_idle;
                     if !is_least && !is_doubtful {
+                        self.take();
                         return Ok(());
                     }
                     let (based, long) = (self.based - mark.based, self.out.len() - mark.out);
@@ -857,7 +1028,15 @@ impl Writer<'_, '_> {
                     let rank = (rank, alternative);
                     if best.as_ref().is_none_or(|best| rank < best.rank) {
                         // It stays where it is when no other can be better.
+                        // That is for the time that it takes to put it aside
+                        // and back: the next turns would leave out the same
+                        // alternatives and count the same for them, so that
+                        // no test sees whether this is here.
                         if (turn + 1..tried.all.len()).all(|turn| is_beaten(rank, turn)) {
+                            let left = tried.costs[turn + 1..].iter().copied();
+                            let left = left.fold(Cost::default(), Cost::and);
+                            self.leave(left, scope, kind.long(), mark)?;
+                            self.take();
                             return Ok(());
                         }
                         best = Some(Best {
@@ -867,16 +1046,13 @@ impl Writer<'_, '_> {
                             late: self.late.split_off(mark.late),
                             based: self.based,
                             done: values.done,
+                            taken: self.taken,
                             named: self.named.last().cloned(),
                         });
                     }
                 }
                 Err(Stop::No) => {}
-                Err(Stop::Wrong { by, .. }) if by == number => {}
-                Err(Stop::Wrong { by, doubt: false }) => {
-                    against = Some(against.map_or(by, |one| one.min(by)));
-                }
-                Err(why) => return Err(why),
+                Err(Stop::Unsure) => return written,
             }
             *values = start;
             self.back_to(mark);
@@ -885,19 +1061,35 @@ impl Writer<'_, '_> {
             }
         }
         let Some(best) = best else {
-            let none = self.none();
-            return Err(against.map_or(none, |by| none.or(by)));
+            return Err(Stop::No);
         };
         self.out.extend(best.bytes);
         self.dues = best.dues;
         self.late.extend(best.late);
-        self.soon = self.soon.min(self.out.len() + SOON);
         self.based = best.based;
         (values.done, values.form) = (best.done, None);
+        self.taken = best.taken;
+        self.take();
         if let (Some(named), Some(last)) = (best.named, self.named.last_mut()) {
             *last = named;
         }
         Ok(())
+    }
+
+    /// An alternative is taken for good, once all that is late was looked at.
+    fn take(&mut self) {
+        self.taken += 1;
+        self.soon = usize::MAX;
+        let now = self.out.len();
+        for late in self.late.iter_mut().filter(|late| late.is_open()) {
+            if late.seen != now {
+                // It was looked at with this, before another alternative was.
+                late.waits(now, self.taken);
+                late.seen = 0;
+            }
+            late.taken = self.taken;
+            self.soon = self.soon.min(late.next);
+        }
     }
 
     fn alternative(
@@ -909,7 +1101,7 @@ impl Writer<'_, '_> {
     ) -> Done {
         let start = self.out.len();
         let one = &pick.all[at];
-        self.spend(1)?;
+        self.go(one.cost, scope, 0)?;
         self.steps(one.block, values, scope)?;
         if one.is_apart {
             return Ok(());
@@ -934,21 +1126,28 @@ impl Writer<'_, '_> {
         self.based += usize::from(*base != 10 && !matches!(is, Is::Char(_)));
         let mark = self.mark();
         let mut digits = std::mem::take(&mut self.digits);
-        let mut written = Err(Stop::No);
-        for rank in 0.. {
-            digits.clear();
-            if !worth::digits(&mut digits, is, *base, rank) {
-                break;
-            }
-            written = self.bytes(&digits, how);
-            if !matches!(written, Err(Stop::No)) {
-                break;
-            }
-            self.back_to(&mark);
-        }
+        let written = self.ranks(is, *base, how, &mut digits, &mark);
         self.forget(&mark);
         self.digits = digits;
         written
+    }
+
+    /// Writes a number in the first of the ways that it has which can be.
+    fn ranks(&mut self, is: &Is, base: u32, how: &Text, digits: &mut Vec<u8>, mark: &Mark) -> Done {
+        for rank in 0.. {
+            digits.clear();
+            if !worth::digits(digits, is, base, rank) {
+                break;
+            }
+            let written = self.bytes(digits, how);
+            let written = written.map_err(|stop| self.told(stop));
+            self.taken += u32::from(written.is_ok());
+            if written != Err(Stop::No) {
+                return written;
+            }
+            self.back_to(mark);
+        }
+        Err(Stop::No)
     }
 
     fn bytes(&mut self, text: &[u8], how: &Text) -> Done {
@@ -980,13 +1179,15 @@ impl Writer<'_, '_> {
                     let first = worth::first(&text[at..]).ok_or(Stop::No)?;
                     let start = self.out.len();
                     let alone = Rc::clone(&self.alone);
-                    self.active.push(OVER);
-                    self.whole(*block, Values::one(Is::Char(first.into())), &alone)?;
+                    self.active.push(CHAR);
+                    let one = Values::one(Is::Char(first.into()));
+                    // There may be another alternative for it.
+                    (self.whole(*block, one, &alone)).map_err(|_| Stop::Unsure)?;
                     self.active.pop();
                     let ahead = Ahead::new(self.program, &self.out, false);
                     let is_not = |one: &Id| ahead.holds(Has::NoField(*one), &alone, start);
-                    let is_open = self.dues.iter().any(|due| due.by == OVER)
-                        || (self.late.iter()).any(|late| late.by == OVER && late.is_open());
+                    let is_open = self.dues.iter().any(|due| due.by == CHAR)
+                        || (self.late.iter()).any(|late| late.by == CHAR && late.is_open());
                     if is_open || !before.iter().all(|one| is_not(one) == Some(true)) {
                         return Err(Stop::Unsure);
                     }
@@ -1007,9 +1208,17 @@ impl Writer<'_, '_> {
     /// Writes a text as it is, when a piece reads it so.
     fn own(&mut self, own: &Own, text: &[u8]) -> Done {
         self.owed.clear();
-        match own.reads(self.program, text, &mut self.owed) {
+        let (is_read, looked) = own.reads(self.program, text, &mut self.owed);
+        self.looked(looked.saturating_mul(self.program.costs.each[own.piece]))?;
+        match is_read {
             Some(true) => {}
-            Some(false) => return Err(Stop::No),
+            Some(false) => {
+                // The printer writes it as far as it is read.
+                let written = self.put(text).and_then(|()| self.settle());
+                let stop = written.err().unwrap_or(Stop::No);
+                self.wrong = Some(stop);
+                return Err(stop);
+            }
             None => return Err(Stop::Unsure),
         }
         let start = self.out.len();
@@ -1027,19 +1236,30 @@ impl Writer<'_, '_> {
             };
             let (rest, made) = (*rest, self.made);
             match *at == text.len() {
-                true => self.dues.push(Due { rest, by, made }),
+                true => self.dues.push(Due {
+                    rest,
+                    by,
+                    made,
+                    left: self.work,
+                }),
                 false => {
-                    self.soon = self.soon.min(self.out.len() + SOON);
-                    self.late.push(Late {
+                    let mut late = Late {
                         asks: Asks::Has(rest.has),
                         scope: Rc::clone(&self.alone),
                         at: start + at,
                         by,
                         made,
                         doubt: rest.doubt,
+                        taken: 0,
                         seen: 0,
+                        next: 0,
                         held: None,
-                    });
+                        left: self.work,
+                        looked: self.program.costs.reads[rest.has.piece()],
+                    };
+                    late.waits(self.out.len(), self.taken);
+                    self.soon = self.soon.min(late.next);
+                    self.late.push(late);
                 }
             }
         }
@@ -1085,6 +1305,10 @@ struct Next<'v> {
 }
 
 impl Next<'_> {
+    fn long(&self) -> usize {
+        self.text.map_or(0, <[u8]>::len)
+    }
+
     /// No better rank can be that of an alternative. `takes`: whether it may
     /// take something.
     fn least(&self, least: &Least, takes: bool) -> Rank {
@@ -1114,7 +1338,7 @@ struct Mark {
     late: usize,
     kept: usize,
     made: u32,
-    soon: usize,
+    taken: u32,
     based: usize,
     nested: usize,
     named: usize,
@@ -1128,5 +1352,6 @@ struct Best {
     late: Vec<Late>,
     based: usize,
     done: usize,
+    taken: u32,
     named: Option<Vec<usize>>,
 }

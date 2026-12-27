@@ -75,7 +75,7 @@ pub(super) enum Form {
 pub(super) const FORMS: usize = 18;
 
 /// A set of them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Forms(u32);
 
 impl Forms {

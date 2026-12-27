@@ -10,6 +10,7 @@ use super::super::types::Reads;
 use super::super::{Frame, LEVELS, Of, Sort, Types, filler};
 use super::ahead::{Known, Readers};
 use super::choices::{self, Choice, Facts, LONGEST, Least};
+use super::costs::{Cost, Costs};
 use crate::expr::{BinOp, EvalError, Expr, UnOp, Value, eval};
 use crate::model::{Attr, Meaning, Repeat, Text, What as Said};
 use crate::plan::ByteSet;
@@ -48,6 +49,7 @@ pub(super) struct Program<'a> {
     pub pieces: Vec<Piece<'a>>,
     /// What reads the pieces.
     pub readers: Readers,
+    pub costs: Costs,
     arounds: Vec<Around<'a>>,
     /// The name of every field, with its number.
     names: Vec<(&'a str, usize)>,
@@ -202,6 +204,16 @@ impl Call<'_> {
         let is_sure = |arg: &Term| arg.sure == Some(Sure::Number);
         self.is_whole && self.args.iter().all(is_sure)
     }
+
+    /// The greatest number that it is handed: see [`Term::most`].
+    pub fn most(&self) -> Option<(u64, u64)> {
+        let mut all = self.args.iter().map(Term::most);
+        let most = all.try_fold((0, 0), |(by, more), one| {
+            let one = one?;
+            Some((by.max(one.0), more.max(one.1)))
+        });
+        most.filter(|(by, _)| *by == 0 || self.by.is_empty())
+    }
 }
 
 /// What an expression may ask for.
@@ -248,6 +260,18 @@ impl Scope {
         self.params.all().iter().flatten().max().copied()
     }
 
+    /// How far from zero one of them is.
+    pub fn widest(&self) -> u64 {
+        let wide = |one: &i128| u64::try_from(one.unsigned_abs()).unwrap_or(u64::MAX);
+        self.params
+            .all()
+            .iter()
+            .flatten()
+            .map(wide)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// What a type has around it, for who writes it from outside.
     pub fn of(types: &Types, frame: &Frame) -> Scope {
         let params = types.ty(frame.ty).params.iter();
@@ -288,6 +312,12 @@ pub(super) enum Sure {
 }
 
 impl Term<'_> {
+    /// The greatest number that it is worth, when that is known: so much for
+    /// each of the greatest one that its type is handed, and so much more.
+    pub fn most(&self) -> Option<(u64, u64)> {
+        self.quick.as_ref()?.most()
+    }
+
     /// Whether it asks for nothing.
     fn is_fixed(&self) -> bool {
         self.quick.as_ref().is_some_and(Quick::is_fixed)
@@ -318,6 +348,20 @@ impl Quick {
             Quick::Param(_) | Quick::Long(_) => false,
             Quick::Not(of) => of.is_fixed(),
             Quick::Two(_, a, b) => a.is_fixed() && b.is_fixed(),
+        }
+    }
+
+    fn most(&self) -> Option<(u64, u64)> {
+        match self {
+            Quick::Number(one) => Some((0, u64::try_from(one.unsigned_abs()).ok()?)),
+            Quick::Param(_) => Some((1, 0)),
+            // It is guessed, no longer than that.
+            Quick::Long(_) => Some((1, 2)),
+            Quick::Two(BinOp::Add | BinOp::Sub, a, b) => {
+                let (a, b) = (a.most()?, b.most()?);
+                Some((a.0.checked_add(b.0)?, a.1.checked_add(b.1)?))
+            }
+            Quick::Truth(_) | Quick::Not(_) | Quick::Two(..) => None,
         }
     }
 
@@ -444,6 +488,14 @@ impl<'a> Program<'a> {
             handed: RefCell::new(Vec::new()),
         };
         eval(term.expr, &names).ok()
+    }
+
+    /// What it costs to go into where writing starts.
+    pub fn cost(&self) -> Cost {
+        match self.start {
+            Start::Body(body) => self.costs.bodies[body],
+            Start::Piece(piece) => self.costs.own[piece],
+        }
     }
 
     pub fn number(&self, term: &Term, scope: &Scope) -> Option<i128> {
@@ -591,6 +643,7 @@ impl<'a> Program<'a> {
         let bodies: Vec<Body> = bodies.collect();
         let mut program = Program {
             readers: Readers::new(&maker.pieces, &bodies),
+            costs: Costs::default(),
             bodies,
             pieces: maker.pieces,
             arounds: maker.arounds,
@@ -599,6 +652,7 @@ impl<'a> Program<'a> {
             sort,
         };
         choices::settle(&mut program);
+        program.costs = Costs::new(&program);
         Some(program)
     }
 }

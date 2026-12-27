@@ -1,19 +1,20 @@
 //! What a text that is not all written yet would be read as.
+//!
+//! The printer looks at no more than so many pieces, and so deep, for one
+//! thing that waits. What it looks at is counted here too, with what the next
+//! byte saves here: where that is too much for it, what it makes of it is not
+//! known here.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::program::{Body, Found, Id, Often, Piece, Program, Scope, What};
+use super::super::ahead::{DEEP, STEPS};
+use super::program::{Body, Found, Id, Often, Piece, Program, Scope, Sure, What};
 use crate::plan::ByteSet;
-
-/// How many pieces are looked at for one thing that waits, and how deep.
-/// Past them it waits on: the whole is read again when it is written.
-const STEPS: u64 = 20_000;
 
 /// The same from one byte, whatever follows.
 const STEPS_OF_ONE: u64 = 500;
-const DEEP: usize = 64;
 
 /// What reads each piece of a program, with no more in it than that takes.
 pub(super) struct Readers {
@@ -47,11 +48,41 @@ enum Reader {
     Unknown,
 }
 
-/// The bytes that something may be read from, and whether nothing may be.
+/// The bytes that something may be read from, and whether nothing may be. With
+/// any other byte it is known at once whether it reads nothing, or is not
+/// there.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Starts {
     set: ByteSet,
     is_none: bool,
+    /// Whether the first byte says all there is to know.
+    is_byte: bool,
+    /// How many pieces are looked at to see that it is not there from another
+    /// byte, and how deep.
+    steps: u32,
+    deep: u32,
+}
+
+impl Starts {
+    /// Nothing is known.
+    const ANY: Starts = Starts {
+        set: ByteSet::EMPTY.inverted(),
+        is_none: true,
+        is_byte: false,
+        steps: 1,
+        deep: 0,
+    };
+
+    /// The same as something in it, or after what is in it already.
+    fn and(self, one: Starts) -> Starts {
+        let most = |all: u32, most: u64| (all as u64).min(most) as u32;
+        Starts {
+            set: self.set.or(one.set),
+            steps: most(self.steps.saturating_add(one.steps), STEPS + 1),
+            deep: most(self.deep.max(one.deep.saturating_add(1)), DEEP as u64 + 1),
+            ..self
+        }
+    }
 }
 
 impl Readers {
@@ -66,10 +97,17 @@ impl Readers {
         let of = (0..pieces.len()).map(|id| [maker.once(id), maker.whole(id, false)]);
         let of = of.collect();
         Readers {
-            starts: starts(&maker.all),
+            starts: starts(&maker.all, pieces),
             all: maker.all,
             of,
         }
+    }
+}
+
+impl Readers {
+    /// Whether a piece may read no byte.
+    pub fn may_be_none(&self, piece: Id) -> bool {
+        self.starts[self.of[piece][Reads::Whole as usize] as usize].is_none
     }
 }
 
@@ -151,13 +189,13 @@ impl Maker<'_, '_> {
 }
 
 /// What each may start with, looked for until nothing more is found.
-fn starts(all: &[Reader]) -> Vec<Starts> {
+fn starts(all: &[Reader], pieces: &[Piece]) -> Vec<Starts> {
     let mut known = vec![Starts::default(); all.len()];
     let mut is_same = false;
     while !is_same {
         is_same = true;
         for (at, reader) in all.iter().enumerate() {
-            let found = starts_of(reader, all, &known);
+            let found = starts_of(reader, pieces, &known);
             is_same &= known[at] == found;
             known[at] = found;
         }
@@ -165,15 +203,17 @@ fn starts(all: &[Reader]) -> Vec<Starts> {
     known
 }
 
-fn starts_of(reader: &Reader, all: &[Reader], known: &[Starts]) -> Starts {
+fn starts_of(reader: &Reader, pieces: &[Piece], known: &[Starts]) -> Starts {
     let of = |place: &Place| known[*place as usize];
+    let one = Starts {
+        steps: 1,
+        ..Starts::default()
+    };
     let first = |bytes: &[u8]| Starts {
         set: ByteSet::of(&bytes[..bytes.len().min(1)]),
         is_none: bytes.is_empty(),
-    };
-    let nothing = Starts {
-        set: ByteSet::EMPTY,
-        is_none: true,
+        is_byte: bytes.len() < 2,
+        ..one
     };
     match reader {
         Reader::Byte(byte) => first(&[*byte]),
@@ -181,23 +221,28 @@ fn starts_of(reader: &Reader, all: &[Reader], known: &[Starts]) -> Starts {
         Reader::Run(run) => Starts {
             set: run.0,
             is_none: run.1 == 0,
+            is_byte: run.2 < 2 && run.1 <= run.2,
+            ..one
         },
         Reader::FirstOf(places) => {
             let each = places.iter().map(of);
-            each.fold(Starts::default(), |all, one| Starts {
-                set: all.set.or(one.set),
+            let all = Starts {
+                is_byte: each.clone().all(|one| one.is_byte),
+                ..one
+            };
+            each.fold(all, |all, one| Starts {
                 is_none: all.is_none || one.is_none,
+                ..all.and(one)
             })
         }
         Reader::Each(places) => {
-            let mut found = nothing;
-            for place in places {
-                let one = match &all[*place as usize] {
-                    // What is looked for before the first byte starts there.
-                    Reader::Ahead(ahead) if found.set.is_empty() => of(ahead),
-                    _ => of(place),
-                };
-                found.set = found.set.or(one.set);
+            let mut found = Starts {
+                is_none: true,
+                is_byte: places.len() == 1 && of(&places[0]).is_byte,
+                ..one
+            };
+            for one in places.iter().map(of) {
+                found = found.and(one);
                 if !one.is_none {
                     found.is_none = false;
                     break;
@@ -205,20 +250,48 @@ fn starts_of(reader: &Reader, all: &[Reader], known: &[Starts]) -> Starts {
             }
             found
         }
-        Reader::Not(_) => nothing,
+        // What a byte says is there or not is known with that byte.
+        Reader::Not(place) => Starts {
+            set: match of(place).is_byte {
+                true => ByteSet::EMPTY,
+                false => of(place).set,
+            },
+            is_none: true,
+            ..one.and(of(place))
+        },
+        Reader::Ahead(place) => Starts {
+            is_none: of(place).is_none,
+            ..one.and(of(place))
+        },
         Reader::Many(min, place) => Starts {
             is_none: of(place).is_none || *min == 0,
-            ..of(place)
+            ..one.and(of(place))
         },
-        Reader::Ahead(place) | Reader::Times(_, place) | Reader::If(_, place, true) => Starts {
-            is_none: true,
-            ..of(place)
+        Reader::Times(piece, place) => match &pieces[*piece].often {
+            // What reads nothing may do so many times.
+            Often::Times(times) if times.sure == Some(Sure::Number) && !of(place).is_none => {
+                Starts {
+                    is_none: true,
+                    ..one.and(of(place))
+                }
+            }
+            _ => Starts::ANY,
         },
-        Reader::If(_, place, false) | Reader::Handed(_, place) => of(place),
-        Reader::Fields(_) | Reader::Unknown => Starts {
-            set: ByteSet::EMPTY.inverted(),
-            is_none: true,
+        Reader::If(piece, place, is_field) => match &pieces[*piece].cond {
+            Some(cond) if cond.sure == Some(Sure::Truth) => Starts {
+                is_none: *is_field || of(place).is_none,
+                ..one.and(of(place))
+            },
+            _ => Starts::ANY,
         },
+        Reader::Handed(piece, place) => match &pieces[*piece].what {
+            What::Type(call) if call.is_sure() => Starts {
+                is_none: of(place).is_none,
+                ..one.and(of(place))
+            },
+            _ => Starts::ANY,
+        },
+        Reader::Fields(_) | Reader::Unknown => Starts::ANY,
     }
 }
 
@@ -241,6 +314,8 @@ pub(super) enum First {
     /// It reads no byte.
     Nothing,
     Some,
+    /// There is too much to look at.
+    Past,
 }
 
 /// What reading a piece gives from each first byte, and before there is one:
@@ -259,6 +334,7 @@ impl Known {
             2 => First::Maybe,
             3 => First::Nothing,
             4 => First::Some,
+            5 => First::Past,
             _ => {
                 let found = find();
                 is.store(found as u8, Ordering::Relaxed);
@@ -308,7 +384,7 @@ impl Has {
     fn holds(self, first: First) -> Option<bool> {
         let is_read = match first {
             First::No => false,
-            First::Maybe => return None,
+            First::Maybe | First::Past => return None,
             // What reads no byte ends a repetition too.
             First::Nothing => !matches!(self, Has::NoMore(_)),
             First::Some => true,
@@ -332,7 +408,15 @@ pub(super) struct Ahead<'p, 'a> {
     /// Whether that is the whole text.
     ended: bool,
     steps: Cell<u64>,
+    /// The last byte that was looked at, and one more.
+    far: Cell<usize>,
     most: u64,
+    /// How many more the printer looks at.
+    more: Cell<u64>,
+    /// Whether it looks at too many for what is looked at now, and for
+    /// something that was said not to be known.
+    is_past: Cell<bool>,
+    was_past: Cell<bool>,
 }
 
 impl<'p, 'a> Ahead<'p, 'a> {
@@ -342,8 +426,36 @@ impl<'p, 'a> Ahead<'p, 'a> {
             out,
             ended,
             steps: Cell::new(0),
+            far: Cell::new(0),
             most: STEPS,
+            more: Cell::new(0),
+            is_past: Cell::new(false),
+            was_past: Cell::new(false),
         }
+    }
+
+    /// Whether something was said not to be known because there is too much to
+    /// look at: the printer may know it, or may not.
+    pub fn was_past(&self) -> bool {
+        self.was_past.get()
+    }
+
+    /// How many pieces the printer looks at for what was looked at last. None
+    /// where the first byte says it.
+    pub fn looked(&self) -> u64 {
+        self.steps.get() + self.more.get()
+    }
+
+    /// How many bytes from there were looked at.
+    pub fn long(&self, at: usize) -> usize {
+        let far = self.far.get().min(self.out.len());
+        far.saturating_sub(at).max(1)
+    }
+
+    fn told(&self, has: Has, first: First) -> Option<bool> {
+        self.was_past
+            .set(self.was_past.get() || first == First::Past);
+        has.holds(first)
     }
 
     /// Whether something is so of what is at a place, when that is known.
@@ -355,6 +467,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
     }
 
     pub fn holds(&self, has: Has, scope: &Scope, at: usize) -> Option<bool> {
+        self.start();
         if let (Has::NoneOf(_), What::Run(of)) = (has, &self.program.pieces[has.piece()].what) {
             return match self.out.get(at) {
                 Some(byte) => Some(!of.set.has(*byte)),
@@ -362,7 +475,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
             };
         }
         let (piece, reads) = has.of();
-        has.holds(self.at(piece, reads, scope, at))
+        self.told(has, self.at(piece, reads, scope, at))
     }
 
     /// The same from the next byte alone, or before there is one.
@@ -371,7 +484,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
         let of = &self.program.pieces[piece];
         match (has, &of.what) {
             (Has::NoneOf(_), What::Run(run)) => next.map(|byte| !run.set.has(byte)),
-            _ => has.holds(self.first(piece, reads, next)),
+            _ => self.told(has, self.first(piece, reads, next)),
         }
     }
 
@@ -381,8 +494,10 @@ impl<'p, 'a> Ahead<'p, 'a> {
         if !self.ended || !left.is_empty() {
             let known = self.first(piece, reads, left.first().copied());
             let is_all = left.len() < 2 && !self.ended && self.program.pieces[piece].is_fixed;
-            if known != First::Maybe || is_all {
-                return known;
+            match known {
+                First::Past => {}
+                First::Maybe if !is_all => {}
+                known => return known,
             }
         }
         self.read(piece, reads, scope, at)
@@ -402,13 +517,21 @@ impl<'p, 'a> Ahead<'p, 'a> {
     }
 
     fn read(&self, piece: Id, reads: Reads, scope: &Scope, at: usize) -> First {
-        self.steps.set(0);
+        self.start();
         match self.run(self.place(piece, reads), scope, at, 0) {
             Match::No => First::No,
+            Match::Maybe if self.is_past.get() => First::Past,
             Match::Maybe => First::Maybe,
             Match::Yes(end) if end == at => First::Nothing,
             Match::Yes(_) => First::Some,
         }
+    }
+
+    fn start(&self) {
+        self.steps.set(0);
+        self.far.set(0);
+        self.more.set(0);
+        self.is_past.set(false);
     }
 
     fn place(&self, piece: Id, reads: Reads) -> Place {
@@ -417,12 +540,14 @@ impl<'p, 'a> Ahead<'p, 'a> {
 
     /// Whether this is what is found there, when that is known.
     fn finds(&self, piece: Id, asked: &Found, scope: &Scope, at: usize) -> Option<bool> {
-        self.steps.set(0);
-        match self.run(self.place(piece, Reads::Once), scope, at, 0) {
-            Match::No => Some(false),
+        self.start();
+        let found = match self.run(self.place(piece, Reads::Once), scope, at, 0) {
+            Match::No => return Some(false),
             Match::Maybe => None,
-            Match::Yes(end) => Some(self.found(piece, scope, at, end, 0)? == *asked),
-        }
+            Match::Yes(end) => self.found(piece, scope, at, end, 0),
+        };
+        (self.was_past).set(self.was_past.get() || found.is_none() && self.is_past.get());
+        Some(found? == *asked)
     }
 
     /// What is found of a piece that reads from one place to another.
@@ -451,10 +576,29 @@ impl<'p, 'a> Ahead<'p, 'a> {
     #[inline(always)]
     fn run(&self, place: Place, scope: &Scope, at: usize, deep: usize) -> Match {
         let starts = &self.program.readers.starts[place as usize];
+        self.goes_to(at + 1);
         match self.out.get(at) {
-            Some(next) if !starts.is_none && !starts.set.has(*next) => Match::No,
+            Some(next) if !starts.is_none && !starts.set.has(*next) => {
+                let more = self.more.get() + u64::from(starts.steps);
+                self.more.set(more);
+                match deep + starts.deep as usize > DEEP || self.steps.get() + more > STEPS {
+                    true => self.past(),
+                    false => Match::No,
+                }
+            }
             _ => self.run_on(place, scope, at, deep),
         }
+    }
+
+    #[inline(always)]
+    fn goes_to(&self, far: usize) {
+        self.far.set(self.far.get().max(far));
+    }
+
+    #[cold]
+    fn past(&self) -> Match {
+        self.is_past.set(true);
+        Match::Maybe
     }
 
     /// The same where the next byte does not say no.
@@ -462,8 +606,8 @@ impl<'p, 'a> Ahead<'p, 'a> {
         let left = self.out.get(at..).unwrap_or_default();
         let steps = self.steps.get() + 1;
         self.steps.set(steps);
-        if deep > DEEP || steps > self.most {
-            return Match::Maybe;
+        if deep > DEEP || steps > self.most || steps + self.more.get() > STEPS {
+            return self.past();
         }
         let again = |place: &Place, at| self.run(*place, scope, at, deep + 1);
         match &self.program.readers.all[place as usize] {
@@ -471,6 +615,7 @@ impl<'p, 'a> Ahead<'p, 'a> {
             Reader::Byte(_) if self.ended => Match::No,
             Reader::Byte(_) => Match::Maybe,
             Reader::Lit(bytes) => {
+                self.goes_to(at + bytes.len());
                 let is_so = bytes.iter().zip(left).all(|(one, there)| one == there);
                 match (is_so, left.len() >= bytes.len()) {
                     (true, true) => Match::Yes(at + bytes.len()),
@@ -481,7 +626,9 @@ impl<'p, 'a> Ahead<'p, 'a> {
             Reader::Run(run) => {
                 let (set, min, max) = &**run;
                 let there = &left[..left.len().min(*max)];
-                match set.run_of(there) {
+                let long = set.run_of(there);
+                self.goes_to(at + long + 1);
+                match long {
                     long if long == left.len() && long < *max && !self.ended => Match::Maybe,
                     long if long < *min => Match::No,
                     long => Match::Yes(at + long),
