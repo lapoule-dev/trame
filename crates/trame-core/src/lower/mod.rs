@@ -396,6 +396,7 @@ mod strings;
 mod structures;
 mod text;
 mod tighten;
+pub(crate) mod trees;
 mod turns;
 mod under_if;
 mod unplaced;
@@ -430,7 +431,7 @@ pub use params::MAX_NAMES;
 pub(crate) use reached::{asked_anew, names_one, says_where};
 pub use rules::MAX_KEPT;
 pub use shared::MAX_SHARED;
-pub(crate) use sizes::{Sizes, bytes_for};
+pub(crate) use sizes::{OfTypes, Sizes, bytes_for};
 pub use work::{MAX_TRY, MAX_WORK};
 
 use crate::expr::Expr;
@@ -725,6 +726,9 @@ impl Rewritten {
 
 /// [`lower`], within these steps: they are left with as many fewer.
 fn lower_within(source: Source, work: &mut usize) -> Result<Lowered, Vec<Unsupported>> {
+    // What is said of the trees of syntaxes is read by what answers it.
+    let spoken = trees::spoken_in(source)?;
+    let source = spoken.as_ref().map_or(source, Rewritten::source);
     let written = simpler(source);
     let source = written.as_ref().map_or(source, Rewritten::source);
     let handed = any::settled(source, work);

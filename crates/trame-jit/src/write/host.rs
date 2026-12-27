@@ -9,7 +9,7 @@ use std::cell::UnsafeCell;
 use std::mem::size_of;
 use std::ptr::null_mut;
 
-use trame_core::write::code::{Entered, Given, Host, Note, Run, Stood};
+use trame_core::write::code::{Entered, Given, Host, Note, Places, Run, Stood};
 use trame_core::write::writing::{Rule, Step};
 use trame_core::write::{Put, Refused};
 
@@ -70,8 +70,10 @@ struct State<'p> {
     /// The bytes of values that are told in hexadecimal, and that are short.
     /// None is moved.
     told: Vec<Box<[u8]>>,
-    /// How long the window that is written was when the code was let into it.
+    /// How long the window that is written was when the code was let into it,
+    /// and where it was let in.
     long: usize,
+    from: usize,
     /// The names of the last structure of each type, by the places of their
     /// fields: those of the next are most often the same.
     shapes: Vec<Vec<u32>>,
@@ -138,6 +140,7 @@ impl<'p> Running<'p> {
                 noted: Vec::with_capacity(NOTES),
                 told: Vec::new(),
                 long: 0,
+                from: 0,
                 shapes: vec![Vec::new(); program.writing.rules.len()],
                 refused: None,
                 ended: None,
@@ -156,6 +159,10 @@ impl Drop for Running<'_> {
 
 impl Run for Running<'_> {
     fn structure(&self, host: &mut dyn Host, one: Entered) -> Option<Result<Stood, Refused>> {
+        // The code counts places in a signed word, and adds to them: one
+        // that is past what that holds is left to the reference, which says
+        // why nothing stands there.
+        i64::try_from(one.stood.at).ok()?;
         let state = self.state.get();
         // SAFETY: the state is that of this run, which one thread has, and no
         // reference to it is alive: the functions below that call the host,
@@ -290,9 +297,9 @@ impl State<'_> {
     /// no others: most of these are columns, which are written with no cells.
     fn look(&mut self, host: &dyn Host) {
         let given = host.given();
-        let count = given.how_many();
+        let (all, count) = (given.how_many(), given.alone());
         // There is room for all of them: they are moved no more.
-        self.cells = Vec::with_capacity(count);
+        self.cells = Vec::with_capacity(all);
         let (mut lists, mut long, mut at) = (Vec::new(), 0, 0);
         while at < count {
             let is = given.get(at as u32).map_or(Cell::default(), cell);
@@ -300,8 +307,11 @@ impl State<'_> {
             self.cells.push(is);
             if is.kind == kind::LIST {
                 let held = given.held(at as u32);
+                let next = (at + held.len()) as u32;
+                if matches!(held, Places::Numbers(_)) {
+                    self.cells[at].kind |= kind::LATE;
                 // They follow it at once when they hold nothing.
-                if held.len() >= LONG && held.last() == Some(&((at + held.len()) as u32)) {
+                } else if held.len() >= LONG && held.get(held.len() - 1) == Some(next) {
                     self.cells[at].kind |= kind::LATE;
                     at += held.len();
                 } else {
@@ -313,18 +323,14 @@ impl State<'_> {
         }
         self.items = Vec::with_capacity(long);
         for (at, _) in &lists {
-            self.items.extend_from_slice(given.held(*at as u32));
+            self.items.extend(given.held(*at as u32).iter());
         }
         // They are moved no more.
         for (at, start) in lists {
             self.cells[at].word = self.items[start..].as_ptr() as u64;
         }
         // The bytes of these are given beside them.
-        for at in host
-            .spelled()
-            .into_iter()
-            .filter(|at| (*at as usize) < count)
-        {
+        for at in host.spelled().into_iter().filter(|at| (*at as usize) < all) {
             self.reach(at);
             self.cells[at as usize].kind = kind::OTHER;
         }
@@ -341,7 +347,7 @@ impl State<'_> {
 
     /// Looks at the elements of a list that were left out.
     fn fill(&mut self, given: &Given<'_>, list: u32) {
-        let items: Box<[u32]> = given.held(list).into();
+        let items: Box<[u32]> = given.held(list).iter().collect();
         if let Some(last) = items.last() {
             self.reach(*last);
         }
@@ -443,9 +449,9 @@ impl State<'_> {
         let here = &mut piece[start..];
         let mut has_instances = false;
         let first = rule.first_instance;
-        for (place, value) in self.shapes[ty].iter().zip(given.held(at)) {
+        for (place, value) in self.shapes[ty].iter().zip(given.held(at).iter()) {
             let place = rule.names[*place as usize].1;
-            let cell = &self.cells[*value as usize];
+            let cell = &self.cells[value as usize];
             if let (Some(place), true) = (place, cell.kind != 0) {
                 has_instances |= place >= first;
                 let word = &mut here[header + place / 2];
@@ -517,8 +523,8 @@ impl State<'_> {
         let rule = &self.program.writing.rules[ty];
         for (step, place) in self.shapes[ty].iter().enumerate() {
             if rule.names[*place as usize].1.is_none() {
-                let value = host.given().held(at)[step];
-                host.is_computed(value);
+                let value = host.given().held(at).get(step);
+                value.into_iter().for_each(|value| host.is_computed(value));
             }
         }
     }
@@ -528,12 +534,14 @@ impl State<'_> {
         let page = host.page(window);
         self.context.window = window as u64;
         self.context.long = page.long.map_or(-1, |long| long as i64);
-        let long = page.bytes.len();
-        self.long = long;
+        let base = page.base;
+        let long = page.bytes.len() - base;
+        (self.long, self.from) = (long, at);
         let mut limit = 0;
-        if !page.is_closed && at <= long {
+        if page.is_open && at <= long {
             let near = long.min(at + LOOKED_AT);
-            let said = page.said[at..near].iter().position(|mask| *mask != 0);
+            let mut said = page.said[base + at..base + near].iter();
+            let said = said.position(|mask| *mask != 0);
             limit = match said {
                 Some(past) => at + past,
                 None if near < long => near,
@@ -548,17 +556,20 @@ impl State<'_> {
                         None => long.max(ROOM),
                     };
                     for one in [&mut *page.bytes, &mut *page.said] {
-                        if one.capacity() - long < more.min(ROOM) {
+                        if one.capacity() - one.len() < more.min(ROOM) {
                             one.reserve(more);
                         }
                     }
-                    page.bytes.capacity().min(page.said.capacity())
+                    page.bytes.capacity().min(page.said.capacity()) - base
                 }
             };
         }
         self.context.limit = limit as u64;
-        self.context.bytes = page.bytes.as_mut_ptr();
-        self.context.said = page.said.as_mut_ptr();
+        // SAFETY: a window starts at one of these, or where they end.
+        unsafe {
+            self.context.bytes = page.bytes.as_mut_ptr().add(base);
+            self.context.said = page.said.as_mut_ptr().add(base);
+        }
         let next = host.nodes() + self.noted.len();
         self.context.noted = self.noted.as_mut_ptr();
         self.context.first = host.nodes() as u64;
@@ -572,14 +583,17 @@ impl State<'_> {
             host.stand(self.context.window as usize, at);
             self.context.stands = -1;
         }
+        // It writes where the window has bytes only up to one that is said.
+        host.is_said(at.min(self.long).saturating_sub(self.from));
+        self.from = at;
         let page = host.page(self.context.window as usize);
         if at > self.long && at <= self.context.limit as usize {
             // SAFETY: there is room for them, as `resume` saw to it, and the
             // code wrote every byte from where it was let in, which was in
             // the window, to this place.
             unsafe {
-                page.bytes.set_len(at);
-                page.said.set_len(at);
+                page.bytes.set_len(page.base + at);
+                page.said.set_len(page.base + at);
             }
             self.long = at;
         }
@@ -918,15 +932,14 @@ unsafe extern "C" fn leaf(
             |state, host, stood| {
                 let cell = state.cells[value as usize];
                 if plain != 0 && cell.kind & plain != 0 {
-                    let page = host.page(stood.window);
-                    if !page.is_closed && stood.at == page.bytes.len() {
+                    let mut page = host.page(stood.window);
+                    if page.is_open && page.base + stood.at == page.bytes.len() {
                         // SAFETY: the bytes of a value, which nothing writes
                         // while the file is made.
                         let bytes =
                             std::slice::from_raw_parts(cell.word as *const u8, cell.long as usize);
-                        page.bytes.extend_from_slice(bytes);
-                        page.said.resize(page.bytes.len(), 0xff);
-                        let end = page.bytes.len();
+                        page.add(bytes);
+                        let end = stood.at + bytes.len();
                         return Ok((end, end));
                     }
                 }
@@ -934,7 +947,8 @@ unsafe extern "C" fn leaf(
                 let (_, end) = host.value(leaf.field, value as u32, room, stood)?;
                 if leaf.is_whole && plain == kind::BYTES && end - stood.at <= TOLD {
                     // An expression may ask for them.
-                    let bytes = &host.page(stood.window).bytes[stood.at..end];
+                    let page = host.page(stood.window);
+                    let bytes = &page.bytes[page.base..][stood.at..end];
                     let bytes: Box<[u8]> = bytes.into();
                     if cell.kind & kind::TEXT != 0 {
                         state.cells[value as usize] = Cell {

@@ -2,8 +2,10 @@
 //! real files agree with it.
 
 use std::cell::Cell;
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use replicant_regex::Pattern;
 use trame_bench::family::common::common;
@@ -517,9 +519,46 @@ fn real_files_are_read_by_all_that_is_above_their_format() {
         return;
     };
     let text = std::fs::read(root().join("corpus/manifest.tsv")).unwrap();
-    let (mut files, mut in_part, mut asked, mut gave_up) = (0, 0, 0, Vec::new());
+    let entries = manifest::parse(&text).unwrap();
     let gallery = root().join("kaitai/formats");
-    for entry in manifest::parse(&text).unwrap() {
+    // Each file is read on its own, by as many threads as there are.
+    let next = AtomicUsize::new(0);
+    let turn = || {
+        let mut turn = Turn::default();
+        while let Some(entry) = entries.get(next.fetch_add(1, Ordering::Relaxed)) {
+            turn.read(tree, &place, &gallery, entry);
+        }
+        turn
+    };
+    let threads = std::thread::available_parallelism().map_or(1, NonZero::get);
+    let turns: Vec<Turn> = std::thread::scope(|scope| {
+        let started: Vec<_> = (0..threads).map(|_| scope.spawn(turn)).collect();
+        started.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let sum = |of: fn(&Turn) -> usize| turns.iter().map(of).sum::<usize>();
+    let (files, in_part, asked) = (sum(|t| t.files), sum(|t| t.in_part), sum(|t| t.asked));
+    let mut gave_up: Vec<_> = turns.iter().flat_map(|turn| &turn.gave_up).collect();
+    gave_up.sort();
+    eprintln!(
+        "{files} files, {in_part} more read in part, {asked} readings, no answer: {gave_up:?}"
+    );
+    assert!(gave_up.len() * 20 < asked, "{gave_up:?}");
+    assert!(files > 200, "{files}");
+}
+
+/// What one thread found of the files that it took.
+#[derive(Default)]
+struct Turn {
+    files: usize,
+    in_part: usize,
+    asked: usize,
+    gave_up: Vec<(String, usize)>,
+}
+
+impl Turn {
+    /// Reads one file with its description, then with the form of that
+    /// description and with all that is above it.
+    fn read(&mut self, tree: &Tree, place: &Path, gallery: &Path, entry: &manifest::Entry) {
         let name = match entry.kind.as_str() {
             "text/json" => "json",
             "text/yaml" => "yaml",
@@ -527,20 +566,20 @@ fn real_files_are_read_by_all_that_is_above_their_format() {
             kind => kind.trim_end_matches(".ksy"),
         };
         let Some(at) = tree.find(name).filter(|_| entry.size < 2_000_000) else {
-            continue;
+            return;
         };
-        let bytes = std::fs::read(store::place(&place, &entry)).unwrap();
-        let parsers = trame_cli::corpus::read::Parsers::new(&gallery, &entry.kind);
+        let bytes = std::fs::read(store::place(place, entry)).unwrap();
+        let parsers = trame_cli::corpus::read::Parsers::new(gallery, &entry.kind);
         let Ok(parser) = parsers.reference else {
-            continue;
+            return;
         };
         let Ok(Some(checked)) = parser.check_told(&bytes) else {
-            continue;
+            return;
         };
         // A file is one of a format when all its instances are read.
         if !matches!(&checked.left_out, Ok(left) if left.is_empty()) {
-            in_part += 1;
-            continue;
+            self.in_part += 1;
+            return;
         }
         let mut all = readers(tree, at);
         all.push((at, tree.entries[at].form.clone()));
@@ -549,17 +588,12 @@ fn real_files_are_read_by_all_that_is_above_their_format() {
             // many: no answer is not a refusal, and is counted apart.
             match reads(&form, &bytes) {
                 Ok(read) => assert!(read, "{name} {}: {above}", entry.hash),
-                Err(_) => gave_up.push((name.to_string(), above)),
+                Err(_) => self.gave_up.push((name.to_string(), above)),
             }
-            asked += 1;
+            self.asked += 1;
         }
-        files += 1;
+        self.files += 1;
     }
-    eprintln!(
-        "{files} files, {in_part} more read in part, {asked} readings, no answer: {gave_up:?}"
-    );
-    assert!(gave_up.len() * 20 < asked, "{gave_up:?}");
-    assert!(files > 200, "{files}");
 }
 
 #[test]

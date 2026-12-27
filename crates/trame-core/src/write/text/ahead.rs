@@ -2,13 +2,14 @@
 
 use std::cell::Cell;
 
-use super::{Found, Frame, Has, Types, Wait};
+use super::waits::Wait;
+use super::{Found, Frame, Has, Types};
 use crate::model::{Attr, Repeat, Text, What};
 
 /// How many pieces are looked at for one thing that waits, and how deep.
 /// Past them it waits on: the whole is read again when it is written.
-const STEPS: u64 = 20_000;
-const DEEP: usize = 64;
+pub(super) const STEPS: u64 = 20_000;
+pub(super) const DEEP: usize = 64;
 
 /// What reading at a place gives.
 #[derive(Debug, PartialEq, Eq)]

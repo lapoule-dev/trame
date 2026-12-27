@@ -950,12 +950,32 @@ fn write_makes_a_file_from_what_parse_prints() {
     // What no value says has its place, or there is no file.
     let after = r#""_rest":{"size":SIZE}"#.replace("SIZE", &old.len().to_string());
     assert_eq!(whole.matches(&after).count(), 1, "{whole}");
-    let more = whole.replace(&after, r#""_rest":{"size":0,"gaps":["ab"],"after":2}"#);
+    let more = whole.replace(&after, r#""_rest":{"gaps":["ab"],"after":2}"#);
     let why = "_rest: 1 + 2 bytes that no value says are given, and there is room for none";
     let told = format!("trame: VALUES: {why}\n");
     assert_eq!(write(&more, &[]), (Some(1), Vec::new(), told));
     let told = format!("trame: VALUES: left out: {why}\n");
-    assert_eq!(write(&more, &["--adjust"]), (Some(0), old, told));
+    assert_eq!(write(&more, &["--adjust"]), (Some(0), old.clone(), told));
+
+    // A length that the file does not have is refused, or left out and told:
+    // never dropped without a word.
+    let size = old.len();
+    for (given, why) in [
+        (size + 1, "what follows them is not said"),
+        (size - 1, "which of them go is not said"),
+        (0, "which of them go is not said"),
+    ] {
+        let other = whole.replace(&after, &format!(r#""_rest":{{"size":{given}}}"#));
+        let why = format!("{given} is given, and the values make {size} bytes: {why}");
+        for engine in ["reference", "compiled", "tiered"] {
+            let told = format!("trame: VALUES: _rest.size: {why}\n");
+            let made = write(&other, &["--engine", engine]);
+            assert_eq!(made, (Some(1), Vec::new(), told), "{engine}");
+            let told = format!("trame: VALUES: left out: _rest: its size: {why}\n");
+            let made = write(&other, &["--engine", engine, "--adjust"]);
+            assert_eq!(made, (Some(0), old.clone(), told), "{engine}");
+        }
+    }
 
     let (code, out, told) = write("[", &[]);
     assert_eq!((code, &out[..]), (Some(1), &b""[..]), "{told}");

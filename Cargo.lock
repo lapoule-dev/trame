@@ -1710,6 +1710,7 @@ dependencies = [
  "png",
  "replicant-regex",
  "saphyr",
+ "serde",
  "serde_json",
  "simd-json",
  "symphonia-bundle-mp3",
@@ -1719,6 +1720,8 @@ dependencies = [
  "trame-core",
  "trame-jit",
  "trame-ksy",
+ "trame-score",
+ "trame-search",
  "trame-testing",
 ]
 
@@ -1769,6 +1772,7 @@ dependencies = [
  "encoding_rs",
  "fast-float2",
  "faster-hex",
+ "foldhash",
  "itoa",
  "multiversion",
  "postcard",
@@ -1822,6 +1826,30 @@ dependencies = [
  "trame-cli",
  "trame-core",
  "trame-ksy",
+]
+
+[[package]]
+name = "trame-score"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "serde",
+ "serde_json",
+ "trame-cli",
+ "trame-core",
+ "trame-testing",
+]
+
+[[package]]
+name = "trame-search"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "trame-cli",
+ "trame-core",
+ "trame-score",
+ "trame-testing",
 ]
 
 [[package]]

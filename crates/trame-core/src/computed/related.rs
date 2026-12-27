@@ -20,8 +20,8 @@ use trame_codec::sums::{self, Sum};
 use super::names::{Member, Scope};
 use super::streams::taken_from;
 use super::{
-    At, Evaluated, FIRST, Handle, Holding, Leaf, Place, Read, Source, Spans, Values, When, invalid,
-    unsupported,
+    At, Evaluated, FIRST, Handle, Holding, Leaf, Place, Reads, Source, Spans, Values, When,
+    invalid, unsupported,
 };
 use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
 use crate::hash::Hash;
@@ -54,8 +54,9 @@ pub(crate) enum Worth {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Measured {
     Number(i128),
-    /// The bytes that a checksum goes over, or that are decoded.
-    Bytes(Hash),
+    /// The bytes that a checksum goes over, or that are decoded, once
+    /// something asks whether they are the same ([`Values::digested`]).
+    Bytes(Option<Hash>),
     /// Why it could not be.
     Not(EvalError),
 }
@@ -73,7 +74,8 @@ impl Worked {
     /// Whether nothing of what the relation measures is another than it was.
     /// It is not known to be so where something cannot be measured.
     pub(crate) fn is_still(&self, before: &Worked) -> bool {
-        let known = |one: &Option<Measured>| !matches!(one, Some(Measured::Not(_)));
+        let known =
+            |one: &Option<Measured>| !matches!(one, Some(Measured::Not(_) | Measured::Bytes(None)));
         let bytes = |one: &Option<Measured>| matches!(one, Some(Measured::Bytes(_)));
         self == before
             && self.of.iter().all(known)
@@ -95,22 +97,15 @@ impl Named<'_> {
 
 impl<'a> Values<'a, Spans<'a>> {
     /// The relations of the fields of the run, in their order.
-    pub(crate) fn related(&self, reads: &[Option<Read<'a>>]) -> Vec<Related<'a>> {
+    pub(crate) fn related(&self, reads: &Reads<'a>) -> Vec<Related<'a>> {
         let spans = self.source();
         let mut all = Vec::new();
-        for (index, read) in reads.iter().enumerate() {
-            let related = read.as_ref();
-            let related = related.and_then(|read| Some((read, read.attr().relation.as_ref()?)));
-            let Some((read, relation)) = related else {
+        for met in reads {
+            let (index, read) = (met.index, &met.read);
+            let Some(relation) = read.attr().relation.as_ref() else {
                 continue;
             };
             let at = index as At + 1;
-            // The number of the structure that holds a field that has none:
-            // the first structure is no field.
-            let holder = || {
-                let by = (read.held().by as usize).checked_sub(1)?;
-                reads.get(by)?.as_ref()?.held().index
-            };
             let one = Related {
                 leaf: (index, None),
                 relation,
@@ -121,7 +116,8 @@ impl<'a> Values<'a, Spans<'a>> {
                 place: Place {
                     within: read.held().by,
                     field: None,
-                    index: read.held().index.or_else(holder),
+                    // That of the structure that holds a field that has none.
+                    index: read.held().index.or(met.holder),
                     added: false,
                     when: When::Unknown,
                 },
@@ -234,6 +230,24 @@ impl<'a> Values<'a, Spans<'a>> {
         worked
     }
 
+    /// The same, with what says whether the bytes that were measured are
+    /// those of another file.
+    pub(crate) fn digested(&self, one: &Related<'a>, worked: &Worked) -> Worked {
+        let mut worked = worked.clone();
+        for (of, measured) in one.relation.of.iter().zip(&mut worked.of) {
+            let (region, own) = match of {
+                Quantity::Len(region) => (region, None),
+                Quantity::Checksum { region, own, .. } => (region, *own),
+                Quantity::Count(_) | Quantity::Offset(_) => continue,
+            };
+            if let Some(Measured::Bytes(digest)) = measured {
+                let bytes = self.settle(|| self.without_own(region, one, own));
+                *digest = bytes.ok().map(|bytes| Hash::of(&bytes));
+            }
+        }
+        worked
+    }
+
     /// What an expression of a relation that takes nothing measured names.
     fn stated(&self, expr: &'a Expr, at: Place) -> Evaluated {
         let none = |index| unsupported(format!("`_[{index}]`, which nothing measures"));
@@ -301,8 +315,11 @@ impl<'a> Values<'a, Spans<'a>> {
         own: Option<Own>,
         of: impl Fn(&[u8]) -> Evaluated,
     ) -> (Evaluated, Measured) {
-        let bytes = self.region(region, one.place);
-        let bytes = match bytes.and_then(|range| self.without_own(&range, one, own)) {
+        let bytes = self.without_own(region, one, own).and_then(|bytes| {
+            self.spend(bytes.len())?;
+            Ok(bytes)
+        });
+        let bytes = match bytes {
             Ok(bytes) => bytes,
             Err(error) => return (Err(error.clone()), Measured::Not(error)),
         };
@@ -310,7 +327,7 @@ impl<'a> Values<'a, Spans<'a>> {
             None => of(&bytes),
             Some(codec) => self.decoded(codec, &bytes).and_then(|bytes| of(&bytes)),
         };
-        (value, Measured::Bytes(Hash::of(&bytes)))
+        (value, Measured::Bytes(None))
     }
 
     /// What bytes decode to, all of them.
@@ -347,15 +364,15 @@ impl<'a> Values<'a, Spans<'a>> {
     /// them, are what `own` says.
     fn without_own(
         &self,
-        range: &Range<u64>,
+        region: &'a Region,
         one: &Related<'a>,
         own: Option<Own>,
     ) -> Result<Cow<'a, [u8]>, EvalError> {
         let spans = self.source();
+        let range = self.region(region, one.place)?;
         let Some(bytes) = spans.between(range.start, range.end) else {
             return invalid("a region whose ends are not in one run of bytes");
         };
-        self.spend(bytes.len())?;
         let Some(itself) = taken_from(spans, one.at, one.attr) else {
             return Ok(Cow::Borrowed(bytes));
         };

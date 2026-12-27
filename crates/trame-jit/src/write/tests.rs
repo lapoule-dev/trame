@@ -21,6 +21,10 @@ use super::*;
 use crate::pack::Packing;
 use crate::tests::store::{Dir, counts};
 
+mod columns;
+mod ends;
+mod windows;
+
 /// The writer of a description, and its code.
 struct Both {
     library: Library,
@@ -237,6 +241,64 @@ fn what_the_window_has_is_not_written_over() {
     }
 }
 
+/// Bytes that no value said and that code writes come off the count of
+/// those, as they do where the reference writes them: what is made has as
+/// many left to be made, whoever wrote it. In the bytes that a position left,
+/// in some of them that go up to one that is said, and in a window.
+#[test]
+fn what_code_writes_where_nothing_was_said_is_counted_as_the_reference_does() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be}, seq: [{id: a, type: u1}], \
+         instances: {x: {pos: 20, type: u1}, y: {pos: 4, type: e}, z: {pos: 14, type: e}, \
+         w: {pos: 30, size: 12, type: i}}, \
+         types: {e: {seq: [{id: v, type: u4}, {id: w, type: u2}]}, \
+         i: {seq: [{id: v, type: u1}], instances: {p: {pos: 8, type: u1}, q: {pos: 1, type: e}}}}}",
+    );
+    let e = || map(&[("v", Put::Int(1)), ("w", Put::Int(2))]);
+    let i = map(&[("v", Put::Int(3)), ("p", Put::Int(4)), ("q", e())]);
+    let all = [
+        ("a", Put::Int(5)),
+        ("x", Put::Int(6)),
+        ("y", e()),
+        ("z", e()),
+        ("w", i),
+    ];
+    for count in 1..=all.len() {
+        both.made(&map(&all[..count]), None).unwrap();
+    }
+    // The code left none of their fields to the reference.
+    let asked = both.asked();
+    let left = |name: &str| asked.iter().any(|(asked, _)| asked.ends_with(name));
+    assert!(!left("e.v") && !left("e.w"), "{asked:?}");
+}
+
+/// Code counts places in a signed word, and adds to them: a structure that
+/// stands past what that holds is left to the reference, which refuses in its
+/// words what would end past the last place of a file.
+#[test]
+fn a_structure_that_stands_past_a_signed_word_is_left_to_the_reference() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be}, seq: [{id: n, type: u8}], \
+         instances: {x: {pos: n, type: e}}, types: {e: {seq: [{id: v, type: u1}]}}}",
+    );
+    let file = |n: i128| {
+        let x = map(&[("v", Put::Int(1))]);
+        map(&[("n", Put::Int(n)), ("x", x)])
+    };
+    let near = bytes(&both, &file(9)).unwrap();
+    assert_eq!(near, [0, 0, 0, 0, 0, 0, 0, 9, 0, 1]);
+    assert_eq!(bytes(&both, &file(i128::from(i64::MAX))), None);
+    let past = i128::from(i64::MAX) + 1;
+    for n in [past, i128::from(u64::MAX) - 1, i128::from(u64::MAX)] {
+        let reference = both.writer().make(&file(n), None).unwrap_err();
+        let code = both.writer().with_code(&both.program);
+        let by_code = code.make(&file(n), None).unwrap_err();
+        assert_eq!(by_code.refused, reference.refused, "{n}");
+        let why = format!("{:?}", reference.refused);
+        assert!(why.contains("x.v") && why.contains("bytes that no value says"));
+    }
+}
+
 /// Code writes a long list of numbers with no look at each of them, but for
 /// one that is named, or when each is written in its turn.
 #[test]
@@ -293,6 +355,8 @@ fn a_value_is_spelled_as_it_was() {
     let parsed = plan::run(&both.lowered.plan, &input).unwrap().unwrap();
     let data = both.data(&parsed, &input);
     let rest = both.writer().rest(&input, &parsed, &data).unwrap();
+    // Each is beside its value: nothing is left to put in the file by place.
+    assert_eq!(rest.other, None);
     let made = both.made(&data, Some(&rest)).unwrap();
     assert_eq!(made.written.bytes, input);
     assert_ne!(
@@ -524,7 +588,7 @@ fn an_expression_is_worked_out_as_by_the_reference() {
                 let near = c.pick(&[0, 0, 0, 63, -64, i64::MAX, i64::MIN]);
                 Put::Int(near.wrapping_add(c.below(4) as i64).into())
             };
-            let k = Put::List(vec![any(c), any(c), any(c)]);
+            let k = Put::List(vec![any(c), any(c), any(c)].into());
             let t = Put::Str(c.pick(&["12", "ab", "-3", ""]).into());
             let mut data = vec![("n", any(c)), ("m", any(c)), ("k", k), ("t", t)];
             let not = bytes(&both, &map(&data));
@@ -614,6 +678,19 @@ fn code_makes_the_file_of_the_reference() {
             assert_eq!(made.written.bytes, input, "{}", what());
         }
         let _ = both.made(&data, None);
+        // Its numbers may be given one by one as well as together.
+        let mut alone = data.clone();
+        all(&mut alone, &mut |one| {
+            if let Put::List(items) = one {
+                *items = items.iter().cloned().collect();
+            }
+        });
+        let by_one = both.writer().make(&alone, rest.as_ref());
+        match (&made, &by_one) {
+            (Ok(made), Ok(by_one)) => assert_eq!(made, by_one, "{}", what()),
+            (Err(made), Err(by_one)) => assert_eq!(made.refused, by_one.refused, "{}", what()),
+            _ => panic!("{}\n{made:?}\n{by_one:?}", what()),
+        }
         count(&files);
         for _ in 0..4 {
             let mut data = data.clone();

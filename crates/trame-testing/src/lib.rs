@@ -13,12 +13,17 @@
 //! - [`directory`]: files that a test writes, and that go with it.
 //! - [`drawn`]: properties, held for inputs drawn at random.
 //! - [`files`]: the samples of the repository, and those of Kaitai Struct.
+//! - [`grammars`]: descriptions of texts drawn at random, of any syntax.
 //! - [`inputs`]: many small inputs.
 //! - [`libraries`]: libraries drawn at random, of all that the model says.
+//! - `looked` (feature `engines`): what a file says of itself, looked for in
+//!   two ways.
 //! - [`plans`]: plans drawn at random, and inputs for them.
+//! - [`settings`]: a syntax of text that nothing else knows.
 //! - [`tables`]: cases written as text, one line for each.
 //! - [`texts`]: texts of JSON, of YAML and of lines.
 //! - [`threads`]: work in a time that is given, or on a stack that is.
+//! - [`values`]: values drawn at random, to be written as a text.
 //!
 //! It is for the tests of `crates/*/tests`: a unit test, inside a crate,
 //! would see twice that crate and what depends on it. [`drawn`] and
@@ -33,15 +38,20 @@ pub mod drawn;
 #[cfg(feature = "engines")]
 pub mod engines;
 pub mod files;
+pub mod grammars;
 pub mod inputs;
 pub mod libraries;
+#[cfg(feature = "engines")]
+pub mod looked;
 #[cfg(feature = "ksy")]
 pub mod lowering;
 pub mod model;
 pub mod plans;
+pub mod settings;
 pub mod tables;
 pub mod texts;
 pub mod threads;
+pub mod values;
 
 /// Puts a word in the path of a test, which chooses it: `drawn` for one that
 /// draws what it tries, `slow` for one that takes seconds.

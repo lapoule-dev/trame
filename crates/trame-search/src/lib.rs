@@ -1,0 +1,1254 @@
+//! A first search: descriptions that are possible on files, found from the
+//! files alone.
+//!
+//! A **candidate** is a description that is possible on the files seen: it
+//! reads each to its last byte and the writer makes the same bytes again.
+//! It has a score ([`trame_score`]). The start is the null, one field of
+//! bytes to the end of the file.
+//!
+//! A **move** changes one leaf of a candidate into something that says more
+//! ([`moves`]): a leaf of plain bytes, or a number or bits that a move made
+//! of one. It is proposed from the bytes that the leaf covers in
+//! every file ([`views`]), and from what is around it there, the stream
+//! that holds it and the fields read before it, with an estimate of the
+//! bits it would gain in all. The best few are then **verified**: the
+//! description is built, read and written back on every file seen, and
+//! scored by the scorer. Only a candidate that is possible enters the tree.
+//! One that is not is counted in the ledger and dropped: it is never shown.
+//!
+//! The search looks for the description that is expected to save the most
+//! on a file never seen. The **value** of a candidate is
+//! `predicted_read * (null - (data_bits + description_bits))`: the bits
+//! that it saves on the files seen, `null` being the same sum for the
+//! start, times the share of new files that it is expected to read
+//! ([`Node::expected_saving_bits`]). This value is the combination of this
+//! search, not of the scorer, which sums nothing and whose criteria are all
+//! given as they are.
+//!
+//! The search is **best-first**. It keeps every candidate verified so far,
+//! and expands next the one that was not expanded and whose value is the
+//! greatest. A claim that gains less than it risks lowers the value: its
+//! candidate is left behind, while the moves that claim nothing go on. Of
+//! the moves of a candidate, only those whose estimate gains bits are
+//! verified, the best [`Limits::each`] at most, in the order of the value
+//! that the candidate of each is estimated to have: the same rule, one
+//! step earlier, with the estimate of the move in the place of a score
+//! ([`estimated_value`]). So a move that claims nothing, or a signature, is
+//! verified before a claim that would gain more bits and risk more than it
+//! gains. A candidate that turns out to take more bits than the one it
+//! was made from stays in the tree, as it is possible, and is not expanded.
+//!
+//! It **stops** when no candidate is left to expand, when it has verified
+//! as many candidates as its budget allows, or when its time is spent:
+//! [`Found::stopped`] says which.
+//!
+//! A description that two ways lead to is verified once: the names of its
+//! fields and of its types say where they are and nothing else, and its
+//! cases are in the order of their values, so that it is written the same
+//! whatever the order of the moves.
+//!
+//! Some candidates are **kept**, [`KEPT_MOST`] at most: the [`KEPT_BEST`]
+//! of the greatest value, the best candidate first, then candidates of the
+//! front, those that no other is at least as good as on both the bits of
+//! the data and those of the description. The files kept out are tried on
+//! these and on the null, and on nothing else: no move and no choice of the
+//! search sees them.
+//!
+//! Each candidate tells its **claims**: the constants, the chains, the
+//! numbers put on a leaf whose size the description does not fix, the
+//! numbers that are the size of their stream, the parts sized by a field,
+//! and the bits and the fields that bytes are read by, where they say that
+//! a field is there, among the moves that led to it, each with how many of
+//! the files seen had the place it speaks of ([`Claim`]). A file never seen
+//! that has other bytes where a constant is said, whose records do not
+//! walk, that has fewer bytes than a number where no size was said, or
+//! whose number is not what it has to be, is refused. A constant that every
+//! file seen starts with at its first byte, or ends with at its last, is a
+//! claim of its own kind, a **signature**, whichever move finds it: it is
+//! taken as a rule of the format and not as a habit of the files seen, so
+//! that its risk is not counted ([`predicted_read`]). The share of new
+//! files that a candidate is expected to read follows from its claims
+//! ([`predicted_read`]), and its value from that share.
+//!
+//! What every file shows and the description does not claim is **told, not
+//! claimed**. A candidate that is kept says, of each of its leaves of plain
+//! bytes that has two views at least, the bytes that its views all start
+//! with, all end with, or all are ([`Always`]), in its outline and beside
+//! it. This is an observation on the files seen: the description says
+//! nothing of it, so that it refuses no file and costs nothing.
+//!
+//! Nothing is random: the same files give the same tree, on any number of
+//! threads, unless time stops the search.
+//!
+//! What a search may not exceed is stated, and reaching it is told in what
+//! it found ([`Bounds`]): the candidates verified, the time, and the
+//! bounds of the moves ([`moves::bounds`]), which are those that each move
+//! says and those of the walk over the leaves. The length of a constant,
+//! the bytes of a cut, the records of a walk and the tags that end one,
+//! the cases of a `switch-on` and the values tried at one time, the depth
+//! of the types, the fields of bits in a row, the sizes and the fields
+//! proposed for one leaf, the fields before a leaf that are looked at.
+//!
+//! Nothing here knows a format. A search builds descriptions with the types
+//! of the model and has them read by a parser: it reads no description that
+//! somebody wrote.
+
+#![forbid(unsafe_code)]
+
+mod always;
+pub mod moves;
+mod outline;
+mod shape;
+pub mod views;
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::num::NonZero;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::Value;
+use trame_cli::batch;
+use trame_core::model::Library;
+use trame_score::{Files, Impossible, Leaf, Score, Why};
+
+pub use always::Always;
+pub use moves::{Kind, Proposal, Proposed, Reached};
+pub use outline::{Signed, outline, outline_with};
+pub use shape::{NoRule, Place, Reach};
+pub use views::NoLeaves;
+
+/// How far a search goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most candidates that are verified.
+    pub budget: usize,
+    /// The longest that it runs: no candidate is verified after.
+    pub time: Duration,
+    /// The most moves of one candidate that are verified.
+    pub each: usize,
+    /// How many files are read at the same time.
+    pub threads: NonZero<usize>,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            budget: 300,
+            time: Duration::from_secs(20 * 60),
+            each: 6,
+            threads: batch::cores(),
+        }
+    }
+}
+
+/// How many candidates of the greatest value are kept, and how many are
+/// kept at most, with those of the front.
+pub const KEPT_BEST: usize = 8;
+pub const KEPT_MOST: usize = 16;
+
+/// What stopped a search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Stopped {
+    /// No candidate is left to expand.
+    #[serde(rename = "nothing left")]
+    NothingLeft,
+    /// As many candidates were verified as the budget allows.
+    #[serde(rename = "budget")]
+    Budget,
+    /// The time is spent.
+    #[serde(rename = "time")]
+    Time,
+}
+
+/// What became of the moves of one kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Tried {
+    /// How many the engine proposed.
+    pub proposed: u64,
+    /// How many of them were verified.
+    pub verified: u64,
+    /// How many of these are candidates.
+    pub possible: u64,
+    /// How many are not: they are dropped.
+    pub impossible: u64,
+    /// How many more the engine would have proposed, that were withheld:
+    /// what the views showed was not worth the bits that say it
+    /// ([`moves::Proposed::withheld`]).
+    pub withheld: u64,
+    /// How many changes the engine drafted that the shapes refused: no
+    /// move, and not counted as proposed ([`moves::Proposed::refused`]).
+    pub refused: u64,
+}
+
+/// Every candidate that was tried, kept or not.
+///
+/// What is proposed is a description that was built, and that may be
+/// verified. Each is counted once more:
+/// `proposed = verified + no_gain + seen_before + beyond_the_best +
+/// at_the_stop`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Ledger {
+    pub proposed: u64,
+    pub verified: u64,
+    pub possible: u64,
+    pub impossible: u64,
+    /// The moves whose estimate gains no bit: they are not verified.
+    pub no_gain: u64,
+    /// The moves whose estimate gains bits and that were not verified: the
+    /// description they give was verified before, by another way.
+    pub seen_before: u64,
+    /// The same, for those that are not among the best of their candidate.
+    pub beyond_the_best: u64,
+    /// The moves of the candidate that was being expanded when the search
+    /// stopped, that were not looked at: the one that was to be verified,
+    /// and those after it.
+    pub at_the_stop: u64,
+    /// The moves that were withheld, and are not counted as proposed: what
+    /// the views showed was not worth the bits that say it.
+    pub withheld: u64,
+    /// The changes that an engine drafted and that the shapes refused:
+    /// they are no moves, and are not counted as proposed. None is
+    /// expected.
+    pub refused: u64,
+    /// The candidates that were expanded.
+    pub expanded: u64,
+    /// Those of them whose leaves could not be found again: none is
+    /// expected, as a candidate reads every file.
+    pub not_expanded: u64,
+    /// Why they could not, and how many for each reason.
+    pub why_not_expanded: BTreeMap<&'static str, u64>,
+    /// The candidates kept whose leaves could not be found again, by the
+    /// reason: nothing is told of what the files seen show of them, and
+    /// their spans are empty. None is expected, as a candidate that is
+    /// kept reads every file.
+    pub kept_not_told: BTreeMap<&'static str, u64>,
+    pub by_move: BTreeMap<&'static str, Tried>,
+    /// Why the candidates that are not possible are not, and how many for
+    /// each reason.
+    pub why_impossible: BTreeMap<&'static str, u64>,
+}
+
+/// What a candidate claims of every file, by one of the moves that led to
+/// it: bytes that are always the same, records that walk, or the width of a
+/// number put on a leaf whose size the description does not fix. A file
+/// where this does not hold is refused. A signature is a claim too: bytes
+/// that every file seen starts with at its first byte, or ends with at its
+/// last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Claim {
+    /// The kind of the claim: that of its move ([`moves`]), or a
+    /// signature, for a constant at an end of the file, whichever move
+    /// finds it ([`Kind::Signature`]).
+    pub kind: Kind,
+    /// The leaf, and what the move did to it, in words.
+    #[serde(rename = "move")]
+    pub words: String,
+    /// How many of the files seen had one view at least of the leaf that
+    /// the move changed, when it was proposed.
+    pub files: usize,
+}
+
+/// The share of new files that a candidate with these claims is expected
+/// to read, when so many files were seen: the product, over the claims, of
+/// `1 - (F + 1) / ((n + 2) * (F + 2))`, `n` being the files seen and `F`
+/// those that had the place of the claim. With no claim it is 1.
+///
+/// It is the rule of succession, twice. Of `n` files, `F` had such a place:
+/// the chance that a new file has one is taken as `(F + 1) / (n + 2)`. The
+/// claim held in each of the `F`: the chance that it breaks in one more is
+/// taken as `1 / (F + 2)`. The claims are taken as independent.
+///
+/// A signature is not counted: its factor is 1. The rule of succession
+/// takes a claim as a habit of the files seen, which one more file may
+/// break. A constant at the first byte of every file seen, or at the last,
+/// is taken as a rule of the format instead, by a prior on formats in
+/// general: most formats start with fixed bytes, and it is right to refuse
+/// a file that does not. So the value of a candidate does not hold the
+/// risk of its signature against it. This prior is to confirm: nothing
+/// here measured it.
+pub fn predicted_read(claims: &[Claim], seen: usize) -> f64 {
+    let n = seen as f64;
+    let holds = |claim: &Claim| {
+        let f = claim.files as f64;
+        1.0 - (f + 1.0) / ((n + 2.0) * (f + 2.0))
+    };
+    let counted = claims.iter().filter(|claim| claim.kind != Kind::Signature);
+    counted.map(holds).product()
+}
+
+/// What a candidate is expected to save on a file never seen, in the bits
+/// of the files seen: `predicted_read * (null - sum)`, the bits that it
+/// saves on the files seen, times the share of new files that it is
+/// expected to read. `null` and `sum` are `data_bits + description_bits` of
+/// the start and of the candidate.
+pub fn expected_saving_bits(predicted_read: f64, null: f64, sum: f64) -> f64 {
+    predicted_read * (null - sum)
+}
+
+/// What the candidate that a move would give is estimated to be worth,
+/// before it is verified: [`expected_saving_bits`] of a candidate that
+/// takes the bits of the one it is made from, less the estimate of the
+/// move, and that is expected to read the share of new files of the one it
+/// is made from, times the factor of the claim of the move in
+/// [`predicted_read`]. That factor is 1 for a move that claims nothing and
+/// for a signature.
+///
+/// It is the value that the search orders its candidates by, worked out
+/// from the estimate of the move in the place of the score: no rule and no
+/// number of its own.
+pub fn estimated_value(parent: &Node, proposal: &Proposal, null: f64, seen: usize) -> f64 {
+    let claim = proposal.claims.map(|kind| Claim {
+        kind,
+        words: String::new(),
+        files: proposal.files,
+    });
+    let share = parent.predicted_read * predicted_read(claim.as_slice(), seen);
+    expected_saving_bits(share, null, parent.sum - proposal.estimate)
+}
+
+/// The moves of a candidate that may be verified, in the order they are,
+/// each with the value that its candidate is estimated to have
+/// ([`estimated_value`]): the greatest value first. Those of the same value
+/// are in the order of [`moves::proposals`]: the greatest estimate first,
+/// then by the move, then by the words. A move whose estimate gains no
+/// bit is left out.
+fn by_estimated_value(
+    moves: Vec<Proposal>,
+    parent: &Node,
+    null: f64,
+    seen: usize,
+) -> Vec<(f64, Proposal)> {
+    let gaining = moves.into_iter().filter(|one| one.estimate > 0.0);
+    let valued = |one: Proposal| (estimated_value(parent, &one, null, seen), one);
+    let mut all: Vec<(f64, Proposal)> = gaining.map(valued).collect();
+    all.sort_by(|(value, one), (other_value, other)| {
+        let by_value = other_value.total_cmp(value);
+        let by_gain = other.estimate.total_cmp(&one.estimate);
+        let by_name = (one.kind, &one.words).cmp(&(other.kind, &other.words));
+        by_value.then(by_gain).then(by_name)
+    });
+    all
+}
+
+/// A candidate: a description that is possible on the files seen.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Node {
+    pub id: usize,
+    /// The candidate that it was made from: none for the start.
+    pub parent: Option<usize>,
+    /// The move that made it, in words for people.
+    #[serde(rename = "move")]
+    pub words: String,
+    /// `start`, or the name of the move.
+    pub kind: &'static str,
+    /// The bits that the move was estimated to gain in all.
+    pub estimate_bits: f64,
+    /// The value that it was estimated to have before it was verified,
+    /// which the moves of a candidate are verified in the order of
+    /// ([`estimated_value`]). It is 0 for the start.
+    pub estimated_saving_bits: f64,
+    /// Its score on the files seen, without the list of its fields and
+    /// without the files kept out.
+    pub score: Value,
+    /// When it was verified: the start is 0.
+    pub order: usize,
+    /// Whether its moves were proposed.
+    pub expanded: bool,
+    /// What it claims: one entry for each move that is a claim among those
+    /// that led to it ([`Proposal::claims`]), the first move first.
+    pub claims: Vec<Claim>,
+    /// The share of new files that it is expected to read
+    /// ([`predicted_read`]): 1 for the start.
+    pub predicted_read: f64,
+    /// Its value, which the search orders by and keeps by: what it is
+    /// expected to save on a file never seen
+    /// ([`expected_saving_bits`]). It is 0 for the start.
+    pub expected_saving_bits: f64,
+    #[serde(skip)]
+    pub library: Library,
+    /// The ends of the file where it claims a signature.
+    #[serde(skip)]
+    pub signed: Signed,
+    /// `data_bits + description_bits`.
+    #[serde(skip)]
+    pub sum: f64,
+    /// Whether it takes fewer bits than the candidate it was made from.
+    #[serde(skip)]
+    gains: bool,
+}
+
+/// A candidate that is kept: of the greatest value, or of the front.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Kept {
+    pub id: usize,
+    /// The description in indented lines, for people, with what the views
+    /// of its leaves of plain bytes all show in the files seen
+    /// ([`outline_with`]).
+    pub outline: String,
+    /// What the views of each of its leaves of plain bytes all show in the
+    /// files seen, and that it does not claim: the leaves that show nothing
+    /// are not here.
+    pub always: Vec<Always>,
+    /// What it claims, as [`Node::claims`].
+    pub claims: Vec<Claim>,
+    /// The share of new files that it is expected to read, as
+    /// [`Node::predicted_read`].
+    pub predicted_read: f64,
+    /// Its value, as [`Node::expected_saving_bits`].
+    pub expected_saving_bits: f64,
+    /// Its whole score, with the files kept out.
+    pub score: Score,
+    /// What paid the bytes of the first file seen: `[start, end, path,
+    /// what, bits]` for each leaf, in the order of the walk, then for each
+    /// run of bytes that no leaf paid.
+    pub spans: Vec<(u64, u64, String, String, f64)>,
+}
+
+/// The bounds of a search, and how many times each was reached.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Bounds {
+    /// The most candidates verified, and of one candidate.
+    pub budget: usize,
+    pub each: usize,
+    pub seconds: u64,
+    /// The bounds of the moves, each by its name ([`moves::bounds`]).
+    #[serde(flatten)]
+    pub moves: BTreeMap<&'static str, usize>,
+    /// How many times each was reached, by the name of its count.
+    pub reached: Reached,
+    /// The candidates of the front that are not kept, when more than
+    /// [`KEPT_MOST`] would be.
+    pub front_not_kept: usize,
+}
+
+/// What a search found.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Found {
+    pub stopped: Stopped,
+    pub ledger: Ledger,
+    /// The score of the null, with the files kept out.
+    pub null: Score,
+    /// The candidates, in the order they were verified.
+    pub nodes: Vec<Node>,
+    /// The candidates that no other is at least as good as on both
+    /// `data_bits` and `description_bits`.
+    pub front: Vec<usize>,
+    pub kept: Vec<Kept>,
+    pub bounds: Bounds,
+}
+
+/// The score without the list of its fields and without the files kept out.
+fn slim(score: &Score) -> Value {
+    let mut value = serde_json::to_value(score).unwrap_or(Value::Null);
+    if let Some(all) = value.as_object_mut() {
+        all.remove("fields");
+        all.remove("held");
+    }
+    value
+}
+
+impl Ledger {
+    /// Counts what the engines made of the leaves of a candidate: what
+    /// they proposed, withheld, and drafted that the shapes refused.
+    fn propose(&mut self, proposed: &Proposed) {
+        for (kind, count) in &proposed.drafted {
+            self.proposed += count;
+            self.by_move.entry(kind.name()).or_default().proposed += count;
+        }
+        for (kind, count) in &proposed.withheld {
+            self.withheld += count;
+            self.by_move.entry(kind.name()).or_default().withheld += count;
+        }
+        for (kind, count) in &proposed.refused {
+            self.refused += count;
+            self.by_move.entry(kind.name()).or_default().refused += count;
+        }
+    }
+}
+
+/// The reason a candidate is not possible, as a word.
+fn reason(why: &Why) -> &'static str {
+    match why {
+        Why::NoParser(_) => "no parser",
+        Why::NotRead { .. } => "not read",
+        Why::GaveUp(_) => "the engine gave up",
+        Why::Short { .. } => "reads less than the file",
+        Why::NotMade(_) => "not made again",
+        Why::OtherBytes => "made again with other bytes",
+    }
+}
+
+/// The candidates that no other is at least as good as on both criteria.
+fn front(nodes: &[Node]) -> Vec<usize> {
+    let of = |node: &Node| {
+        let bits = |name: &str| node.score[name].as_f64().unwrap_or(f64::INFINITY);
+        (bits("data_bits"), bits("description_bits"))
+    };
+    let beaten = |node: &Node| {
+        let (data, described) = of(node);
+        nodes.iter().any(|other| {
+            let (other_data, other_described) = of(other);
+            let no_worse = other_data <= data && other_described <= described;
+            no_worse && (other_data < data || other_described < described)
+        })
+    };
+    let front = nodes.iter().filter(|node| !beaten(node));
+    front.map(|node| node.id).collect()
+}
+
+/// The order of the candidates by their value: the greatest first, and of
+/// two of the same value, the one that was verified first.
+fn by_value(one: &Node, other: &Node) -> std::cmp::Ordering {
+    let by_value = other
+        .expected_saving_bits
+        .total_cmp(&one.expected_saving_bits);
+    by_value.then(one.id.cmp(&other.id))
+}
+
+/// The candidate that is expanded next: of those that were not expanded and
+/// that take fewer bits than the one they were made from, the one of the
+/// greatest value.
+fn next(nodes: &[Node]) -> Option<usize> {
+    let open = nodes.iter().filter(|node| node.gains && !node.expanded);
+    open.min_by(|one, other| by_value(one, other))
+        .map(|node| node.id)
+}
+
+/// The candidates that are kept: those of the greatest value, the greatest
+/// first, then candidates of the front. When the front has more than can be
+/// kept, those that are kept are taken at even steps along it, from the
+/// description that takes the fewest bits to the one that takes the most.
+fn kept(nodes: &[Node], front: &[usize]) -> Vec<usize> {
+    let mut best: Vec<&Node> = nodes.iter().collect();
+    best.sort_by(|one, other| by_value(one, other));
+    let mut kept: Vec<usize> = best.iter().take(KEPT_BEST).map(|node| node.id).collect();
+    let described = |id: &usize| nodes[*id].score["description_bits"].as_f64();
+    let mut along: Vec<usize> = front
+        .iter()
+        .copied()
+        .filter(|id| !kept.contains(id))
+        .collect();
+    along.sort_by(|one, other| {
+        let by_bits = described(one).partial_cmp(&described(other));
+        by_bits
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(one.cmp(other))
+    });
+    let room = KEPT_MOST.saturating_sub(kept.len());
+    match along.len() <= room {
+        true => kept.extend(along),
+        // The first, the last, and those at even steps between them.
+        false => {
+            let steps = (room - 1).max(1);
+            kept.extend((0..room).map(|step| along[step * (along.len() - 1) / steps]));
+        }
+    }
+    kept
+}
+
+/// Where a search starts: the null, with the names that a search gives.
+pub fn start() -> Library {
+    shape::start()
+}
+
+/// Why a search found nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// The start has no score on the files: no engine reads them.
+    NoScore(Impossible),
+    /// A description says something that the search has no rule for: an
+    /// expression, or what holds one, that the names of the fields are not
+    /// followed through. The search stops there: it does not go on with a
+    /// description that it may have written wrong.
+    NoRule(NoRule),
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failed::NoScore(why) => write!(f, "{why}"),
+            Failed::NoRule(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for Failed {}
+
+impl From<Impossible> for Failed {
+    fn from(why: Impossible) -> Failed {
+        Failed::NoScore(why)
+    }
+}
+
+impl From<NoRule> for Failed {
+    fn from(why: NoRule) -> Failed {
+        Failed::NoRule(why)
+    }
+}
+
+/// The leaves of a candidate that is taken to be expanded. Nothing when it
+/// has none on these files, which the ledger counts, with the reason: the
+/// description gives no parser, or a file is not read.
+///
+/// # Errors
+///
+/// When the candidate says something that the search has no rule for.
+fn to_expand<'f>(
+    library: &Library,
+    seen: &[&'f [u8]],
+    threads: NonZero<usize>,
+    ledger: &mut Ledger,
+) -> Result<Option<Vec<views::Leaf<'f>>>, NoRule> {
+    let leaves = found(
+        views::fields(library, seen, threads),
+        &mut ledger.why_not_expanded,
+    )?;
+    ledger.not_expanded += u64::from(leaves.is_none());
+    Ok(leaves)
+}
+
+/// The leaves of a candidate that is kept, to tell what the files seen
+/// show of each. None when they are not found again, which the ledger
+/// counts, with the reason: nothing is told then of what the files show.
+///
+/// # Errors
+///
+/// When the candidate says something that the search has no rule for.
+fn to_tell<'f>(
+    library: &Library,
+    seen: &[&'f [u8]],
+    threads: NonZero<usize>,
+    ledger: &mut Ledger,
+) -> Result<Vec<views::Leaf<'f>>, NoRule> {
+    let leaves = found(
+        views::leaves(library, seen, threads),
+        &mut ledger.kept_not_told,
+    )?;
+    Ok(leaves.unwrap_or_default())
+}
+
+/// The leaves of a candidate, when they are found. When they are not, the
+/// reason is counted: the description gives no parser, or a file is not
+/// read.
+///
+/// # Errors
+///
+/// When the candidate says something that the search has no rule for.
+fn found<T>(
+    leaves: Result<T, NoLeaves>,
+    why_not: &mut BTreeMap<&'static str, u64>,
+) -> Result<Option<T>, NoRule> {
+    let reason = match leaves {
+        Ok(leaves) => return Ok(Some(leaves)),
+        Err(NoLeaves::NoRule(why)) => return Err(why),
+        Err(NoLeaves::NoParser(_)) => "no parser",
+        Err(NoLeaves::NotRead(_)) => "not read",
+    };
+    *why_not.entry(reason).or_default() += 1;
+    Ok(None)
+}
+
+/// Searches descriptions of the files seen. The files kept out are tried on
+/// the candidates that are kept, and on the null, and on nothing else.
+///
+/// # Errors
+///
+/// When the null has no score on the files: no engine reads them. When a
+/// description says something that the search has no rule for
+/// ([`NoRule`]): the search stops there and returns it.
+pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, Failed> {
+    search_from(start(), seen, held, limits)
+}
+
+/// [`search`], from another start: a description that is possible on the
+/// files seen, named as a search names.
+fn search_from(
+    start: Library,
+    seen: &[&[u8]],
+    held: &[&[u8]],
+    limits: &Limits,
+) -> Result<Found, Failed> {
+    let begun = Instant::now();
+    let threads = limits.threads;
+    let files = Files { seen, held: &[] };
+    let score = |library: &Library| trame_score::score_on(library, &files, threads);
+    let null = score(&start)?;
+    let sums = views::Sums::of(seen);
+    let mut known = HashSet::from([start.hash()]);
+    let mut nodes = vec![Node {
+        id: 0,
+        parent: None,
+        words: "one field of bytes to the end of the file".into(),
+        kind: "start",
+        estimate_bits: 0.0,
+        estimated_saving_bits: 0.0,
+        sum: null.data_bits + null.description_bits,
+        score: slim(&null),
+        order: 0,
+        expanded: false,
+        claims: Vec::new(),
+        predicted_read: predicted_read(&[], seen.len()),
+        expected_saving_bits: 0.0,
+        library: start.clone(),
+        signed: Signed::default(),
+        gains: true,
+    }];
+    let null_sum = nodes[0].sum;
+    let mut ledger = Ledger::default();
+    let bounds = moves::bounds();
+    let mut reached = Reached::none(&bounds);
+    let spent = |ledger: &Ledger| match () {
+        () if ledger.verified as usize >= limits.budget => Some(Stopped::Budget),
+        () if begun.elapsed() >= limits.time => Some(Stopped::Time),
+        () => None,
+    };
+    let stopped = 'search: loop {
+        let Some(next) = next(&nodes) else {
+            break Stopped::NothingLeft;
+        };
+        if let Some(stopped) = spent(&ledger) {
+            break stopped;
+        }
+        nodes[next].expanded = true;
+        ledger.expanded += 1;
+        let library = nodes[next].library.clone();
+        let Some(leaves) = to_expand(&library, seen, threads, &mut ledger)? else {
+            continue;
+        };
+        let proposed = moves::proposals(&library, &leaves, &sums, threads)?;
+        reached.add(&proposed.reached);
+        ledger.propose(&proposed);
+        let mut verified = 0;
+        let all = proposed.moves.len();
+        let moves = by_estimated_value(proposed.moves, &nodes[next], null_sum, seen.len());
+        ledger.no_gain += (all - moves.len()) as u64;
+        let mut moves = moves.into_iter();
+        while let Some((estimated, proposal)) = moves.next() {
+            let hash = proposal.library.hash();
+            if known.contains(&hash) {
+                ledger.seen_before += 1;
+                continue;
+            }
+            if verified == limits.each {
+                ledger.beyond_the_best += 1;
+                continue;
+            }
+            if let Some(stopped) = spent(&ledger) {
+                ledger.at_the_stop += 1 + moves.len() as u64;
+                break 'search stopped;
+            }
+            known.insert(hash);
+            verified += 1;
+            ledger.verified += 1;
+            let tried = ledger.by_move.entry(proposal.kind.name()).or_default();
+            tried.verified += 1;
+            match score(&proposal.library) {
+                Ok(score) => {
+                    tried.possible += 1;
+                    ledger.possible += 1;
+                    let sum = score.data_bits + score.description_bits;
+                    let mut claims = nodes[next].claims.clone();
+                    if let Some(kind) = proposal.claims {
+                        claims.push(Claim {
+                            kind,
+                            words: proposal.words.clone(),
+                            files: proposal.files,
+                        });
+                    }
+                    let mut signed = nodes[next].signed;
+                    signed.start |= proposal.signed.start;
+                    signed.end |= proposal.signed.end;
+                    let predicted = predicted_read(&claims, seen.len());
+                    nodes.push(Node {
+                        id: nodes.len(),
+                        parent: Some(next),
+                        words: proposal.words,
+                        kind: proposal.kind.name(),
+                        estimate_bits: proposal.estimate,
+                        estimated_saving_bits: estimated,
+                        score: slim(&score),
+                        order: ledger.verified as usize,
+                        expanded: false,
+                        predicted_read: predicted,
+                        expected_saving_bits: expected_saving_bits(predicted, null_sum, sum),
+                        claims,
+                        gains: sum < nodes[next].sum,
+                        sum,
+                        signed,
+                        library: proposal.library,
+                    });
+                }
+                Err(why) => {
+                    tried.impossible += 1;
+                    ledger.impossible += 1;
+                    *ledger.why_impossible.entry(reason(&why.why)).or_default() += 1;
+                }
+            }
+        }
+    };
+    let front = front(&nodes);
+    let kept = kept(&nodes, &front);
+    let front_not_kept = front.iter().filter(|id| !kept.contains(id)).count();
+    let files = Files { seen, held };
+    let whole = |library: &Library| trame_score::score_on(library, &files, threads);
+    let spans = |library: &Library| {
+        let leaves = seen
+            .first()
+            .map(|first| trame_score::leaves(library, first));
+        let leaves = leaves.and_then(Result::ok).unwrap_or_default();
+        let span = |leaf: Leaf| (leaf.start, leaf.end, leaf.path, leaf.what, leaf.bits);
+        leaves.into_iter().map(span).collect()
+    };
+    let mut keep = |id: &usize| {
+        let library = &nodes[*id].library;
+        let leaves = to_tell(library, seen, threads, &mut ledger)?;
+        let always = always::always(&leaves, &mut reached);
+        let Ok(score) = whole(library) else {
+            return Ok(None);
+        };
+        Ok(Some(Kept {
+            id: *id,
+            outline: outline_with(library, &always, nodes[*id].signed),
+            always,
+            claims: nodes[*id].claims.clone(),
+            predicted_read: nodes[*id].predicted_read,
+            expected_saving_bits: nodes[*id].expected_saving_bits,
+            score,
+            spans: spans(library),
+        }))
+    };
+    let kept: Result<Vec<Option<Kept>>, NoRule> = kept.iter().map(&mut keep).collect();
+    let kept = kept?.into_iter().flatten().collect();
+    Ok(Found {
+        stopped,
+        null: whole(&start)?,
+        kept,
+        front,
+        bounds: Bounds {
+            budget: limits.budget,
+            each: limits.each,
+            seconds: limits.time.as_secs(),
+            moves: bounds
+                .iter()
+                .map(|bound| (bound.name, bound.most))
+                .collect(),
+            reached,
+            front_not_kept,
+        },
+        ledger,
+        nodes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// What the start takes, for the candidates of these tests.
+    const NULL: f64 = 2000.0;
+
+    /// A candidate whose data and whose description take these bits, and
+    /// that claims nothing.
+    fn node(id: usize, data: f64, described: f64) -> Node {
+        Node {
+            id,
+            parent: None,
+            words: String::new(),
+            kind: "start",
+            estimate_bits: 0.0,
+            estimated_saving_bits: 0.0,
+            score: json!({"data_bits": data, "description_bits": described}),
+            order: id,
+            expanded: false,
+            claims: Vec::new(),
+            predicted_read: 1.0,
+            expected_saving_bits: expected_saving_bits(1.0, NULL, data + described),
+            library: Library::default(),
+            signed: Signed::default(),
+            sum: data + described,
+            gains: true,
+        }
+    }
+
+    /// A candidate that takes so many bits in all, and is expected to read
+    /// this share of the new files.
+    fn claiming(id: usize, sum: f64, predicted_read: f64) -> Node {
+        Node {
+            predicted_read,
+            expected_saving_bits: expected_saving_bits(predicted_read, NULL, sum),
+            ..node(id, sum, 0.0)
+        }
+    }
+
+    #[test]
+    fn the_value_is_the_bits_saved_times_the_share_of_new_files_read() {
+        assert_eq!(expected_saving_bits(1.0, 2000.0, 1500.0), 500.0);
+        assert_eq!(expected_saving_bits(0.9, 2000.0, 1000.0), 900.0);
+        assert_eq!(expected_saving_bits(0.5, 2000.0, 2000.0), 0.0);
+        // A candidate that takes more bits than the start loses them.
+        assert_eq!(expected_saving_bits(0.5, 2000.0, 2100.0), -50.0);
+    }
+
+    #[test]
+    fn the_candidate_of_the_greatest_value_is_expanded_next() {
+        // The first saves 1000 bits and is expected to read 9 new files in
+        // 10: 900. The second saves 950 and claims nothing: 950. The third
+        // saves 940.
+        let mut nodes = vec![
+            claiming(0, 1000.0, 0.9),
+            claiming(1, 1050.0, 1.0),
+            claiming(2, 1060.0, 1.0),
+            claiming(3, 1050.0, 1.0),
+        ];
+        assert_eq!(next(&nodes), Some(1));
+        // Then the one of the same value that was verified after it, then
+        // the third, and last the one of the least sum.
+        nodes[1].expanded = true;
+        assert_eq!(next(&nodes), Some(3));
+        nodes[3].expanded = true;
+        assert_eq!(next(&nodes), Some(2));
+        nodes[2].expanded = true;
+        assert_eq!(next(&nodes), Some(0));
+        // One that takes more bits than the candidate it was made from is
+        // not expanded.
+        nodes[0].gains = false;
+        assert_eq!(next(&nodes), None);
+    }
+
+    #[test]
+    fn what_is_kept_first_is_of_the_greatest_value() {
+        // Ten candidates, each of fewer bits than the one before. The
+        // last two claim much: they are of the least value.
+        let line = |id: usize| {
+            let share = if id >= 8 { 0.1 } else { 1.0 };
+            claiming(id, 1000.0 - 10.0 * id as f64, share)
+        };
+        let nodes: Vec<Node> = (0..10).map(line).collect();
+        let kept = kept(&nodes, &[]);
+        assert_eq!(kept, [7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(kept.len(), KEPT_BEST);
+    }
+
+    #[test]
+    fn the_share_of_new_files_read_is_the_product_over_the_claims() {
+        let claim = |kind: Kind, files: usize| Claim {
+            kind,
+            words: String::new(),
+            files,
+        };
+        // No claim: every new file is read.
+        assert_eq!(predicted_read(&[], 4), 1.0);
+        // Four files seen, all with the place of the claim: a new file has
+        // it with 5 chances in 6, and breaks it then with 1 in 6.
+        // 1 - 5 / (6 * 6) = 31 / 36.
+        let all = [claim(Kind::Prefix, 4)];
+        assert!((predicted_read(&all, 4) - 31.0 / 36.0).abs() < 1e-12);
+        // Two of the four have the place: 3 chances in 6, then 1 in 4.
+        // 1 - 3 / (6 * 4) = 7 / 8, and with the first, 31 / 36 * 7 / 8 =
+        // 217 / 288.
+        let both = [claim(Kind::Prefix, 4), claim(Kind::Chain, 2)];
+        assert!((predicted_read(&both, 4) - 217.0 / 288.0).abs() < 1e-12);
+        // A place that no file had: 1 chance in 6, then 1 in 2.
+        // 1 - 1 / (6 * 2) = 11 / 12.
+        let none = [claim(Kind::Suffix, 0)];
+        assert!((predicted_read(&none, 4) - 11.0 / 12.0).abs() < 1e-12);
+        // Two hundred files seen, all with the place: 1 - 201 / (202 * 202)
+        // = 40603 / 40804, about 0.99507.
+        let many = [claim(Kind::Chain, 200)];
+        assert!((predicted_read(&many, 200) - 40603.0 / 40804.0).abs() < 1e-12);
+    }
+
+    /// A move that is estimated to gain so many bits, with its claim.
+    fn proposal(kind: Kind, words: &str, estimate: f64, claims: Option<(Kind, usize)>) -> Proposal {
+        Proposal {
+            kind,
+            words: words.into(),
+            library: Library::default(),
+            estimate,
+            files: claims.map_or(4, |(_, files)| files),
+            claims: claims.map(|(kind, _)| kind),
+            signed: Signed::default(),
+        }
+    }
+
+    #[test]
+    fn the_moves_of_a_candidate_are_in_the_order_of_the_value_estimated_for_each() {
+        // A candidate that takes 1000 bits where the start takes 2000,
+        // and is expected to read half of the new files. Four files were
+        // seen.
+        let parent = claiming(1, 1000.0, 0.5);
+        let value = |one: &Proposal| estimated_value(&parent, one, NULL, 4);
+        // No claim: 0.5 * (1000 + 100).
+        let free = proposal(Kind::Cut, "free", 100.0, None);
+        assert_eq!(value(&free), 550.0);
+        // A claim that the four files had the place of: 31 / 36 of the
+        // new files that the candidate reads. 0.5 * 31 / 36 * 1300.
+        let prefix = proposal(Kind::Prefix, "prefix", 300.0, Some((Kind::Prefix, 4)));
+        assert!((value(&prefix) - 0.5 * 31.0 / 36.0 * 1300.0).abs() < 1e-9);
+        // A signature is not counted: 0.5 * 1150.
+        let signature = proposal(Kind::Prefix, "signature", 150.0, Some((Kind::Signature, 4)));
+        assert_eq!(value(&signature), 575.0);
+        // A claim that two of the four files had the place of: 7 / 8.
+        // 0.5 * 7 / 8 * 1200.
+        let chain = proposal(Kind::Chain, "chain", 200.0, Some((Kind::Chain, 2)));
+        assert_eq!(value(&chain), 525.0);
+        // Moves that gain no bit are not verified.
+        let nothing = proposal(Kind::Cut, "nothing", 0.0, None);
+        let loss = proposal(Kind::Cut, "loss", -5.0, None);
+        // The greatest estimate first, as they are proposed.
+        let moves = vec![prefix, chain, signature, free, nothing, loss];
+        let order = |moves: Vec<Proposal>| {
+            let moves = by_estimated_value(moves, &parent, NULL, 4);
+            let said = |(value, one): (f64, Proposal)| (one.words, value.round());
+            moves.into_iter().map(said).collect::<Vec<_>>()
+        };
+        let expected = [
+            ("signature", 575.0),
+            ("prefix", 560.0),
+            ("free", 550.0),
+            ("chain", 525.0),
+        ];
+        let expected = expected.map(|(words, value)| (words.to_string(), value));
+        assert_eq!(order(moves.clone()), expected);
+        // Whatever order they come in.
+        let mut back = moves;
+        back.reverse();
+        assert_eq!(order(back), expected);
+    }
+
+    #[test]
+    fn moves_of_the_same_value_are_in_one_order_whatever_they_come_in() {
+        // A candidate that saves 1300 bits and reads every new file. Four
+        // files were seen.
+        let parent = claiming(1, 700.0, 1.0);
+        let order = |moves: &[Proposal]| {
+            let moves = by_estimated_value(moves.to_vec(), &parent, NULL, 4);
+            let said = |(value, one): (f64, Proposal)| (one.words, value);
+            moves.into_iter().map(said).collect::<Vec<_>>()
+        };
+        let all = |words: [&str; 3]| words.map(|words| (words.to_string(), 1400.0));
+        // Three moves that claim nothing and gain the same bits, 1400 for
+        // each: by their move, in the order of the moves, then by their
+        // words.
+        let mut tied = [
+            proposal(Kind::Cut, "b", 100.0, None),
+            proposal(Kind::Cut, "a", 100.0, None),
+            proposal(Kind::Case, "z", 100.0, None),
+        ];
+        for _ in 0..3 {
+            tied.rotate_left(1);
+            assert_eq!(order(&tied), all(["z", "a", "b"]));
+        }
+        // A claim that two of the four files had the place of: 7 / 8 of
+        // 1300 + 300 is 1400 too. It gains more bits: it is first, though
+        // its move is after the others in the order of the moves.
+        let claim = proposal(Kind::Number, "claim", 300.0, Some((Kind::Number, 2)));
+        let mut tied = [tied[0].clone(), claim, tied[1].clone()];
+        for _ in 0..3 {
+            tied.rotate_left(1);
+            assert_eq!(order(&tied), all(["claim", "a", "b"]));
+        }
+    }
+
+    #[test]
+    fn candidates_that_are_as_good_as_each_other_are_both_of_the_front() {
+        let nodes = [
+            node(0, 100.0, 10.0),
+            node(1, 90.0, 20.0),
+            node(2, 90.0, 20.0),
+            node(3, 95.0, 20.0),
+            node(4, 90.0, 25.0),
+        ];
+        assert_eq!(front(&nodes), [0, 1, 2]);
+    }
+
+    #[test]
+    fn what_is_kept_of_a_long_front_is_at_even_steps_along_it() {
+        // Each candidate has more in its description than the one before,
+        // and takes fewer bits in all.
+        let line = |id: usize| node(id, 1000.0 - 30.0 * id as f64, 10.0 * id as f64);
+        let nodes: Vec<Node> = (0..20).map(line).collect();
+        let front = front(&nodes);
+        assert_eq!(front.len(), 20);
+        // The eight of the greatest value, which here take the fewest bits,
+        // then eight of the twelve others: the first, the last, and six
+        // between them.
+        let expected = [19, 18, 17, 16, 15, 14, 13, 12, 0, 1, 3, 4, 6, 7, 9, 11];
+        assert_eq!(kept(&nodes, &front), expected);
+        // A front that is short is kept whole.
+        let short = [9, 8, 7, 6, 5, 4, 3, 2, 0, 1];
+        assert_eq!(kept(&nodes[..10], &front[..10]), short);
+    }
+
+    /// Files of one byte that counts, so many bytes, then others.
+    fn counted() -> Vec<Vec<u8>> {
+        let file = |seed: u8| {
+            let count = 2 + seed % 3;
+            let mut file = vec![count];
+            file.extend((0..count + 6).map(|at| at.wrapping_mul(37) ^ seed.wrapping_mul(11)));
+            file
+        };
+        (0..4).map(file).collect()
+    }
+
+    /// A description that reads these files, with a size that a search has
+    /// no rule for: a field of the first type, named from it.
+    fn no_rule_for() -> (Library, NoRule) {
+        use trame_core::expr::parse;
+        use trame_core::prim::Prim;
+        let one = Prim::from_name("u1").unwrap();
+        let seq = vec![
+            shape::number(one),
+            shape::worked(parse("_root.f0").unwrap()),
+            shape::to_end(),
+        ];
+        let seq = seq.into_iter().enumerate();
+        let seq = seq.map(|(place, attr)| shape::named(&format!("f{place}"), attr));
+        let parts = shape::Parts {
+            seq: seq.collect(),
+            types: Vec::new(),
+        };
+        let no_rule = NoRule {
+            what: "a member of what is no stream in an expression",
+            at: "null/f1".into(),
+        };
+        (Library::alone(shape::ty("null", parts)), no_rule)
+    }
+
+    #[test]
+    fn a_search_stops_on_what_it_has_no_rule_for() {
+        let files = counted();
+        let seen: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+        let (start, no_rule) = no_rule_for();
+        // The scorer reads the files with it: the search is what stops.
+        let one = NonZero::new(1).unwrap();
+        let files = Files {
+            seen: &seen,
+            held: &[],
+        };
+        let score = trame_score::score_on(&start, &files, one);
+        assert!(score.is_ok(), "{score:?}");
+        let limits = Limits {
+            budget: 4,
+            threads: one,
+            ..Limits::default()
+        };
+        let failed = search_from(start.clone(), &seen, &[], &limits).unwrap_err();
+        assert_eq!(failed, Failed::NoRule(no_rule.clone()));
+        // It stops when it takes the candidate to expand it, and counts
+        // it nowhere.
+        let mut ledger = Ledger::default();
+        let leaves = to_expand(&start, &seen, one, &mut ledger);
+        assert_eq!(leaves.err(), Some(no_rule.clone()));
+        assert_eq!(ledger.not_expanded, 0);
+        assert_eq!(
+            failed.to_string(),
+            "the search has no rule for a member of what is no stream in an expression, \
+             in null/f1"
+        );
+        // A search that expands nothing tells the candidates that it keeps:
+        // it stops there as well.
+        let limits = Limits {
+            budget: 0,
+            ..limits
+        };
+        let failed = search_from(start, &seen, &[], &limits).unwrap_err();
+        assert_eq!(failed, Failed::NoRule(no_rule));
+        // The start of a search has nothing without a rule.
+        assert!(search(&seen, &[], &limits).is_ok());
+    }
+
+    #[test]
+    fn a_search_whose_start_has_no_score_says_why() {
+        let files = counted();
+        let seen: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+        // A start that reads none of the files: a constant that they do
+        // not begin with.
+        let parts = shape::Parts {
+            seq: vec![
+                shape::named("f0", shape::constant(b"none")),
+                shape::named("f1", shape::to_end()),
+            ],
+            types: Vec::new(),
+        };
+        let start = Library::alone(shape::ty("null", parts));
+        let limits = Limits::default();
+        let failed = search_from(start.clone(), &seen, &[], &limits).unwrap_err();
+        let Failed::NoScore(why) = &failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(why.file, Some(0));
+        assert_eq!(failed.to_string(), why.to_string());
+        // A candidate that does not read the files has no leaves to
+        // expand: it is counted with the reason, and is no error.
+        let mut ledger = Ledger::default();
+        let leaves = to_expand(&start, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.is_none()), Ok(true));
+        assert_eq!(ledger.not_expanded, 1);
+        assert_eq!(ledger.why_not_expanded, BTreeMap::from([("not read", 1)]));
+        // One that gives no parser: a field read by the value of a field
+        // that the description does not have.
+        let mut unknown = self::start();
+        unknown.roots[0].seq[0].what = trame_core::model::What::Switch(trame_core::model::Switch {
+            on: trame_core::expr::Expr::Name("nowhere".into()),
+            cases: vec![(None, trame_core::model::What::Bytes)],
+        });
+        let leaves = to_expand(&unknown, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.is_none()), Ok(true));
+        let why = BTreeMap::from([("no parser", 1), ("not read", 1)]);
+        assert_eq!((ledger.not_expanded, &ledger.why_not_expanded), (2, &why));
+        // One that reads them has its leaves.
+        let leaves = to_expand(&self::start(), &seen, limits.threads, &mut ledger);
+        let leaves = leaves.unwrap().expect("leaves");
+        assert_eq!((leaves.len(), ledger.not_expanded), (1, 2));
+        assert_eq!(ledger.why_not_expanded, why);
+        // The same for a candidate that is kept: without its leaves
+        // nothing is told of what the files show, and that is counted
+        // apart, with the reason.
+        assert!(ledger.kept_not_told.is_empty());
+        let leaves = to_tell(&start, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.len()), Ok(0));
+        assert_eq!(ledger.kept_not_told, BTreeMap::from([("not read", 1)]));
+        let leaves = to_tell(&unknown, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.len()), Ok(0));
+        let leaves = to_tell(&self::start(), &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.len()), Ok(1));
+        assert_eq!(ledger.kept_not_told, why);
+        assert_eq!((ledger.not_expanded, &ledger.why_not_expanded), (2, &why));
+    }
+
+    #[test]
+    fn the_ledger_counts_what_is_proposed_withheld_and_refused_by_move() {
+        let mut ledger = Ledger::default();
+        let proposed = Proposed {
+            drafted: BTreeMap::from([(Kind::Cut, 5), (Kind::Chain, 2)]),
+            withheld: BTreeMap::from([(Kind::Chain, 3)]),
+            refused: BTreeMap::from([(Kind::Bits, 1), (Kind::Cut, 4)]),
+            ..Proposed::default()
+        };
+        ledger.propose(&proposed);
+        ledger.propose(&proposed);
+        let counts = (ledger.proposed, ledger.withheld, ledger.refused);
+        assert_eq!(counts, (14, 6, 10));
+        let of = |kind: &str| {
+            let tried = ledger.by_move[kind];
+            (tried.proposed, tried.withheld, tried.refused)
+        };
+        assert_eq!(of("cut"), (10, 0, 8));
+        assert_eq!(of("chain"), (4, 6, 0));
+        assert_eq!(of("bits"), (0, 0, 2));
+        assert_eq!(ledger.by_move.len(), 3);
+        // Nothing else is counted there.
+        let others = Ledger {
+            proposed: 14,
+            withheld: 6,
+            refused: 10,
+            by_move: ledger.by_move.clone(),
+            ..Ledger::default()
+        };
+        assert_eq!(ledger, others);
+    }
+}

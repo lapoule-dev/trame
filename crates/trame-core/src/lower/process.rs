@@ -72,7 +72,9 @@
 //! streams too and the codec has files made so, as gzip does. A codec that
 //! a value chooses is a number that the run works out, as it does a key, and
 //! where the value is that of no case there is no match. What is
-//! refused under a layer is a bit field, and a layer that is a syntax.
+//! refused under a layer is a bit field. A layer that is a syntax gives a
+//! tree and no bytes: what is said of it is written first as what reads it
+//! (`trees`), and one that is still there is refused by name.
 
 use crate::expr::Expr;
 use crate::model::{self, Attr, Coding, Extent, Process, Switch, What};
@@ -100,11 +102,22 @@ impl Lowerer<'_> {
     /// Refuses the layers that a plan cannot say, by name.
     pub(super) fn layers(&mut self, scope: &Scope, attr: &Attr) {
         for codec in attr.layers.iter().flat_map(|layer| layer.codec.codecs()) {
-            match codec {
-                model::Codec::Json => self.refuse(scope, "enrich/layer that is json"),
-                model::Codec::Yaml => self.refuse(scope, "enrich/layer that is yaml"),
-                _ => {}
-            }
+            // Every codec is named: one that is no codec of bytes has nothing
+            // that undoes it here.
+            let syntax = match codec {
+                model::Codec::Json => "json",
+                model::Codec::Yaml => "yaml",
+                model::Codec::Base64(_)
+                | model::Codec::Hex
+                | model::Codec::Zlib
+                | model::Codec::Gzip
+                | model::Codec::Deflate
+                | model::Codec::Lz4
+                | model::Codec::Lz4Block
+                | model::Codec::Zstd
+                | model::Codec::Snappy => continue,
+            };
+            self.refuse(scope, format!("enrich/layer that is {syntax}"));
         }
         if attr.is_layered() && attr.extent.is_none() {
             self.refuse(scope, "enrich/layer with no size");

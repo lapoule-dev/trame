@@ -14,10 +14,10 @@ use super::make::{self, Here, join};
 use super::same::Same;
 use super::spliced::{Moved, Splice};
 use super::{
-    Change, Dropped, Edit, File, Left, Other, Put, Refused, Step, Unmade, Unsaid, Writer, Written,
-    given_unheld, layout, steps, sums,
+    Change, Dropped, Edit, File, Free, Left, Other, Put, Refused, Step, Unmade, Unsaid, Writer,
+    Written, given_unheld, layout, steps, sums,
 };
-use crate::computed::{At, FIRST, Leaf, Read};
+use crate::computed::{At, FIRST, Leaf, Looked, Read, Spans, Values};
 use crate::contents::{Item, bits};
 use crate::lower::{Lowered, Reading, ender_width};
 use crate::model::{Attr, Extent, What};
@@ -259,10 +259,9 @@ struct Now<'d> {
     /// The elements of each list that has others, by its place in the file
     /// that was read.
     lists: HashMap<usize, Vec<Entry>>,
-    /// The fields that came with a value, and those that nobody gave one.
+    /// The fields that came with a value, and what nobody gave.
     given: HashSet<usize>,
-    free: Vec<usize>,
-    no_lists: Vec<usize>,
+    free: Free,
     /// The texts that came.
     texts: Vec<usize>,
     came: Vec<Arrived<'d>>,
@@ -446,7 +445,7 @@ impl Writer<'_> {
         changes: &[Change],
         swaps: &[Swap],
     ) -> Result<Edited, Box<Unmade>> {
-        let mut was = self.was(input, parsed);
+        let mut was = self.was(input, parsed)?;
         let mut now = Now {
             file: None,
             data: data.clone(),
@@ -455,8 +454,7 @@ impl Writer<'_> {
             moves: Vec::new(),
             lists: HashMap::new(),
             given: HashSet::new(),
-            free: Vec::new(),
-            no_lists: Vec::new(),
+            free: Free::default(),
             texts: Vec::new(),
             came: Vec::new(),
             unheld: HashMap::new(),
@@ -503,7 +501,7 @@ impl Writer<'_> {
             None => (input, parsed),
         };
         if !now.unheld.is_empty() {
-            let mut all = self.not_held(bytes, fields).1;
+            let mut all = self.seen((bytes, fields), Looked::RELATED).not_held().1;
             all.retain(|(one, _)| {
                 let known = now.unheld.get(&(one.field, one.number));
                 let is = |put: &Result<Put, String>| put.as_ref().ok().map(sums::said);
@@ -515,17 +513,13 @@ impl Writer<'_> {
         }
         let edits = std::mem::take(&mut now.edits);
         let kept = |field: usize| now.given.contains(&field);
-        let (mut written, moves) = self.settled((bytes, fields), edits, true, was, &kept)?;
+        let settled = self.settled((bytes, fields), edits, true, was, (&kept, &now.free));
+        let (settled, moves) = settled?;
         for moved in &moves {
-            moved.fields(&mut now.free);
-            moved.fields(&mut now.no_lists);
+            now.free.moved(moved);
             moved.fields(&mut now.texts);
         }
-        let said = self.said(&mut written, (&now.free, &now.no_lists), true);
-        said.map_err(|refused| {
-            let fields = written.fields.clone();
-            Box::new(Unmade { refused, fields })
-        })?;
+        let mut written = settled.written(|| (bytes.to_vec(), fields.clone()));
         now.moves.extend(moves);
         let to = |field: usize| (now.moves.iter()).try_fold(field, |field, moved| moved.to(field));
         let known = changes.iter().filter_map(|one| to(one.field));
@@ -545,7 +539,7 @@ impl Writer<'_> {
         }
         written.followed.extend(others);
         // What nobody gave is told with what followed: it is worked out too.
-        written.followed.extend(&now.free);
+        written.followed.extend(&now.free.fields);
         written.followed.sort_unstable();
         written.followed.dedup();
         let mut edited = Edited {
@@ -718,7 +712,7 @@ impl Writer<'_> {
         (nth, swap): (usize, &'d Swap),
     ) -> Result<(File, Moved), Refused> {
         let asked = path_of(&self.asked(parsed, swap));
-        if self.is_text {
+        if self.is_text() {
             return no(&asked, "the file is a text, which is given whole");
         }
         if let Some(text) = self.text_around(parsed, now.read, &asked) {
@@ -846,16 +840,17 @@ impl Writer<'_> {
             *all = all.iter().filter_map(|field| moved.to(*field)).collect();
         };
         to(&mut now.given);
-        moved.fields(&mut now.free);
-        moved.fields(&mut now.no_lists);
+        now.free.moved(&moved);
         moved.fields(&mut now.texts);
         if let Some(made) = made {
             let given = made.given.iter().enumerate();
             let given = given.filter_map(|(field, value)| value.map(|_| at.at + field));
             now.given.extend(given);
-            now.free.extend(made.free.iter().map(|field| at.at + field));
+            now.free
+                .fields
+                .extend(made.free.iter().map(|field| at.at + field));
             let lists = made.lists.iter().map(|field| at.at + field);
-            now.no_lists.extend(lists);
+            now.free.lists.extend(lists);
             now.texts
                 .extend(made.texts.iter().map(|field| at.at + field));
             now.texts.sort_unstable();
@@ -907,7 +902,7 @@ impl Writer<'_> {
             let start = |kid: &usize| Some(values.counted(*kid, reads[*kid].as_ref()?)?.start);
             let near = held.iter().skip(nth).take(2);
             near.map(start).collect::<Vec<Option<u64>>>()
-        });
+        })?;
         let start = |nth: usize| match starts.get(nth) {
             Some(Some(start)) => Ok(*start),
             Some(None) => Err(Refused::Overlap { field: held[nth] }),
@@ -951,6 +946,10 @@ impl Writer<'_> {
         }
         self.look(input, parsed, |values, reads| {
             let by = holder.map_or(FIRST, |holder| holder as At + 1);
+            if let Some(why) = holder.and_then(|holder| untyped(parsed, values, reads, holder)) {
+                let of = path_of(&self.ways(parsed, holder, None).unwrap_or_default());
+                return no(asked, format!("the type of {of} is not known{why}"));
+            }
             let (ty, of) = values.type_at(by);
             let mut all = 0..of.seq.len() + of.instances.len();
             let Some(place) = all.find(|place| values.name_at(ty, *place) == name) else {
@@ -1005,7 +1004,7 @@ impl Writer<'_> {
                 gone,
                 place: first..last,
             })
-        })
+        })?
     }
 
     /// The end of a field, with what ends it.
@@ -1137,6 +1136,39 @@ fn ender(attr: &Attr) -> Option<(u8, usize)> {
         _ => return None,
     };
     Some((byte, ender_width(byte, encoding, zero_ended).into()))
+}
+
+/// Why the type of a structure of the file is not known, where it is not:
+/// what it is was not found when the file was looked at, for another reason
+/// than the steps, and neither is which fields it may have. It is asked for
+/// again, as the field that it is in what holds it, which says why: that
+/// comes after a colon.
+fn untyped<'v>(
+    parsed: &Parsed,
+    values: &Values<'v, Spans<'v>>,
+    reads: &[Option<Read<'v>>],
+    field: usize,
+) -> Option<String> {
+    let around = |field: usize| {
+        let holds = |one: &usize| one + parsed.spans[*one].inside as usize >= field;
+        (0..field).rev().find(holds)
+    };
+    // An element is the field that its list is, in what holds the list.
+    let is_list = |one: &usize| reads[*one].is_some_and(|read| read.array);
+    let (within, nth) = match around(field).filter(is_list) {
+        Some(list) => {
+            let held = kids(parsed, Some(list));
+            (around(list), held.iter().position(|kid| *kid == field))
+        }
+        None => (around(field), None),
+    };
+    let within = within.map_or(FIRST, |within| within as At + 1);
+    let Some(slot) = reads[field].and_then(|read| values.slot(within, read.place())) else {
+        return Some(String::new());
+    };
+    let slot = nth.map_or(slot, |nth| slot.element(nth));
+    let known = values.opened(field as At + 1, slot);
+    known.err().map(|why| format!(": {why}"))
 }
 
 /// The fields right in one, or those of the first structure.

@@ -1,12 +1,13 @@
 //! Writing a file back with other values.
 
 use std::fmt;
+use std::sync::Arc;
 
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::{Library, store};
 use trame_core::plan::{self, Parsed};
 use trame_core::write::{
-    self, Came, Change, Comes, Dropped, Edited, Other, Put, Refused, Rest, Said, Spot, Swap,
+    self, Came, Change, Comes, Dropped, Edited, Kept, Other, Put, Refused, Rest, Said, Spot, Swap,
     Unmade, Unsaid, Writer, Written,
 };
 
@@ -224,6 +225,8 @@ impl Parser {
         let parsed = parsed.ok_or(NotWritten::NoMatch)?;
         let library = self.described()?;
         let writer = self.writer(library);
+        // Before a path is looked for: what is said of a tree is at none.
+        writer.writes(&parsed).map_err(|why| self.unmade(&why))?;
         let mut changes: Vec<Change> = Vec::with_capacity(edits.len());
         let mut swaps: Vec<Swap> = Vec::new();
         for edit in edits {
@@ -396,15 +399,32 @@ impl Parser {
     ) -> Result<Made, NotWritten> {
         let mut made = writer.make(data, how.rest);
         let mut dropped = Vec::new();
-        if let (Err(why), Some(rest), true) = (&made, how.rest, how.adjust)
-            && why.refused == Refused::OtherRest
-        {
+        // The bytes that are given by their place in the file go when they
+        // are of other values, and when the file is not as long with them as
+        // it is said to be. The length that is said goes when the file does
+        // not have it: once with them, and once alone at most.
+        let mut left: Option<Rest> = None;
+        for _ in 0..2 {
+            let (Err(why), Some(rest), true) = (&made, left.as_ref().or(how.rest), how.adjust)
+            else {
+                break;
+            };
+            let (why, long) = match (&why.refused, not_long(&why.refused)) {
+                (Refused::OtherRest, _) => (OTHER.to_string(), rest.long),
+                (_, Some(why)) if rest.other.is_some() => {
+                    (format!("its bytes, with its size: {why}"), None)
+                }
+                (_, Some(why)) => (format!("its size: {why}"), None),
+                (_, None) => break,
+            };
             let rest = Rest {
                 other: None,
+                long,
                 ..rest.clone()
             };
             made = writer.make(data, Some(&rest));
-            let (path, why) = (String::new(), OTHER.into());
+            left = Some(rest);
+            let path = String::new();
             dropped.push(Dropped {
                 path,
                 is_spelled: false,
@@ -425,14 +445,21 @@ impl Parser {
         let named = |of: &Parsed, all: Vec<write::Unheld>| -> Vec<Unheld> {
             all.into_iter().map(|one| self.named(of, one)).collect()
         };
+        let is_as_made = made.is_as_made(&parsed);
         let known = named(
             &made.written.fields,
             std::mem::take(&mut made.written.unheld),
         );
-        let unheld = named(&parsed, writer.unheld(bytes, &parsed));
-        if let Some(new) = unheld.iter().find(|one| !known.contains(one)) {
-            return Err(NotWritten::Unheld(new.clone()));
-        }
+        let unheld = match is_as_made {
+            true => known,
+            false => {
+                let unheld = named(&parsed, writer.unheld(bytes, &parsed));
+                if let Some(new) = unheld.iter().find(|one| !known.contains(one)) {
+                    return Err(NotWritten::Unheld(new.clone()));
+                }
+                unheld
+            }
+        };
         let not_so = self.sizes_not_so(&made.written.fields, &made.written.not_so);
         let chosen = self.chosen(&made.written.fields, &made.written.chosen);
         let others = made.same(data, values.contents.root());
@@ -498,7 +525,8 @@ impl Parser {
 
     /// The description, which one of the program is not read for before.
     pub(crate) fn described(&self) -> Result<&Library, Damaged> {
-        let Some(stored) = self.stored else {
+        let is_here = !self.library.roots.is_empty();
+        let Some(stored) = self.stored.filter(|_| !is_here) else {
             return Ok(&self.library);
         };
         // What is in the program was checked when it was put there.
@@ -507,7 +535,19 @@ impl Parser {
     }
 
     pub(crate) fn writer<'a>(&'a self, library: &'a Library) -> Writer<'a> {
-        Writer::new(library, &self.lowered, self.given.clone()).with_functions(&self.functions)
+        let writer = Writer::keeping(library, &self.lowered, Arc::clone(self.writes(library)));
+        writer.with_functions(&self.functions)
+    }
+
+    /// What is known of the description for the files that are written: found
+    /// out once, with what the files that are read have found out of it.
+    fn writes(&self, library: &Library) -> &Arc<Kept> {
+        self.writes.get_or_init(|| {
+            Arc::new(match self.computed() {
+                Some(known) => Kept::knowing((**known).clone()),
+                None => Kept::new(library, &self.lowered, self.given.clone()),
+            })
+        })
     }
 
     fn written(
@@ -591,6 +631,33 @@ pub(crate) fn path(lowered: &Lowered, parsed: &Parsed, field: usize) -> String {
     out
 }
 
+/// Why the length that is given for a file is not one that it has, when that
+/// is why it is refused.
+fn not_long(refused: &Refused) -> Option<String> {
+    let bytes = |made: &usize| if *made == 1 { "byte" } else { "bytes" };
+    match refused {
+        Refused::Length { given, made, most } => {
+            let why = match (given < made, most == made) {
+                (true, _) => "which of them go is not said".to_string(),
+                // Nothing is added to them.
+                (false, true) => "what follows them is not said".to_string(),
+                (false, false) => format!("it is {most} at most"),
+            };
+            let bytes = bytes(made);
+            Some(format!(
+                "{given} is given, and the values make {made} {bytes}: {why}"
+            ))
+        }
+        Refused::Pieces { given, made } => {
+            let bytes = bytes(made);
+            Some(format!(
+                "{given} is given, and the values make {made} {bytes} with {REST}.bytes"
+            ))
+        }
+        _ => None,
+    }
+}
+
 fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
     let path = |field: &usize| path(lowered, parsed, *field);
     let number = |said: &Said, wanted: &i128| match said {
@@ -600,6 +667,19 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
         Said::Count => format!("have {wanted} elements"),
         Said::Position => format!("stand at {wanted}"),
         Said::Condition | Said::End => format!("hold: {}", *wanted == 1),
+    };
+    // An element of a field, or one of the fields of a structure that is
+    // not there.
+    let named = |field: &Option<usize>, number: &Option<usize>, name: &Option<String>| {
+        let mut path = field.map_or(String::new(), |field| path(&field));
+        if let Some(number) = number {
+            path += &format!("[{number}]");
+        }
+        if let Some(name) = name {
+            path += if path.is_empty() { "" } else { "." };
+            path += name;
+        }
+        path
     };
     match refused {
         Refused::Value { field, why } => format!("{}: {why}", path(field)),
@@ -638,14 +718,7 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
             expr,
             why,
         } => {
-            let mut path = field.map_or(String::new(), |field| path(&field));
-            if let Some(number) = number {
-                path += &format!("[{number}]");
-            }
-            if let Some(name) = name {
-                path += if path.is_empty() { "" } else { "." };
-                path += name;
-            }
+            let path = named(field, number, name);
             let why = why.map_or(String::new(), |why| format!(": {why}"));
             let told = match (said, holds) {
                 (Said::End, true) => "is not the last, and what ends its list holds",
@@ -685,7 +758,142 @@ fn told(lowered: &Lowered, parsed: &Parsed, refused: &Refused) -> String {
                 path(field)
             )
         }
+        Refused::TooMuch {
+            field,
+            number,
+            name,
+        } => {
+            let of = match named(field, number, name) {
+                path if path.is_empty() => "what is said of the file cannot all be".into(),
+                path => format!("{path}: what is said of it cannot be"),
+            };
+            format!("{of} worked out: more work than there is for this file")
+        }
         Refused::OtherRest => format!("{REST}: {OTHER}"),
+        Refused::Length { .. } | Refused::Pieces { .. } => {
+            let why = not_long(refused).unwrap_or_default();
+            format!("{REST}.size: {why}")
+        }
         Refused::Endless => "sizes and positions that never settle".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use trame_core::computed::Works;
+    use trame_testing::lowering::{described, library};
+
+    use super::*;
+    use crate::Engine;
+
+    /// Bits, sizes that are known before the file is, places that instances
+    /// ask for, and an array that is asked how long it is while it is read.
+    const COMPUTES: &str = "
+seq: [
+  {id: count, type: b3}, {id: more, type: b5}, {id: len, type: u1}, {id: all, type: u1},
+  {id: pairs, type: pair, repeat: expr, repeat-expr: count},
+  {id: text, size: len, if: more > 0},
+  {id: rest, type: rest}]
+types:
+  pair:
+    seq: [{id: a, type: u1}, {id: b, type: u2}]
+    instances: {place: {value: _io.pos}, of: {value: '_root.pairs.size + _sizeof'}}
+  rest:
+    seq: [{id: raw, size-eos: true}]
+    instances: {near: {pos: 0, size: sizeof<pair> - 2, if: raw.size > 0}, seen: {value: 'near.size + raw.size'}}
+instances:
+  first: {value: 'pairs[0].a + pairs[0]._sizeof'}
+  sum: {value: 'count * bitsizeof<pair> + all'}
+";
+
+    const SAYS_ONLY: &str = "
+seq: [{id: len, type: u1}, {id: text, size: len % 4}, {id: rest, size-eos: true}]
+";
+
+    const FILES: [&[u8]; 5] = [
+        b"\x21\x02\x09\x01\x02\x03hi",
+        b"\x41\x01\x00\x01\x02\x03\x04\x05\x06there",
+        b"\x20\x00\x01\x07\x08\x09",
+        b"\x63\x03\xff123456789abcdef",
+        b"\x2f\x00\x00\x00\x00\x00\x00",
+    ];
+
+    fn parser(description: &str) -> Parser {
+        Parser::new(&library(&described(description)), Engine::Compiled).unwrap()
+    }
+
+    /// Reads the data of each file, makes it from that, and writes it back
+    /// as it is.
+    fn reads_and_writes(parser: &Parser) {
+        for file in FILES {
+            let fields = parser.fields(file).unwrap().expect("a match");
+            let values = parser.values(file, &fields).unwrap();
+            let made = parser.make(&Put::from(values.contents.root())).unwrap();
+            assert_eq!(made.bytes, file);
+            assert_eq!(parser.write(file, &[]).unwrap().bytes, file);
+        }
+    }
+
+    fn works(parser: &Parser) -> Works {
+        parser.writes(parser.described().unwrap()).works()
+    }
+
+    /// Steps that ran out are told of the field that they ran out at, and of
+    /// the file where none is named.
+    #[test]
+    fn steps_that_ran_out_are_told_of_a_field_or_of_the_file() {
+        let parser = parser(SAYS_ONLY);
+        let fields = parser.fields(FILES[0]).unwrap().expect("a match");
+        let told = |field| {
+            let refused = Refused::TooMuch {
+                field,
+                number: None,
+                name: None,
+            };
+            told(&parser.lowered, &fields, &refused)
+        };
+        const WHY: &str = "worked out: more work than there is for this file";
+        assert_eq!(
+            told(None),
+            format!("what is said of the file cannot all be {WHY}")
+        );
+        assert_eq!(
+            told(Some(1)),
+            format!("text: what is said of it cannot be {WHY}")
+        );
+    }
+
+    #[test]
+    fn what_follows_from_a_description_alone_is_worked_out_once() {
+        // The second has nothing that depends on the sizes of its types.
+        for (description, lowerings) in [(COMPUTES, 1), (SAYS_ONLY, 0)] {
+            let one = parser(description);
+            for file in FILES {
+                let fields = one.fields(file).unwrap().expect("a match");
+                one.values(file, &fields).unwrap();
+            }
+            let read = one.computed().map(|known| known.works().all);
+            reads_and_writes(&one);
+            let once = works(&one);
+            assert_eq!(once.lowerings, lowerings, "{once:?}");
+            // What is written adds to what is kept for the files that are read.
+            let both = one.computed().map(|known| known.works());
+            assert!(both.is_none_or(|both| both.lowerings == lowerings));
+            assert!(both.is_none_or(|both| Some(both.all) > read), "{read:?}");
+
+            reads_and_writes(&one);
+            assert_eq!(works(&one), once);
+
+            // And by all that begin at the same time.
+            let many = parser(description);
+            thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| reads_and_writes(&many));
+                }
+            });
+            assert_eq!(works(&many), once);
+        }
     }
 }

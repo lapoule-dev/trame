@@ -41,6 +41,25 @@ pub(crate) struct Truth<'a> {
     pub must: bool,
 }
 
+/// The truths of a run, in the order of its fields.
+#[derive(Default)]
+pub(crate) struct Truths<'a> {
+    pub all: Vec<Truth<'a>>,
+    /// What the first one is of that was not worked out because no step was
+    /// left ([`Values::gave_up`]): none of those after it is there either.
+    pub lost: Option<Of>,
+}
+
+impl Truths<'_> {
+    /// Keeps what a truth is of when the steps ran out by the time that it
+    /// was asked for.
+    fn lose(&mut self, of: Of, gave_up: bool) {
+        if gave_up && self.lost.is_none() {
+            self.lost = Some(of);
+        }
+    }
+}
+
 /// The operation that holds when another does not.
 fn against(op: BinOp) -> Option<BinOp> {
     Some(match op {
@@ -156,16 +175,14 @@ impl<'a> Values<'a, Spans<'a>> {
     }
 
     /// The conditions of a run, and what ends its lists: those that can be
-    /// worked out where they stand.
-    pub(crate) fn truths(&self, reads: &[Option<Read<'a>>]) -> Vec<Truth<'a>> {
-        let mut all = Vec::new();
+    /// worked out where they stand. One that cannot for want of steps is
+    /// told ([`Truths::lost`]).
+    pub(crate) fn truths(&self, reads: &Reads<'a>) -> Truths<'a> {
+        let mut all = Truths::default();
         self.absent(FIRST, &mut all);
-        for (index, read) in reads.iter().enumerate() {
-            let Some(read) = read else {
-                continue;
-            };
+        for one in reads {
+            let (index, read) = (one.index, &one.read);
             let held = read.held();
-            let at = index as At + 1;
             if let (Some(expr), None) = (&held.attr.cond, held.index) {
                 let is_field = held.place < self.ty(self.structure(held.by).ty).seq.len();
                 let stands = self.beside_field(index, read);
@@ -183,8 +200,8 @@ impl<'a> Values<'a, Spans<'a>> {
             if let (true, Some(Repeat::Until(expr))) = (read.array, &held.attr.repeat) {
                 self.last_of(index, held, expr, &mut all);
             }
-            if self.structures.borrow().contains_key(&at) {
-                self.absent(at, &mut all);
+            if one.lacks {
+                self.absent(index as At + 1, &mut all);
             }
         }
         all
@@ -196,10 +213,10 @@ impl<'a> Values<'a, Spans<'a>> {
         expr: &'a Expr,
         at: Place,
         (is_end, wanted): (bool, bool),
-        to: &mut Vec<Truth<'a>>,
+        to: &mut Truths<'a>,
     ) {
-        if let Some(holds) = self.truth_at(expr, at) {
-            to.push(Truth {
+        match self.truth_at(expr, at) {
+            Some(holds) => to.all.push(Truth {
                 of,
                 expr,
                 at,
@@ -207,12 +224,13 @@ impl<'a> Values<'a, Spans<'a>> {
                 holds,
                 wanted,
                 must: true,
-            });
+            }),
+            None => to.lose(of, self.gave_up()),
         }
     }
 
     /// What says of each element of a list whether it is the last.
-    fn last_of(&self, array: usize, held: Holding<'a>, expr: &'a Expr, to: &mut Vec<Truth<'a>>) {
+    fn last_of(&self, array: usize, held: Holding<'a>, expr: &'a Expr, to: &mut Truths<'a>) {
         let spans = self.source();
         let count = spans.count(array as At + 1);
         for nth in 0..count {
@@ -239,7 +257,7 @@ impl<'a> Values<'a, Spans<'a>> {
     }
 
     /// The fields of a structure that have a condition and were not read.
-    fn absent(&self, by: At, to: &mut Vec<Truth<'a>>) {
+    fn absent(&self, by: At, to: &mut Truths<'a>) {
         let ty = self.ty(self.structure(by).ty);
         let count = ty.seq.len();
         let fields = ty.seq.iter().map(Some);
@@ -263,16 +281,18 @@ impl<'a> Values<'a, Spans<'a>> {
                 added: false,
                 when: When::Unknown,
             };
+            let of = Of::Absent(by, place);
             // It may also be of no case.
             if let What::Switch(choice) = &attr.what
                 && attr.extent.is_none()
                 && !matches!(self.settle(|| self.taken(choice, at)), Ok(Some(_)))
             {
+                to.lose(of, self.gave_up());
                 continue;
             }
-            let from = to.len();
-            self.truth(Of::Absent(by, place), expr, at, (false, false), to);
-            for one in &mut to[from..] {
+            let from = to.all.len();
+            self.truth(of, expr, at, (false, false), to);
+            for one in &mut to.all[from..] {
                 one.must = instance.is_none();
             }
         }

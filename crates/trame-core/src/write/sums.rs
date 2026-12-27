@@ -27,8 +27,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::spliced::Moved;
-use super::{By, Edit, Leaf, Put, Refused, Was, Writer, digits_like};
-use crate::computed::{Read, Related, Spans, Values, Worked, Worth};
+use super::{By, Edit, Leaf, Put, Refused, Said, Seen, Was, Writer, digits_like};
+use crate::computed::{Looked, Related, Spans, Values, Worked, Worth};
 use crate::expr::EvalError;
 use crate::plan::Parsed;
 
@@ -85,7 +85,9 @@ impl Stays {
         worked: &Worked,
     ) -> bool {
         match self {
-            Stays::Before(all) => (all.get(&one.leaf)).is_some_and(|old| worked.is_still(old)),
+            Stays::Before(all) => {
+                (all.get(&one.leaf)).is_some_and(|old| values.digested(one, worked).is_still(old))
+            }
             Stays::Known(all) => all.get(&one.leaf).is_some_and(|old| {
                 let wanted = worked.wanted.clone().ok().flatten();
                 let wanted = wanted.map(|worth| put(worth, one, values.text_said(one).as_deref()));
@@ -106,6 +108,22 @@ pub(super) fn said(put: &Put) -> String {
     }
 }
 
+/// Of these fields, those that a relation says, or why the first that one
+/// should say cannot be worked out.
+pub(super) fn related(seen: &Seen<'_>, fields: &[usize]) -> Result<Vec<usize>, Refused> {
+    let mut all = Vec::new();
+    for one in seen.related() {
+        if fields.contains(&one.leaf.0) {
+            match seen.wanted(one).wanted {
+                Ok(Some(_)) => all.push(one.leaf.0),
+                Ok(None) => {}
+                Err(why) => return Err(unknown(one, &why)),
+            }
+        }
+    }
+    Ok(all)
+}
+
 impl Writer<'_> {
     /// Those of the fields of a file that is made that stay what they are, of
     /// those that did not hold in the file they come from: the ones that are
@@ -118,40 +136,14 @@ impl Writer<'_> {
         if unheld.is_empty() {
             return Stays::Known(HashMap::new());
         }
-        self.look(input, parsed, |values, reads| {
-            let related = values.related(reads);
-            let known = related.iter().filter_map(|one| {
-                let (was, wanted) = unheld.get(&one.leaf)?;
-                let is = is(one, values.text_said(one).as_deref(), values.is_worth(one));
-                (said(&is.ok()?) == *was).then(|| (one.leaf, wanted.clone()))
-            });
-            Stays::Known(known.collect())
-        })
-    }
-
-    /// Of these fields, those that a relation says, or why the first that one
-    /// should say cannot be worked out.
-    pub(super) fn related(
-        &self,
-        (input, parsed): (&[u8], &Parsed),
-        fields: &[usize],
-    ) -> Result<Vec<usize>, Refused> {
-        if !self.library.has_relations() {
-            return Ok(Vec::new());
-        }
-        self.look(input, parsed, |values, reads| {
-            let mut all = Vec::new();
-            for one in values.related(reads) {
-                if fields.contains(&one.leaf.0) {
-                    match values.wanted(&one).wanted {
-                        Ok(Some(_)) => all.push(one.leaf.0),
-                        Ok(None) => {}
-                        Err(why) => return Err(unknown(&one, &why)),
-                    }
-                }
-            }
-            Ok(all)
-        })
+        let seen = self.seen((input, parsed), Looked::RELATED);
+        let known = seen.related().iter().filter_map(|one| {
+            let (was, wanted) = unheld.get(&one.leaf)?;
+            let values = &seen.values;
+            let is = is(one, values.text_said(one).as_deref(), values.is_worth(one));
+            (said(&is.ok()?) == *was).then(|| (one.leaf, wanted.clone()))
+        });
+        Stays::Known(known.collect())
     }
 
     /// The relations that the description states and that do not hold in a
@@ -164,37 +156,37 @@ impl Writer<'_> {
     /// How many of the relations that the description states hold in a file,
     /// and those that do not.
     pub fn relations(&self, input: &[u8], parsed: &Parsed) -> (usize, Vec<Unheld>) {
-        let (held, unheld) = self.not_held(input, parsed);
+        if !self.library().has_relations() {
+            return (0, Vec::new());
+        }
+        let (held, unheld) = self.seen((input, parsed), Looked::RELATED).not_held();
         (held, unheld.into_iter().map(|(unheld, _)| unheld).collect())
     }
 
-    /// The same, each with what was worked out.
-    pub(super) fn not_held(&self, input: &[u8], parsed: &Parsed) -> (usize, Vec<(Unheld, Worked)>) {
-        if !self.library.has_relations() {
-            return (0, Vec::new());
-        }
-        self.look(input, parsed, |values, reads| {
-            let (related, mut held) = (values.related(reads), 0);
-            let wrong = related.iter().filter_map(|one| {
-                let worked = values.wanted(one);
-                let wanted = worked.wanted.clone().transpose()?;
-                let is = values.is_worth(one);
-                let holds = is.is_ok() && is == wanted;
-                held += usize::from(holds);
-                (!holds).then(|| (told(one, values.text_said(one), is, wanted), worked))
-            });
-            let wrong = wrong.collect();
-            (held, wrong)
-        })
+    /// Every size, count, position, condition and end of a list that is not
+    /// what the file says: what it is, and of which field, or in which one
+    /// what it is of is not there. That one is nothing for the file itself.
+    /// They are those that the steps of a file leave to work out: a file is
+    /// not written without the others ([`Refused::TooMuch`](super::Refused)).
+    pub fn not_so(&self, input: &[u8], parsed: &Parsed) -> Vec<(Option<usize>, Said)> {
+        let seen = self.seen((input, parsed), Looked::RULES);
+        let wrong = seen.wrong().iter().map(|rule| (rule.field(), rule.said));
+        wrong.collect()
+    }
+
+    /// Of how many fields the evaluator is asked whether what is said of them
+    /// is so: for the tests of that work.
+    pub fn asked_again(&self, input: &[u8], parsed: &Parsed) -> usize {
+        self.seen((input, parsed), Looked::RULES).suspects()
     }
 
     /// Changes the fields that are not what their relation says once the file
     /// is laid out. It gives one of them, or nothing when none changed.
     ///
     /// `settled`: every size, count and position is what it has to be.
-    pub(super) fn relate<'v>(
+    pub(super) fn relate(
         &self,
-        (values, reads): (&Values<'v, Spans<'v>>, &[Option<Read<'v>>]),
+        seen: &Seen<'_>,
         was: &Was,
         settled: bool,
         edits: &mut BTreeMap<Leaf, Edit>,
@@ -202,10 +194,10 @@ impl Writer<'_> {
         let stays = &was.stays;
         // Without a change every relation is what it was.
         let is_same = edits.is_empty() && !was.is_other && matches!(stays, Stays::Before(_));
-        if is_same || !self.library.has_relations() {
+        if is_same || !self.library().has_relations() {
             return Ok(None);
         }
-        let all = values.related(reads);
+        let (values, all) = (&seen.values, seen.related());
         let by_hand = |one: &Related<'_>, edits: &BTreeMap<Leaf, Edit>| {
             edits.get(&one.leaf).is_some_and(Edit::is_by_hand)
         };
@@ -215,7 +207,7 @@ impl Writer<'_> {
                 return Ok(None);
             }
             for one in (all.iter()).filter(|one| one.relation.is_checksum() == sums) {
-                if !by_hand(one, edits) && follow(values, one, stays, settled, edits)? {
+                if !by_hand(one, edits) && follow(seen, one, stays, settled, edits)? {
                     moved = Some(one.leaf.0);
                 }
             }
@@ -225,7 +217,7 @@ impl Writer<'_> {
         }
         // All that follows is known: what was given has to agree with it.
         for one in all.iter().filter(|one| by_hand(one, edits)) {
-            let wanted = match values.wanted(one).wanted {
+            let wanted = match seen.wanted(one).wanted {
                 Ok(Some(wanted)) => wanted,
                 Ok(None) => continue,
                 Err(why) => return Err(unknown(one, &why)),
@@ -248,13 +240,13 @@ impl Writer<'_> {
 /// Changes a field that is not what its relation says, and says whether it
 /// did.
 fn follow<'v>(
-    values: &Values<'v, Spans<'v>>,
+    seen: &Seen<'v>,
     one: &Related<'v>,
     stays: &Stays,
     settled: bool,
     edits: &mut BTreeMap<Leaf, Edit>,
 ) -> Result<bool, Refused> {
-    let worked = values.wanted(one);
+    let (values, worked) = (&seen.values, seen.wanted(one));
     let by = By::Relation;
     let edited = edits.get(&one.leaf);
     let is_ours = edited.is_some_and(|edit| edit.is_by(by));
@@ -272,6 +264,8 @@ fn follow<'v>(
         Err(why) if settled && matches!(stays, Stays::Before(_)) => {
             return Err(unknown(one, &why));
         }
+        // One that the steps ran out for is not left at that: who writes
+        // the file asks whether they did.
         Ok(None) | Err(_) => return Ok(false),
     };
     if values.is_worth(one).as_ref() == Ok(&wanted) {
@@ -334,7 +328,7 @@ fn is(
     }
 }
 
-fn told(
+pub(super) fn told(
     one: &Related<'_>,
     text: Option<String>,
     is: Result<Worth, EvalError>,

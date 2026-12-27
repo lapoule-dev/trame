@@ -24,6 +24,9 @@ fn made(parser: &Parser, values: &str, adjust: bool) -> String {
     let read = parser.values(&made.bytes, &made.fields).unwrap();
     let again = parser.make(&Put::from(read.contents.root())).unwrap();
     assert_eq!((&again.bytes, again.others), (&made.bytes, vec![]));
+    // What does not hold is that, however it was found.
+    let unheld = parser.unheld(&made.bytes, &made.fields).unwrap();
+    assert_eq!(made.unheld, unheld);
     // Code makes all that the reference makes.
     let gave_up = parser.wrote().gave_up;
     assert!(gave_up.is_empty(), "{gave_up:?}");
@@ -97,7 +100,7 @@ fn composites_and_the_texts_in_a_file_are_written_from_their_values() {
         json of composites => {body: {a: [1, {b: c}], d: []}, count: "0", after: 0} => 001a7b2261223a5b312c7b2262223a2263227d5d2c2264223a5b5d7d303b00
         yaml => {body: {a: [1, {b: c}], d: e}, count: "0", after: 0} => 0013613a0a2d20310a2d20623a20630a643a20650a303b00
         lines => {body: {lines: [{line: ab}, {line: ""}], line: c}, count: "0", after: 0} => 000561620a0a63303b00
-        => {body: {lines: [{line: "a\nb"}], line: c}, count: "0", after: 0} => body: the description has no way to write it
+        => {body: {lines: [{line: "a\nb"}], line: c}, count: "0", after: 0} => body.lines[0].line: the description has no way to write it
         "#;
     table(lines, |cells| {
         let [name, values] = cells else {
@@ -220,7 +223,7 @@ fn what_is_not_given_and_follows_is_worked_out() {
         seq: [{id: m, contents: MZ}, {id: v, type: u1, valid: 5}, {id: w, type: u1, valid: {any-of: [1, 2]}}] => {w: 2} => 4d5a0502
         => {w: 3} => with these values the file would not be what the description says: at byte 4, after w: a check does not hold
         => {m: 4d5a, v: 5, w: 2} => 4d5a0502
-        => {m: 4d5b, w: 2} => with these values the file would not be what the description says: at byte 0, in m: expected the bytes 4d 5a ("MZ"), found 4d 5b ("M[")
+        => {m: 4d5b, w: 2} => m: it is always "MZ"
         => {v: 4, w: 2} => with these values the file would not be what the description says: at byte 3, after v: a check does not hold
         seq: [{id: p, type: u1}, {id: n, type: u1}], instances: {b: {pos: p, size: n}} => {b: abcd} => 0202abcd
         => {p: 4, b: abcd} => 04020000abcd (2 unsaid from 2)
@@ -342,6 +345,11 @@ fn a_number_that_is_not_given_takes_the_fewest_bytes() {
         => {n: {g: [{v: 1}, {v: 0}]}, t: bb} => 8100bb
         => {n: {g: [{v: 1}]}, t: X300} => t would take 300 bytes, and its size is 1: what says it cannot say that
         => {n: {g: []}, t: bb} => n.g: it has one element at least, for which (not _.more) holds
+        ## What is not given after it is still what it was, once it is longer.
+        seq: [{id: n, type: n}, {id: m, type: u1}, {id: k, type: u1}, {id: t, size: n.v}, {id: u, size: m}], types: {n: {seq: [{id: g, type: g, repeat: until, repeat-until: not _.more}],
+          instances: {v: {value: 'g[0].v + (g.size > 1 ? g[1].v << 7 : 0)'}},
+          types: {g: {seq: [{id: more, type: b1}, {id: v, type: b7}]}}}} => {k: 9, t: X300, u: cccc} => ac020209X300cccc
+        => {t: X300, u: cccc} => k: it is not given
         ## Nothing says what it is.
         seq: [{id: l, type: e, repeat: until, repeat-until: _.last}], types: {e: {seq: [{id: last, type: b1}, {id: v, type: b7}]}} => {} => l: it is not given
         ";
@@ -355,6 +363,9 @@ fn an_instance_stands_where_its_position_says() {
         seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 2, type: u2}} => {a: 1, b: 2} => 010002
         seq: [{id: a, type: u1}], instances: {b: {pos: _io.size - 4, type: u2}, c: {pos: 3, type: u1}} => {a: 1, b: 2, c: 3} => 0100020300 (1 unsaid from 4)
         seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0001020009 (2 unsaid from 0 of a)
+        # What stands around it may say its bytes as well as what is in it.
+        seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0001020009 (2 unsaid from 0 of a)
+        seq: [{id: a, type: s, size: 4}, {id: b, type: u1}], types: {s: {}}, instances: {c: {pos: 0, type: u4}} => {a: {}, b: 9, c: 16909060} => 0102030409
         seq: [{id: n, type: u1}, {id: a, type: s, size: n}, {id: b, type: u1}], types: {s: {}}, instances: {c: {io: a._io, pos: 1, type: u2}} => {a: {}, b: 9, c: 258} => 0300010209 (1 unsaid from 0 of a)
         => {n: 2, a: {}, b: 9, c: 258} => n: 2 is given, and 3 follows from the rest / 0300010209 (1 unsaid from 0 of a) n: 3, not 2
         => {n: 4, a: {}, b: 9, c: 258} => 040001020009 (2 unsaid from 0 of a)

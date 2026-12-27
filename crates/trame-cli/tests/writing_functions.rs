@@ -142,6 +142,32 @@ fn what_does_not_change_keeps_its_bytes() {
     }
 }
 
+/// A function that is handed nothing gives of the same bytes what it gave:
+/// the file that is made is read again, and that is all.
+#[test]
+fn what_is_handed_nothing_decodes_once_for_each_file() {
+    let source = "{meta: {id: t}, seq: [{id: n, type: u1}, {id: a, size: n, process: counted}]}";
+    let library = Library::alone(import(source).unwrap());
+    for engine in [Engine::Reference, Engine::Compiled] {
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = {
+            let calls = Arc::clone(&calls);
+            move |bytes: &[u8]| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(bytes.to_vec())
+            }
+        };
+        let same = |bytes: &[u8]| Ok(bytes.to_vec());
+        let functions = Functions::new().with("counted", move |_| {
+            Ok(Box::new(BothWays(counted.clone(), same)))
+        });
+        let parser = Parser::new_with(&library, &[], engine, &functions).unwrap();
+        let values = given::values("{a: '0102'}").unwrap().values;
+        assert_eq!(parser.make(&values).unwrap().bytes, [2, 1, 2]);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+}
+
 /// A function that fails the first time it encodes. Nothing that a description
 /// says has the two writers differ: this does.
 #[test]

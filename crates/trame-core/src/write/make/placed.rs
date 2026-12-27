@@ -52,18 +52,18 @@ pub(in crate::write) fn placed(
 /// A type whose values are text all together.
 const TEXT: &str = "it is a text, which is given whole";
 
-impl<'a> Maker<'_, 'a> {
+impl<'m> Maker<'m, '_> {
     /// Makes it, and gives where it ends.
     fn placed(&mut self, here: &Here<'_>, levels: usize) -> Result<usize, Refused> {
         let file = self.open(None, None, None, None);
         // What is before it is there already.
-        self.windows[file].bytes = vec![0; here.at];
-        self.windows[file].said = vec![0xff; here.at];
+        self.windows.add(file, 0, &vec![0; here.at], None);
         let mut cursor = Cursor::start(file, here.at);
         let (mut at, mut list) = (FIRST, None);
         for (nth, step) in here.steps.iter().enumerate() {
             let is_last = nth + 1 == here.steps.len();
-            let kid = self.values.source().held(at)[*step];
+            let kid = self.values.source().held(at).get(*step);
+            let kid = kid.expect("a step to one of the values");
             self.here = Some(self.values.source().path(kid));
             let slot = match list.take() {
                 Some(list) => Slot::element(list, *step),
@@ -90,7 +90,7 @@ impl<'a> Maker<'_, 'a> {
     }
 
     /// The field that a value of a structure is of.
-    fn named_slot(&self, at: At, step: usize) -> Result<Slot<'a>, Refused> {
+    fn named_slot(&self, at: At, step: usize) -> Result<Slot<'m>, Refused> {
         let (ty, of) = self.values.type_at(at);
         let mut places = 0..of.seq.len() + of.instances.len();
         let place = match self.values.source().get(at) {
@@ -109,7 +109,7 @@ impl<'a> Maker<'_, 'a> {
     }
 
     /// Makes a structure known that has what is made in it.
-    fn around(&mut self, slot: Slot<'a>, at: At) -> Result<(), Refused> {
+    fn around(&mut self, slot: Slot<'m>, at: At) -> Result<(), Refused> {
         let what = self.values.read_as(at, slot).ok().flatten();
         let what = what.and_then(|what| Some(self.values.said_by(slot.by(), what)?.1));
         let Some(what) = what else {
@@ -129,7 +129,7 @@ impl<'a> Maker<'_, 'a> {
 
     fn element(
         &mut self,
-        slot: Slot<'a>,
+        slot: Slot<'m>,
         at: At,
         cursor: &mut Cursor,
         levels: usize,
@@ -170,7 +170,7 @@ impl<'a> Maker<'_, 'a> {
             });
         }
         let path = self.here.clone().unwrap_or_default();
-        let mut made = self.laid_out(end);
+        let mut made = self.laid_out(end)?;
         made.bytes.drain(..from);
         made.fields.end -= from;
         // What is in no stream of its own is counted from its start.

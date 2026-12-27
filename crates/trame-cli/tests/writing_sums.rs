@@ -217,21 +217,21 @@ fn a_file_that_asks_for_too_much_is_refused() {
     let source = "meta: {id: t}
 seq: [{id: a, type: s, repeat: eos}]
 types: {s: {seq: [{id: b, type: u1}, {id: c, type: u1, -relation: {checksum: sum, first: _root._io, last: _root._io, self: 0, value: '_[0] & 0'}}]}}";
-    let parser = parser(source, Engine::Compiled);
-    let change = |long: usize| {
-        let written = parser.write(&vec![0; long], &[("a[0].b", "1")]);
-        written
-            .map(|written| written.bytes[0])
-            .map_err(|why| why.to_string())
-    };
-    assert_eq!(change(1000), Ok(1));
-    let why = change(6000).unwrap_err();
-    assert!(
-        why.ends_with(
-            "what it has to be cannot be worked out: unsupported more work than there is for this file"
-        ),
-        "{why}"
-    );
+    for engine in Engine::ALL {
+        let parser = parser(source, engine);
+        let change = |long: usize| {
+            let written = parser.write(&vec![0; long], &[("a[0].b", "1")]);
+            written
+                .map(|written| written.bytes[0])
+                .map_err(|why| why.to_string())
+        };
+        assert_eq!(change(1000), Ok(1), "{engine:?}");
+        // The first one whose sum there was no step left for: each takes one
+        // for each byte of the file, which has some 8 million.
+        let why = "a[1335].c: what is said of it cannot be worked out: \
+            more work than there is for this file";
+        assert_eq!(change(6000), Err(why.into()), "{engine:?}");
+    }
 }
 
 /// The polynomial of CRC-32, a bit at a time.

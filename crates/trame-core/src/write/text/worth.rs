@@ -1,33 +1,37 @@
 //! What a piece of text is to be worth, and what a value is written as.
 
 use std::borrow::Cow;
-use std::rc::Rc;
+use std::collections::{HashMap, VecDeque};
+use std::fmt::{self, Write};
 
 use super::super::given::DEEPEST;
 use super::super::same::{Other, short};
 use super::super::{Put, leaf, make::join};
-use crate::contents::{Item, Kind, key, name_of};
+use super::Fields;
+use crate::contents::{Item, Kind, key, name_of, print};
 use crate::model::Constant;
 
 /// Something that a piece of text stands for.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Is<'v> {
     /// A name of a map.
     Name(&'v str),
-    Value(&'v Put),
+    Text(&'v str),
+    Null,
+    Bool(bool),
+    /// With how it is given, when that is a word in base ten.
+    Number(Number, Option<&'v str>),
+    List(&'v [Put]),
+    Map(&'v Put, &'v [(String, Put)]),
     /// The number of a character.
-    Number(u32),
-}
-
-impl Is<'_> {
-    pub fn holds_others(&self) -> bool {
-        matches!(self, Is::Value(Put::List(_) | Put::Map(_)))
-    }
+    Char(u32),
+    /// What no text is worth.
+    Other,
 }
 
 /// A number, as a text says it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Number {
+pub(super) enum Number {
     Whole(i128),
     Float(f64),
 }
@@ -37,6 +41,148 @@ impl Number {
         match self {
             Number::Whole(number) => number as f64,
             Number::Float(number) => number,
+        }
+    }
+}
+
+/// What a value is, as far as a piece takes all that are so or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Form {
+    /// No value is left.
+    End,
+    Name,
+    Text,
+    Null,
+    True,
+    False,
+    /// A whole number, zero or more.
+    Whole,
+    /// Another finite number.
+    Finite,
+    Infinite,
+    Below,
+    NotANumber,
+    NoItem,
+    Items,
+    NoEntry,
+    Entries,
+    /// A map that is a text too: its encoding and its bytes.
+    Undecoded,
+    Char,
+    Other,
+}
+
+/// How many there are.
+pub(super) const FORMS: usize = 18;
+
+/// A set of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct Forms(u32);
+
+impl Forms {
+    pub const NONE: Forms = Forms(0);
+    pub const ALL: Forms = Forms((1 << FORMS) - 1);
+
+    pub const fn of(all: &[Form]) -> Forms {
+        let (mut set, mut at) = (0, 0);
+        while at < all.len() {
+            set |= 1 << all[at] as u32;
+            at += 1;
+        }
+        Forms(set)
+    }
+
+    /// The one of this number.
+    pub fn one(form: usize) -> Forms {
+        Forms(1 << form)
+    }
+
+    pub fn of_some<const N: usize>(all: [Option<Form>; N]) -> Forms {
+        let all = all.into_iter().flatten();
+        all.fold(Forms::NONE, |set, one| set.and(Forms::of(&[one])))
+    }
+
+    pub fn and(self, other: Forms) -> Forms {
+        Forms(self.0 | other.0)
+    }
+
+    pub fn meets(self, other: Forms) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl<'v> Is<'v> {
+    pub fn of(value: &'v Put) -> Is<'v> {
+        match value {
+            Put::Int(number) => Is::Number(Number::Whole(*number), None),
+            Put::Float(number) => Is::Number(Number::Float(*number), None),
+            Put::Bool(is) => Is::Bool(*is),
+            Put::Null => Is::Null,
+            Put::Str(text) | Put::Said(text) => Is::Text(text),
+            Put::Word(text) => match word(text) {
+                Word::Null => Is::Null,
+                Word::Truth(is) => Is::Bool(is),
+                Word::Number(number, is_decimal) => {
+                    Is::Number(number, is_decimal.then_some(&text[..]))
+                }
+                Word::Text => Is::Text(text),
+            },
+            Put::List(items) => Is::List(items),
+            Put::Map(items) => Is::Map(value, items),
+            Put::Bytes(_) => Is::Other,
+        }
+    }
+
+    pub fn holds_others(&self) -> bool {
+        matches!(self, Is::List(_) | Is::Map(..))
+    }
+
+    pub fn form(&self) -> Form {
+        match *self {
+            Is::Name(_) => Form::Name,
+            Is::Text(_) => Form::Text,
+            Is::Null => Form::Null,
+            Is::Bool(true) => Form::True,
+            Is::Bool(false) => Form::False,
+            Is::Number(Number::Whole(number), _) if number >= 0 => Form::Whole,
+            Is::Number(number, _) => match number.float() {
+                float if float.is_nan() => Form::NotANumber,
+                f64::INFINITY => Form::Infinite,
+                f64::NEG_INFINITY => Form::Below,
+                _ => Form::Finite,
+            },
+            Is::List([]) => Form::NoItem,
+            Is::List(_) => Form::Items,
+            Is::Map(_, []) => Form::NoEntry,
+            Is::Map(value, _) if leaf::undecoded(value).is_some() => Form::Undecoded,
+            Is::Map(..) => Form::Entries,
+            Is::Char(_) => Form::Char,
+            Is::Other => Form::Other,
+        }
+    }
+
+    /// The bytes of a text.
+    pub fn text(&self) -> Option<Cow<'v, [u8]>> {
+        match *self {
+            Is::Name(text) | Is::Text(text) => Some(text.as_bytes().into()),
+            Is::Map(value, _) => leaf::undecoded(value).map(Cow::Owned),
+            _ => None,
+        }
+    }
+
+    pub fn is(&self, constant: &Constant) -> bool {
+        match (constant, self) {
+            (_, Is::Name(_)) => false,
+            (Constant::Null, is) => matches!(is, Is::Null),
+            (Constant::Bool(truth), Is::Bool(is)) => is == truth,
+            (Constant::Str(text), is) => is.text().is_some_and(|is| *is == *text.as_bytes()),
+            (Constant::Infinite { negative }, Is::Number(number, _)) => {
+                let float = number.float();
+                float.is_infinite() && float.is_sign_negative() == *negative
+            }
+            (Constant::NotANumber, Is::Number(number, _)) => number.float().is_nan(),
+            _ => false,
         }
     }
 }
@@ -56,35 +202,65 @@ pub(super) fn count(data: &Put) -> u64 {
     }
 }
 
-/// The number that a word is in the core schema of YAML 1.2, which has those
-/// of JSON.
-fn number(text: &str) -> Option<Number> {
+/// What a word is in the core schema of YAML 1.2, which has the values of
+/// JSON.
+enum Word {
+    Null,
+    Truth(bool),
+    /// And whether it is one in base ten.
+    Number(Number, bool),
+    Text,
+}
+
+fn word(text: &str) -> Word {
+    // Most are told by how they start.
+    match text.as_bytes().first() {
+        None => Word::Null,
+        Some(b'~' | b'n' | b'N') => match text {
+            "~" | "null" | "Null" | "NULL" => Word::Null,
+            _ => Word::Text,
+        },
+        Some(b't' | b'T' | b'f' | b'F') => match text {
+            "true" | "True" | "TRUE" => Word::Truth(true),
+            "false" | "False" | "FALSE" => Word::Truth(false),
+            _ => Word::Text,
+        },
+        Some(b'0'..=b'9' | b'+' | b'-' | b'.') => number(text).unwrap_or(Word::Text),
+        Some(_) => Word::Text,
+    }
+}
+
+/// The number that a word is.
+fn number(text: &str) -> Option<Word> {
+    let word = |number| Some(Word::Number(number, false));
     let in_base = |digits: &str, base| {
         let is_digit = |one: char| one.is_digit(base);
         let is_all = !digits.is_empty() && digits.chars().all(is_digit);
-        is_all.then(|| i128::from_str_radix(digits, base).ok())?
+        let number = is_all.then(|| i128::from_str_radix(digits, base).ok())?;
+        word(Number::Whole(number?))
     };
     match text {
         ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => {
-            return Some(Number::Float(f64::INFINITY));
+            return word(Number::Float(f64::INFINITY));
         }
-        "-.inf" | "-.Inf" | "-.INF" => return Some(Number::Float(f64::NEG_INFINITY)),
-        ".nan" | ".NaN" | ".NAN" => return Some(Number::Float(f64::NAN)),
+        "-.inf" | "-.Inf" | "-.INF" => return word(Number::Float(f64::NEG_INFINITY)),
+        ".nan" | ".NaN" | ".NAN" => return word(Number::Float(f64::NAN)),
         _ => {}
     }
     if let Some(digits) = text.strip_prefix("0x") {
-        return in_base(digits, 16).map(Number::Whole);
+        return in_base(digits, 16);
     }
     if let Some(digits) = text.strip_prefix("0o") {
-        return in_base(digits, 8).map(Number::Whole);
+        return in_base(digits, 8);
     }
     if !is_decimal(text) {
         return None;
     }
-    match text.parse() {
-        Ok(number) if text != "-0" => Some(Number::Whole(number)),
-        _ => text.parse().ok().map(Number::Float),
-    }
+    let number = match text.parse() {
+        Ok(number) if text != "-0" => Number::Whole(number),
+        _ => Number::Float(text.parse().ok()?),
+    };
+    Some(Word::Number(number, true))
 }
 
 /// Whether a text is a number in base ten.
@@ -103,59 +279,29 @@ fn is_decimal(text: &str) -> bool {
     is_power && !(whole.is_empty() && part.is_empty()) && digits(whole) && digits(part)
 }
 
-/// The truth that a word is there.
-fn truth(text: &str) -> Option<bool> {
-    match text {
-        "true" | "True" | "TRUE" => Some(true),
-        "false" | "False" | "FALSE" => Some(false),
-        _ => None,
-    }
+/// How much there is to take of all that the names of a structure have.
+pub(super) fn named(items: &[(String, Put)]) -> usize {
+    items.iter().map(|(_, value)| taken_of(value)).sum()
 }
 
-fn number_of(value: &Put) -> Option<Number> {
+/// How much there is to take of what a name has: the values of a list one by
+/// one, and that there are none of one that is empty, so that a name that no
+/// field has is seen. What is null is as good as not given.
+pub(super) fn taken_of(value: &Put) -> usize {
     match value {
-        Put::Int(number) => Some(Number::Whole(*number)),
-        Put::Float(number) => Some(Number::Float(*number)),
-        Put::Word(text) => number(text),
-        _ => None,
+        Put::List(items) => items.len().max(1),
+        Put::Null => 0,
+        _ => 1,
     }
 }
 
-fn truth_of(value: &Put) -> Option<bool> {
+/// What a field is worth next where so much of what its name has is taken,
+/// and how much it takes: an element when it is repeated, else all there is.
+pub(super) fn next_of(value: &Put, done: usize, is_repeated: bool) -> Option<(&Put, usize)> {
     match value {
-        Put::Bool(is) => Some(*is),
-        Put::Word(text) => truth(text),
-        _ => None,
-    }
-}
-
-fn is_null(value: &Put) -> bool {
-    match value {
-        Put::Null => true,
-        Put::Word(text) => matches!(&text[..], "" | "~" | "null" | "Null" | "NULL"),
-        _ => false,
-    }
-}
-
-/// The bytes of a value that is a text.
-fn text_of(value: &Put) -> Option<Vec<u8>> {
-    match value {
-        Put::Str(text) | Put::Said(text) => Some(text.clone().into()),
-        Put::Word(text) => {
-            let is_other =
-                is_null(value) || truth_of(value).is_some() || number_of(value).is_some();
-            (!is_other).then(|| text.clone().into())
-        }
-        Put::Map(_) => leaf::undecoded(value),
-        _ => None,
-    }
-}
-
-pub(super) fn text(is: &Is<'_>) -> Option<Vec<u8>> {
-    match is {
-        Is::Name(name) => Some((*name).into()),
-        Is::Value(value) => text_of(value),
-        Is::Number(_) => None,
+        Put::List(items) if is_repeated => items.get(done).map(|item| (item, 1)),
+        Put::Null if is_repeated => None,
+        value => (done == 0).then(|| (value, taken_of(value))),
     }
 }
 
@@ -165,113 +311,89 @@ pub(super) fn first(bytes: &[u8]) -> Option<char> {
     some.valid().chars().next()
 }
 
-pub(super) fn is(is: &Is<'_>, constant: &Constant) -> bool {
-    let Is::Value(value) = is else {
-        return false;
-    };
-    match constant {
-        Constant::Null => is_null(value),
-        Constant::Bool(truth) => truth_of(value) == Some(*truth),
-        Constant::Str(text) => text_of(value).is_some_and(|is| is == text.as_bytes()),
-        Constant::Infinite { negative } => {
-            let float = number_of(value).map(Number::float);
-            float.is_some_and(|float| float.is_infinite() && float.is_sign_negative() == *negative)
-        }
-        Constant::NotANumber => number_of(value).is_some_and(|number| number.float().is_nan()),
+/// Where the digits of a number are put.
+struct Digits<'t>(&'t mut Vec<u8>);
+
+impl fmt::Write for Digits<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0.extend_from_slice(text.as_bytes());
+        Ok(())
     }
 }
 
-pub(super) fn items<'v>(is: &Is<'v>) -> Option<Rc<[Is<'v>]>> {
-    match is {
-        Is::Value(Put::List(items)) => Some(items.iter().map(Is::Value).collect()),
-        _ => None,
-    }
-}
-
-pub(super) fn pairs<'v>(is: &Is<'v>) -> Option<Rc<[Is<'v>]>> {
-    match is {
-        Is::Value(Put::Map(items)) => {
-            let pair = |(name, value): &'v (String, Put)| [Is::Name(name), Is::Value(value)];
-            Some(items.iter().flat_map(pair).collect())
-        }
-        _ => None,
-    }
-}
-
-/// The names of a structure, each with its values: those of a list one by
-/// one.
-pub(super) type Named<'v> = Rc<[(&'v str, Vec<Is<'v>>)]>;
-
-pub(super) fn names(value: &Put) -> Option<Named<'_>> {
-    let Put::Map(items) = value else {
-        return None;
-    };
-    let all = items.iter().map(|(name, value)| {
-        let values = match value {
-            Put::List(items) => items.iter().map(Is::Value).collect(),
-            Put::Null => Vec::new(),
-            value => vec![Is::Value(value)],
-        };
-        (&name[..], values)
-    });
-    Some(all.collect())
-}
-
-/// How a number may be written in a base, the best first.
-pub(super) fn digits(is: &Is<'_>, base: u32) -> Vec<Vec<u8>> {
-    match is {
+/// Writes a number in a base as it may be, the best way first: whether there
+/// is a way of this rank.
+pub(super) fn digits(to: &mut Vec<u8>, is: &Is<'_>, base: u32, rank: usize) -> bool {
+    let start = to.len();
+    match *is {
         // As a character is: in as many digits as are asked for.
-        Is::Number(number) => {
-            let digits = in_base((*number).into(), base);
-            let pad = |long: usize| {
-                let mut all = vec![b'0'; long.saturating_sub(digits.len())];
-                all.extend(&digits);
-                all
-            };
-            (digits.len()..=digits.len().max(8)).map(pad).collect()
+        Is::Char(number) => {
+            in_base(to, number.into(), base);
+            let long = to.len() - start;
+            let zeros = std::iter::repeat_n(b'0', rank);
+            to.splice(start..start, zeros);
+            rank <= 8usize.saturating_sub(long)
         }
-        Is::Name(_) => Vec::new(),
-        Is::Value(value) => {
-            let Some(number) = number_of(value) else {
-                return Vec::new();
+        Is::Number(number, word) => {
+            let has_first = match number {
+                Number::Whole(number) if base == 10 => print::int(&mut Digits(to), number).is_ok(),
+                Number::Whole(number) => match u128::try_from(number) {
+                    Ok(number) => {
+                        in_base(to, number, base);
+                        true
+                    }
+                    Err(_) => false,
+                },
+                // As a whole number is, when it is one.
+                Number::Float(number) if base == 10 && number.is_finite() => float(to, number),
+                Number::Float(_) => false,
             };
-            let mut all = Vec::new();
-            match number {
-                Number::Whole(number) if base == 10 => all.push(number.to_string().into()),
-                Number::Whole(number) => {
-                    all.extend(u128::try_from(number).ok().map(|one| in_base(one, base)));
-                }
-                Number::Float(number) if base == 10 && number.is_finite() => {
-                    // As a whole number is, when it is one.
-                    all.push(number.to_string().into());
-                }
-                Number::Float(_) => {}
+            if has_first && rank == 0 {
+                return true;
             }
             // As it is given, where a number has to be written so: the same
             // value makes the same text, however it is given.
-            if let (Put::Word(text), 10) = (value, base)
-                && is_decimal(text)
-            {
-                all.push(text.clone().into_bytes());
+            match word {
+                Some(text) if base == 10 && rank == usize::from(has_first) => {
+                    let is_same = to[start..] == *text.as_bytes();
+                    to.truncate(start);
+                    to.extend(text.as_bytes());
+                    !is_same
+                }
+                _ => false,
             }
-            all.dedup();
-            all
         }
+        _ => false,
     }
 }
 
-fn in_base(mut number: u128, base: u32) -> Vec<u8> {
-    let mut digits = Vec::new();
+/// How long a float may be that no other text of its length is as near to.
+const SURE: usize = 15;
+
+/// Writes a finite float in the fewest digits that give it back. Where two
+/// texts are as near to it, it is the one that the standard library writes.
+fn float(to: &mut Vec<u8>, number: f64) -> bool {
+    let start = to.len();
+    let is_written = print::float(&mut Digits(to), number).is_ok();
+    if to.len() - start <= SURE {
+        return is_written;
+    }
+    to.truncate(start);
+    write!(Digits(to), "{number}").is_ok()
+}
+
+fn in_base(to: &mut Vec<u8>, mut number: u128, base: u32) {
+    let start = to.len();
     loop {
         let digit = (number % u128::from(base)) as u32;
         let digit = char::from_digit(digit, base).expect("a base that a description may name");
-        digits.push(digit as u8);
+        to.push(digit as u8);
         number /= u128::from(base);
         if number == 0 {
-            digits.reverse();
-            return digits;
+            break;
         }
     }
+    to[start..].reverse();
 }
 
 /// The values as they are printed, where a float that is not finite is a text.
@@ -297,67 +419,163 @@ pub fn printed(value: &Put) -> Put {
 /// The first value of a text, once it is read, that is not the one that it
 /// was made from. Nothing is worked out in a text: each has to be there, as
 /// what it is, a text no number and a number no text.
-pub(in crate::write) fn other(given: &Put, read: Item<'_>) -> Option<Box<Other>> {
-    differs(given, read, "", 0)
+///
+/// The fields of the description are read in its order, whatever the order
+/// they are given in, and those that are always the same are read whether they
+/// are given or not.
+pub(in crate::write) fn other(given: &Put, read: Item<'_>, fields: &Fields) -> Option<Box<Other>> {
+    let mut at = Vec::new();
+    Held { fields }.differs(given, read, &mut at).err()
 }
 
-fn differs(given: &Put, read: Item<'_>, path: &str, deep: usize) -> Option<Box<Other>> {
-    let differ = |path: String, given: String, is: String| {
-        let other = Other { path, given, is };
-        Some(Box::new(other))
-    };
-    let here = || differ(path.into(), short(given), short(&Put::from(read)));
-    if deep > DEEPEST {
-        return here();
-    }
-    let is_same = match (given, read.kind()) {
-        (Put::List(items), Kind::List(list)) if items.len() == list.len() => {
-            let mut all = items.iter().zip(list).enumerate();
-            return all.find_map(|(index, (one, item))| {
-                differs(one, item, &format!("{path}[{index}]"), deep + 1)
-            });
+/// What a value is held to.
+struct Held<'c> {
+    fields: &'c Fields,
+}
+
+/// What leads from a value to one in it.
+enum Step<'v> {
+    Element(usize),
+    Name(&'v str),
+}
+
+fn path(at: &[Step]) -> String {
+    at.iter().fold(String::new(), |path, step| match step {
+        Step::Element(index) => format!("{path}[{index}]"),
+        Step::Name(name) => join(&path, name),
+    })
+}
+
+fn differ(at: &[Step], given: String, is: String) -> Result<(), Box<Other>> {
+    let path = path(at);
+    Err(Box::new(Other { path, given, is }))
+}
+
+impl Held<'_> {
+    /// `at` is what leads here. A path is written for a value that differs, and
+    /// for no other.
+    fn differs<'v>(
+        &self,
+        given: &'v Put,
+        read: Item<'_>,
+        at: &mut Vec<Step<'v>>,
+    ) -> Result<(), Box<Other>> {
+        let here = |at: &[Step]| differ(at, short(given), short(&Put::from(read)));
+        if at.len() > DEEPEST {
+            return here(at);
         }
-        (Put::Map(items), Kind::Map(all)) => {
-            let read: Vec<(Cow<str>, Item<'_>)> =
-                all.map(|(name, item)| (key(name.kind()), item)).collect();
-            // What is null may be a field that is not there.
-            let mut left = read.iter().peekable();
-            for (name, one) in items {
-                let next = left.next_if(|(is, _)| is == name);
-                let path = join(path, name);
-                let other = match next {
-                    Some((_, item)) => differs(one, *item, &path, deep + 1),
-                    None if is_null(one) => None,
-                    None => differ(path, short(one), "nothing".into()),
-                };
-                if other.is_some() {
-                    return other;
+        let is_same = match (given, read.kind()) {
+            (Put::List(items), Kind::List(list)) if items.len() == list.len() => {
+                for (index, (one, item)) in items.iter().zip(list).enumerate() {
+                    at.push(Step::Element(index));
+                    self.differs(one, item, at)?;
+                    at.pop();
                 }
+                return Ok(());
             }
-            return left.next().and_then(|(name, item)| {
-                differ(join(path, name), "nothing".into(), short(&Put::from(*item)))
-            });
+            (Put::Map(items), Kind::Map(all)) => {
+                let mut left = all.map(|(name, item)| (key(name.kind()), item));
+                for (place, (name, one)) in items.iter().enumerate() {
+                    match left.next() {
+                        Some((is, item)) if is == *name => {
+                            at.push(Step::Name(name));
+                            self.differs(one, item, at)?;
+                            at.pop();
+                        }
+                        next => {
+                            let left = next.into_iter().chain(left).collect();
+                            return self.differs_by_name(&items[place..], left, at);
+                        }
+                    }
+                }
+                return self.differs_by_name(&[], left.collect(), at);
+            }
+            (given, kind) => is_worth(given, kind),
+        };
+        match is_same {
+            true => Ok(()),
+            false => here(at),
         }
-        (_, Kind::Null) => is_null(given),
-        (_, Kind::Bool(is)) => truth_of(given) == Some(is),
-        // A float that is a whole number is written as one.
-        (_, Kind::Int(is)) => match number_of(given) {
-            Some(Number::Float(given)) => given == is as f64,
-            given => given == Some(Number::Whole(is)),
-        },
-        (_, Kind::Float(is)) => match number_of(given).map(Number::float) {
-            Some(given) => given == is || given.is_nan() && is.is_nan(),
-            // As it is printed.
-            None => name_of(is).is_some_and(|name| given.as_text() == Some(name)),
-        },
-        (_, Kind::Str(is)) => text_of(given).is_some_and(|given| given == is.as_bytes()),
-        (_, Kind::Undecoded { bytes, .. }) => {
-            leaf::undecoded(given).is_some_and(|given| given == bytes)
+    }
+
+    /// The same for what is left of two that have names, once these are not the
+    /// same or not in the same order.
+    fn differs_by_name<'v>(
+        &self,
+        items: &'v [(String, Put)],
+        all: Vec<(Cow<'_, str>, Item<'_>)>,
+        at: &mut Vec<Step<'v>>,
+    ) -> Result<(), Box<Other>> {
+        let is_structure = all
+            .iter()
+            .all(|(name, _)| self.fields.contains_key(&name[..]));
+        let mut taken = 0;
+        let mut left: HashMap<&str, VecDeque<usize>> = HashMap::new();
+        for (place, (name, _)) in all.iter().enumerate() {
+            left.entry(name).or_default().push_back(place);
         }
-        _ => false,
+        for (name, one) in items {
+            let next = left.get_mut(&name[..]);
+            let next = next.filter(|next| is_structure || next.front() == Some(&taken));
+            at.push(Step::Name(name));
+            match next.and_then(VecDeque::pop_front) {
+                Some(place) => {
+                    self.differs(one, all[place].1, at)?;
+                    taken += 1;
+                }
+                // What is null may be a field that is not there.
+                None if matches!(Is::of(one), Is::Null) => {}
+                None => return differ(at, short(one), "nothing".into()),
+            }
+            at.pop();
+        }
+        let mut left: Vec<usize> = left.into_values().flatten().collect();
+        left.sort_unstable();
+        let mut left = left.into_iter().map(|place| &all[place]);
+        match left.find(|(name, item)| !self.is_constant(name, *item)) {
+            Some((name, item)) => {
+                let (path, given) = (join(&path(at), name), "nothing".into());
+                let is = short(&Put::from(*item));
+                Err(Box::new(Other { path, given, is }))
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn is_constant(&self, name: &str, read: Item<'_>) -> bool {
+        let constants = self.fields.get(name);
+        constants
+            .into_iter()
+            .flatten()
+            .any(|is| match (is, read.kind()) {
+                (Put::Bytes(is), Kind::Bytes(read)) => is == read,
+                (is, read) => is_worth(is, read),
+            })
+    }
+}
+
+/// Whether a value that holds no other is what was read.
+fn is_worth(given: &Put, read: Kind<'_>) -> bool {
+    let is = Is::of(given);
+    let number = match is {
+        Is::Number(number, _) => Some(number),
+        _ => None,
     };
-    match is_same {
-        true => None,
-        false => here(),
+    match read {
+        Kind::Null => matches!(is, Is::Null),
+        Kind::Bool(read) => matches!(is, Is::Bool(is) if is == read),
+        // A float that is a whole number is written as one.
+        Kind::Int(read) => match number {
+            Some(Number::Float(given)) => given == read as f64,
+            given => given == Some(Number::Whole(read)),
+        },
+        Kind::Float(read) => match number.map(Number::float) {
+            Some(given) => given == read || given.is_nan() && read.is_nan(),
+            // As it is printed.
+            None => name_of(read).is_some_and(|name| given.as_text() == Some(name)),
+        },
+        Kind::Str(read) => is.text().is_some_and(|given| *given == *read.as_bytes()),
+        Kind::Undecoded { bytes, .. } => leaf::undecoded(given).is_some_and(|given| given == bytes),
+        _ => false,
     }
 }

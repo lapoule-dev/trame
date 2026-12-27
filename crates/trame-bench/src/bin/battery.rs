@@ -1,0 +1,269 @@
+//! `battery`: generated formats with their truth, and the measure of a
+//! search on them.
+//!
+//! ```sh
+//! battery list [--only NAME] [--files N]
+//! battery write OUT [--battery development|sealed] [--only NAME]
+//! battery run OUT [--battery development|sealed] [--only NAME]
+//!     [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
+//! battery table < DOCUMENT
+//! ```
+//!
+//! `list` prints the table of the formats of the battery that is worked
+//! on. With `--files N` it draws the first N files of each and tells their
+//! sizes, and how many are faults: files that the writer does not make, or
+//! that the truth refuses: it does not read one to the last byte and write
+//! it again the same, or states of it something that does not hold.
+//!
+//! `write` writes a battery under `OUT`: for each format its truth, its
+//! notes, its files in a store with their manifests, what is known of each
+//! byte and its wrong files, the files of no format and those of the
+//! control. The same call writes the same bytes.
+//!
+//! `run` reads a battery that was written under `OUT`, runs the search on
+//! the first files seen of each format, for each count that is asked, and
+//! measures its best candidate with the truth beside it: the held files
+//! read, the bits saved of the null description, the boundaries against
+//! those of the truth, the wrong files refused; then, on the files of no
+//! format, whether the search finds nothing: it sees the first files of a
+//! sort, and what its best candidate saves on the others is false
+//! structure. A control beside them, text in its containers, is where
+//! structure is expected. It prints one JSON document,
+//! or with `--table` the same as a table for people. `table` makes that
+//! table from a document on its standard input. Neither says anything of
+//! the time or of the machine.
+//!
+//! A search that fails, that panics or that the clock stopped, or a truth
+//! or a candidate that the scorer gives no score, is told in the document
+//! with why, and nothing is counted in its place: the other runs are done,
+//! each is named on standard error, and the command ends with a failure.
+//! A count of files seen is given once.
+//!
+//! The sealed battery is written and measured only when it is asked for by
+//! name, and the output then says that it was opened. It is not listed.
+//! Writing it tells counts; measuring it gives the means over all its
+//! formats and nothing of any one: no line of a format, no candidate, no
+//! name, and one format of it cannot be asked for.
+
+#![forbid(unsafe_code)]
+
+use std::io::Read;
+use std::num::NonZero;
+use std::path::Path;
+use std::process::ExitCode;
+
+use trame_bench::battery::run::{self, Document};
+use trame_bench::battery::table::{Battery, Entry};
+use trame_bench::battery::written;
+use trame_cli::batch;
+
+const USAGE: &str = "usage: battery list [--only NAME] [--files N]
+       battery write OUT [--battery development|sealed] [--only NAME]
+       battery run OUT [--battery development|sealed] [--only NAME] [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
+       battery table < DOCUMENT";
+
+/// Why the sealed battery is not listed.
+const SEALED_LIST: &str = "the sealed battery is not listed: its formats are told to nobody, and it is measured only by its means";
+
+/// How many files a search sees when nothing says it.
+const SEEN: [usize; 4] = [1, 5, 20, 200];
+
+/// What a command line asks for.
+#[derive(Debug, Default)]
+struct Asked {
+    command: String,
+    out: Option<String>,
+    battery: Option<Battery>,
+    only: Option<String>,
+    files: usize,
+    seen: Option<Vec<usize>>,
+    budget: Option<usize>,
+    jobs: Option<NonZero<usize>>,
+    table: bool,
+}
+
+fn asked(args: &[String]) -> Result<Asked, String> {
+    let mut asked = Asked::default();
+    let mut rest = args.iter();
+    let mut plain = Vec::new();
+    while let Some(arg) = rest.next() {
+        let mut value = |name: &str| {
+            let value = rest.next().ok_or(format!("{name}: a value is missing"));
+            value.cloned()
+        };
+        match arg.as_str() {
+            "--battery" => {
+                let name = value("--battery")?;
+                let battery = Battery::named(&name);
+                asked.battery = Some(battery.ok_or(format!("{name}: no such battery"))?);
+            }
+            "--only" => asked.only = Some(value("--only")?),
+            "--files" => {
+                let count = value("--files")?;
+                let count = count.parse();
+                asked.files = count.map_err(|_| "--files: not a number".to_string())?;
+            }
+            "--seen" => {
+                let counts = value("--seen")?;
+                let counts: Result<Vec<usize>, _> = counts.split(',').map(str::parse).collect();
+                let counts = counts.map_err(|_| "--seen: not counts between commas".to_string())?;
+                if counts.is_empty() || counts.contains(&0) {
+                    return Err("--seen: a search sees a file at least".into());
+                }
+                if run::twice(&counts).is_some() {
+                    return Err(format!("--seen: {}", run::TWICE));
+                }
+                asked.seen = Some(counts);
+            }
+            "--budget" => {
+                let budget = value("--budget")?.parse();
+                asked.budget = Some(budget.map_err(|_| "--budget: not a number".to_string())?);
+            }
+            "--jobs" => {
+                let jobs = value("--jobs")?.parse();
+                asked.jobs = Some(jobs.map_err(|_| "--jobs: not a number above zero".to_string())?);
+            }
+            "--table" => asked.table = true,
+            option if option.starts_with("--") => return Err(format!("{option}: no such option")),
+            _ => plain.push(arg.clone()),
+        }
+    }
+    let mut plain = plain.into_iter();
+    asked.command = plain.next().ok_or("no command")?;
+    asked.out = plain.next();
+    match plain.next() {
+        Some(more) => Err(format!("{more}: one argument too many")),
+        None => Ok(asked),
+    }
+}
+
+/// The table of the formats of a battery, with the sizes of the first
+/// files of each when some are asked for.
+fn list(battery: Battery, only: Option<&str>, files: usize) -> String {
+    let entries: Vec<Entry> = battery.entries();
+    let mut lines = Vec::new();
+    lines.push(
+        "| Format | Family | Level | Seed | Files | Bytes, least | median | most | Faults | Rare | Made of |"
+            .to_string(),
+    );
+    lines.push("|---|---|---|---|---|---|---|---|---|---|---|".to_string());
+    for entry in &entries {
+        if only.is_some_and(|only| only != entry.name()) {
+            continue;
+        }
+        let start = format!(
+            "| {} | {} | {} | {:#x} |",
+            entry.name(),
+            entry.family.name(),
+            entry.level,
+            entry.seed
+        );
+        let format = match entry.format() {
+            Ok(format) => format,
+            Err(why) => {
+                lines.push(format!("{start} | | | | {why} | | |"));
+                continue;
+            }
+        };
+        let made = format.files(files, batch::cores());
+        let mut sizes: Vec<usize> = made.iter().flatten().map(|file| file.bytes.len()).collect();
+        sizes.sort_unstable();
+        let faults: Vec<String> = made
+            .iter()
+            .enumerate()
+            .filter_map(|(index, one)| Some(format!("{index}: {}", one.as_ref().err()?)))
+            .collect();
+        let size = |at: usize| sizes.get(at).map_or_else(String::new, usize::to_string);
+        lines.push(format!(
+            "{start} {} | {} | {} | {} | {} | {} | {} |",
+            sizes.len(),
+            size(0),
+            size(sizes.len() / 2),
+            size(sizes.len().saturating_sub(1)),
+            faults.len(),
+            format.rare.join("; "),
+            format.notes.join("; "),
+        ));
+        for fault in faults.iter().take(3) {
+            lines.push(format!("fault: {fault}"));
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// What a command prints, and what it could not measure: the second is
+/// told apart, and makes the command fail.
+type Told = (String, Vec<String>);
+
+fn json(document: &Document) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
+    Ok(text + "\n")
+}
+
+fn run(args: &[String]) -> Result<Told, String> {
+    let asked = asked(args)?;
+    let battery = asked.battery.unwrap_or(Battery::Development);
+    let only = asked.only.as_deref();
+    match (asked.command.as_str(), &asked.out) {
+        ("list", None) if battery == Battery::Sealed => Err(SEALED_LIST.into()),
+        ("list", None) => Ok((list(battery, only, asked.files), Vec::new())),
+        ("write", Some(out)) => {
+            let written = written::write(Path::new(out), battery, only, batch::cores())?;
+            Ok((written.told(battery), Vec::new()))
+        }
+        ("run", Some(out)) => {
+            let how = run::Asked {
+                seen: asked.seen.unwrap_or_else(|| SEEN.to_vec()),
+                budget: asked
+                    .budget
+                    .unwrap_or(trame_search::Limits::default().budget),
+                jobs: asked.jobs.unwrap_or_else(batch::cores),
+                only: asked.only.clone(),
+            };
+            let document = run::run(Path::new(out), battery, &how)?;
+            let text = match asked.table {
+                true => document.table(),
+                false => json(&document)?,
+            };
+            Ok((text, document.failures()))
+        }
+        ("table", None) => {
+            let mut text = String::new();
+            let read = std::io::stdin().read_to_string(&mut text);
+            read.map_err(|error| format!("standard input: {error}"))?;
+            let document: Document =
+                serde_json::from_str(&text).map_err(|error| format!("not a document: {error}"))?;
+            // Whatever a document of the sealed battery holds, no format
+            // of it is told.
+            let document = match document.sealed_opened {
+                true => document.sealed(),
+                false => document,
+            };
+            Ok((document.table(), document.failures()))
+        }
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok((text, unmeasured)) => {
+            print!("{text}");
+            for one in &unmeasured {
+                eprintln!("not measured: {one}");
+            }
+            match unmeasured.is_empty() {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            }
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            if error != USAGE {
+                eprintln!("{USAGE}");
+            }
+            ExitCode::from(2)
+        }
+    }
+}

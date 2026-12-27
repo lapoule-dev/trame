@@ -3,10 +3,14 @@
 //! refused.
 
 use trame_cli::{Engine, Making, Parser, given};
+use trame_core::contents::contents;
+use trame_core::lower::lower;
 use trame_core::model::{Attr, Library, Text, What, known};
-use trame_core::plan::ByteSet;
+use trame_core::plan::{ByteSet, run};
+use trame_core::write::Writer;
 use trame_testing::drawn::drawn;
-use trame_testing::model::{literal, named, ty, user};
+use trame_testing::model::{literal, named, number, ty, user};
+use trame_testing::settings;
 use trame_testing::tables::table;
 use trame_testing::texts;
 
@@ -60,6 +64,8 @@ fn json_is_written() {
         1234567890123456789012345678901234567890123 => `1234567890123456700000000000000000000000000`
         1.5e-9 => `0.0000000015`
         .5 => `0.5`
+        1119869540911824.25 => `1119869540911824.3`
+        1234567890123.125 => `1234567890123.125`
         1e400 => number, at byte 0: a number too large for a float
         01 => `1`
         0x1f => `31`
@@ -113,6 +119,25 @@ fn yaml_is_written() {
         {a: "x\ny", b: "x\n", c: "\n", d: "x\n\ny\n", e: "a\tb"} => `a: "x\\ny"\nb: "x\\n"\nc: "\\n"\nd: "x\\n\\ny\\n"\ne: a\tb\n`
         {"a b": 1, "a:b": 2, "a: b": 3, "": 4, "1": 5} => `a b: 1\na:b: 2\n\'a: b\': 3\n\'\': 4\n\'1\': 5\n`
         {a: é} => `a: \xc3\xa9\n`
+        {a: [[[1], []], [[x: 1]]]} => `a:\n- - - 1\n  - []\n- - - x: 1\n`
+        "#,
+    );
+}
+
+/// A syntax that nothing knows but by its description.
+#[test]
+fn settings_are_written() {
+    makes(
+        &settings::settings(),
+        r#"
+        {} => ``
+        {host: {}} => `[host]\n`
+        {host: {id: 12, on: true, off: false, "no": null}, "a b": {}} => `[host]\nid=12\non=yes\noff=no\nno=none\n[\'a b\']\n`
+        {host: {title: "it's a reed", path: "a\\b\nc", empty: ""}} => `[host]\ntitle=\'it\\\'s a reed\'\npath=\'a\\\\b\\nc\'\nempty=\'\'\n`
+        {host: {ratio: -1.25, much: 1e21, tags: [a, 1, [], [null]]}} => `[host]\nratio=-1.25\nmuch=1000000000000000000000\ntags=(\'a\';1;();(none;);)\n`
+        {host: {a: {b: 1}}} => host.a: the description has no way to write it
+        {host: 1} => host: the description has no way to write it
+        {"it's": {"é=": "\r"}} => `[\'it\\\'s\']\n\'\xc3\xa9=\'=\'\\x0d\'\n`
         "#,
     );
 }
@@ -125,20 +150,50 @@ fn lines_are_written() {
         {lines: []} => ``
         {lines: [{line: a}]} => `a\n`
         {lines: [{line: a}, {line: ""}, {line: "b c"}]} => `a\n\nb c\n`
-        {lines: [{line: "a\nb"}]} => the description has no way to write it
-        {lines: [{line: é}]} => the description has no way to write it
-        {lines: [{line: 1}]} => the description has no way to write it
-        {lines: [{line: a, other: b}]} => the description has no way to write it
-        {lines: [{}]} => the description has no way to write it
-        {lines: a} => the description has no way to write it
+        {lines: [{line: "a\nb"}]} => lines[0].line: the description has no way to write it
+        {lines: [{line: é}]} => lines[0].line: the description has no way to write it
+        {lines: [{line: 1}]} => lines[0].line: the description has no way to write it
+        {lines: [{line: a, other: b}]} => lines[0].other: the description has no such field
+        {lines: [{}]} => lines[0].line: it is not given
+        {lines: a} => lines[0]: the description has no way to write it
         {} => lines: nothing is given, and 0 elements follows from the rest
         [a] => its fields are given by their names
         "#,
     );
 }
 
-/// A text is the same to the last byte with what its values do not say, and
-/// another that is worth the same without.
+/// The first value that a text is not worth, though it was asked for.
+#[test]
+fn the_first_value_that_differs_is_told_by_its_path() {
+    let library = known::json();
+    let lowered = lower(&library).unwrap();
+    let writer = Writer::new(&library, &lowered, Vec::new());
+    let lines = r#"
+        [1, two, {a: null}] => [1,"two",{"a":null}] => the same
+        {a: 1, b: null, c: 2} => {"a":1,"c":2} => the same
+        1 => "1" => : 1, is 1
+        {a: {b c: [x, [1, 2]]}} => {"a":{"b c":["x",[1,3]]}} => a.b c[1][1]: 2, is 3
+        {a: [1, 2]} => {"a":[1]} => a: 2 elements, is 1 elements
+        {a: 1, b: {}} => {"a":1,"b":{"c":0}} => b.c: nothing, is 0
+        {a: 1, b: 2} => {"a":1} => b: 2, is nothing
+        {a: 1, b: 2} => {"b":2,"a":1} => a: 1, is nothing
+        [{a: x}, {a: y}] => [{"a":"x"},{"b":"y"}] => [1].a: y, is nothing
+    "#;
+    table(lines, |cells| {
+        let [values, text] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let given = given::values(values).unwrap().values;
+        let made = writer.make(&given, None).unwrap();
+        let fields = run(&lowered.plan, text.as_bytes()).unwrap().unwrap();
+        let read = contents(&lowered, &fields, text.as_bytes()).unwrap();
+        match made.same(&given, read.root()) {
+            Ok(others) => format!("the same{}", ".".repeat(others.len())),
+            Err(other) => format!("{}: {}, is {}", other.path, other.given, other.is),
+        }
+    });
+}
+
 /// A word with no `;` after it is written as it is. What did not do in one
 /// alternative, where a `;` comes, may do in the next one.
 #[test]
@@ -169,6 +224,61 @@ fn what_was_wrong_in_an_alternative_is_tried_again_in_another() {
     );
 }
 
+/// A constant is what the description says, whether it has a name or not and
+/// whether it is given or not. Another is refused by its name. This is the
+/// same of a text and of what is none, whoever writes it.
+#[test]
+fn a_constant_is_written_whether_it_is_given_or_not() {
+    let letters = What::Text(Text::Run {
+        set: ByteSet::span(b'a', b'z'),
+        min: 1,
+        max: None,
+    });
+    let of = |first: Attr| {
+        let text = vec![first.clone(), named("w", letters.clone()), literal("\n")];
+        let none = vec![first, named("w", number("u1"))];
+        [text, none].map(|seq| Library::alone(ty("t", seq)))
+    };
+    let [text, none] = of(named("m", literal("#a\n").what));
+    let [text_unnamed, none_unnamed] = of(literal("#a\n"));
+    let of = [
+        ("text", text),
+        ("text, no name", text_unnamed),
+        ("none", none),
+        ("none, no name", none_unnamed),
+    ];
+    let engines = [Engine::Reference, Engine::Compiled];
+    let of = of.map(|(of, library)| {
+        let parsers = engines.map(|engine| Parser::new(&library, engine).unwrap());
+        (of, parsers)
+    });
+    table(
+        r##"
+        text => {w: ab} => `#a\nab\n`
+        => {m: "#a\n", w: ab} => `#a\nab\n`
+        => {w: ab, m: "#a\n"} => `#a\nab\n`
+        => {m: "#b\n", w: ab} => m: it is always "#a\n"
+        => {m: "#a\n"} => w: it is not given
+        text, no name => {w: ab} => `#a\nab\n`
+        => {m: "#a\n", w: ab} => m: the description has no such field
+        none => {w: 97} => `#a\na`
+        => {m: 23610a, w: 97} => `#a\na`
+        => {w: 97, m: 23610a} => `#a\na`
+        => {m: 23620a, w: 97} => m: it is always "#a\n"
+        none, no name => {w: 97} => `#a\na`
+        => {m: 23610a, w: 97} => m: the description has no such field
+        "##,
+        |cells| {
+            let (_, parsers) = of.iter().find(|(name, _)| *name == cells[0]).unwrap();
+            let [one, other] = parsers.each_ref().map(|parser| made(parser, cells[1]));
+            assert_eq!(one, other, "{cells:?}");
+            one
+        },
+    );
+}
+
+/// A text is the same to the last byte with what its values do not say, and
+/// another that is worth the same without.
 #[test]
 fn a_text_that_is_read_is_written_again() {
     let of = [

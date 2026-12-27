@@ -285,11 +285,11 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
         names
     };
     for (name, expected) in [
-        ("png", &[][..]),
+        ("png", &[""; 0][..]),
         ("json", &[]),
         ("yaml", &[]),
         ("lines", &[]),
-        ("record in json", &["enrich/layer that is json"]),
+        ("record in json", &[]),
         ("names", &[]),
         ("part known", &[]),
         ("lists", &[]),

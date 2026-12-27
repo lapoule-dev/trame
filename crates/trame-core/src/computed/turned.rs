@@ -19,7 +19,7 @@ pub(super) const FAR: usize = 64;
 /// How a field of a run was read.
 #[derive(Clone, Copy)]
 pub(crate) struct Read<'a> {
-    held: Holding<'a>,
+    pub(super) held: Holding<'a>,
     /// Whether it is all the elements of a repeated field.
     pub array: bool,
 }
@@ -38,6 +38,22 @@ impl<'a> Read<'a> {
         self.held
     }
 }
+
+/// A field of a run that something may be said of.
+#[derive(Clone, Copy)]
+pub(crate) struct Met<'a> {
+    /// Its place among those of the run.
+    pub index: usize,
+    pub read: Read<'a>,
+    /// Which element of a list the structure is that holds it.
+    pub(super) holder: Option<usize>,
+    /// Whether it is a structure, some of whose fields may not be there.
+    pub(super) lacks: bool,
+}
+
+/// The fields of a run that something may be said of, in their order. What is
+/// not said of the first structure is asked of it too, which is no field.
+pub(crate) type Reads<'a> = Vec<Met<'a>>;
 
 /// A field that holds a number, by its place among those of the run, and
 /// which of its numbers for an array of numbers that is one field.
@@ -172,9 +188,35 @@ struct Digits {
 }
 
 impl<'a> Values<'a, Spans<'a>> {
+    /// All the fields of the run that a type of the description holds.
+    pub(crate) fn all_met(&self) -> Reads<'a> {
+        let reads = self.all_read();
+        let structures = self.structures.borrow();
+        let met = |(index, read): (usize, &Option<Read<'a>>)| {
+            let read = (*read)?;
+            let by = (read.held.by as usize).checked_sub(1);
+            let by = by.and_then(|by| reads.get(by)?.as_ref());
+            Some(Met {
+                index,
+                read,
+                holder: by.and_then(|by| by.held.index),
+                lacks: structures.get(index as At + 1).is_some(),
+            })
+        };
+        reads.iter().enumerate().filter_map(met).collect()
+    }
+
     /// How each field of the run was read, in their order: nothing for what
     /// no type of the description holds, as the pieces of a text.
     pub(crate) fn all_read(&self) -> Vec<Option<Read<'a>>> {
+        self.all_known().0
+    }
+
+    /// The same, with the first structure that there was no step left to
+    /// know the type of, where there is one: it is not known for what it is,
+    /// and neither may be those after it.
+    pub(crate) fn all_known(&self) -> (Vec<Option<Read<'a>>>, Option<usize>) {
+        let mut lost = None;
         let spans = self.source();
         let count = spans.recorded().spans.len();
         let mut reads: Vec<Option<Read<'a>>> = vec![None; count];
@@ -199,7 +241,7 @@ impl<'a> Values<'a, Spans<'a>> {
                     Some(Holding { index, ..read.held })
                 }
                 None => {
-                    let ty = self.structures.borrow().get(&by).map(|one| one.ty);
+                    let ty = self.structures.borrow().get(by).map(|one| one.ty);
                     ty.and_then(|ty| {
                         let place = *places
                             .entry((ty, span.field))
@@ -223,12 +265,16 @@ impl<'a> Values<'a, Spans<'a>> {
             };
             let array = held.attr.repeat.is_some() && held.index.is_none();
             if let (false, Some(Held::Structure(ty))) = (array, spans.held(at)) {
-                // One whose type is not known holds fields of none.
+                // One whose type is not known holds fields of none. Who has
+                // to know them all asks for the one that took the last step.
                 let _ = self.settle(|| self.open(at, held, ty));
+                if lost.is_none() && self.gave_up() {
+                    lost = Some(index);
+                }
             }
             reads[index] = Some(Read { held, array });
         }
-        reads
+        (reads, lost)
     }
 
     /// The place in its type of the field that is at `at`.
@@ -642,7 +688,7 @@ impl<'a> Values<'a, Spans<'a>> {
 
     /// The same for a member of a structure.
     fn leads_to(&self, at: At, name: &str) -> Leads<'a> {
-        let Some(one) = self.structures.borrow().get(&at).copied() else {
+        let Some(one) = self.structures.borrow().get(at).copied() else {
             return Leads::Nowhere;
         };
         let ty = self.ty(one.ty);

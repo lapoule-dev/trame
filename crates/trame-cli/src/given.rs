@@ -8,6 +8,8 @@ use trame_core::hash::Hash;
 use trame_core::write::{Comes, DEEPEST, Gap, Left, Piece, Put, Rest, Run};
 use trame_ksy::yaml::{self, Yaml};
 
+mod json;
+
 /// The name under which what no value says of a structure stands beside its
 /// values. No field has it: none starts with an underscore, but for those
 /// that have no name.
@@ -23,10 +25,12 @@ pub struct Given {
 /// The values that a text holds. What a number, a name or bytes are written
 /// as is left as it is: the field that takes it says what it reads.
 pub fn values(text: &str) -> Result<Given, String> {
-    let held = yaml::load_to(text, DEEPEST).map_err(|error| error.to_string())?;
-    let mut values = value(&held)?;
+    let mut values = match json::values(text) {
+        Some(values) => values,
+        None => by_yaml(text)?,
+    };
     let mut rest = Rest {
-        long: 0,
+        long: None,
         encoded: Vec::new(),
         left: Left::default(),
         other: None,
@@ -51,7 +55,7 @@ pub fn values(text: &str) -> Result<Given, String> {
 /// there under [`REST`].
 pub fn comes(text: &str) -> Result<Comes, String> {
     let held = yaml::load_to(text, DEEPEST).map_err(|error| format!("not JSON: {error}"))?;
-    let mut held = Put::List(vec![value(&held)?]);
+    let mut held = Put::List(vec![value(&held)?].into());
     let mut left = Left::default();
     beside(&mut held, &mut left);
     let Put::List(mut all) = held else {
@@ -88,6 +92,8 @@ fn beside(value: &mut Put, left: &mut Left) {
         }
     };
     match value {
+        // What no value says of a number is said by what holds it.
+        Put::List(items) if items.is_numbers() => {}
         Put::List(items) => {
             let all = items.iter_mut().enumerate();
             all.for_each(|(index, one)| of(index, one, left));
@@ -102,6 +108,11 @@ fn beside(value: &mut Put, left: &mut Left) {
 
 /// It nests no deeper than what reads the text lets it
 /// ([`DEEPEST`]).
+/// The values of a text that may be YAML, or why it has none.
+fn by_yaml(text: &str) -> Result<Put, String> {
+    value(&yaml::load_to(text, DEEPEST).map_err(|error| error.to_string())?)
+}
+
 fn value(held: &Yaml) -> Result<Put, String> {
     Ok(match held {
         Yaml::Seq(items) => Put::List(items.iter().map(value).collect::<Result<_, _>>()?),
@@ -262,7 +273,7 @@ fn hex(bytes: &[u8]) -> String {
 fn own(left: &Left, root: Option<&Rest>, written: &[String], unheld: &[String]) -> String {
     let mut all = Vec::new();
     if let Some(Rest { long, encoded, .. }) = root {
-        all.push(format!(r#""size":{long}"#));
+        all.extend(long.map(|long| format!(r#""size":{long}"#)));
         let encoded = encoded.iter();
         let encoded: Vec<String> = encoded
             .map(|(of, bytes)| format!(r#"{{"of":"{of}","bytes":"{}"}}"#, hex(bytes)))
@@ -372,7 +383,7 @@ fn said(items: &mut Vec<(String, Put)>, at: usize, root: Option<&mut Rest>) -> O
         return None;
     };
     let mut of = Rest {
-        long: 0,
+        long: None,
         encoded: Vec::new(),
         left: Left::default(),
         other: None,
@@ -414,7 +425,7 @@ fn said(items: &mut Vec<(String, Put)>, at: usize, root: Option<&mut Rest>) -> O
                 }
             }
             _ if root.is_none() => return None,
-            "size" => of.long = number(value)?,
+            "size" => of.long = Some(number(value)?),
             "encoded" => {
                 let one = |one: &Put| Some((hash(part(one, "of")?)?, bytes(part(one, "bytes")?)?));
                 of.encoded = list(value)?.iter().map(one).collect::<Option<_>>()?;

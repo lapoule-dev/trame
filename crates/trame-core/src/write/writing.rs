@@ -24,7 +24,7 @@ use crate::computed::{Member, Table, name_of};
 use crate::encoding::Encoding;
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
-use crate::lower::{Lowered, Reading, Sizes, bytes_for};
+use crate::lower::{Lowered, Reading, Sizes, bytes_for, trees};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Endian, Enum, Extent, InstanceBody, Library, Number, Process, Repeat, Size, Terminator,
@@ -132,6 +132,9 @@ pub struct One {
     pub cond: Option<Num>,
     /// The number of the field of the whole, for one that is repeated.
     pub array: Option<usize>,
+    /// Whether it is a list that ends at one of its elements: it has one at
+    /// least.
+    pub ends_at_one: bool,
     pub item: Item,
 }
 
@@ -341,6 +344,10 @@ const WHOLE: Ends = Ends::After(0);
 
 impl Writing {
     pub fn of(library: &Library, lowered: &Lowered) -> Writing {
+        // The types that `make` gives the values of are those of what the
+        // fields are read from.
+        let read = trees::spoken(library);
+        let library = read.as_ref().unwrap_or(library);
         let tree = Tree::with_opaque(library);
         let count = tree.nodes().len();
         let tables = (0..count).map(|ty| {
@@ -422,7 +429,7 @@ impl Writing {
 
 struct Making<'t, 'a> {
     tree: &'t Tree<'a>,
-    tables: Vec<Table<'a>>,
+    tables: Vec<Table>,
     fields: Fields,
     typing: Typing<'a>,
     lowered: &'a Lowered,
@@ -607,7 +614,7 @@ impl<'a> Making<'_, 'a> {
         let chooses = chooses.filter(|(_, endian)| matches!(endian, Endian::Switch(_)));
         Rule {
             path: self.tree.path(ty),
-            key: Hash::of(&[b"trame writing 1\0", &written[..]].concat()),
+            key: Hash::of(&[b"trame writing 2\0", &written[..]].concat()),
             size: written.len(),
             body,
             is_code,

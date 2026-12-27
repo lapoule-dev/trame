@@ -415,7 +415,7 @@ fn change(
             new.push(items[nth].clone());
         }
     }
-    *items = new;
+    *items = new.into();
     true
 }
 

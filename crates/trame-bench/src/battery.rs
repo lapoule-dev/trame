@@ -1,0 +1,36 @@
+//! A battery of generated formats, each with its truth, and the measure of
+//! a search on it (brief, section 9).
+//!
+//! - [`rng`]: the numbers that all of it is drawn from, by a seed;
+//! - [`say`], [`values`], [`ways`]: what descriptions and values are made
+//!   with;
+//! - [`piece`]: some fields of a structure with what draws their values;
+//! - [`families`]: a piece for each construct that makes a format hard to
+//!   find;
+//! - [`format`]: a format, its truth and its files;
+//! - [`labels`]: what is known of each byte of a file;
+//! - [`wrong`]: files that are almost of a format;
+//! - [`none`]: files that are of no format;
+//! - [`table`]: the formats of the battery;
+//! - [`written`]: a battery written to a directory;
+//! - [`measure`]: what is measured of a description against the truth;
+//! - [`run`]: the search run on a battery that was written, and measured.
+//!
+//! No format of the battery is an existing one. The two syntaxes of text
+//! that the model knows as descriptions are the truth of the formats of
+//! text that hold records in them ([`families::text`]).
+
+pub mod families;
+pub mod format;
+pub mod labels;
+pub mod measure;
+pub mod none;
+pub mod piece;
+pub mod rng;
+pub mod run;
+pub mod say;
+pub mod table;
+pub mod values;
+pub mod ways;
+pub mod written;
+pub mod wrong;

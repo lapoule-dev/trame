@@ -1,6 +1,9 @@
 //! The bytes of one field, from its value.
 
-use super::Put;
+use std::borrow::Cow;
+
+use super::make::no_room;
+use super::{List, Put};
 use crate::contents::kept;
 use crate::encoding::Charset;
 use crate::lower::{Cut, Field, Lowered, Reading};
@@ -37,10 +40,10 @@ pub(super) fn bytes(
     }
     let written = alone(lowered, field, value)?;
     let written = match &field.reading {
-        Reading::Bytes(cut) | Reading::Text { cut, .. } => in_room(&written, old, cut)?,
+        Reading::Bytes(cut) | Reading::Text { cut, .. } => in_room(&written, old, cut)?.into(),
         _ => written,
     };
-    Ok((written, None))
+    Ok((written.into_owned(), None))
 }
 
 /// How many bits the number of a field takes.
@@ -53,29 +56,43 @@ pub(super) fn width(field: &Field) -> Option<u32> {
 }
 
 /// The bytes of a field that takes whole ones, where there was none: in a
-/// room of so many bytes, when that is known.
-pub(super) fn fresh(
+/// room of so many bytes, when that is known. What fills it after the value
+/// is said by no value: it is taken from how many such bytes may still be
+/// made, which comes with the room, and is refused when they are fewer.
+pub(super) fn fresh<'v>(
     lowered: &Lowered,
     field: &Field,
-    value: &Put,
-    room: Option<usize>,
-) -> Result<Vec<u8>, String> {
-    let value = alone(lowered, field, value)?;
+    value: &'v Put,
+    room: Option<(usize, &mut usize)>,
+) -> Result<Cow<'v, [u8]>, String> {
+    let mut bytes = alone(lowered, field, value)?;
     let (Reading::Bytes(cut) | Reading::Text { cut, .. }) = &field.reading else {
-        return Ok(value);
+        return Ok(bytes);
     };
-    let mut bytes = value.clone();
-    let left = room.map(|room| room.saturating_sub(value.len()));
+    if *cut == Cut::default() {
+        return Ok(bytes);
+    }
+    let count = bytes.len();
+    let (left, most) = match room {
+        Some((room, most)) => (Some(room.saturating_sub(count)), Some(most)),
+        None => (None, None),
+    };
+    let mut after = Vec::new();
     if let Some(ender) = cut.terminator.filter(|ender| !ender.included) {
-        let end = vec![ender.byte; usize::from(ender.width.max(1))];
-        let long = left.map_or(end.len(), |left| left.min(end.len()));
-        bytes.extend(&end[..long]);
+        let long = usize::from(ender.width.max(1));
+        after.resize(left.map_or(long, |left| left.min(long)), ender.byte);
     }
     let rest = cut.pad.or(cut.terminator.map(|ender| ender.byte));
-    if let (Some(room), Some(rest)) = (room, rest) {
-        bytes.resize(room.max(bytes.len()), rest);
+    if let (Some(left), Some(most), Some(rest)) = (left, most, rest) {
+        // Before one of them is made.
+        *most = most.checked_sub(left).ok_or_else(|| no_room(left, *most))?;
+        after.resize(left.max(after.len()), rest);
     }
-    match kept(&bytes, cut) == value {
+    if !after.is_empty() {
+        bytes.to_mut().extend(after);
+    }
+    // What is kept of them is what they start with.
+    match kept(&bytes, cut).len() == count {
         true => Ok(bytes),
         false => Err(CUT.into()),
     }
@@ -84,10 +101,10 @@ pub(super) fn fresh(
 const CUT: &str = "it would end before its end, at a terminator or as padding";
 
 /// The bytes of a value by itself.
-fn alone(lowered: &Lowered, field: &Field, value: &Put) -> Result<Vec<u8>, String> {
+fn alone<'v>(lowered: &Lowered, field: &Field, value: &'v Put) -> Result<Cow<'v, [u8]>, String> {
     Ok(match &field.reading {
-        Reading::Number(prim) => number(lowered, field, *prim, value)?,
-        Reading::Bytes(_) => as_bytes(value).ok_or(match value {
+        Reading::Number(prim) => number(lowered, field, *prim, value)?.into(),
+        Reading::Bytes(_) => bytes_in(value).ok_or(match value {
             Put::Said(_) | Put::Word(_) => "bytes are written in hexadecimal",
             _ => "bytes are asked for",
         })?,
@@ -95,12 +112,13 @@ fn alone(lowered: &Lowered, field: &Field, value: &Put) -> Result<Vec<u8>, Strin
             let name = encoding.as_ref().map_or("no encoding", Charset::name);
             let Some(text) = value.as_text() else {
                 // One that is not text in its encoding.
-                return undecoded(value).ok_or("a text is asked for".into());
+                return undecoded_in(value).ok_or("a text is asked for".into());
             };
             let known = encoding.as_ref().and_then(Charset::known);
-            known
-                .and_then(|known| known.encode(text))
+            let bytes = known.and_then(|known| known.encode(text));
+            bytes
                 .ok_or_else(|| format!("{name} does not write this text in one way"))?
+                .into()
         }
         Reading::Structure | Reading::Array | Reading::Column { .. } => {
             return Err("it holds others: change one of them".into());
@@ -130,19 +148,40 @@ pub(super) fn part<'p>(value: &'p Put, name: &str) -> Option<&'p Put> {
 
 /// The bytes of a text that is told by its encoding and its bytes.
 pub(super) fn undecoded(value: &Put) -> Option<Vec<u8>> {
+    undecoded_in(value).map(Cow::into_owned)
+}
+
+/// Those bytes: its own when it is told by them.
+pub(super) fn undecoded_in(value: &Put) -> Option<Cow<'_, [u8]>> {
     part(value, "encoding")?;
-    as_bytes(part(value, "bytes")?)
+    bytes_in(part(value, "bytes")?)
+}
+
+/// Why bytes that are always these are no others.
+pub(super) fn always(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => format!("it is always {text:?}"),
+        Err(_) => {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("it is always {hex}")
+        }
+    }
 }
 
 /// A value as bytes.
 pub(super) fn as_bytes(value: &Put) -> Option<Vec<u8>> {
+    bytes_in(value).map(Cow::into_owned)
+}
+
+/// A value as bytes: its own when it is that.
+pub(super) fn bytes_in(value: &Put) -> Option<Cow<'_, [u8]>> {
     if let Put::Bytes(bytes) = value {
-        return Some(bytes.clone());
+        return Some(bytes.into());
     }
     let text = value.written()?;
     let mut bytes = Vec::new();
     let hex = trame_codec::decode(Codec::Hex, text.as_bytes(), text.len(), &mut bytes);
-    hex.ok().map(|_| bytes)
+    hex.ok().map(|_| bytes.into())
 }
 
 /// A value as a whole number, when it takes no name: that of one that is
@@ -203,27 +242,47 @@ fn number(lowered: &Lowered, field: &Field, prim: Prim, value: &Put) -> Result<V
 /// The bytes of numbers that follow one another, at once. Nothing when one of
 /// them is told in another way than as a number, in digits of ten for a whole
 /// one, or does not fit: each by itself then says.
-pub(super) fn column<'p>(prim: Prim, values: impl Iterator<Item = &'p Put>) -> Option<Vec<u8>> {
+///
+/// Numbers that are kept as this type has them are those bytes.
+pub(super) fn column(prim: Prim, values: &List) -> Option<Cow<'_, [u8]>> {
     let mut bytes = Vec::new();
-    let written = match prim.kind() {
-        Kind::Float => {
+    let is_float = prim.kind() == Kind::Float;
+    if let Some((column, is_in_digits)) = values.numbers() {
+        // A value says that a float is no number, and not which of these.
+        if column.prim() == prim && !column.has_nan() {
+            return Some(Cow::Borrowed(column.bytes()));
+        }
+        let written = match (column.floats(), is_float) {
+            (Some(all), true) => prim.write_floats(&all, &mut bytes),
+            (None, false) => prim.write_wholes(&column.wholes()?, &mut bytes),
+            // In digits, one is the float next to it.
+            (None, true) if is_in_digits => {
+                let all = column.wholes()?.into_iter();
+                prim.write_floats(&all.map(|one| one as f64).collect::<Vec<_>>(), &mut bytes)
+            }
+            _ => return None,
+        };
+        return written.ok().map(|()| Cow::Owned(bytes));
+    }
+    let written = match is_float {
+        true => {
             let float = |value: &Put| match value {
                 Put::Float(number) => Some(*number),
                 value => value.written()?.parse().ok(),
             };
-            let all: Vec<f64> = values.map(float).collect::<Option<_>>()?;
+            let all: Vec<f64> = values.iter().map(float).collect::<Option<_>>()?;
             prim.write_floats(&all, &mut bytes)
         }
-        _ => {
+        false => {
             let whole = |value: &Put| match value {
                 Put::Int(number) => i64::try_from(*number).ok(),
                 value => value.written()?.parse().ok(),
             };
-            let all: Vec<i64> = values.map(whole).collect::<Option<_>>()?;
+            let all: Vec<i64> = values.iter().map(whole).collect::<Option<_>>()?;
             prim.write_wholes(&all, &mut bytes)
         }
     };
-    written.ok().map(|()| bytes)
+    written.ok().map(|()| Cow::Owned(bytes))
 }
 
 fn does_not_fit(number: i128, prim: Prim) -> String {

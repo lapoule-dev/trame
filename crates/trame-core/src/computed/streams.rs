@@ -47,9 +47,9 @@
 //!   several valid values, by an instance read at a position that a
 //!   sequence asks for, or by a structure beside.
 
-use std::collections::HashMap;
 use std::ops::Range;
 
+use super::about::MayAsk;
 use super::names::{asked_by, each_name, name_of};
 use super::spans::Spans;
 use super::still::not_yet;
@@ -491,7 +491,7 @@ impl<'a, S: Source> Values<'a, S> {
         }
         let ty = self.ty(self.structure(at).ty);
         let naming = self.naming(&ty.instances[index].id);
-        let through = |name: &&str| self.known.asked(name) == Some(true);
+        let through = |name: &String| self.known.asked(name) == Some(true);
         let look = Look {
             item: Item::Value(at, index),
             // What an instance that was read asked for does not show.
@@ -543,7 +543,7 @@ impl<'a, S: Source> Values<'a, S> {
             Ok((start, self.past(spans, found, held)?))
         };
         let by = by.ok_or_else(|| asked_when("pos"))?;
-        let all: Result<Vec<_>, _> = by.into_iter().map(one).collect();
+        let all: Result<Vec<_>, _> = by.iter().copied().map(one).collect();
         Ok(all?
             .into_iter()
             .filter(|(start, end)| *start != end.at)
@@ -849,7 +849,7 @@ struct Look<'l> {
     /// Whether it may be asked for without being seen.
     hidden: bool,
     /// The names that may ask for it ([`Values::naming`]).
-    naming: &'l HashMap<&'l str, bool>,
+    naming: &'l MayAsk,
     /// Whether something that is read in a structure inside may ask for it.
     inside: bool,
     /// How many structures the one that is walked along is inside of.
@@ -930,22 +930,46 @@ fn is_number(reading: &Reading) -> bool {
 
 /// Whether a field that a choice took is read as its bytes stand, though
 /// something decodes them: a number or a string.
-fn is_undecoded(reading: &Reading) -> bool {
+pub(super) fn is_undecoded(reading: &Reading) -> bool {
     is_number(reading) || matches!(reading, Reading::Text { .. })
+}
+
+/// How the bytes of a field are decoded before something is read of them
+/// ([`Attr::is_decoded`], [`Attr::is_layered`]), and by how many decoders: a
+/// `process` and each layer.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Decoding {
+    pub is_decoded: bool,
+    is_layered: bool,
+    decoders: usize,
+}
+
+impl Decoding {
+    pub(super) fn of(attr: &Attr) -> Decoding {
+        Decoding {
+            is_decoded: attr.is_decoded(),
+            is_layered: attr.is_layered(),
+            decoders: usize::from(attr.process.is_some()) + attr.layers.len(),
+        }
+    }
 }
 
 /// The addresses that a field takes, in the stream it is read from.
 pub(super) fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<Range<u64>> {
+    taken(spans, at, Decoding::of(attr))
+}
+
+/// The same, by how the field is decoded.
+pub(super) fn taken(spans: &Spans, at: At, decoding: Decoding) -> Option<Range<u64>> {
     let undecoded = (spans.field(at)).is_some_and(|field| is_undecoded(&field.reading));
     // A layer decodes these too.
-    if !attr.is_decoded() || undecoded && !attr.is_layered() {
+    if !decoding.is_decoded || undecoded && !decoding.is_layered {
         return Some(spans.range(at));
     }
     let mut range = spans.decoded_from(at)?;
     // Each of what decodes it, but the last, gave a stream that the next one
     // read.
-    let decoders = usize::from(attr.process.is_some()) + attr.layers.len();
-    for _ in 1..decoders {
+    for _ in 1..decoding.decoders {
         let read = stream_at(spans.recorded().streams, range.start)?;
         range = read.read.clone();
     }

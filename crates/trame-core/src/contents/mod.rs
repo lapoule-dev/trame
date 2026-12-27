@@ -30,7 +30,7 @@ mod hold;
 mod leaf;
 mod mean;
 mod pass;
-mod print;
+pub(crate) mod print;
 mod shown;
 mod walk;
 

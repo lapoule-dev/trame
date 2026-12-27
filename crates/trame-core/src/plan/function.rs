@@ -51,6 +51,7 @@
 //! reads and those it gives. It runs on the stack of the run, which may be
 //! deep: one that needs much of it takes a thread of its own.
 
+use super::nodes::{Sort, is_own};
 use super::reader::TypeMaker;
 use super::run::Recorded;
 use super::stream::bytes_at;
@@ -341,6 +342,29 @@ pub trait Trees: Send + Sync {
         at: u32,
         steps: &mut u64,
     ) -> Option<Result<Contents<'a>, Unhanded>>;
+
+    /// What a field of the plan is in the tree of a syntax, for what a plan
+    /// asks of such a tree ([`nodes`](super::nodes)). Nothing for a field
+    /// that is no value of one, and for all of them when nothing is known
+    /// of trees.
+    fn sort(&self, field: u32) -> Option<Sort> {
+        let _ = field;
+        None
+    }
+
+    /// What the leaf of such a tree at a place of the run is worth, as the
+    /// data of the file has it, or why it is worth nothing. What it takes is
+    /// taken from the `steps` that are left: nothing is given when they are
+    /// too few.
+    fn worth<'a>(
+        &'a self,
+        run: SoFar<'a>,
+        at: usize,
+        steps: &mut u64,
+    ) -> Option<Result<Contents<'a>, String>> {
+        let _ = (run, at, steps);
+        Some(Err("nothing tells what a tree holds".into()))
+    }
 }
 
 /// Why a function is not called with what it is to be handed.
@@ -406,6 +430,36 @@ pub(super) fn handed<'a>(
                 })?
             }
         });
+    }
+    Ok(found)
+}
+
+/// What the run answers itself is handed ([`nodes`](super::nodes)): a text
+/// that stands in the run is looked for as for any other function, so that a
+/// key is what it is whether the plan writes it or the file does. The rest is
+/// as it was: a structure is told there by its place.
+pub(super) fn with_texts<'a>(
+    run: SoFar<'a>,
+    functions: &'a Functions,
+    args: &[Handed<'a>],
+    left: &mut u64,
+) -> Result<Vec<Handed<'a>>, Not> {
+    let text = Held {
+        lists: 0,
+        each: Each::Str,
+    };
+    let mut found = Vec::with_capacity(args.len());
+    for (place, arg) in args.iter().enumerate() {
+        if !matches!(arg, Handed::Held { of, .. } if *of == text) {
+            found.push(arg.clone());
+            continue;
+        }
+        let one = handed(run, functions, std::slice::from_ref(arg), left);
+        let one = one.map_err(|not| match not {
+            Not::There(_, why) => Not::There(place, why),
+            not => not,
+        })?;
+        found.extend(one.into_iter().map(Handed::Known));
     }
     Ok(found)
 }
@@ -555,6 +609,11 @@ impl Functions {
         self
     }
 
+    /// What tells the data of the structures, when something does.
+    pub(super) fn trees(&self) -> Option<&dyn Trees> {
+        self.trees.as_deref()
+    }
+
     /// Whether there is a function of that name.
     pub fn has(&self, name: &str) -> bool {
         self.makers.contains_key(name)
@@ -701,7 +760,8 @@ impl Plan {
     /// Call it on checked plans only: it recurses as deep as they nest.
     pub fn functions(&self) -> Vec<Called<'_>> {
         self.called(|decoder| match decoder {
-            Decoder::Function { name, .. } => Some(name),
+            // Those that a run answers itself are given by nobody.
+            Decoder::Function { name, .. } if !is_own(name) => Some(name),
             _ => None,
         })
     }

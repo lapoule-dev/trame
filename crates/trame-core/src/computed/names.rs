@@ -6,10 +6,11 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+use super::about::{About, MayAsk, Works};
 use super::quick::Numbers;
 use super::{Evaluated, Handle, NONE, NOTHING, Place, Source, Values, When, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
-use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one};
+use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one, trees};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Switch,
@@ -22,6 +23,10 @@ use crate::typing::{self, Typing};
 /// read.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
+    /// The library as its fields are read from it, where that is not the one
+    /// that was given: all that is known here is of this one
+    /// ([`Known::library`]).
+    read: Option<Arc<Library>>,
     /// Those of each type, as [`Tree`] lists the types: by their places among
     /// the instances that it has.
     computed: Vec<Box<[usize]>>,
@@ -55,19 +60,61 @@ pub struct Known {
     /// a structure of it was met.
     numbers: Vec<OnceLock<Arc<Numbers>>>,
     by_name: bool,
+    /// What follows from the library, once something asks for it: the same
+    /// for all that are made of this one.
+    about: Arc<About>,
+}
+
+/// What the lowering wrote of a library before it was read, when it did.
+fn as_read(library: &Library) -> Option<Arc<Library>> {
+    trees::spoken(library).map(Arc::new)
 }
 
 impl Known {
     /// What is known of a library, `lowered` being what reads its files.
     /// Nothing when none of its types has a computed instance.
     pub fn of(library: &Library, lowered: &Lowered) -> Option<Known> {
+        let read = as_read(library);
+        let library = read.as_deref().unwrap_or(library);
         let tree = Tree::new(library);
-        let mut known = Known::named_in(library, &tree);
-        if known.computed.iter().all(|computed| computed.is_empty()) {
-            return None;
-        }
-        known.holders = Known::holders(&tree, lowered);
-        Some(known)
+        let known = Known::named_in(library, &tree, &lowered.unread);
+        let computes = known.computed.iter().any(|computed| !computed.is_empty());
+        let known = computes.then(|| known.held(&tree, lowered))?;
+        Some(Known { read, ..known })
+    }
+
+    /// The same, whatever its types compute.
+    pub fn whole(library: &Library, lowered: &Lowered) -> Known {
+        let read = as_read(library);
+        let library = read.as_deref().unwrap_or(library);
+        let tree = Tree::new(library);
+        let known = Known::named_in(library, &tree, &lowered.unread).held(&tree, lowered);
+        Known { read, ..known }
+    }
+
+    /// The library that all of this is of, and that every value is worked out
+    /// with ([`Values::new`]): the one that it was made for, `given` here, or
+    /// what the lowering wrote of it where it speaks of the trees of syntaxes
+    /// ([`trees::spoken`]). The fields of the plan are of that one, and so are
+    /// the numbers of the types and the places of the instances: nothing goes
+    /// from them to the types of another.
+    pub fn library<'k>(&'k self, given: &'k Library) -> &'k Library {
+        self.read.as_deref().unwrap_or(given)
+    }
+
+    fn held(self, tree: &Tree<'_>, lowered: &Lowered) -> Known {
+        let holders = Known::holders(tree, lowered);
+        Known { holders, ..self }
+    }
+
+    /// What was worked out so far of the library alone: for the tests of that
+    /// work.
+    pub fn works(&self) -> Works {
+        self.about.works()
+    }
+
+    pub(super) fn about(&self) -> &About {
+        &self.about
     }
 
     /// The type that holds each field of a plan. The plan names each field by
@@ -84,7 +131,7 @@ impl Known {
 
     /// The same, over data that no plan is known to have read.
     pub fn alone(library: &Library) -> Known {
-        Known::named_in(library, &Tree::new(library))
+        Known::named_in(library, &Tree::new(library), &[])
     }
 
     /// The same, for files whose first type is given these values for its
@@ -118,10 +165,11 @@ impl Known {
         self.given.get(index)
     }
 
-    fn named_in(library: &Library, tree: &Tree) -> Known {
+    fn named_in(library: &Library, tree: &Tree, unread: &[String]) -> Known {
         let mut known = Known {
             floats: float_sides(library, tree),
             numbers: vec![OnceLock::new(); tree.nodes().len()],
+            about: Arc::new(About::new(tree, unread)),
             ..Known::default()
         };
         let mut instances: HashMap<&str, Vec<&Instance>> = HashMap::new();
@@ -181,7 +229,7 @@ impl Known {
 
     /// Whether an expression of a type is the side of a `?:` that is a
     /// float where the other is an integer.
-    fn is_float_side(&self, ty: usize, expr: &Expr) -> bool {
+    pub(super) fn is_float_side(&self, ty: usize, expr: &Expr) -> bool {
         !self.floats.is_empty() && self.floats.contains(&(ty, expr.to_string()))
     }
 
@@ -492,15 +540,18 @@ pub(super) fn asked_by(attr: &Attr) -> Asked<'_> {
     asked
 }
 
-/// The instances of a library that name each name.
-pub(super) type Naming<'a> = HashMap<&'a str, Vec<&'a Instance>>;
+/// The names of the instances of a library that name each name, and whether
+/// each is one that is read.
+pub(super) type Naming = HashMap<String, Vec<(String, bool)>>;
 
-pub(super) fn naming<'a>(tree: &Tree<'a>) -> Naming<'a> {
+pub(super) fn naming(tree: &Tree<'_>) -> Naming {
     let mut naming: Naming = HashMap::new();
     for one in tree.nodes().iter().flat_map(|node| &node.ty.instances) {
+        let is_read = matches!(one.body, InstanceBody::Read { .. });
         for expr in asked_by_instance(one) {
             each_name(expr, &mut |name, _| {
-                naming.entry(name).or_default().push(one)
+                let all = naming.entry(name.to_string()).or_default();
+                all.push((one.id.clone(), is_read));
             });
         }
     }
@@ -510,21 +561,18 @@ pub(super) fn naming<'a>(tree: &Tree<'a>) -> Naming<'a> {
 /// The names of the instances that may ask for one of this name, itself
 /// included, through others or not, and whether each is one that is read or
 /// may ask through one that is.
-pub(super) fn may_ask<'a>(naming: &Naming<'a>, name: &'a str) -> HashMap<&'a str, bool> {
-    let mut found = HashMap::from([(name, false)]);
+pub(super) fn may_ask(naming: &Naming, name: &str) -> MayAsk {
+    let mut found = HashMap::from([(name.to_string(), false)]);
     let mut left = vec![name];
     while let Some(name) = left.pop() {
         let through = found[name];
-        for one in naming.get(name).into_iter().flatten() {
-            let read = through || matches!(one.body, InstanceBody::Read { .. });
+        for (id, is_read) in naming.get(name).into_iter().flatten() {
+            let read = through || *is_read;
             // Each is gone through once more at most: when it is known to
             // be through one that is read.
-            if found
-                .get(one.id.as_str())
-                .is_none_or(|known| read && !known)
-            {
-                found.insert(&one.id, read);
-                left.push(&one.id);
+            if found.get(id).is_none_or(|known| read && !known) {
+                found.insert(id.clone(), read);
+                left.push(id);
             }
         }
     }
@@ -563,13 +611,14 @@ pub(crate) enum Member {
 }
 
 /// The members of a type by their names.
-pub(crate) struct Table<'a>(HashMap<&'a str, Member>);
+#[derive(Debug)]
+pub(crate) struct Table(HashMap<String, Member, foldhash::fast::RandomState>);
 
-impl<'a> Table<'a> {
-    pub(crate) fn new(ty: &'a Type, path: &str, unread: &[String]) -> Table<'a> {
-        let mut names = HashMap::new();
+impl Table {
+    pub(crate) fn new(ty: &Type, path: &str, unread: &[String]) -> Table {
+        let mut names = HashMap::default();
         // Of two of one name, the first is named.
-        let mut add = |name: &'a String, member| _ = names.entry(name.as_str()).or_insert(member);
+        let mut add = |name: &String, member| _ = names.entry(name.clone()).or_insert(member);
         for (index, param) in ty.params.iter().enumerate() {
             add(&param.id, Member::Param(index));
         }
@@ -812,7 +861,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
             ("_io", _) => self.values.stream(self.at.within),
             ("_sizeof", _) => match self.said {
                 true => unsupported(SIZE_OF),
-                false => self.size(self.values.sizes().of_type(self.from())),
+                false => self.size(self.values.size_of_type(self.from())),
             },
             _ => self.values.member_of(self.at.within, name),
         }
@@ -938,7 +987,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
     fn size_of(&self, ty: &str, bits: bool) -> Result<i128, EvalError> {
         let size = match self.said {
             true => None,
-            false => self.values.sizes().of_name(self.from(), ty),
+            false => self.values.size_of_name(self.from(), ty),
         };
         match size {
             Some(size) if bits => Ok(i128::from(size)),
@@ -949,7 +998,7 @@ impl<S: Source> Env for Scope<'_, '_, S> {
 
     fn size_of_named(&self, named: &Expr) -> Option<Evaluated> {
         // Whoever looks at the data asks the size of what was read.
-        let size = || self.size(self.values.sizes().of(self.from(), None, named));
+        let size = || self.size(self.values.size_named(self.from(), named));
         (!self.said).then(size)
     }
 
@@ -1030,7 +1079,7 @@ impl<S: Source> Scope<'_, '_, S> {
 }
 
 /// The type of numbers of this name, whatever its order.
-fn number(name: &str) -> Option<Prim> {
+pub(super) fn number(name: &str) -> Option<Prim> {
     Prim::from_name(name).or_else(|| Prim::from_name(&format!("{name}le")))
 }
 

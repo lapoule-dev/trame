@@ -44,6 +44,34 @@ fn pairs() -> Library {
     all
 }
 
+/// A composite that is given one type or another by a text, which may be in no
+/// encoding: what is read in it is there then, and of which type is not known.
+fn chosen() -> Library {
+    let mut all = trame_testing::lowering::library(
+        "{meta: {id: t, encoding: ASCII}, seq: [{id: n, type: u1}, {id: s, type: str, size: 1}, \
+         {id: x, type: {switch-on: s, cases: {'\"a\"': g, _: h}}}], \
+         types: {g: {seq: [{id: v, type: u1}]}, \
+         h: {seq: [{id: v, type: u1}, {id: y, type: u1, if: v == 77}, {id: o, type: i}]}, \
+         i: {seq: [{id: w, type: u1}, {id: z, type: u1, if: w == 77}]}}}",
+    );
+    let one = all.define(Type {
+        type_params: vec!["of".into()],
+        ..ty("one", vec![named("is", What::TypeParam("of".into()))])
+    });
+    let What::Switch(choice) = &mut all.roots[0].seq[2].what else {
+        panic!("a choice");
+    };
+    for (_, what) in &mut choice.cases {
+        let types = vec![what.clone()];
+        *what = What::Composite {
+            hash: one,
+            args: Vec::new(),
+            types,
+        };
+    }
+    all
+}
+
 /// A description that only the model can say.
 pub fn library(name: &str) -> Library {
     // A text after its length, then digits with no length before others.
@@ -77,6 +105,7 @@ pub fn library(name: &str) -> Library {
         "lists" => known::lists(),
         "records" => known::records(),
         "pairs" => pairs(),
+        "chosen" => chosen(),
         "only json" => known::json(),
         "json" => holding(known::json()),
         "json of composites" => holding(composite_json::json_with_a_composite()),

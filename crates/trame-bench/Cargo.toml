@@ -14,13 +14,24 @@ name = "suite"
 path = "src/bin/suite.rs"
 
 [[bin]]
+name = "battery"
+path = "src/bin/battery.rs"
+
+[[bin]]
 name = "family"
 path = "src/bin/family.rs"
 
 [dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+# Floats as they are written, to the bit: the document of a run reads
+# again the same.
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 trame-cli = { path = "../trame-cli" }
+trame-codec = { path = "../trame-codec" }
 trame-core = { path = "../trame-core" }
 trame-ksy = { path = "../trame-ksy" }
+trame-score = { path = "../trame-score" }
+trame-search = { path = "../trame-search" }
 
 [dev-dependencies]
 apache-avro = { version = "0.23", default-features = false }
@@ -32,11 +43,9 @@ jpeg-encoder = "0.7.1"
 png = "0.18.1"
 replicant-regex = "0.2.0"
 saphyr = "0.4.1"
-serde_json = "1.0.157"
 simd-json = "0.19.0"
 symphonia-bundle-mp3 = { version = "0.6", default-features = false, features = ["mp3"] }
 symphonia-core = { version = "0.6", default-features = false }
-trame-codec = { path = "../trame-codec" }
 trame-jit = { path = "../trame-jit" }
 trame-testing = { path = "../trame-testing", features = ["engines"] }
 
