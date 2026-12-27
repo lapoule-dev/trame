@@ -610,8 +610,8 @@ pub struct Proposed {
     /// engine drafts what the shapes take.
     pub refused: BTreeMap<Kind, u64>,
     /// How many more each engine would have proposed, that were withheld:
-    /// what the views show was not worth the bits that say it
-    /// (the surprise of a chain, in [`chain`]).
+    /// what the views show was not worth the bits that say it. The module
+    /// of a move that may be withheld says how what they show is counted.
     pub withheld: BTreeMap<Kind, u64>,
     pub reached: Reached,
 }
