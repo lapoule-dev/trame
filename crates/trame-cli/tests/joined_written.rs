@@ -671,6 +671,56 @@ fn what_is_joined_may_join_others_and_say_a_size() {
     }
 }
 
+#[test]
+fn a_checksum_of_what_is_joined_follows() {
+    let keys = ["type: str", "size-eos: true", "-layers: [hex], type: str"];
+    for keys in keys {
+        let library = library(&format!(
+            "{{meta: {{id: t, endian: be, encoding: ASCII}}, seq: [\
+             {{id: crc, type: u4, -relation: {{checksum: crc32, field: all}}}}, \
+             {{id: parts, type: part, repeat: eos}}], instances: {{all: {{{JOINED}, {keys}}}}}, \
+             types: {{part: {{seq: [{{id: len, type: u1}}, {{id: data, size: len}}]}}}}}}"
+        ));
+        let file = |parts: [&[u8]; 2]| {
+            let crc = crc32(&parts.concat());
+            let part = |part: &[u8]| [&[part.len() as u8], part].concat();
+            [crc.to_vec(), part(parts[0]), part(parts[1])].concat()
+        };
+        let input = file([b"6162", b"63"]);
+        let (all, longer) = match keys {
+            "size-eos: true" => ("363136323634", b"6162"),
+            "type: str" => ("616264", b"6162"),
+            _ => ("abd", b"6162"),
+        };
+        for (engine, parser) in engines(&library) {
+            let fields = parser.fields(&input).unwrap().unwrap();
+            assert_eq!(parser.unheld(&input, &fields).unwrap(), [], "{engine}");
+            let written = set(&parser, &input, "all", all);
+            assert_eq!(written.bytes, file([longer, b"64"]), "{engine}: {keys}");
+            assert_eq!(
+                told(&parser, &written),
+                ["crc", "parts[1].data"],
+                "{engine}"
+            );
+            // The elements by themselves, when it is known what is then read.
+            let change = parser.edit(&input, &[Edit::Set("parts[1].data", "363463")]);
+            match (keys.contains("hex"), change) {
+                (false, written) => {
+                    let written = written.unwrap();
+                    assert_eq!(written.bytes, file([b"6162", b"64c"]), "{engine}: {keys}");
+                    let follow = ["crc", "parts[1].len", "all"];
+                    assert_eq!(told(&parser, &written), follow, "{engine}");
+                }
+                (true, refused) => {
+                    let why = refused.map(|written| written.bytes).unwrap_err();
+                    let said = "with these values the file would be read otherwise, from all on";
+                    assert_eq!(why.to_string(), said, "{engine}");
+                }
+            }
+        }
+    }
+}
+
 fn crc32(bytes: &[u8]) -> [u8; 4] {
     match sum(Algorithm::Crc32, bytes) {
         Sum::Number(crc) => (crc as u32).to_be_bytes(),
