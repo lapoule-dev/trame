@@ -101,3 +101,4 @@ gives no other date.
 | That principle is generic: JSON is an example of it (2026-12-27) | point 132 |
 | The scorer is calibrated once every structure has its price: on many formats, the greatest score found is that of the closest to the true one (2026-12-27) | point 133 |
 | A distance between file formats is built, better computed with files of the formats at hand (2026-12-27) | point 133 |
+| The README says where the scorer stands and which hypotheses are to be shown (2026-12-27) | point 137 |

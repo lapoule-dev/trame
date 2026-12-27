@@ -61,7 +61,7 @@ for each subject. Read the pages that your task is about, and no others.
 - [formats.md](brief/formats.md): the known formats in one graph, from any file down to each, and why an arrow stands; what describing ours to the end showed (point 126).
 - [corpus.md](brief/corpus.md): the files of tests by type, their manifest, how they are read (section 9; points 33, 35, 63); a battery of generated formats (point 135).
 - [research/README.md](research/README.md): the research that comes before the design of the judge: theorems to check again, hypotheses, metrics.
-- [judge.md](brief/judge.md): gates, cost in bits, relations, held-out records, null inputs; designed with the maintainer in [design/judge.md](design/judge.md) (section 6; points 11, 110); a first scorer (point 129), what the score has to weigh (point 132), its calibration and a distance between formats (point 133).
+- [judge.md](brief/judge.md): gates, cost in bits, relations, held-out records, null inputs; designed with the maintainer in [design/judge.md](design/judge.md) (section 6; points 11, 110); a first scorer (point 129), what the score has to weigh (point 132), its calibration and a distance between formats (point 133), the hypotheses that are tried (point 137).
 - [search.md](brief/search.md): base engines, only the possible is proposed, evolution, budgets, distribution of the search (sections 7, 8; point 10); a first search, tried on JPEG files (point 130), and what it is asked next (point 134).
 - [proposer.md](brief/proposer.md): after M10, search in the style of AlphaGo included (section 12).
 - [plan.md](brief/plan.md): what comes first, the two phases, what is given back to Kaitai (section 11; points 29, 82).

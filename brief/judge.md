@@ -296,3 +296,31 @@ be the only judge of the scorer, or the scorer would be measured with itself.
 What judges a calibration comes from outside too: the boundaries and the
 types of the truth (point 135), and whether each of two descriptions reads
 the files of the other.
+
+## Point 137. The hypotheses that are tried (6.5, 11, points 132 and 133)
+
+Decision of the maintainer (2026-12-27): the README says where the scorer
+stands, and which hypotheses are to be shown.
+
+The README has the list, with what refutes each. Where they come from:
+
+- H1, repetition, and H2, the best score is that of the closest format, are the
+  decisions of points 132 and 133, turned into something that can fail;
+- H6, a distance between formats, is the one of point 133, with the example of
+  the maintainer;
+- H7 is the bet of section 1 on the search, before evolution comes into it.
+
+Readings, to confirm:
+
+- H3, the background is what the files are made of and not uniform bytes; H4,
+  the sources are the witnesses; H5, the number of files can be told beforehand;
+- what refutes each of the seven, and that no threshold is set but those of the
+  calibration: ahead means that the least of a bootstrap over the formats is
+  above one half, with six formats at least;
+- one evidence is proved to be no accident; that the greatest is the right
+  structure is what H2 tries, and is not proved.
+
+A first case against H2, on a made-up format
+([report](../reports/2026-12-27-made-up-format.md)): on the files seen, a wrong
+structure can be ahead of the truth, by a list of values that is too short. The
+files kept out tell them apart.
