@@ -352,8 +352,8 @@ in the model, stored and hashed
 read by both engines: JSON and YAML written in the model match the same
 inputs, to the same byte, as the plans written by hand. Layers are read
 by both engines, to any depth: a PNG down to its pixels, base64 over gzip
-over a structure, blocks whose codec a value of the file chooses. A value
-under a layer is not written yet.
+over a structure, blocks whose codec a value of the file chooses, JSON
+inside gzip inside base64. A value under a layer is not written yet.
 
 - **Layers are nodes.** Base64, gzip, JSON or YAML can sit above or below
   any node, and are to be found automatically.
