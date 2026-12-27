@@ -1,16 +1,51 @@
 //! The bits of a description: a count over the model.
 //!
-//! It is a count and not a code. Each thing that a description says is given
-//! the bits that telling it among its alternatives takes, by the table
-//! below. That a decoder could read a description back from exactly these
-//! bits is **not proved**: the count is to confirm, and
-//! [`Score::stored_bytes`](crate::Score::stored_bytes) stands beside it, the
-//! size of a real message, which holds the names as well.
+//! Each thing that a description says is given the bits that telling it
+//! among its alternatives takes, by the table below. No coder of
+//! descriptions is written: [`Score::stored_bytes`](crate::Score::stored_bytes)
+//! stands beside the count, the size of a real message, which holds the
+//! names as well.
+//!
+//! # The lengths of a prefix code
+//!
+//! The count is the lengths of a prefix code over descriptions, where two
+//! descriptions that differ by their names alone are one. What a
+//! description is worth on files rests on it: a search chooses a
+//! description after it has seen the files, and what it chose is paid by
+//! the bits that tell it apart from every other one, so that `2^-bits` add
+//! up to one at most over all descriptions.
+//!
+//! It holds because every part pays for its alternatives, and a decoder
+//! that has read what comes before knows which alternatives there are:
+//!
+//! - one of the `K` variants of an enum of the model costs `log2 K`: the
+//!   `K` variants share one;
+//! - something that may be absent costs a bit, then itself; a list costs
+//!   how many things it holds, then each; a whole number costs the code of
+//!   Elias, a text its length and its bytes: each is a prefix code;
+//! - a name is one of a set that the decoder has: the fields, instances
+//!   and parameters of the types, whose counts it has read (they are paid
+//!   where they stand, and a code with the same lengths puts them first),
+//!   or the names that the language gives, which are a list of its own. A
+//!   name that is of neither pays its letters;
+//! - how many types there are is paid, and so is everything that changes
+//!   what a type reads: its byte order, its bit order, its encoding,
+//!   whether a type that is not found is bytes, and the values of the
+//!   enums once an expression names a label or a `valid` is `in-enum`.
+//!
+//! The tests hold it part by part: for each thing that can be said in
+//! many ways, the ways add up to one at most beside the description that
+//! does not say it.
 //!
 //! | What is said | Bits |
 //! |---|---|
-//! | an identifier, the name of an enum on a field, an enum and its values | 0 |
-//! | what `meta` says: byte order, bit order, encoding, imports, opaque types | 0 |
+//! | an identifier, the name of an enum on a field | 0 |
+//! | an enum and its values, when no expression names a label and no `valid` is `in-enum` | 0 |
+//! | else: how many enums each type has, how many values each enum has, and each value | as lists and whole numbers that may be negative |
+//! | imports | 0 |
+//! | how many types count, less one | `2 * floor(log2(n + 1)) + 1` |
+//! | the byte order of a type, its bit order, its encoding | something that may be absent; an order is a bit, an order that a value chooses is its expression and its cases |
+//! | whether a type that is not found is bytes | 1 |
 //! | evidence | 0 |
 //! | a type that nothing reaches from the first type | 0 |
 //! | one of the `K` variants of an enum of the model | `log2 K` |
@@ -25,7 +60,9 @@
 //! | a composite, by its hash | `log2` of how many descriptions the library has |
 //! | a type parameter, by its name | `log2` of how many the first type declares |
 //! | a name in an expression | `log2` of the fields, instances and parameters of the type it stands in, and 5 |
-//! | a name after a dot, the name of a method | `log2` of the fields, instances and parameters of all the types that count |
+//! | a name after a dot, the name of a method | `log2 3`, and: `log2` of the fields, instances and parameters of all the types that count when it is one of them; `log2 16` when it is one that the language gives; else its text |
+//! | the type of a cast, of a size, of a parameter | `log2 3`, and: a type by its name when it is one that counts; `log2` of the numbers of the language when it is one; else its text |
+//! | joined streams | the list, the bytes of each, and which |
 //! | a label of an enum in an expression | `log2` of the values of all the enums |
 //! | a node of an expression | `log2 16`, and what the node holds |
 //!
@@ -34,13 +71,16 @@
 //! reaches ([`Deps::reachable`]). A type is its parameters, its fields and
 //! its instances; where it is nested says nothing, as its name.
 
+use std::cell::Cell;
+use std::collections::HashSet;
+
 use trame_core::expr::Expr;
 use trame_core::model::deps::Deps;
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Attr, Codec, Coding, Constant, Extent, InstanceBody, Layer, Level, Library, Meaning, Number,
-    Own, Process, Quantity, Region, Relation, Repeat, Size, Terminator, Text, Type, Valid,
-    ValueType, What,
+    Attr, Codec, Coding, Constant, Endian, Enum, Extent, InstanceBody, Layer, Level, Library,
+    Meaning, Number, Own, Process, Quantity, Region, Relation, Repeat, Size, Terminator, Text,
+    Type, Valid, ValueType, What,
 };
 use trame_core::prim::Prim;
 
@@ -48,6 +88,28 @@ use crate::code::length_bits;
 
 /// The names that every type has.
 const OWN_NAMES: usize = 5;
+
+/// The names that the language gives after a dot, as its documentation
+/// lists them: what a structure, a stream and a list have, and the methods
+/// of the values.
+const GIVEN: &[&str] = &[
+    "_io",
+    "_parent",
+    "_root",
+    "_sizeof",
+    "eof",
+    "first",
+    "last",
+    "length",
+    "max",
+    "min",
+    "pos",
+    "reverse",
+    "size",
+    "substring",
+    "to_i",
+    "to_s",
+];
 
 /// The bits of one among so many: none when there is no choice.
 fn among(count: usize) -> f64 {
@@ -74,7 +136,7 @@ fn option<T>(one: &Option<T>, cost: impl FnOnce(&T) -> f64) -> f64 {
 }
 
 /// What is known where a type is counted: the bits of each kind of name.
-struct Names {
+struct Names<'a> {
     /// A name of the type.
     name: f64,
     /// A name of any type that counts.
@@ -87,6 +149,12 @@ struct Names {
     type_param: f64,
     /// A label of an enum.
     label: f64,
+    /// The names of the fields, instances and parameters of the types that
+    /// count, and the names of these types.
+    members: &'a HashSet<&'a str>,
+    types: &'a HashSet<&'a str>,
+    /// Whether something names a label of an enum, or the values of one.
+    labelled: &'a Cell<bool>,
 }
 
 /// The bits of a description: see the table of the module.
@@ -104,7 +172,21 @@ pub fn description_bits(library: &Library) -> f64 {
     let members: usize = counted.iter().map(|&ty| names(nodes[ty].ty)).sum();
     let labels = nodes.iter().flat_map(|node| &node.ty.enums);
     let labels: usize = labels.map(|one| one.values.len()).sum();
-    let mut bits = 0.0;
+    let named = |ty: &Type| {
+        let fields = ty.seq.iter().filter_map(|one| one.id.clone());
+        let instances = ty.instances.iter().map(|one| one.id.clone());
+        let params = ty.params.iter().map(|one| one.id.clone());
+        fields
+            .chain(instances)
+            .chain(params)
+            .collect::<Vec<String>>()
+    };
+    let member_names: Vec<String> = counted.iter().flat_map(|&ty| named(nodes[ty].ty)).collect();
+    let member_names: HashSet<&str> = member_names.iter().map(String::as_str).collect();
+    let type_names: HashSet<&str> = counted.iter().map(|&ty| nodes[ty].ty.id.as_str()).collect();
+    let labelled = Cell::new(false);
+    // How many types count: one at least.
+    let mut bits = whole(counted.len() as u64 - 1);
     for &ty in &counted {
         let ty = nodes[ty].ty;
         let names = Names {
@@ -114,15 +196,69 @@ pub fn description_bits(library: &Library) -> f64 {
             root: among(library.roots.len()),
             type_param: among(nodes[first].ty.type_params.len()),
             label: among(labels),
+            members: &member_names,
+            types: &type_names,
+            labelled: &labelled,
         };
         bits += names.ty(ty);
+    }
+    // The values of the enums change what is read once something names a
+    // label, or the values that an enum has.
+    if labelled.get() {
+        let value = |(value, _): &(i128, String)| {
+            whole(u64::try_from(value.unsigned_abs()).unwrap_or(u64::MAX)) + 1.0
+        };
+        let values = |one: &Enum| count(&one.values) + one.values.iter().map(value).sum::<f64>();
+        for node in nodes {
+            bits += count(&node.ty.enums) + node.ty.enums.iter().map(values).sum::<f64>();
+        }
     }
     bits
 }
 
-impl Names {
+impl Names<'_> {
+    /// A name after a dot: one of the fields, instances and parameters of
+    /// the types that count, one that the language gives, or its letters.
+    fn member(&self, name: &str) -> f64 {
+        among(3)
+            + match name {
+                _ if self.members.contains(name) => self.member,
+                _ if GIVEN.contains(&name) => among(GIVEN.len()),
+                _ => text(name),
+            }
+    }
+
+    /// A type by its name: one of those that count, a number of the
+    /// language, or its letters.
+    fn named_type(&self, name: &str) -> f64 {
+        among(3)
+            + match name {
+                _ if self.types.contains(name) => self.ty,
+                _ if Prim::from_name(name).is_some() => among(Prim::ALL.len()),
+                _ => text(name),
+            }
+    }
+
+    /// What a type says of how all its fields are read.
+    fn header(&self, ty: &Type) -> f64 {
+        let endian = |endian: &Endian| {
+            1.0 + match endian {
+                Endian::Fixed(_) => 1.0,
+                Endian::Switch(switch) => {
+                    let cases = switch.cases.iter();
+                    let cases = cases.map(|(key, _)| self.maybe(key) + 1.0);
+                    self.expr(&switch.on) + count(&switch.cases) + cases.sum::<f64>()
+                }
+            }
+        };
+        option(&ty.endian, endian)
+            + option(&ty.bit_endian, |_| 1.0)
+            + option(&ty.encoding, |name| text(name))
+            + 1.0
+    }
+
     fn ty(&self, ty: &Type) -> f64 {
-        let param = |ty: &Option<ValueType>| option(ty, value_type);
+        let param = |ty: &Option<ValueType>| option(ty, |ty| self.value_type(ty));
         let params: f64 = ty.params.iter().map(|one| param(&one.ty)).sum();
         let seq: f64 = ty.seq.iter().map(|attr| self.attr(attr)).sum();
         let instance = |body: &InstanceBody| match body {
@@ -132,7 +268,8 @@ impl Names {
             }
         };
         let instances = ty.instances.iter().map(|one| 1.0 + instance(&one.body));
-        count(&ty.params)
+        self.header(ty)
+            + count(&ty.params)
             + params
             + count(&ty.type_params)
             + count(&ty.seq)
@@ -161,6 +298,9 @@ impl Names {
             + count(&attr.layers)
             + attr.layers.iter().map(|one| self.layer(one)).sum::<f64>()
             + option(&attr.means, meaning)
+            + option(&attr.joined, |joined| {
+                self.expr(&joined.of) + self.expr(&joined.each) + self.maybe(&joined.cond)
+            })
     }
 
     fn what(&self, what: &What) -> f64 {
@@ -203,6 +343,9 @@ impl Names {
     }
 
     fn valid(&self, valid: &Valid) -> f64 {
+        if valid.in_enum {
+            self.labelled.set(true);
+        }
         self.maybe(&valid.eq)
             + self.maybe(&valid.min)
             + self.maybe(&valid.max)
@@ -286,21 +429,24 @@ impl Names {
                 Expr::Str(literal) => text(literal),
                 Expr::Bool(_) => 1.0,
                 Expr::Name(_) => self.name,
-                Expr::EnumLit { .. } => self.label,
+                Expr::EnumLit { .. } => {
+                    self.labelled.set(true);
+                    self.label
+                }
                 Expr::Array(items) | Expr::Interp(items) => count(items),
                 Expr::Unary(..) => among(3),
                 Expr::Binary(..) => among(18),
                 Expr::Ternary(..) | Expr::Index(..) => 0.0,
-                Expr::Member(..) => self.member,
-                Expr::Call(_, _, args) => self.member + count(args),
-                Expr::Cast(..) => self.ty,
-                Expr::SizeOf { .. } => self.ty + 1.0,
+                Expr::Member(_, name) => self.member(name),
+                Expr::Call(_, name, args) => self.member(name) + count(args),
+                Expr::Cast(_, ty) => self.named_type(ty),
+                Expr::SizeOf { ty, .. } => self.named_type(ty) + 1.0,
             }
     }
 }
 
 /// The bits of how far a field goes, for [`option`].
-fn extent(names: &Names) -> impl FnOnce(&Extent) -> f64 + '_ {
+fn extent<'a>(names: &'a Names<'a>) -> impl FnOnce(&Extent) -> f64 + 'a {
     move |extent| {
         let ender = |_: &Terminator| 8.0 + 3.0;
         1.0 + match extent {
@@ -327,23 +473,25 @@ fn number_bits(number: &Number) -> f64 {
     }
 }
 
-fn value_type(ty: &ValueType) -> f64 {
-    among(10)
-        + match ty {
-            ValueType::Number(number) => 1.0 + number_bits(number),
-            ValueType::Bits(width) => whole(u64::from(*width)),
-            ValueType::Array(of) => value_type(of),
-            // Which of the ten it is says it all.
-            ValueType::Bool
-            | ValueType::Str
-            | ValueType::Bytes
-            | ValueType::Struct
-            | ValueType::Io
-            | ValueType::Any => 0.0,
-            // A type by its name, as free as the name of an enum on a field:
-            // nothing is read with it.
-            ValueType::User(_) => 0.0,
-        }
+impl Names<'_> {
+    fn value_type(&self, ty: &ValueType) -> f64 {
+        among(10)
+            + match ty {
+                ValueType::Number(number) => 1.0 + number_bits(number),
+                ValueType::Bits(width) => whole(u64::from(*width)),
+                ValueType::Array(of) => self.value_type(of),
+                // Which of the ten it is says it all.
+                ValueType::Bool
+                | ValueType::Str
+                | ValueType::Bytes
+                | ValueType::Struct
+                | ValueType::Io
+                | ValueType::Any => 0.0,
+                // A type by its name, as free as the name of an enum on a field:
+                // nothing is read with it.
+                ValueType::User(name) => self.named_type(name.last().map_or("", |name| name)),
+            }
+    }
 }
 
 fn codec(codec: &Codec) -> f64 {
