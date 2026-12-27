@@ -22,7 +22,9 @@ use trame_score::set::Set;
 
 use super::format::{parser, read, refuses};
 use super::labels::parts;
-use super::measure::{Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched};
+use super::measure::{
+    Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
+};
 use super::none;
 use super::table::Battery;
 use super::written::{FORMATS, root, store_of};
@@ -51,8 +53,10 @@ pub struct Measured {
     /// The share of the bits of the null that it saves on the files seen,
     /// its own bits counted.
     pub saved_seen: Option<f64>,
-    /// The same on the held files that it reads, coded after the files
-    /// seen: none when it reads none.
+    /// The same on all the held files, coded after the files seen: what it
+    /// saves on those that it reads, as a share of the bits that the null
+    /// takes for all of them. A file that it does not read saves nothing.
+    /// None when there is no held file.
     pub saved_held: Option<f64>,
     /// How many of the wrong files it refuses.
     pub wrong_refused: usize,
@@ -62,16 +66,20 @@ pub struct Measured {
     pub no_score: Option<String>,
 }
 
-/// The fields of the best candidate against those of the truth, on the
-/// held files that the candidate reads.
+/// The fields of the best candidate against those of the truth, on all the
+/// held files: in a file that the candidate does not read it has no field,
+/// and every boundary of the truth is missed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Against {
-    pub precision: f64,
-    pub recall: f64,
-    pub f1: f64,
+    /// None when the candidate proposes no boundary.
+    pub precision: Option<f64>,
+    /// None when the truth has no boundary.
+    pub recall: Option<f64>,
+    /// None when neither has one.
+    pub f1: Option<f64>,
     /// The share of the fields of the truth that the candidate has with
-    /// both their ends.
-    pub exact: f64,
+    /// both their ends: none when there is no held file.
+    pub exact: Option<f64>,
     pub counts: Boundaries,
 }
 
@@ -88,8 +96,7 @@ pub struct Run {
     pub is_null: bool,
     pub outline: String,
     pub candidate: Measured,
-    /// None when the candidate reads no held file.
-    pub boundaries: Option<Against>,
+    pub boundaries: Against,
     pub truth: Measured,
 }
 
@@ -133,26 +140,50 @@ pub struct Failed {
     pub why: String,
 }
 
-/// The means of the runs of a family at a count of files seen.
+/// A mean over the formats that have a value, and how many they are: where
+/// it is not all the formats of the line, the table says how many beside
+/// the mean.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Over {
+    /// None when no format has a value.
+    pub mean: Option<f64>,
+    pub formats: usize,
+}
+
+impl Over {
+    /// The mean of the values that there are.
+    pub fn of(values: impl Iterator<Item = Option<f64>>) -> Over {
+        let all: Vec<f64> = values.flatten().collect();
+        Over {
+            mean: mean(&all),
+            formats: all.len(),
+        }
+    }
+}
+
+/// The means of the runs of a family at a count of files seen, each over
+/// all the formats of the family that have a value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mean {
     pub family: String,
     pub seen: usize,
+    /// How many formats of the family were measured at this count.
     pub formats: usize,
     /// The shares of the held files read and of the wrong files refused.
-    pub held_read: f64,
-    pub wrong_refused: f64,
-    /// The bits are over the formats that have a score.
-    pub saved_seen: Option<f64>,
-    /// Over the formats of which a held file is read, as the boundaries
-    /// are.
-    pub saved_held: Option<f64>,
-    pub truth_saved_seen: Option<f64>,
-    pub truth_saved_held: Option<f64>,
-    pub precision: Option<f64>,
-    pub recall: Option<f64>,
-    pub f1: Option<f64>,
-    pub exact: Option<f64>,
+    pub held_read: Over,
+    pub wrong_refused: Over,
+    /// The two as one number ([`told_apart`]): 0 for a candidate that reads
+    /// every file or none.
+    pub told_apart: Over,
+    /// The bits have no value where the scorer gave no score.
+    pub saved_seen: Over,
+    pub saved_held: Over,
+    pub truth_saved_seen: Over,
+    pub truth_saved_held: Over,
+    pub precision: Over,
+    pub recall: Over,
+    pub f1: Over,
+    pub exact: Over,
 }
 
 /// What a run gives.
@@ -177,6 +208,13 @@ pub struct Document {
     pub failed: Vec<Failed>,
 }
 
+/// The bits that the null takes for held files, coded after the files
+/// seen: none when the scorer gives the null no score.
+pub fn null_held_bits(seen: &[&[u8]], held: &[&[u8]]) -> Option<f64> {
+    let score = scored(&trame_score::null(), &Files { seen, held }).ok()?;
+    Some(score.held.null_bits)
+}
+
 /// What a description does on files seen, held and wrong. A held file is
 /// read when the description does not refuse it ([`refuses`]): the same
 /// that makes a wrong file refused.
@@ -187,49 +225,55 @@ pub fn measured(
     held: &[&[u8]],
     wrong: &[&[u8]],
 ) -> Measured {
-    // The bits are those of the held files that it reads and of no other.
+    // What it saves is saved on the held files that it reads, and is a
+    // share of what the null takes for all of them: the same files for any
+    // description, so that reading fewer of them saves no more.
     let is_read = |file: &&[u8]| !refuses(with, file);
-    let held: Vec<&[u8]> = held.iter().copied().filter(is_read).collect();
-    let score = scored(library, &Files { seen, held: &held });
+    let read: Vec<&[u8]> = held.iter().copied().filter(is_read).collect();
+    let score = scored(library, &Files { seen, held: &read });
     let no_score = score.as_ref().err().cloned();
     let score = score.ok();
     let seen_bits = score
         .as_ref()
         .map(|score| (score.data_bits + score.description_bits, score.null_bits));
-    let held_bits = score
+    let all = null_held_bits(seen, held).filter(|all| *all > 0.0);
+    let saved_held = score
         .as_ref()
-        .map(|score| (score.held.bits, score.held.null_bits));
+        .zip(all)
+        .map(|(score, all)| (score.held.null_bits - score.held.bits) / all);
     Measured {
-        held_read: held.len(),
+        held_read: read.len(),
         saved_seen: seen_bits.and_then(|(bits, null)| saved(bits, null)),
-        saved_held: held_bits.and_then(|(bits, null)| saved(bits, null)),
+        saved_held,
         wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
         no_score,
     }
 }
 
-/// The fields of a candidate against those of the truth, on the held files
-/// that the candidate reads: nothing when it reads none, as there is then
-/// nothing that it cuts well or badly.
-pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Option<Against> {
-    let (mut counts, mut files) = (Boundaries::default(), 0);
+/// The fields of a candidate against those of the truth, on all the held
+/// files that the truth does not refuse, which in a run is all of them. In
+/// a file that the candidate refuses it has no field: every boundary of the
+/// truth is missed there and no field is found, so that a candidate is not
+/// judged on the files that it chose to read.
+pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
+    let fields = |parser: &Parser, file: &[u8]| match refuses(parser, file) {
+        true => None,
+        false => Some(parts(file.len(), &read(parser, file).ok()?)),
+    };
+    let mut counts = Boundaries::default();
     for file in held {
-        if refuses(candidate, file) {
-            continue;
-        }
-        let (Ok(found), Ok(real)) = (read(candidate, file), read(truth, file)) else {
+        let Some(real) = fields(truth, file) else {
             continue;
         };
-        counts.add(&parts(file.len(), &real), &parts(file.len(), &found));
-        files += 1;
+        counts.add(&real, &fields(candidate, file).unwrap_or_default());
     }
-    (files > 0).then(|| Against {
+    Against {
         precision: counts.precision(),
         recall: counts.recall(),
         f1: counts.f1(),
         exact: counts.exact_share(),
         counts,
-    })
+    }
 }
 
 /// The files of a format that was written.
@@ -460,6 +504,14 @@ pub fn run_with(
     })
 }
 
+/// How well a description tells the files of a format from the others
+/// ([`told_apart`]).
+pub fn apart(of: &Of, one: &Measured) -> Option<f64> {
+    let read = share(one.held_read as u64, of.held as u64);
+    let refused = share(one.wrong_refused as u64, of.wrong as u64);
+    told_apart(read, refused)
+}
+
 /// The mean of some numbers: none of no number.
 pub fn mean(all: &[f64]) -> Option<f64> {
     (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
@@ -492,36 +544,40 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
             if runs.is_empty() {
                 continue;
             }
-            let share = |part: usize, of: usize| match of {
-                0 => 1.0,
-                of => part as f64 / of as f64,
+            let share = |part: usize, of: usize| share(part as u64, of as u64);
+            // Every mean is over all the formats of the line, but for
+            // those that have no value.
+            let over = |value: &dyn Fn(&Of, &Run) -> Option<f64>| {
+                Over::of(runs.iter().map(|(of, run)| value(of, run)))
             };
-            let over = |value: &dyn Fn(&Of, &Run) -> Option<f64>| -> Vec<f64> {
-                runs.iter().filter_map(|(of, run)| value(of, run)).collect()
-            };
-            let of_all =
-                |value: &dyn Fn(&Of, &Run) -> Option<f64>| mean(&over(value)).unwrap_or(0.0);
-            let scored = |value: &dyn Fn(&Of, &Run) -> Option<f64>| mean(&over(value));
             means.push(Mean {
                 family: family.into(),
                 seen: *seen,
                 formats: runs.len(),
-                held_read: of_all(&|of, run| Some(share(run.candidate.held_read, of.held))),
-                wrong_refused: of_all(&|of, run| {
-                    Some(share(run.candidate.wrong_refused, of.wrong))
-                }),
-                saved_seen: scored(&|_, run| run.candidate.saved_seen),
-                saved_held: mean(&over(&|_, run| run.candidate.saved_held)),
-                truth_saved_seen: scored(&|_, run| run.truth.saved_seen),
-                truth_saved_held: scored(&|_, run| run.truth.saved_held),
-                precision: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.precision))),
-                recall: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.recall))),
-                f1: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.f1))),
-                exact: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.exact))),
+                held_read: over(&|of, run| share(run.candidate.held_read, of.held)),
+                wrong_refused: over(&|of, run| share(run.candidate.wrong_refused, of.wrong)),
+                told_apart: over(&|of, run| apart(of, &run.candidate)),
+                saved_seen: over(&|_, run| run.candidate.saved_seen),
+                saved_held: over(&|_, run| run.candidate.saved_held),
+                truth_saved_seen: over(&|_, run| run.truth.saved_seen),
+                truth_saved_held: over(&|_, run| run.truth.saved_held),
+                precision: over(&|_, run| run.boundaries.precision),
+                recall: over(&|_, run| run.boundaries.recall),
+                f1: over(&|_, run| run.boundaries.f1),
+                exact: over(&|_, run| run.boundaries.exact),
             });
         }
     }
     means
+}
+
+/// A mean as so many in a hundred, with how many formats it is over when
+/// it is not over all the formats of the line.
+fn mean_cell(over: &Over, formats: usize) -> String {
+    match over.formats == formats {
+        true => percent(over.mean),
+        false => format!("{} ({} of {formats})", percent(over.mean), over.formats),
+    }
 }
 
 /// A share as so many in a hundred, or a dash for none.
@@ -548,11 +604,11 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. The boundaries are counted on the held files that the candidate reads, and a dash stands where it reads none.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
-        let head = "Seen | Held read | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact | Wrong refused";
-        let rule = "---|---|---|---|---|---|---|---|---|---|---";
+        let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact";
+        let rule = "---|---|---|---|---|---|---|---|---|---|---|---";
         let _ = writeln!(
             text,
             "| Format | {head} | Truth refuses | Best is null | Stopped by | No score |"
@@ -561,28 +617,29 @@ impl Document {
         for of in &self.formats {
             for run in &of.runs {
                 let (found, truth) = (&run.candidate, &run.truth);
-                let edges = run.boundaries.as_ref();
+                let edges = &run.boundaries;
                 let unscored = [("the truth", truth), ("the candidate", found)];
                 let unscored: Vec<String> = (unscored.iter())
                     .filter_map(|(whose, one)| Some(format!("{whose}: {}", one.no_score.as_ref()?)))
                     .collect();
                 let _ = writeln!(
                     text,
-                    "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {}/{} | {} | {} | {} |",
+                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
                     of.format,
                     run.seen,
                     found.held_read,
                     of.held,
+                    found.wrong_refused,
+                    of.wrong,
+                    percent(apart(of, found)),
                     percent(found.saved_seen),
                     percent(found.saved_held),
                     percent(truth.saved_seen),
                     percent(truth.saved_held),
-                    percent(edges.map(|edges| edges.precision)),
-                    percent(edges.map(|edges| edges.recall)),
-                    percent(edges.map(|edges| edges.f1)),
-                    percent(edges.map(|edges| edges.exact)),
-                    found.wrong_refused,
-                    of.wrong,
+                    percent(edges.precision),
+                    percent(edges.recall),
+                    percent(edges.f1),
+                    percent(edges.exact),
                     truth.wrong_refused,
                     of.wrong,
                     if run.is_null { "yes" } else { "no" },
@@ -595,22 +652,24 @@ impl Document {
         let _ = writeln!(text, "| Family | Formats | {head} |");
         let _ = writeln!(text, "|---|---|{rule}|");
         for mean in &self.means {
+            let cell = |over: &Over| mean_cell(over, mean.formats);
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 mean.family,
                 mean.formats,
                 mean.seen,
-                percent(Some(mean.held_read)),
-                percent(mean.saved_seen),
-                percent(mean.saved_held),
-                percent(mean.truth_saved_seen),
-                percent(mean.truth_saved_held),
-                percent(mean.precision),
-                percent(mean.recall),
-                percent(mean.f1),
-                percent(mean.exact),
-                percent(Some(mean.wrong_refused)),
+                cell(&mean.held_read),
+                cell(&mean.wrong_refused),
+                cell(&mean.told_apart),
+                cell(&mean.saved_seen),
+                cell(&mean.saved_held),
+                cell(&mean.truth_saved_seen),
+                cell(&mean.truth_saved_held),
+                cell(&mean.precision),
+                cell(&mean.recall),
+                cell(&mean.f1),
+                cell(&mean.exact),
             );
         }
         if !self.none.is_empty() {

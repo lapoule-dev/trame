@@ -5,6 +5,9 @@
 //!
 //! - **Bits**: the share of the bits of the null description that a
 //!   description saves ([`saved`]).
+//! - **Files told apart**: whether a description reads the files of the
+//!   format and refuses the others, in one number that reading everything
+//!   or nothing does not raise ([`told_apart`]).
 //! - **Boundaries**: a description cuts a file into fields; a boundary is
 //!   where a field starts, the start of the file aside. Against the truth,
 //!   the precision is the share of the boundaries of the candidate that are
@@ -12,6 +15,9 @@
 //!   that the candidate has, and a field of the truth is found exactly when
 //!   the candidate has a field of the same two ends ([`Boundaries`]). They
 //!   are counted over all the files together, not averaged file by file.
+//!   A share of nothing has no value ([`share`]): the precision of a
+//!   candidate that proposes no boundary, the recall where the truth has
+//!   none, the share of no wrong file.
 
 use std::collections::BTreeSet;
 use std::num::NonZero;
@@ -20,7 +26,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use trame_core::model::Library;
 use trame_score::{Files, Score};
-use trame_search::{Limits, Stopped};
+use trame_search::{Found, Limits, Node, Stopped};
 
 use super::labels::Part;
 
@@ -29,6 +35,23 @@ use super::labels::Part;
 /// more, and none when the null takes nothing, as on no file.
 pub fn saved(bits: f64, null_bits: f64) -> Option<f64> {
     (null_bits > 0.0).then(|| (null_bits - bits) / null_bits)
+}
+
+/// The share that a part is of a whole: none of nothing. No measure of the
+/// battery gives a value to a share of nothing, neither 0 nor 1: it is in
+/// no mean, and the table shows a dash.
+pub fn share(part: u64, of: u64) -> Option<f64> {
+    (of > 0).then(|| part as f64 / of as f64)
+}
+
+/// How well a description tells the files of a format from the others:
+/// the share of the held files that it reads, plus the share of the wrong
+/// files that it refuses, less one. A description that reads every file
+/// refuses no wrong one, and one that reads none refuses them all: both
+/// have 0, where either share alone would have them at the best. The truth
+/// has 1. None when there is no held file, or no wrong one.
+pub fn told_apart(read: Option<f64>, refused: Option<f64>) -> Option<f64> {
+    Some(read? + refused? - 1.0)
 }
 
 /// The boundaries of a candidate against those of the truth, counted over
@@ -70,40 +93,30 @@ impl Boundaries {
             .count() as u64;
     }
 
-    /// The share of the boundaries of the candidate that are real: 1 when
-    /// it has none, as none of them is wrong.
-    pub fn precision(&self) -> f64 {
-        match self.proposed {
-            0 => 1.0,
-            proposed => self.common as f64 / proposed as f64,
-        }
+    /// The share of the boundaries of the candidate that are real: none
+    /// when it has none, as a candidate that proposes nothing is not
+    /// precise.
+    pub fn precision(&self) -> Option<f64> {
+        share(self.common, self.proposed)
     }
 
-    /// The share of the real boundaries that the candidate has: 1 when
+    /// The share of the real boundaries that the candidate has: none when
     /// there is none to find.
-    pub fn recall(&self) -> f64 {
-        match self.real {
-            0 => 1.0,
-            real => self.common as f64 / real as f64,
-        }
+    pub fn recall(&self) -> Option<f64> {
+        share(self.common, self.real)
     }
 
-    /// The harmonic mean of the two: 0 when both are.
-    pub fn f1(&self) -> f64 {
-        let (precision, recall) = (self.precision(), self.recall());
-        match precision + recall {
-            sum if sum > 0.0 => 2.0 * precision * recall / sum,
-            _ => 0.0,
-        }
+    /// The harmonic mean of the two, which is twice the boundaries of both
+    /// over those of one and those of the other: 0 when the candidate has
+    /// none and some are to find, none when neither has any.
+    pub fn f1(&self) -> Option<f64> {
+        share(2 * self.common, self.proposed + self.real)
     }
 
     /// The share of the fields of the truth that the candidate has with
-    /// both their ends: 1 when there is no field.
-    pub fn exact_share(&self) -> f64 {
-        match self.fields {
-            0 => 1.0,
-            fields => self.exact as f64 / fields as f64,
-        }
+    /// both their ends: none when there is no field, as on no file.
+    pub fn exact_share(&self) -> Option<f64> {
+        share(self.exact, self.fields)
     }
 }
 
@@ -141,8 +154,7 @@ pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, String> {
 /// What a search found on files seen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Searched {
-    /// Its best candidate: the one that takes the fewest bits in all, the
-    /// first that was verified among those that take as few.
+    /// Its best candidate, as the search itself names it ([`best_of`]).
     pub best: Library,
     /// Whether the best candidate is the description that a search starts
     /// from: one field of bytes to the end of the file.
@@ -154,30 +166,46 @@ pub struct Searched {
     pub possible: u64,
 }
 
-/// Searches a description of files. Nothing else in the battery calls the
-/// search: a change of its interface is a change here.
-pub fn searched(seen: &[&[u8]], reach: &Reach) -> Result<Searched, String> {
-    let limits = Limits {
+/// The candidate that a search names its best: the first of those that it
+/// kept, which it puts in its own order. The battery ranks nothing: a
+/// search that ranks its candidates otherwise is measured on another
+/// candidate.
+pub fn best_of(found: &Found) -> Option<&Node> {
+    let best = found.kept.first()?;
+    found.nodes.iter().find(|node| node.id == best.id)
+}
+
+impl Searched {
+    /// What is measured of what a search found.
+    pub fn of(found: &Found) -> Result<Searched, String> {
+        let best = best_of(found).ok_or("the search names no best candidate")?;
+        Ok(Searched {
+            best: best.library.clone(),
+            is_null: best.id == 0,
+            stopped: match found.stopped {
+                Stopped::NothingLeft => "nothing left",
+                Stopped::Budget => "budget",
+                Stopped::Time => "time",
+            },
+            verified: found.ledger.verified,
+            possible: found.ledger.possible,
+        })
+    }
+}
+
+/// What a search of the battery is given, but for the files.
+pub fn limits(reach: &Reach) -> Limits {
+    Limits {
         budget: reach.budget,
         time: TIME_LIMIT,
         each: each(),
         threads: reach.threads,
-    };
-    let found = trame_search::search(seen, &[], &limits).map_err(|why| why.to_string())?;
-    let least = |one: &&trame_search::Node, other: &&trame_search::Node| {
-        one.sum.total_cmp(&other.sum).then(one.id.cmp(&other.id))
-    };
-    let best = found.nodes.iter().min_by(least);
-    let best = best.ok_or("the search gave no candidate")?;
-    Ok(Searched {
-        best: best.library.clone(),
-        is_null: best.id == 0,
-        stopped: match found.stopped {
-            Stopped::NothingLeft => "nothing left",
-            Stopped::Budget => "budget",
-            Stopped::Time => "time",
-        },
-        verified: found.ledger.verified,
-        possible: found.ledger.possible,
-    })
+    }
+}
+
+/// Searches a description of files. Nothing else in the battery calls the
+/// search: a change of its interface is a change here.
+pub fn searched(seen: &[&[u8]], reach: &Reach) -> Result<Searched, String> {
+    let found = trame_search::search(seen, &[], &limits(reach)).map_err(|why| why.to_string())?;
+    Searched::of(&found)
 }
