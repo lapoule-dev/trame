@@ -693,8 +693,8 @@ fn to_tell<'f>(
 }
 
 /// The leaves of a candidate, when they are found. When they are not, the
-/// reason is counted: the description gives no parser, or a file is not
-/// read.
+/// reason is counted: the description gives no parser, a file is not read,
+/// or the engine gave up on one.
 ///
 /// # Errors
 ///
@@ -708,6 +708,7 @@ fn found<T>(
         Err(NoLeaves::NoRule(why)) => return Err(why),
         Err(NoLeaves::NoParser(_)) => "no parser",
         Err(NoLeaves::NotRead(_)) => "not read",
+        Err(NoLeaves::GaveUp(..)) => "the engine gave up",
     };
     *why_not.entry(reason).or_default() += 1;
     Ok(None)
@@ -1440,6 +1441,12 @@ mod tests {
         assert_eq!(leaves.map(|leaves| leaves.len()), Ok(1));
         assert_eq!(ledger.kept_not_told, why);
         assert_eq!((ledger.not_expanded, &ledger.why_not_expanded), (2, &why));
+        // An engine that gives up is a reason of its own.
+        let deep = trame_core::plan::Error::TooDeep;
+        let gave_up: Result<(), NoLeaves> = Err(NoLeaves::GaveUp(0, deep));
+        let mut counted = BTreeMap::new();
+        assert_eq!(super::found(gave_up, &mut counted), Ok(None));
+        assert_eq!(counted, BTreeMap::from([("the engine gave up", 1)]));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use trame_cli::{Engine, Parser, batch};
 use trame_core::lower::Reading;
 use trame_core::model::{Attr, Extent, Library, Number, Type, What};
-use trame_core::plan::Parsed;
+use trame_core::plan::{self, Parsed};
 use trame_core::prim::{Kind, Order, Prim};
 use trame_score::Score;
 use trame_score::code::counted_bits;
@@ -416,8 +416,11 @@ fn made(attr: &Attr, reading: &Reading, given: bool) -> Option<Is> {
 pub enum NoLeaves {
     /// The description gives no parser: why, in words.
     NoParser(String),
-    /// A file is not read: which, among the files.
+    /// A file is not what the description says: which, among the files.
     NotRead(usize),
+    /// The engine gave up on a file: which, and why. It says nothing of
+    /// whether the file is what the description says.
+    GaveUp(usize, plan::Error),
     /// The description says something that a search has no rule for.
     NoRule(NoRule),
 }
@@ -427,6 +430,7 @@ impl fmt::Display for NoLeaves {
         match self {
             NoLeaves::NoParser(why) => write!(f, "no parser: {why}"),
             NoLeaves::NotRead(file) => write!(f, "file {file} is not read"),
+            NoLeaves::GaveUp(file, why) => write!(f, "the engine gave up on file {file}: {why}"),
             NoLeaves::NoRule(why) => write!(f, "{why}"),
         }
     }
@@ -620,20 +624,20 @@ pub fn fields<'f>(
     batch::in_order(
         files.len(),
         threads,
-        |file| parser.fields(files[file]).ok().flatten(),
+        |file| read(file, parser.fields(files[file])),
         |file, parsed| match parsed {
-            Some(parsed) => {
+            Ok(parsed) => {
                 found(file, files[file], &parsed, &plan, &mut leaves);
                 ControlFlow::Continue(())
             }
-            None => {
-                unread = Some(file);
+            Err(why) => {
+                unread = Some(why);
                 ControlFlow::Break(())
             }
         },
     );
-    if let Some(file) = unread {
-        return Err(NoLeaves::NotRead(file));
+    if let Some(why) = unread {
+        return Err(why);
     }
     // Bits are a field of the plan for each place that they may take in
     // their bytes: the leaf is the one that was read. Bits read at two
@@ -650,6 +654,15 @@ pub fn fields<'f>(
         Some(_) => false,
     });
     Ok(leaves)
+}
+
+/// What an engine found in a file, or why there is nothing.
+fn read(file: usize, parsed: Result<Option<Parsed>, plan::Error>) -> Result<Parsed, NoLeaves> {
+    match parsed {
+        Ok(Some(parsed)) => Ok(parsed),
+        Ok(None) => Err(NoLeaves::NotRead(file)),
+        Err(why) => Err(NoLeaves::GaveUp(file, why)),
+    }
 }
 
 /// What is known of the fields of a plan, to find the views of the leaves.
@@ -827,6 +840,34 @@ mod tests {
         // A file that the sums do not know is read.
         let other = View { file: 7, ..view };
         assert_eq!(sums.all(&other), Counts::of(view.bytes));
+    }
+
+    #[test]
+    fn an_engine_that_gives_up_is_not_told_as_a_file_that_is_not_read() {
+        // A byte, then the same structure again when there is room: as deep
+        // as the file is long.
+        let again = shape::when_room(Attr::new(shape::user("t0")), 1);
+        let nested = |fields| shape::Parts {
+            seq: fields,
+            types: Vec::new(),
+        };
+        let byte = shape::number(Prim::from_name("u1").unwrap());
+        let deep = nested(vec![shape::named("f0", byte), shape::named("f1", again)]);
+        let first = shape::Parts {
+            seq: vec![shape::named("f0", Attr::new(shape::user("t0")))],
+            types: vec![shape::ty("t0", deep)],
+        };
+        let library = Library::alone(shape::ty("null", first));
+        let (short, long) = ([7; 3], [7; 2 * plan::MAX_DEPTH]);
+        let one = NonZero::new(1).unwrap();
+        let why = fields(&library, &[&short, &long], one).unwrap_err();
+        assert_eq!(why, NoLeaves::GaveUp(1, plan::Error::TooDeep));
+        let told = why.to_string();
+        assert!(told.starts_with("the engine gave up on file 1: "), "{told}");
+        // The bytes of a file that has none are not there: that one is not
+        // read.
+        let why = fields(&library, &[&short, &[]], one).unwrap_err();
+        assert_eq!(why, NoLeaves::NotRead(1));
     }
 
     #[test]
