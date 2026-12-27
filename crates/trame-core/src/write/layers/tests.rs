@@ -357,3 +357,13 @@ fn a_layer_writes_no_more_than_its_bound() {
     let refused = lines(MORE).encode(&[], &[], Some(b"\xab"));
     assert!(refused.is_err());
 }
+
+#[test]
+fn what_is_kept_beside_the_values_is_kept_by_its_codec() {
+    let of = |codec: model::Codec| coded(&Layer::new(codec, Level::Frozen));
+    let (zlib, gzip) = (of(model::Codec::Zlib), of(model::Codec::Gzip));
+    assert_eq!(zlib.key(CONTENT), zlib.key(CONTENT));
+    assert_ne!(zlib.key(CONTENT), gzip.key(CONTENT));
+    assert_ne!(zlib.key(CONTENT), zlib.key(b"weft"));
+    assert_ne!(zlib.key(CONTENT), crate::hash::Hash::of(CONTENT));
+}

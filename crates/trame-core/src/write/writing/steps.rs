@@ -134,8 +134,9 @@ impl<'a> Draft<'_, '_, 'a> {
 
     /// A field that code writes.
     fn one(&mut self, attr: &'a Attr, place: usize) -> Option<One> {
-        // It is told where it is under another structure.
-        if attr.parent.is_some() {
+        // It is told where it is under another structure. What is under
+        // layers is for the reference to encode.
+        if attr.parent.is_some() || attr.is_layered() {
             return None;
         }
         let mut asks = handed(attr).into_iter().chain(said(attr));

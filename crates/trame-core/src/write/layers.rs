@@ -29,6 +29,7 @@ use trame_codec::{Codec, Knob, Settings};
 
 use super::{Undo, Writer, Written, layout};
 use crate::expr::{self, Expr, Value};
+use crate::hash::Hash;
 use crate::model::{self, Attr, Coding, Layer, Level};
 use crate::plan::Parsed;
 
@@ -311,6 +312,16 @@ impl Coded {
         let refused = |why| format!("its layer is not encoded: {why}");
         trame_codec::encode(codec, bytes, settings, &mut out).map_err(refused)?;
         Ok(out)
+    }
+
+    /// What the bytes that decode to these are kept by, beside the values of
+    /// a file.
+    pub(super) fn key(&self, decoded: &[u8]) -> Hash {
+        let of = Hash::of(decoded);
+        match self.codec {
+            Some(codec) => Hash::of(format!("{of} under codec {}", codec as u8).as_bytes()),
+            None => of,
+        }
     }
 }
 

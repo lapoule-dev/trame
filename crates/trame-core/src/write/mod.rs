@@ -890,7 +890,7 @@ impl<'a> Writer<'a> {
                 Ok(again) => again.as_deref() == Some(read),
                 Err(_) => false,
             };
-            let of = Hash::of(bytes);
+            let of = undo.key(bytes);
             if !is_said && !encoded.iter().any(|(one, _)| *one == of) {
                 encoded.push((of, read.to_vec()));
             }
@@ -1911,6 +1911,15 @@ enum Undo {
 }
 
 impl Undo {
+    /// What the bytes that decode to these are kept by, beside the values of
+    /// a file: two codecs do not write the same for the same bytes.
+    fn key(&self, decoded: &[u8]) -> Hash {
+        match self {
+            Undo::Layer(coded) => coded.key(decoded),
+            _ => Hash::of(decoded),
+        }
+    }
+
     /// The bytes that `new` is decoded from, where `read` were those of
     /// `old`: nothing when nothing changed.
     fn encode(
