@@ -325,10 +325,20 @@ impl Format {
     }
 
     /// What paid the bytes of a file under the truth, when the truth reads
-    /// it to its last byte and it is written again to the same bytes.
+    /// it to its last byte and it is written again to the same bytes, with
+    /// all that it reads at a position. The scorer holds a file to be
+    /// possible when something at a position could not be read and was
+    /// left out: here that file is not one of the format.
     pub fn leaves(&self, file: &[u8]) -> Result<Vec<Leaf>, Fault> {
         let leaves = trame_score::leaves_parser(&self.reader, file);
-        leaves.map_err(|why| Fault::NotPossible(why.to_string()))
+        let leaves = leaves.map_err(|why| Fault::NotPossible(why.to_string()))?;
+        let parsed = self.reader.fields(file);
+        let parsed = parsed.map_err(|why| Fault::NotPossible(why.to_string()))?;
+        let left_out = parsed.map(|parsed| self.reader.left_out(&parsed));
+        match left_out.unwrap_or_default().first() {
+            Some(left_out) => Err(Fault::NotPossible(format!("left out: {left_out}"))),
+            None => Ok(leaves),
+        }
     }
 
     /// The first files of the format, each with what paid its bytes, drawn
