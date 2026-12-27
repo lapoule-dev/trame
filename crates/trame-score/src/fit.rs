@@ -21,6 +21,18 @@
 //! does not have, and the number is then any value of its width, which
 //! the run may all take as far as the rule can tell.
 //!
+//! The run keeps a size as 64 bits, and takes what a product leaves there:
+//! `n * 2` is the same size for two values of a number of eight bytes. So
+//! the number is any value of its width too, unless one of these holds:
+//!
+//! - each step of the expression holds in 64 bits with a sign, for the
+//!   least and for the greatest value of the type, and so for all those
+//!   between: the run then has what the expression says;
+//! - the size is the number, or the number less a constant. The 64 bits of
+//!   the number are then those of the size and of the constant added, and
+//!   no two values give one size. A value whose size does not hold with a
+//!   sign is refused.
+//!
 //! With `left` bytes in the stream after the number, the values counted
 //! are those for which the bytes sized, `s`, are such that
 //!
@@ -206,17 +218,33 @@ pub(crate) fn round(tree: &Tree, ty: usize, attr: &Attr) -> u64 {
 
 /// An expression as a number times a constant plus a constant, when it is
 /// made of the number, of constants, and of sums, differences and products
-/// by a constant: `(times, plus)`.
-fn affine(expr: &Expr, name: &str) -> Option<(i128, i128)> {
-    match expr {
+/// by a constant: `(times, plus)`. None where the 64 bits that a run keeps
+/// of it may be those of another number, the number being from `low` to
+/// `high`.
+fn sized(expr: &Expr, name: &str, (low, high): (i128, i128)) -> Option<(i128, i128)> {
+    let word = i128::from(i64::MIN)..=i128::from(i64::MAX);
+    let mut holds = true;
+    let (times, plus) = affine(expr, name, &mut |(times, plus)| {
+        let ends = [low, high].map(|end| end.checked_mul(times)?.checked_add(plus));
+        holds &= ends
+            .iter()
+            .all(|end| end.is_some_and(|end| word.contains(&end)));
+    })?;
+    let less = times == 1 && plus <= 0 && word.contains(&plus);
+    (holds || less).then_some((times, plus))
+}
+
+/// The same whatever the numbers, with each step on the way told.
+fn affine(expr: &Expr, name: &str, step: &mut impl FnMut((i128, i128))) -> Option<(i128, i128)> {
+    let found = match expr {
         Expr::Int(value) => Some((0, *value)),
         Expr::Name(found) if found == name => Some((1, 0)),
         Expr::Unary(UnOp::Neg, of) => {
-            let (times, plus) = affine(of, name)?;
+            let (times, plus) = affine(of, name, step)?;
             Some((times.checked_neg()?, plus.checked_neg()?))
         }
         Expr::Binary(op, left, right) => {
-            let (left, right) = (affine(left, name)?, affine(right, name)?);
+            let (left, right) = (affine(left, name, step)?, affine(right, name, step)?);
             match op {
                 BinOp::Add => Some((left.0.checked_add(right.0)?, left.1.checked_add(right.1)?)),
                 BinOp::Sub => Some((left.0.checked_sub(right.0)?, left.1.checked_sub(right.1)?)),
@@ -231,7 +259,9 @@ fn affine(expr: &Expr, name: &str) -> Option<(i128, i128)> {
             }
         }
         _ => None,
-    }
+    }?;
+    step(found);
+    Some(found)
 }
 
 /// What a field that holds others is to the bytes that are left where its
@@ -378,20 +408,20 @@ impl Fit {
             _ => return None,
         };
         let later = seq.iter().enumerate().skip(place + 1);
-        for (at, sized) in later {
-            if sized.cond.is_some() {
+        for (at, after) in later {
+            if after.cond.is_some() {
                 continue;
             }
-            let found = match (&sized.extent, &sized.repeat) {
+            let found = match (&after.extent, &after.repeat) {
                 (
                     Some(Extent::Sized {
                         size: Size::Bytes(size),
                         ..
                     }),
                     None,
-                ) => affine(size, name).map(|by| (by, 1, true, false)),
-                (_, Some(Repeat::Times(count))) => affine(count, name).and_then(|by| {
-                    let one = element(tree, ty, sized, 0);
+                ) => sized(size, name, (low, high)).map(|by| (by, 1, true, false)),
+                (_, Some(Repeat::Times(count))) => sized(count, name, (low, high)).and_then(|by| {
+                    let one = element(tree, ty, after, 0);
                     (one.least > 0).then_some((by, one.least, one.is_exact(), true))
                 }),
                 _ => None,
@@ -515,19 +545,43 @@ mod tests {
 
     #[test]
     fn a_size_is_a_number_times_a_constant_plus_a_constant_or_nothing() {
+        let byte = |expr: &Expr, name: &str| sized(expr, name, (0, 255));
         let less = Expr::Binary(BinOp::Sub, name("len"), int(2));
-        assert_eq!(affine(&less, "len"), Some((1, -2)));
-        let scaled = Expr::Binary(
-            BinOp::Mul,
-            int(4),
-            Box::new(Expr::Binary(BinOp::Add, name("n"), int(1))),
-        );
-        assert_eq!(affine(&scaled, "n"), Some((4, 4)));
-        assert_eq!(affine(&Expr::Name("other".into()), "n"), None);
+        assert_eq!(byte(&less, "len"), Some((1, -2)));
+        let more = Expr::Binary(BinOp::Add, name("n"), int(1));
+        let scaled = Expr::Binary(BinOp::Mul, int(4), Box::new(more.clone()));
+        assert_eq!(byte(&scaled, "n"), Some((4, 4)));
+        assert_eq!(byte(&Expr::Name("other".into()), "n"), None);
         let squared = Expr::Binary(BinOp::Mul, name("n"), name("n"));
-        assert_eq!(affine(&squared, "n"), None);
+        assert_eq!(byte(&squared, "n"), None);
         let halved = Expr::Binary(BinOp::Div, name("n"), int(2));
-        assert_eq!(affine(&halved, "n"), None);
+        assert_eq!(byte(&halved, "n"), None);
+        // A step that does not hold in 64 bits for some value: the last one,
+        // one before it, and one of constants alone.
+        let by = |of: Expr, by: i128| Expr::Binary(BinOp::Mul, Box::new(of), int(by));
+        let n = || Expr::Name("n".into());
+        assert_eq!(byte(&by(n(), 1 << 55), "n"), Some((1 << 55, 0)));
+        assert_eq!(byte(&by(n(), 1 << 56), "n"), None);
+        let back = Expr::Binary(
+            BinOp::Sub,
+            Box::new(by(n(), 1 << 56)),
+            Box::new(by(n(), 1 << 56)),
+        );
+        assert_eq!(byte(&back, "n"), None);
+        let constant = by(Expr::Int(1 << 62), 2);
+        let constant = Expr::Binary(BinOp::Sub, Box::new(constant.clone()), Box::new(constant));
+        let shifted = Expr::Binary(BinOp::Add, name("n"), Box::new(constant));
+        assert_eq!(byte(&shifted, "n"), Some((1, 0)));
+        assert_eq!(byte(&by(shifted, 2), "n"), None);
+        // A number of eight bytes: itself, and less a constant.
+        let word = |expr: &Expr| sized(expr, "n", (0, (1 << 64) - 1));
+        assert_eq!(word(&n()), Some((1, 0)));
+        assert_eq!(
+            word(&Expr::Binary(BinOp::Sub, name("n"), int(8))),
+            Some((1, -8))
+        );
+        assert_eq!(word(&more), None);
+        assert_eq!(word(&by(n(), 2)), None);
     }
 
     /// A number of one byte that sizes bytes, with these fields around.
