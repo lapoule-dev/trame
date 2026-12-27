@@ -53,12 +53,14 @@ fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         end: seen.at_end(),
     };
     vec![Draft {
-        words: format!("ends with the {shared} bytes {}", hex(constant)),
-        change: Change::Parts(parts),
-        after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
         determines: seen.bits_of(shared),
         claims: Some(Says::Always),
         signed,
-        shown: None,
+        at: 1,
+        ..Draft::new(
+            format!("ends with the {shared} bytes {}", hex(constant)),
+            Change::Parts(parts),
+            seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
+        )
     }]
 }

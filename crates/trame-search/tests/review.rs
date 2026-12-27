@@ -54,7 +54,11 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
     // It is found as what the leaf starts with, and it ends at the last
     // byte of every file: a signature, at the end.
     assert_eq!(
-        (trailer.kind, trailer.claims, trailer.files),
+        (
+            trailer.kind,
+            trailer.claims(),
+            trailer.claim.as_ref().unwrap().files
+        ),
         (Kind::Prefix, Some(Kind::Signature), 48)
     );
     let end = Signed {
@@ -67,7 +71,7 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
     // The same bytes found from the end of the first leaf are one too.
     let suffix = "null/f0: ends with the 4 bytes 45 4e 44 2e";
     let suffix = the_move_on(&start(), &seen, suffix).expect("a suffix");
-    assert_eq!((suffix.claims, suffix.signed), (trailer.claims, end));
+    assert_eq!((suffix.claims(), suffix.signed), (trailer.claims(), end));
     // Files that are four bytes and no more, the same in each: what they
     // start with is at both ends.
     let same = vec![b"END.".to_vec(); 3];
@@ -77,7 +81,10 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
         start: true,
         end: true,
     };
-    assert_eq!((whole.claims, whole.signed), (Some(Kind::Signature), both));
+    assert_eq!(
+        (whole.claims(), whole.signed),
+        (Some(Kind::Signature), both)
+    );
     // A constant that the leaf starts with, and does not end with, is at
     // no end of the file: a plain claim.
     let longer: Vec<Vec<u8>> = seen
@@ -88,7 +95,7 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
     let chain = the_move_on(&start(), &longer, UNTIL).expect("the records");
     let inside = the_move_on(&chain.library, &longer, TRAILER).expect("a prefix");
     assert_eq!(
-        (inside.claims, inside.signed),
+        (inside.claims(), inside.signed),
         (Some(Kind::Prefix), Signed::default())
     );
     // A move that claims no constant is at no end.

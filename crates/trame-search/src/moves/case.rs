@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 
 use crate::moves::before::twice;
 use crate::moves::{Bound, CASES_AT_ONCE, Change, Draft, Move, Reached, Seen, VALUES, is_body};
-use crate::outline::Signed;
 use crate::shape;
 use crate::views::{Counts, View};
 
@@ -80,14 +79,12 @@ fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         Some(on) => format!("the bytes of {} {value:#x} apart", on.name),
         None => format!("the bodies of the tag {value:#x} apart"),
     };
-    let draft = |(value, (_, counts)): &(u64, (usize, Counts))| Draft {
-        words: words(*value),
-        change: Change::Case(*value),
-        after: counts.bits() + seen.bits_without(counts),
-        determines: 0.0,
-        claims: None,
-        signed: Signed::default(),
-        shown: None,
+    let draft = |(value, (_, counts)): &(u64, (usize, Counts))| {
+        Draft::new(
+            words(*value),
+            Change::Case(*value),
+            counts.bits() + seen.bits_without(counts),
+        )
     };
     if values.len() > CASES_AT_ONCE {
         reached.at(&VALUES);

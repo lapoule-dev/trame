@@ -10,7 +10,6 @@
 //! leaf that a field reads as it is.
 
 use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen, whole_bits};
-use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::Is;
 
@@ -96,13 +95,12 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let fields = vec![shape::bits(first as u8), shape::bits((all - first) as u8)];
     let plain = !matches!(leaf.context.is, Is::Bits { .. });
     vec![Draft {
-        words: format!("{first} bits and {} bits", all - first),
-        change: Change::Fields(fields),
-        after,
-        determines: 0.0,
         claims: (plain && leaf.room).then_some(Says::There),
-        signed: Signed::default(),
-        shown: None,
+        ..Draft::new(
+            format!("{first} bits and {} bits", all - first),
+            Change::Fields(fields),
+            after,
+        )
     }]
 }
 

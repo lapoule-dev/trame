@@ -43,12 +43,13 @@ fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         end: whole && seen.at_end(),
     };
     vec![Draft {
-        words: format!("starts with the {shared} bytes {}", hex(constant)),
-        change: Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
-        after: seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
         determines: seen.bits_of(shared),
         claims: Some(Says::Always),
         signed,
-        shown: None,
+        ..Draft::new(
+            format!("starts with the {shared} bytes {}", hex(constant)),
+            Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
+            seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
+        )
     }]
 }

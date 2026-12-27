@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use trame_cli::corpus::{manifest, store};
 use trame_score::Files;
 use trame_score::set::Set;
-use trame_search::{
-    Code, Kind, Limits, Signed, outline, outline_with, predicted_read, search, value,
-};
+use trame_search::claim::{Shown, Support};
+use trame_search::{Code, Kind, Limits, Signed, outline, outline_with, search, value};
 
 /// The store of the corpus, when a test is told where it is.
 fn the_store() -> Option<PathBuf> {
@@ -118,8 +117,11 @@ fn what_real_files_all_start_with_is_found_as_their_signature() {
     let determined = first.score["structure"]["determined_bits"].as_f64();
     assert_eq!(determined, Some((8 * bytes.len() * 20) as f64));
     assert_eq!(first.predicted_read, 1.0);
-    let mut plain = signature.clone();
-    plain.kind = Kind::Prefix;
-    let plain = value(predicted_read(&[plain], 20), first.gains);
+    let support = Support {
+        seen: 20,
+        files: 20,
+        views: 20,
+    };
+    let plain = value(Shown::Always.share(support), first.gains);
     assert!(plain < first.value_bits);
 }

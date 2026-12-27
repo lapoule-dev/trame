@@ -21,7 +21,6 @@ use crate::moves::before::{Number, firsts, numbers, twice};
 use crate::moves::{
     Bound, CASES_AT_ONCE, CUT, Change, Draft, MAX_CUT, Move, Reached, Says, Seen, VALUES, is_body,
 };
-use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::{Counts, Is};
 
@@ -145,24 +144,23 @@ fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             skip => format!(", but its first {skip} bytes"),
         };
         Draft {
-            words: format!(
-                "read by {name}, the bytes of {value:#x} apart{but}{}",
-                number.told()
-            ),
-            change: Change::Switch {
-                on: name.clone(),
-                value,
-                skip,
-                number: number.change(),
-            },
-            after,
-            determines: 0.0,
             // A field that is there when there is room has to be there
             // for the leaf to be read by it: a file where it is absent is
             // refused.
             claims: number.before.room.then_some(Says::There),
-            signed: Signed::default(),
-            shown: None,
+            ..Draft::new(
+                format!(
+                    "read by {name}, the bytes of {value:#x} apart{but}{}",
+                    number.told()
+                ),
+                Change::Switch {
+                    on: name.clone(),
+                    value,
+                    skip,
+                    number: number.change(),
+                },
+                after,
+            )
         }
     };
     fields.into_iter().map(draft).collect()

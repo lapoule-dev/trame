@@ -11,7 +11,7 @@ use trame_core::model::Library;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
 use trame_search::views::leaves;
-use trame_search::{Limits, outline, predicted_read, search, start};
+use trame_search::{Claim, Limits, outline, predicted_read, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -400,7 +400,11 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         let parent = &found.nodes[node.parent.unwrap()];
         let own = matches!(node.kind, "prefix" | "suffix" | "chain");
         let (before, last) = node.claims.split_at(node.claims.len() - usize::from(own));
-        assert_eq!(before, parent.claims, "{}", node.words);
+        // The field of a claim takes another name when a move puts fields
+        // before it: the rest is as it was.
+        let same = |claim: &Claim| (claim.kind, claim.words.clone(), claim.share);
+        let [before, of_parent] = [before, &parent.claims].map(|of| of.iter().map(same));
+        assert!(before.eq(of_parent), "{}", node.words);
         for claim in last {
             let kind = match node.words.starts_with("null/f0: starts with") {
                 true => "signature",
@@ -409,7 +413,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
             assert_eq!((claim.kind.name(), &claim.words), (kind, &node.words));
             claiming += 1;
         }
-        assert_eq!(node.predicted_read, predicted_read(&node.claims, 32));
+        assert_eq!(node.predicted_read, predicted_read(&node.claims));
     }
     assert!(
         claiming > 10 && claiming < found.nodes.len() - 10,
@@ -434,23 +438,23 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     // tag 0xb0, three each: the files count, not the views. The case is no
     // claim.
     let claims = &last.claims;
-    let told: Vec<(Kind, &str, usize)> = claims
+    let told: Vec<(Kind, &str, &str, usize, usize)> = claims
         .iter()
-        .map(|claim| (claim.kind, claim.words.as_str(), claim.files))
+        .map(|one| (one.kind, &*one.field, &*one.words, one.files, one.views))
         .collect();
     let expected = [
-        (Kind::Chain, records, 32),
-        (Kind::Prefix, ident, 16),
-        (Kind::Signature, magic, 32),
+        (Kind::Chain, "null/f1", records, 32, 32),
+        (Kind::Prefix, "null::t1::t2_176/f0", ident, 16, 48),
+        (Kind::Signature, "null/f0", magic, 32, 32),
     ];
     assert_eq!(told, expected);
     assert_eq!(found.nodes[case].claims, found.nodes[chain].claims);
-    // With n = 32 files seen, a claim that all show holds in a new file
-    // with 1 - (32 + 1) / ((32 + 2) * (32 + 2)) = 1123 / 1156, and one that
-    // sixteen show with 1 - (16 + 1) / ((32 + 2) * (16 + 2)) = 35 / 36.
-    // The signature is not counted: 1123 / 1156 * 35 / 36 is about 0.9445.
-    let all = 1123.0 / 1156.0;
-    assert!((last.predicted_read - all * 35.0 / 36.0).abs() < 1e-12);
+    // With 32 files seen, a claim that all show holds in a new file with
+    // 1 - 1 / (34 * 34) = 1155 / 1156. One that sixteen have the place of
+    // is there with (16 + 1) / (32 + 2), and is broken then with
+    // 1 / (18 * 18): it holds with 647 / 648. The signature is not counted.
+    let all = 1155.0 / 1156.0;
+    assert!((last.predicted_read - all * 647.0 / 648.0).abs() < 1e-12);
     assert!((found.nodes[chain].predicted_read - all).abs() < 1e-12);
     // What is kept tells the same, and so does what is printed.
     let printed = json!(found);
@@ -466,7 +470,16 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     }
     let best = &found.kept[0];
     assert_eq!((best.id, best.score.held.possible), (last.id, 2));
-    let second = json!({"kind": "prefix", "move": ident, "files": 16});
+    // Three bodies of six bytes in each of the files that have them.
+    let second = json!({
+        "kind": "prefix",
+        "field": "null::t1::t2_176/f0",
+        "move": ident,
+        "files": 16,
+        "views": 48,
+        "determined_bits_a_file": 144.0,
+        "share": claims[1].share,
+    });
     assert_eq!(printed["nodes"][last.id]["claims"][1], second);
     assert_eq!(printed["nodes"][0]["claims"], json!([]));
     assert_eq!(printed["nodes"][0]["predicted_read"], json!(1.0));

@@ -230,7 +230,11 @@ fn the_size_of_its_stream_is_a_number_that_costs_nothing() {
     let words = "null/f0: the size of its stream, u2be";
     let whole = the_moves(&seen, &[FIRST_TWO, words]);
     assert_eq!(
-        (whole.kind, whole.claims, whole.files),
+        (
+            whole.kind,
+            whole.claims(),
+            whole.claim.as_ref().unwrap().files
+        ),
         (Kind::Whole, Some(Kind::Whole), 12)
     );
     let said = "f0: u2be, when there is room, the size of its stream\nf1: bytes [to the end]\n";
@@ -405,7 +409,10 @@ fn the_stream_of_a_number_is_the_structure_that_holds_it() {
         "null::t0::t2_160/f0: the size of its stream, u1",
     ];
     let whole = the_moves(&seen, &words);
-    assert_eq!((whole.claims, whole.files), (Some(Kind::Whole), 40));
+    assert_eq!(
+        (whole.claims(), whole.claim.as_ref().unwrap().files),
+        (Some(Kind::Whole), 40)
+    );
     let lines = [
         "f0: structure, repeated to the end",
         "  tag: u1",
@@ -494,7 +501,7 @@ fn a_byte_of_two_fields_is_cut_where_they_cost_least() {
     // The byte was there when there was room for it. The second field of
     // bits cannot say so: the two claim that the byte is there.
     assert_eq!(
-        (bits.kind, bits.claims, bits.files),
+        (bits.kind, bits.claims(), bits.claim.as_ref().unwrap().files),
         (Kind::Bits, Some(Kind::Bits), 300)
     );
     let held = [&b"\x23abc"[..], b"\x23", b""].map(<[u8]>::to_vec);
@@ -502,7 +509,7 @@ fn a_byte_of_two_fields_is_cut_where_they_cost_least() {
     // On a byte that is there whatever the file, they claim nothing.
     let plain = the_move_on(&one_byte(), &seen, words).expect("bits");
     holds(&one_byte(), &plain, &seen);
-    assert_eq!((plain.kind, plain.claims), (Kind::Bits, None));
+    assert_eq!((plain.kind, plain.claims()), (Kind::Bits, None));
     let lines = "f0: 4 bits\nf1: 4 bits\nf2: bytes [to the end]\n";
     assert_eq!(outline(&plain.library), lines);
     // On the number that the byte was made, they are the same.
@@ -537,7 +544,7 @@ fn a_field_of_bits_is_cut_again() {
         // The second cut is of bits that claimed already that their byte
         // is there, or that have no condition: it claims nothing.
         let again = library != first.library;
-        assert_eq!(cut.claims.is_none(), again, "{}", cut.words);
+        assert_eq!(cut.claims().is_none(), again, "{}", cut.words);
         library = cut.library.clone();
     }
     let lines = "f0: 3 bits, when there is room\nf1: 2 bits\nf2: 3 bits\nf3: bytes [to the end]\n";
@@ -623,7 +630,11 @@ fn the_first_bytes_of_a_leaf_are_as_many_as_a_number_before_it_says() {
     let words = "null/f1: its first 4 * f0 bytes apart, f0 being a number, u1";
     let sized = the_moves(&seen, &[FIRST_ONE, words]);
     assert_eq!(
-        (sized.kind, sized.claims, sized.files),
+        (
+            sized.kind,
+            sized.claims(),
+            sized.claim.as_ref().unwrap().files
+        ),
         (Kind::Sized, Some(Kind::Sized), 60)
     );
     let lines = "f0: u1, when there is room\nf1: bytes [4 * f0]\nf2: bytes [to the end]\n";
@@ -912,7 +923,10 @@ fn a_part_of_the_body_of_a_record_is_sized_by_its_tag() {
         "null::t0/f2: its first 2 * tag bytes apart",
     ];
     let sized = the_moves(&seen, &words);
-    assert_eq!((sized.claims, sized.files), (Some(Kind::Sized), 40));
+    assert_eq!(
+        (sized.claims(), sized.claim.as_ref().unwrap().files),
+        (Some(Kind::Sized), 40)
+    );
     // What is left is the size of the body less the part.
     let lines = [
         "f0: structure, repeated to the end",
@@ -1025,7 +1039,11 @@ fn a_leaf_is_read_by_a_field_that_is_not_next_to_it() {
     // be read by a field that is absent: it claims that the field is
     // there.
     assert_eq!(
-        (switch.kind, switch.claims, switch.files),
+        (
+            switch.kind,
+            switch.claims(),
+            switch.claim.as_ref().unwrap().files
+        ),
         (Kind::Switch, Some(Kind::Switch), 90)
     );
     let lines = [
@@ -1045,7 +1063,7 @@ fn a_leaf_is_read_by_a_field_that_is_not_next_to_it() {
     let case = "null/f2: the bytes of f0 0x1 apart";
     let case = the_move_on(&switch.library, &seen, case).expect("a case");
     holds(&switch.library, &case, &seen);
-    assert_eq!((case.kind, case.claims), (Kind::Case, None));
+    assert_eq!((case.kind, case.claims()), (Kind::Case, None));
     let lines = [
         "f0: u1, when there is room",
         "f1: bytes [2], when there is room",
@@ -1074,7 +1092,7 @@ fn the_first_bytes_of_a_leaf_are_left_out_of_its_cases_when_that_costs_less() {
     let words = "null/f1: read by f0, the bytes of 0x2 apart, but its first 2 bytes, \
                  f0 being a number, u1";
     let switch = the_moves(&seen, &[FIRST_ONE, words]);
-    assert_eq!(switch.claims, Some(Kind::Switch));
+    assert_eq!(switch.claims(), Some(Kind::Switch));
     let lines = [
         "f0: u1, when there is room",
         "f1: bytes [2], when there is room",
@@ -1094,7 +1112,7 @@ fn a_leaf_read_by_a_field_that_is_there_whatever_the_file_claims_nothing() {
     assert_eq!(of_kind(&one_byte(), &seen, Kind::Switch), [words]);
     let switch = the_move_on(&one_byte(), &seen, words).expect("a switch");
     holds(&one_byte(), &switch, &seen);
-    assert_eq!((switch.kind, switch.claims), (Kind::Switch, None));
+    assert_eq!((switch.kind, switch.claims()), (Kind::Switch, None));
     // The files that were read are read, and no others.
     let held = [&b"\x01ab"[..], b"\x09abcdef", b"\x02", b""].map(<[u8]>::to_vec);
     assert_eq!(read(&one_byte(), &seen, &held), 3);

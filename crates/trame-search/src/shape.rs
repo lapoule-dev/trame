@@ -57,7 +57,7 @@ impl std::error::Error for NoRule {}
 pub(crate) type Shaped = Result<Option<Library>, NoRule>;
 
 /// Where a leaf is in a description.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
     /// The types that hold it, by their names, below the first type.
     pub types: Vec<String>,
@@ -399,6 +399,66 @@ pub(crate) fn type_at<'a>(library: &'a Library, types: &[String]) -> Option<&'a 
     Some(ty)
 }
 
+/// The path of the field of a place: `first::nested/name`.
+pub(crate) fn path(library: &Library, place: &Place) -> Option<String> {
+    let first = &library.roots.first()?.id;
+    let name = type_at(library, &place.types)?.seq.get(place.attr)?;
+    let types: Vec<&str> = std::iter::once(first)
+        .chain(&place.types)
+        .map(String::as_str)
+        .collect();
+    Some(format!("{}/{}", types.join("::"), name.id.as_deref()?))
+}
+
+/// The structures that a field reads, by their names: the one that it
+/// always reads, or that of each case of what it is read by, with the case.
+fn structures(attr: &Attr) -> Vec<(Option<&Expr>, &str)> {
+    let named = |what| structure_of(what)?.first().map(String::as_str);
+    match switch_of(&attr.what) {
+        Some(switch) => {
+            let cases = switch.cases.iter();
+            let read = cases.filter_map(|(key, what)| Some((key.as_ref(), named(what)?)));
+            read.collect()
+        }
+        None => named(&attr.what).map(|id| (None, id)).into_iter().collect(),
+    }
+}
+
+/// The place of a field in the description that a move made, when the
+/// leaf of a place became other fields there: what comes after the leaf in
+/// its sequence is as many places further as there are fields more, and
+/// the types that these fields read take their names. The leaf itself is
+/// the first of the fields that take its place.
+pub(crate) fn follow(
+    before: &Library,
+    after: &Library,
+    leaf: &Place,
+    field: &Place,
+) -> Option<Place> {
+    let count = |library| type_at(library, &leaf.types).map(|ty| ty.seq.len());
+    let (was, now) = (count(before)?, count(after)?);
+    let moved = |types: &[String], attr: usize| match types == leaf.types && attr > leaf.attr {
+        true => (attr + now).checked_sub(was),
+        false => Some(attr),
+    };
+    let mut types: Vec<String> = Vec::new();
+    for (depth, id) in field.types.iter().enumerate() {
+        // The field that reads this type, and in which case.
+        let holder = &field.types[..depth];
+        let mut seq = type_at(before, holder)?.seq.iter().enumerate();
+        let (at, case) = seq.find_map(|(at, attr)| {
+            let mut read = structures(attr).into_iter();
+            read.find(|(_, ty)| ty == id).map(|(case, _)| (at, case))
+        })?;
+        let attr = type_at(after, &types)?.seq.get(moved(holder, at)?)?;
+        let mut read = structures(attr).into_iter();
+        let (_, id) = read.find(|(of, _)| *of == case)?;
+        types.push(id.to_string());
+    }
+    let attr = moved(&field.types, field.attr)?;
+    Some(Place { types, attr })
+}
+
 /// Whether a description reads the field of a place once in a file, and
 /// no more: its type is the first, or what one field reads that is neither
 /// repeated, nor there on a condition, nor a case of a `switch-on`, in a
@@ -511,6 +571,31 @@ pub(crate) fn reach(attr: &Attr) -> Option<Reach> {
     })
 }
 
+/// Whether the fields that take the place of a leaf are in its sequence, or
+/// those of a type of their own. Nothing for a field that is no leaf.
+fn in_sequence(attr: &Attr) -> Option<bool> {
+    let sequence = matches!(reach(attr)?, Reach::ToEnd | Reach::Fixed(_));
+    Some(sequence && attr.what == What::Bytes)
+}
+
+/// Where one of the fields is that [`put`] put in the place of a leaf, in
+/// the description that it gave: the first is 0.
+pub(crate) fn put_at(before: &Library, after: &Library, leaf: &Place, at: usize) -> Option<Place> {
+    let field = |library| type_at(library, &leaf.types)?.seq.get(leaf.attr);
+    let (types, first) = match in_sequence(field(before)?)? {
+        true => (leaf.types.clone(), leaf.attr),
+        false => {
+            // The type that is read there now, or when no case is taken.
+            let read = structures(field(after)?);
+            let (_, new) = read.into_iter().find(|(case, _)| case.is_none())?;
+            let types = leaf.types.iter().cloned().chain([new.to_string()]);
+            (types.collect(), 0)
+        }
+    };
+    let attr = first + at;
+    Some(Place { types, attr })
+}
+
 /// The description with these fields in the place of a leaf. A leaf whose
 /// size is worked out, or that is what a `switch-on` reads when no case is
 /// taken, keeps its place: the fields are those of a type of their own,
@@ -523,8 +608,7 @@ pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Shaped {
     let changed = (|| {
         let ty = type_at_mut(&mut library, &place.types)?;
         let attr = ty.seq.get(place.attr)?;
-        let in_place = matches!(reach(attr)?, Reach::ToEnd | Reach::Fixed(_));
-        if in_place && attr.what == What::Bytes {
+        if in_sequence(attr)? {
             ty.seq.splice(place.attr..=place.attr, parts.seq);
             ty.types.extend(parts.types);
         } else {
@@ -2102,6 +2186,119 @@ mod tests {
         let switched = super::with_switch(&library, &at(9), "f0", 7, 0, None);
         assert_eq!(switched, Ok(None));
         assert_eq!(super::with_case(&library, &at(9), 7), Ok(None));
+    }
+
+    #[test]
+    fn a_field_is_followed_when_a_leaf_before_it_becomes_several() {
+        // Each field that is followed has a size of its own. The first type
+        // reads records, whose body is read by the value of another field,
+        // in a type of its own when it is 5.
+        let case = Parts {
+            seq: vec![bytes(19), to_end()],
+            types: Vec::new(),
+        };
+        let tag = Attr {
+            what: What::Number(Number::Exact(Prim::from_name("u1").unwrap())),
+            ..named("tag", bytes(1))
+        };
+        let body = Attr {
+            what: What::Switch(Switch {
+                on: Expr::Name("tag".into()),
+                cases: vec![(Some(Expr::Int(5)), user("case")), (None, What::Bytes)],
+            }),
+            ..worked(Expr::Int(30))
+        };
+        let record = Parts {
+            seq: vec![
+                bytes(17),
+                Attr {
+                    extent: None,
+                    ..tag
+                },
+                body,
+                to_end(),
+            ],
+            types: vec![ty("case", case)],
+        };
+        let records = Attr {
+            what: user("record"),
+            ..bytes(60)
+        };
+        let first = Parts {
+            seq: vec![bytes(11), worked(left()), records, bytes(13), to_end()],
+            types: vec![ty("record", record)],
+        };
+        let mut library = Library::alone(ty("null", first));
+        name(&mut library);
+        let at = |types: &[&str], attr: usize| Place {
+            types: types.iter().map(|id| id.to_string()).collect(),
+            attr,
+        };
+        let fields = [
+            (at(&[], 0), 11),
+            (at(&[], 3), 13),
+            (at(&["t2"], 0), 17),
+            (at(&["t2", "t2_5"], 0), 19),
+        ];
+        let size = |library: &Library, place: &Place| {
+            let field = type_at(library, &place.types).unwrap().seq.get(place.attr);
+            fixed(field.unwrap()).unwrap()
+        };
+        assert!(
+            fields
+                .iter()
+                .all(|(of, count)| size(&library, of) == *count)
+        );
+        let parts = || Parts {
+            seq: vec![bytes(1), bytes(2), to_end()],
+            types: Vec::new(),
+        };
+        let leaves = [
+            at(&[], 0),
+            at(&[], 1),
+            at(&[], 4),
+            at(&["t2"], 0),
+            at(&["t2"], 2),
+            at(&["t2"], 3),
+            at(&["t2", "t2_5"], 1),
+        ];
+        for leaf in &leaves {
+            let sized = |attr: &Attr| reach(attr) == Some(Reach::Worked(Expr::Int(30)));
+            let of = &type_at(&library, &leaf.types).unwrap().seq[leaf.attr];
+            let changed = [
+                put(&library, leaf, parts()),
+                with_sized(&library, leaf, &Expr::Int(1), None),
+                sized(of).then(|| with_case(&library, leaf, 3)).flatten(),
+                sized(of).then(|| with_case(&library, leaf, 9)).flatten(),
+            ];
+            assert!(changed[0].is_some());
+            for after in changed.iter().flatten() {
+                for (field, count) in fields.iter().filter(|(field, _)| field != leaf) {
+                    let now = follow(&library, after, leaf, field).expect("the field");
+                    assert_eq!(size(after, &now), *count, "{leaf:?} {field:?}");
+                }
+            }
+            // Where the second of the fields that were put is.
+            let after = changed[0].as_ref().unwrap();
+            let second = put_at(&library, after, leaf, 1).expect("the field");
+            assert_eq!(size(after, &second), 2, "{leaf:?}");
+        }
+        // The fields after the leaf are two places further, and the type
+        // that one of them reads has another name.
+        let after = put(&library, &at(&[], 0), parts()).unwrap();
+        let of = |field: &Place| follow(&library, &after, &at(&[], 0), field);
+        assert_eq!(of(&at(&[], 3)), Some(at(&[], 5)));
+        assert_eq!(of(&at(&["t2", "t2_5"], 0)), Some(at(&["t4", "t2_5"], 0)));
+        let path = |place: &Place| super::path(&after, place);
+        assert_eq!(
+            path(&at(&["t4", "t2_5"], 0)).as_deref(),
+            Some("null::t4::t2_5/f0")
+        );
+        // A field that is in no type of the description, and one of a type
+        // that has fewer: nothing, and not another field.
+        assert_eq!(of(&at(&["t9"], 0)), None);
+        assert_eq!(path(&at(&[], 9)), None);
+        assert_eq!(path(&at(&["t9"], 0)), None);
     }
 
     #[test]

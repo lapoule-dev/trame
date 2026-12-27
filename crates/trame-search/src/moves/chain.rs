@@ -49,7 +49,6 @@ use trame_score::code::Whole;
 use trame_score::fit::{Fit, Tail};
 
 use crate::moves::{Bound, CUT, Change, Draft, MAX_CUT, Move, Reached, Says, Seen};
-use crate::outline::Signed;
 use crate::shape::{self, Chain, Parts, Reach};
 use crate::views::{Counts, View};
 
@@ -422,13 +421,15 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                 let shown = surprise(seen, &chain, &walks, &known.1);
                 places = Some(known);
                 drafts.push(Draft {
-                    words: words(from, &chain),
-                    change: Change::Parts(parts(from, &chain)),
-                    after: after(seen, from, &chain, &walks),
                     determines: determines(seen, &chain, &walks),
                     claims: Some(Says::Always),
-                    signed: Signed::default(),
                     shown: Some(shown),
+                    at: usize::from(from > 0),
+                    ..Draft::new(
+                        words(from, &chain),
+                        Change::Parts(parts(from, &chain)),
+                        after(seen, from, &chain, &walks),
+                    )
                 });
             }
         }

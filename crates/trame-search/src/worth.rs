@@ -71,7 +71,6 @@ use serde::Serialize;
 use trame_score::Score;
 
 use crate::moves::Proposal;
-use crate::{Claim, predicted_read};
 
 /// Bits that a description gains, or that a move adds to them, under each
 /// of the two codes of the scorer, kept apart.
@@ -167,28 +166,16 @@ pub fn value(predicted_read: f64, gains: Gains) -> f64 {
     expected(predicted_read, gains.mean())
 }
 
-/// The share of new files that the candidate of a move is expected to
-/// read: that of the candidate that the move is made from, times the factor
-/// of the claim of the move, when it is one.
-fn share(parent: f64, proposal: &Proposal, seen: usize) -> f64 {
-    let claim = proposal.claims.map(|kind| Claim {
-        kind,
-        words: String::new(),
-        files: proposal.files,
-    });
-    parent * predicted_read(claim.as_slice(), seen)
-}
-
 /// What the candidate that a move would give is estimated to be worth,
 /// before it is verified: [`value`] of a candidate that gains what the one
 /// it is made from gains and what the move is estimated to add, and that is
 /// expected to read the share of new files of the one it is made from, times
-/// the factor of the claim of the move. No rule and no number of its own.
-pub fn estimated_value(predicted_read: f64, gains: Gains, proposal: &Proposal, seen: usize) -> f64 {
+/// that of the claim of the move. No rule and no number of its own.
+pub fn estimated_value(predicted_read: f64, gains: Gains, proposal: &Proposal) -> f64 {
     let gains = Code::ALL
         .iter()
         .fold(gains, |gains, code| gains.with(*code, proposal.adds));
-    value(share(predicted_read, proposal, seen), gains)
+    value(predicted_read * proposal.share(), gains)
 }
 
 /// The moves of a candidate that may be verified, in two lists: for each
@@ -210,13 +197,13 @@ impl Lists {
     /// The lists of the moves of a candidate that is expected to read this
     /// share of new files, and gains this. The moves that add nothing under
     /// either code are left out.
-    pub fn of(moves: Vec<Proposal>, predicted_read: f64, gains: Gains, seen: usize) -> Lists {
+    pub fn of(moves: Vec<Proposal>, predicted_read: f64, gains: Gains) -> Lists {
         let adds = |one: &Proposal| Code::ALL.iter().any(|code| one.adds.under(*code) > 0.0);
         let moves: Vec<Proposal> = moves.into_iter().filter(adds).collect();
         let list = |code: Code| {
             let valued = |(place, one): (usize, &Proposal)| {
                 let gains = gains.with(code, one.adds);
-                let value = value(share(predicted_read, one, seen), gains);
+                let value = value(predicted_read * one.share(), gains);
                 (one.adds.under(code) > 0.0).then_some((value, place))
             };
             let mut list: Vec<(f64, usize)> = moves.iter().enumerate().filter_map(valued).collect();
@@ -259,8 +246,10 @@ mod tests {
     use trame_core::model::Library;
 
     use super::*;
+    use crate::claim::{Claim, Shown, Support};
     use crate::moves::Kind;
     use crate::outline::Signed;
+    use crate::shape::Place;
 
     fn gains(structure: f64, compression: f64) -> Gains {
         Gains {
@@ -269,28 +258,43 @@ mod tests {
         }
     }
 
+    /// What the files seen show of a claim that each of four files obeys.
+    const FOUR: Support = Support {
+        seen: 4,
+        files: 4,
+        views: 4,
+    };
+
     /// A move that is estimated to add so many bits under each code, with
-    /// its claim, and the files that have the place of it.
-    fn proposal(words: &str, adds: Gains, claims: Option<(Kind, usize)>) -> Proposal {
+    /// the kind of its claim, that four files obey.
+    fn proposal(words: &str, adds: Gains, claims: Option<Kind>) -> Proposal {
+        let claim = claims.map(|kind| Claim {
+            kind,
+            field: String::new(),
+            words: words.into(),
+            files: 4,
+            views: 4,
+            determined_bits_a_file: 0.0,
+            share: match kind {
+                Kind::Signature => Shown::Rule.share(FOUR),
+                _ => of_four(),
+            },
+            place: Place::default(),
+        });
         Proposal {
             kind: Kind::Cut,
             words: words.into(),
             library: Library::default(),
             adds,
-            files: claims.map_or(4, |(_, files)| files),
-            claims: claims.map(|(kind, _)| kind),
+            place: Place::default(),
+            claim,
             signed: Signed::default(),
         }
     }
 
     /// The share of new files that a claim of the four files seen leaves.
     fn of_four() -> f64 {
-        let claim = Claim {
-            kind: Kind::Prefix,
-            words: String::new(),
-            files: 4,
-        };
-        predicted_read(&[claim], 4)
+        Shown::Always.share(FOUR)
     }
 
     #[test]
@@ -312,23 +316,23 @@ mod tests {
         // A candidate that gains 200 bits by its structure and 1000 by its
         // compression, and is expected to read half of the new files. Four
         // files were seen.
-        let value = |one: &Proposal| estimated_value(0.5, gains(200.0, 1000.0), one, 4);
+        let value = |one: &Proposal| estimated_value(0.5, gains(200.0, 1000.0), one);
         // No claim: 0.5 * (1200 + 100) / 2.
         let free = proposal("free", gains(-60.0, 160.0), None);
         assert_eq!(value(&free), 325.0);
         // A claim that the four files had the place of, times the factor of
         // the claim.
-        let claim = proposal("claim", gains(200.0, 100.0), Some((Kind::Prefix, 4)));
+        let claim = proposal("claim", gains(200.0, 100.0), Some(Kind::Prefix));
         assert!(of_four() < 1.0);
         assert!((value(&claim) - 0.5 * of_four() * 750.0).abs() < 1e-9);
         // A signature is not counted.
-        let signature = proposal("signature", gains(200.0, 100.0), Some((Kind::Signature, 4)));
+        let signature = proposal("signature", gains(200.0, 100.0), Some(Kind::Signature));
         assert_eq!(value(&signature), 375.0);
         // A claim that adds less than it risks makes a candidate that is
         // worth less than the one it is made from, and is left behind.
         let of = super::value(0.5, gains(200.0, 1000.0));
         let risked = (1.0 - of_four()) / of_four() * 1200.0;
-        let claim = |adds: f64| proposal("claim", gains(adds, 0.0), Some((Kind::Prefix, 4)));
+        let claim = |adds: f64| proposal("claim", gains(adds, 0.0), Some(Kind::Prefix));
         assert!(value(&claim(risked - 1.0)) < of);
         assert!(value(&claim(risked + 1.0)) > of);
     }
@@ -336,7 +340,7 @@ mod tests {
     /// The moves of the lists in the order that they are taken, one list
     /// and the other in turn, each with the list that it is from.
     fn order(moves: &[Proposal], predicted_read: f64, of: Gains) -> Vec<(Code, String)> {
-        let mut lists = Lists::of(moves.to_vec(), predicted_read, of, 4);
+        let mut lists = Lists::of(moves.to_vec(), predicted_read, of);
         let (mut taken, [mut turn, _]) = (Vec::new(), Code::ALL);
         loop {
             let left = lists.len();
@@ -366,12 +370,12 @@ mod tests {
             proposal(&format!("cut {at}"), gains(-80.0, gain), None)
         };
         let mut moves: Vec<Proposal> = (0..8).map(many).collect();
-        let little = Some((Kind::Prefix, 4));
+        let little = Some(Kind::Prefix);
         // The claim is worth its risk under the structure: nothing is
         // gained there yet.
         moves.push(proposal("claim", gains(12.0, -20.0), little));
         let of = gains(0.0, 90000.0);
-        let value = |one: &Proposal| estimated_value(1.0, of, one, 4);
+        let value = |one: &Proposal| estimated_value(1.0, of, one);
         // By the value it is the last of the nine.
         assert!(moves[..8].iter().all(|one| value(one) > value(&moves[8])));
         let taken = order(&moves, 1.0, of);
@@ -403,12 +407,12 @@ mod tests {
     #[test]
     fn each_list_is_in_the_order_of_the_value_by_what_its_code_adds() {
         use Code::{Compression, Structure};
-        // Four files were seen, and the candidate gains 1000 bits by each
+        // Four files were seen, and the candidate gains 3000 bits by each
         // code. The claim adds more bits than each other move, and fewer
         // than it risks: it comes after those that claim nothing.
-        let risked = (1.0 - of_four()) * 2000.0 / 2.0;
+        let risked = (1.0 - of_four()) * 6000.0 / 2.0;
         assert!(risked > 71.0, "{risked}");
-        let claim = Some((Kind::Prefix, 4));
+        let claim = Some(Kind::Prefix);
         let moves = [
             proposal("both", gains(50.0, 60.0), None),
             proposal("structure", gains(40.0, -10.0), None),
@@ -424,7 +428,7 @@ mod tests {
             // The move that is in both lists is taken once.
             (Compression, "claim"),
         ];
-        let of = gains(1000.0, 1000.0);
+        let of = gains(3000.0, 3000.0);
         assert_eq!(said(&order(&moves, 1.0, of)), expected);
         // Whatever order they come in.
         let mut back = moves.to_vec();

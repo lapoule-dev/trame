@@ -65,17 +65,20 @@
 //! numbers put on a leaf whose size the description does not fix, the
 //! numbers that are the size of their stream, the parts sized by a field,
 //! and the bits and the fields that bytes are read by, where they say that
-//! a field is there, among the moves that led to it, each with how many of
-//! the files seen had the place it speaks of ([`Claim`]). A file never seen
+//! a field is there, among the moves that led to it, each with the field it
+//! speaks of, how many of the files seen had it and how many times, what it
+//! determines of a file, and the share of new files that is expected to
+//! obey it ([`Claim`]). A file never seen
 //! that has other bytes where a constant is said, whose records do not
 //! walk, that has fewer bytes than a number where no size was said, or
 //! whose number is not what it has to be, is refused. A constant that every
 //! file seen starts with at its first byte, or ends with at its last, is a
 //! claim of its own kind, a **signature**, whichever move finds it: it is
 //! taken as a rule of the format and not as a habit of the files seen, so
-//! that its risk is not counted ([`predicted_read`]). The share of new
-//! files that a candidate is expected to read follows from its claims
-//! ([`predicted_read`]), and its value from that share.
+//! that its risk is not counted. The share of new files that a candidate is
+//! expected to read is the product of those of its claims
+//! ([`predicted_read`]), and its value follows from it. The module
+//! [`claim`] says how the share of a claim is worked out.
 //!
 //! What every file shows and the description does not claim is **told, not
 //! claimed**. A candidate that is kept says, of each of its leaves of plain
@@ -103,6 +106,7 @@
 #![forbid(unsafe_code)]
 
 mod always;
+pub mod claim;
 pub mod moves;
 mod outline;
 mod shape;
@@ -122,6 +126,7 @@ use trame_score::{Files, Leaf, NoScore, Score, Why};
 use worth::Lists;
 
 pub use always::Always;
+pub use claim::{Claim, predicted_read};
 pub use moves::{Kind, Proposal, Proposed, Reached};
 pub use outline::{Signed, outline, outline_with};
 pub use shape::{NoRule, Place, Reach};
@@ -254,54 +259,6 @@ pub struct Ledger {
     /// Why the candidates that are not possible are not, and how many for
     /// each reason.
     pub why_impossible: BTreeMap<&'static str, u64>,
-}
-
-/// What a candidate claims of every file, by one of the moves that led to
-/// it: bytes that are always the same, records that walk, or the width of a
-/// number put on a leaf whose size the description does not fix. A file
-/// where this does not hold is refused. A signature is a claim too: bytes
-/// that every file seen starts with at its first byte, or ends with at its
-/// last.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Claim {
-    /// The kind of the claim: that of its move ([`moves`]), or a
-    /// signature, for a constant at an end of the file, whichever move
-    /// finds it ([`Kind::Signature`]).
-    pub kind: Kind,
-    /// The leaf, and what the move did to it, in words.
-    #[serde(rename = "move")]
-    pub words: String,
-    /// How many of the files seen had one view at least of the leaf that
-    /// the move changed, when it was proposed.
-    pub files: usize,
-}
-
-/// The share of new files that a candidate with these claims is expected
-/// to read, when so many files were seen: the product, over the claims, of
-/// `1 - (F + 1) / ((n + 2) * (F + 2))`, `n` being the files seen and `F`
-/// those that had the place of the claim. With no claim it is 1.
-///
-/// It is the rule of succession, twice. Of `n` files, `F` had such a place:
-/// the chance that a new file has one is taken as `(F + 1) / (n + 2)`. The
-/// claim held in each of the `F`: the chance that it breaks in one more is
-/// taken as `1 / (F + 2)`. The claims are taken as independent.
-///
-/// A signature is not counted: its factor is 1. The rule of succession
-/// takes a claim as a habit of the files seen, which one more file may
-/// break. A constant at the first byte of every file seen, or at the last,
-/// is taken as a rule of the format instead, by a prior on formats in
-/// general: most formats start with fixed bytes, and it is right to refuse
-/// a file that does not. So the value of a candidate does not hold the
-/// risk of its signature against it. This prior is to confirm: nothing
-/// here measured it.
-pub fn predicted_read(claims: &[Claim], seen: usize) -> f64 {
-    let n = seen as f64;
-    let holds = |claim: &Claim| {
-        let f = claim.files as f64;
-        1.0 - (f + 1.0) / ((n + 2.0) * (f + 2.0))
-    };
-    let counted = claims.iter().filter(|claim| claim.kind != Kind::Signature);
-    counted.map(holds).product()
 }
 
 /// A candidate: a description that is possible on the files seen.
@@ -765,7 +722,7 @@ fn search_by(
     let null = score(&start)?;
     let sums = views::Sums::of(seen);
     let mut known = HashSet::from([start.hash()]);
-    let predicted = predicted_read(&[], seen.len());
+    let predicted = predicted_read(&[]);
     let [mut turn, _] = Code::ALL;
     let mut nodes = vec![Node {
         id: 0,
@@ -815,7 +772,7 @@ fn search_by(
         let mut verified = 0;
         let all = proposed.moves.len();
         let (shared, gains) = (nodes[next].predicted_read, nodes[next].gains);
-        let mut lists = Lists::of(proposed.moves, shared, gains, seen.len());
+        let mut lists = Lists::of(proposed.moves, shared, gains);
         ledger.no_gain += (all - lists.len()) as u64;
         // Each code has its turn, which a move that is verified takes. The
         // turn goes from one candidate to the next, so that each code has
@@ -839,7 +796,7 @@ fn search_by(
             turn = turn.other();
             ledger.verified += 1;
             *ledger.verified_for.entry(code).or_default() += 1;
-            let estimated = estimated_value(shared, gains, &proposal, seen.len());
+            let estimated = estimated_value(shared, gains, &proposal);
             let tried = ledger.by_move.entry(proposal.kind.name()).or_default();
             tried.verified += 1;
             match score(&proposal.library) {
@@ -847,18 +804,18 @@ fn search_by(
                     tried.possible += 1;
                     ledger.possible += 1;
                     let of = Gains::of(&score);
-                    let mut claims = nodes[next].claims.clone();
-                    if let Some(kind) = proposal.claims {
-                        claims.push(Claim {
-                            kind,
-                            words: proposal.words.clone(),
-                            files: proposal.files,
-                        });
-                    }
+                    // The claims of the candidate that it was made from,
+                    // each of the field that it is now, and its own.
+                    let claims = nodes[next].claims.iter();
+                    let follow =
+                        |claim: &Claim| claim.follow(&library, &proposal.library, &proposal.place);
+                    let claims: Result<Vec<Claim>, NoRule> =
+                        claims.map(follow).chain(proposal.claim.map(Ok)).collect();
+                    let claims = claims?;
                     let mut signed = nodes[next].signed;
                     signed.start |= proposal.signed.start;
                     signed.end |= proposal.signed.end;
-                    let predicted = predicted_read(&claims, seen.len());
+                    let predicted = predicted_read(&claims);
                     nodes.push(Node {
                         id: nodes.len(),
                         parent: Some(next),
@@ -1208,35 +1165,6 @@ mod tests {
         };
         assert_eq!(kept(&nodes, named, &[]), [9, 8, 7, 6, 5, 4, 3, 2]);
         assert_eq!(KEPT_BEST, 8);
-    }
-
-    #[test]
-    fn the_share_of_new_files_read_is_the_product_over_the_claims() {
-        let claim = |kind: Kind, files: usize| Claim {
-            kind,
-            words: String::new(),
-            files,
-        };
-        // No claim: every new file is read.
-        assert_eq!(predicted_read(&[], 4), 1.0);
-        // Four files seen, all with the place of the claim: a new file has
-        // it with 5 chances in 6, and breaks it then with 1 in 6.
-        // 1 - 5 / (6 * 6) = 31 / 36.
-        let all = [claim(Kind::Prefix, 4)];
-        assert!((predicted_read(&all, 4) - 31.0 / 36.0).abs() < 1e-12);
-        // Two of the four have the place: 3 chances in 6, then 1 in 4.
-        // 1 - 3 / (6 * 4) = 7 / 8, and with the first, 31 / 36 * 7 / 8 =
-        // 217 / 288.
-        let both = [claim(Kind::Prefix, 4), claim(Kind::Chain, 2)];
-        assert!((predicted_read(&both, 4) - 217.0 / 288.0).abs() < 1e-12);
-        // A place that no file had: 1 chance in 6, then 1 in 2.
-        // 1 - 1 / (6 * 2) = 11 / 12.
-        let none = [claim(Kind::Suffix, 0)];
-        assert!((predicted_read(&none, 4) - 11.0 / 12.0).abs() < 1e-12);
-        // Two hundred files seen, all with the place: 1 - 201 / (202 * 202)
-        // = 40603 / 40804, about 0.99507.
-        let many = [claim(Kind::Chain, 200)];
-        assert!((predicted_read(&many, 200) - 40603.0 / 40804.0).abs() < 1e-12);
     }
 
     #[test]

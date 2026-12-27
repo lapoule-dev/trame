@@ -138,8 +138,9 @@ use trame_core::prim::Prim;
 use trame_score::code::Whole;
 use trame_score::description_bits;
 
+use crate::claim::{Claim, Shown, Support};
 use crate::outline::Signed;
-use crate::shape::{self, NoRule, Parts, Reach};
+use crate::shape::{self, NoRule, Parts, Place, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
 use crate::worth::Gains;
 
@@ -399,6 +400,15 @@ pub(crate) enum Says {
     Always,
 }
 
+impl Says {
+    /// What the views show of it.
+    fn shown(self) -> Shown {
+        match self {
+            Says::There | Says::Always => Shown::Always,
+        }
+    }
+}
+
 /// What an engine proposes for a leaf. Its move is the one whose engine
 /// gave it: the table says which.
 pub(crate) struct Draft {
@@ -424,6 +434,9 @@ pub(crate) struct Draft {
     /// when it does. The kind of the claim is that of the move, by the
     /// table, or [`Kind::Signature`] for one that is signed.
     pub claims: Option<Says>,
+    /// Which of the fields that take the place of the leaf
+    /// ([`Change::Parts`]) the claim speaks of.
+    pub at: usize,
     /// The ends of the file where the constant that it claims is, when it
     /// is a signature: the change puts a constant there, or it is none.
     pub signed: Signed,
@@ -438,6 +451,20 @@ pub(crate) struct Draft {
 }
 
 impl Draft {
+    /// A change that claims nothing and determines nothing.
+    fn new(words: String, change: Change, after: f64) -> Draft {
+        Draft {
+            words,
+            change,
+            after,
+            determines: 0.0,
+            claims: None,
+            at: 0,
+            signed: Signed::default(),
+            shown: None,
+        }
+    }
+
     /// The ends of the file where it puts a constant that it says is a
     /// signature. The risk of a signature is not counted: what is no
     /// constant, or claims nothing, is never one, whatever the engine says.
@@ -488,18 +515,30 @@ pub struct Proposal {
     /// take less, and what the description determines more of them, each
     /// less the bits that the description grows by.
     pub adds: Gains,
-    /// How many of the files seen have one view at least of the leaf that
-    /// it changes.
-    pub files: usize,
-    /// The kind of its claim, when the move claims of every file something
-    /// that a file never seen may not have: bytes that are always the same,
-    /// records that walk, the width of a leaf whose size the description
-    /// does not fix. It is the kind of the move, or
-    /// [`Kind::Signature`] for a constant at an end of the file.
-    pub claims: Option<Kind>,
+    /// The place of the leaf that it changes, in the description before.
+    pub place: Place,
+    /// Its claim, when the move claims of every file something that a file
+    /// never seen may not have: bytes that are always the same, records
+    /// that walk, the width of a leaf whose size the description does not
+    /// fix.
+    pub claim: Option<Claim>,
     /// The ends of the file where the constant that it claims is, when it
     /// is a signature: the outline of the candidate says so there.
     pub signed: Signed,
+}
+
+impl Proposal {
+    /// The kind of its claim: that of the move, or [`Kind::Signature`] for a
+    /// constant at an end of the file.
+    pub fn claims(&self) -> Option<Kind> {
+        self.claim.as_ref().map(|claim| claim.kind)
+    }
+
+    /// The share of new files that are expected to obey its claim: all of
+    /// them when it claims nothing.
+    pub fn share(&self) -> f64 {
+        self.claim.as_ref().map_or(1.0, |claim| claim.share)
+    }
 }
 
 /// A leaf as an engine sees it.
@@ -754,15 +793,16 @@ fn of_leaf(
         Part::Of(line, part) => draft(&MOVES[line], part, reached),
     }
     let before = seen.now();
-    let files = leaf.files();
+    let support = Support {
+        seen: sums.files(),
+        files: leaf.files(),
+        views: leaf.views.len(),
+    };
     for (kind, draft) in drafts {
         let place = &leaf.place;
         let signed = draft.signs();
-        let at_an_end = signed.start || signed.end;
-        let claims = draft.claims.map(|_| match at_an_end {
-            true => Kind::Signature,
-            false => kind,
-        });
+        let before_it = library;
+        let put = matches!(draft.change, Change::Parts(_));
         let library = match draft.change {
             Change::Parts(parts) => shape::put(library, place, parts),
             Change::Case(value) => shape::with_case(library, place, value),
@@ -800,13 +840,40 @@ fn of_leaf(
             continue;
         }
         *proposed.drafted.entry(kind).or_default() += 1;
+        let words = format!("{}: {}", leaf.path, draft.words);
+        let claim = |says: Says| {
+            let place = match put {
+                true => shape::put_at(before_it, &library, place, draft.at),
+                false => Some(place.clone()),
+            };
+            let (kind, shown) = match signed.start || signed.end {
+                true => (Kind::Signature, Shown::Rule),
+                false => (kind, says.shown()),
+            };
+            let of_field = place.and_then(|place| Some((shape::path(&library, &place)?, place)));
+            let (field, place) = of_field.ok_or_else(|| NoRule {
+                what: "a claim that speaks of no field",
+                at: words.clone(),
+            })?;
+            Ok(Claim {
+                kind,
+                field,
+                words: words.clone(),
+                files: support.files,
+                views: support.views,
+                determined_bits_a_file: (draft.determines - leaf.determined) / support.files as f64,
+                share: shown.share(support),
+                place,
+            })
+        };
+        let claim = draft.claims.map(claim).transpose()?;
         proposed.moves.push(Proposal {
             kind,
-            words: format!("{}: {}", leaf.path, draft.words),
+            words,
             adds,
+            place: place.clone(),
             library,
-            files,
-            claims,
+            claim,
             signed,
         });
     }
@@ -1113,13 +1180,10 @@ mod tests {
         let draft = |seq: Vec<Attr>, claims: Option<Says>, signed: Signed| {
             let types = Vec::new();
             Draft {
-                words: String::new(),
                 change: Change::Parts(Parts { seq, types }),
-                after: 0.0,
-                determines: 0.0,
                 claims,
                 signed,
-                shown: None,
+                ..Draft::new(String::new(), Change::Fields(Vec::new()), 0.0)
             }
         };
         let ends = |draft: Draft| {

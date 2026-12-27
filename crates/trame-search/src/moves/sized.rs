@@ -18,7 +18,6 @@ use trame_score::fit::{Fit, Tail, Takes};
 
 use crate::moves::before::{firsts, numbers};
 use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen};
-use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::{Before, Is, View};
 
@@ -149,20 +148,20 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                 };
                 let size = shape::less(size, less);
                 drafts.push(Draft {
-                    words: format!(
-                        "its first {} bytes apart{}",
-                        crate::outline::told(&size),
-                        number.told()
-                    ),
-                    change: Change::Sized {
-                        size,
-                        number: number.change(),
-                    },
-                    after: counts.bits() + seen.bits_without(&counts) + number.more,
                     determines: determines(seen, before, (times, less)),
                     claims: Some(Says::There),
-                    signed: Signed::default(),
-                    shown: None,
+                    ..Draft::new(
+                        format!(
+                            "its first {} bytes apart{}",
+                            crate::outline::told(&size),
+                            number.told()
+                        ),
+                        Change::Sized {
+                            size,
+                            number: number.change(),
+                        },
+                        counts.bits() + seen.bits_without(&counts) + number.more,
+                    )
                 });
             }
         }

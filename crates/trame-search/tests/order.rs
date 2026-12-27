@@ -86,12 +86,12 @@ fn child<'a>(found: &'a Found, parent: usize, words: &str) -> Option<&'a Node> {
 
 #[test]
 fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_value() {
-    let seen = files(48);
+    let seen = files(8);
     let found = searched(&seen, 24, 6, 1);
     // What each candidate was estimated to be worth is the rule of the
     // value on the estimate of its move.
     for node in found.nodes.iter().skip(1) {
-        let share = predicted_read(&node.claims, seen.len());
+        let share = predicted_read(&node.claims);
         let expected = value(share, estimated(&found, node, &Code::ALL));
         let apart = (node.estimated_value_bits - expected).abs();
         assert!(apart < 1e-6 * expected.abs().max(1.0), "{}", node.words);
@@ -106,7 +106,7 @@ fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_
                 |node: &&Node| node.parent == Some(parent.id) && node.verified_for == Some(code);
             let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
             let by_code = |node: &Node| {
-                let share = predicted_read(&node.claims, seen.len());
+                let share = predicted_read(&node.claims);
                 value(share, estimated(&found, node, &[code]))
             };
             for pair in made.windows(2) {
@@ -120,20 +120,20 @@ fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_
     }
     assert!(pairs >= 10, "{pairs}");
     // The first in turn is the structure. On the candidate that says the
-    // records and the bodies of one tag, two moves add much structure and
-    // the list of the compression has the rest.
+    // records and the bodies of one tag, two moves add much structure, and
+    // one of the list of the compression is between them.
     let records = child(&found, 0, RECORDS).expect("the records");
     let bodies = child(&found, records.id, BODIES).expect("the bodies");
     let made = |node: &&Node| node.parent == Some(bodies.id);
     let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
     let codes: Vec<Option<Code>> = made.iter().map(|node| node.verified_for).collect();
     let (structure, compression) = (Some(Code::Structure), Some(Code::Compression));
-    assert_eq!(codes[..4], [structure, compression, structure, compression]);
-    assert_eq!(made.len(), 6);
+    assert_eq!(codes, [structure, compression, structure]);
     // Of the two, the signature is first: it adds fewer bits of structure
-    // than the six bytes inside, and risks nothing. 1 - 49 / 2500 of the
-    // new files would be read with these, and what the candidate saves is
-    // more than fifty times what they add.
+    // than the six bytes inside, and risks nothing. Eight files show the
+    // six bytes: 1 in 100 of the new files is expected to break them, and
+    // what the candidate saves is more than a hundred times what they add
+    // over the signature.
     assert_eq!(
         (made[0].words.as_str(), made[2].words.as_str()),
         (SIGNATURE, INSIDE)
@@ -143,7 +143,8 @@ fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_
         assert!(signature.estimated.under(code) < inside.estimated.under(code));
     }
     let saved = bodies.gains.mean();
-    assert!(saved > 50.0 * inside.estimated.structure / 2.0);
+    let over = inside.estimated.structure - signature.estimated.structure;
+    assert!(saved > 100.0 * over / 2.0);
     let kinds = |node: &Node| {
         let claims = node.claims.iter().map(|one| one.kind);
         claims.collect::<Vec<Kind>>()
@@ -157,10 +158,19 @@ fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_
     assert!(best.starts_with("f0: signature 7f 10 5a c3\n"), "{best}");
     assert!(best.contains("f2: constant 31 41 59 26 53 58\n"), "{best}");
     // Where what is saved is small, the claim is worth its risk before the
-    // signature: made from the records alone.
-    let early = child(&found, records.id, SIGNATURE).expect("the signature");
-    let claim = child(&found, records.id, INSIDE).expect("the bytes inside");
-    assert!(claim.order < early.order);
+    // signature: made from the records alone. So it is where many files
+    // show it: 1 new file in 2500 is expected to break what 48 show.
+    let claim_is_first = |found: &Found, from: usize| {
+        let early = child(found, from, SIGNATURE).expect("the signature");
+        let claim = child(found, from, INSIDE).expect("the bytes inside");
+        claim.order < early.order
+    };
+    assert!(claim_is_first(&found, records.id));
+    assert!(!claim_is_first(&found, bodies.id));
+    let many = searched(&files(48), 24, 6, 1);
+    let records = child(&many, 0, RECORDS).expect("the records");
+    let bodies = child(&many, records.id, BODIES).expect("the bodies");
+    assert!(claim_is_first(&many, records.id) && claim_is_first(&many, bodies.id));
     // The ledger tells how many were taken from each list.
     let of = |code: Code| {
         found
@@ -208,9 +218,9 @@ fn each_code_has_its_turn_when_one_move_of_each_candidate_is_verified() {
     let seen = files(48);
     // One move of each candidate is verified, and four in all: the first
     // for the structure, the next for the compression, and so on. The first
-    // determines a part of each length. On what is found then, the six bytes
-    // apart are worth more under the second code than the claim that they
-    // are always the same, which risks all that is saved.
+    // determines a part of each length. On what is found then, that the six
+    // bytes are always the same is worth more than the signature, though a
+    // file may break it: forty-eight files show it.
     let found = searched(&seen, 4, 1, 1);
     let said = |node: &Node| (node.verified_for, node.parent, node.words.clone());
     let said: Vec<_> = found.nodes[1..].iter().map(said).collect();
@@ -219,12 +229,8 @@ fn each_code_has_its_turn_when_one_move_of_each_candidate_is_verified() {
     let expected = [
         (structure, Some(0), RECORDS.to_string()),
         (compression, Some(1), bodies),
-        (structure, Some(2), SIGNATURE.to_string()),
-        (
-            compression,
-            Some(3),
-            "null/f2: its first 6 bytes apart".into(),
-        ),
+        (structure, Some(2), INSIDE.to_string()),
+        (compression, Some(3), SIGNATURE.to_string()),
     ];
     assert_eq!(said, expected);
     assert_eq!(found.kept[0].id, 4);
