@@ -231,6 +231,57 @@ fn no_boundary_is_judged_inside_an_encoded_body() {
 }
 
 #[test]
+fn a_boundary_between_the_numbers_of_an_array_is_not_judged() {
+    // Two bytes, an array of three numbers of two bytes, and a byte.
+    let mut truth = fields(&[2, 8, 9]);
+    truth[1].inside = Inside::Elements(2);
+    let all = Boundaries {
+        proposed: 2,
+        real: 2,
+        common: 2,
+        fields: 3,
+        exact: 3,
+    };
+    let counted = |candidate: &[usize]| {
+        let mut counts = Boundaries::default();
+        counts.add(&truth, &fields(candidate));
+        counts
+    };
+    assert_eq!(counted(&[2, 8, 9]), all);
+    // A candidate that reads the three numbers as three fields is not
+    // wrong, and has the array: the boundaries between the numbers are
+    // neither asked for nor counted against it.
+    assert_eq!(counted(&[2, 4, 6, 8, 9]), all);
+    assert_eq!(counted(&[2, 6, 8, 9]), all);
+    // One that cuts a number in two is wrong there, and has not the
+    // array.
+    let cut = Boundaries {
+        proposed: 3,
+        exact: 2,
+        ..all
+    };
+    assert_eq!(counted(&[2, 5, 8, 9]), cut);
+    // One that takes the first number with what is before it misses the
+    // start of the array.
+    let merged = Boundaries {
+        proposed: 1,
+        common: 1,
+        exact: 1,
+        ..all
+    };
+    assert_eq!(counted(&[4, 8, 9]), merged);
+    // The other way: where the truth has three fields, a candidate that
+    // reads them as an array of numbers has one field, and misses the
+    // two boundaries, whichever way it reads the array.
+    let apart = fields(&[2, 4, 6, 8, 9]);
+    let mut array = fields(&[2, 8, 9]);
+    array[1].inside = Inside::Elements(2);
+    let mut counts = Boundaries::default();
+    counts.add(&apart, &array);
+    assert_eq!((counts.real, counts.common, counts.exact), (4, 2, 2));
+}
+
+#[test]
 fn boundaries_are_counted_over_files_and_not_averaged_file_by_file() {
     let mut counts = Boundaries::default();
     // Nothing was counted: a share of nothing has no value.
@@ -560,6 +611,8 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     assert_eq!(of_mean(&bits), ["30.0", "10.0"]);
     assert_eq!(of_mean(&described), ["300", "500"]);
     assert!(table.contains("the null saves 0"), "{table}");
+    assert!(table.contains("the numbers of an array of plain numbers are one field"));
+    assert!(table.contains("judged on the tokens of its syntax"));
     assert_eq!(of_mean(&truth[..2]), ["50.0", "25.0"]);
     assert_eq!(of_mean(&edges), ["25.0", "25.0", "12.5"]);
     assert_eq!(of_mean(&["Precision"]), ["100.0 (1 of 2)"]);

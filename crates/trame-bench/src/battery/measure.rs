@@ -18,11 +18,37 @@
 //!   that the candidate has, and a field of the truth is found exactly when
 //!   the candidate has a field of the same two ends ([`Boundaries`]). They
 //!   are counted over all the files together, not averaged file by file.
-//!   Inside the body of a field under a `process` or a layer, which is
-//!   one field of the truth, no boundary is judged.
 //!   A share of nothing has no value ([`share`]): the precision of a
 //!   candidate that proposes no boundary, the recall where the truth has
 //!   none, the share of no wrong file.
+//!
+//! # What a field is
+//!
+//! One rule, the same for the truth and for a candidate
+//! ([`super::labels::parts`]), so that the same mistake costs the same in
+//! every family:
+//!
+//! - a field is the bytes of one leaf of the description: a number, bytes,
+//!   a text, a constant. A byte that several leaves cover is of the first;
+//! - **an array of plain numbers is one field**, whether the description
+//!   reads it as a column or one number at a time. Under the truth, a
+//!   boundary between two of its numbers is neither asked of a candidate
+//!   nor counted against it; one inside a number is wrong. An array of
+//!   structures, of texts or of bytes is not one: each element has its
+//!   fields;
+//! - **bit fields are one field from a byte boundary to the next byte
+//!   boundary where one of them ends**: `b5` then `b11` is one field of
+//!   two bytes, and `b4`, `b4`, `b8` is two fields of one byte each. A
+//!   candidate is not asked where the bits are cut inside the bytes;
+//! - the body of a field under a `process` or a layer is one field, and no
+//!   boundary inside it is judged;
+//! - bytes that no leaf reads, as what ends a text, are a field.
+//!
+//! A text format of level 2 has for its truth the general grammar of its
+//! syntax, not the schema that its files were drawn from: its fields are
+//! the tokens of the syntax, each string, number and word, with what is
+//! between them, and a candidate is judged on those. That a candidate
+//! found the schema, the same members in every file, is not measured.
 
 use std::collections::BTreeSet;
 use std::num::NonZero;

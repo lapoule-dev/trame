@@ -8,6 +8,10 @@
 //! several leaves cover it, as bit fields of one byte do, or what is read at
 //! a position and again in sequence, it is of the first.
 //!
+//! A label is a field, by the one rule that says what a field is
+//! ([`parts`]): the numbers of an array are one label, and so are the bit
+//! fields that share bytes.
+//!
 //! The body of a field under a `process` or under a layer is in the file
 //! as its encoding: no leaf of the truth is told of those bytes, since what
 //! the truth reads there is in the stream that was decoded. Such a body is
@@ -69,19 +73,24 @@ pub enum Inside {
     /// The field is one: a boundary inside it is wrong.
     #[default]
     Whole,
+    /// An array of plain numbers of so many bytes each: a boundary
+    /// between two of them is not judged, one inside a number is wrong.
+    Elements(usize),
     /// An encoded body: nothing inside it is judged, since what is there
     /// is read in the stream that is decoded from it, not in the file.
     Encoded,
 }
 
-/// Bytes of a file that belong together, a field: those of one leaf, an
-/// encoded body, or bytes that no leaf covers.
+/// Bytes of a file that belong together, a field: those of one leaf, of
+/// the numbers of an array, of bit fields that share bytes, an encoded
+/// body, or bytes that no leaf covers ([`parts`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
     pub start: usize,
     pub end: usize,
-    /// The place of the leaf among the leaves: none for an encoded body
-    /// and for bytes that no leaf covers.
+    /// The place of the leaf among the leaves, the first when the field
+    /// is of several: none for an encoded body and for bytes that no leaf
+    /// covers.
     pub leaf: Option<usize>,
     pub inside: Inside,
 }
@@ -93,6 +102,7 @@ impl Part {
         let inside = self.start < at && at < self.end;
         match self.inside {
             Inside::Whole => false,
+            Inside::Elements(size) => inside && size > 0 && (at - self.start).is_multiple_of(size),
             Inside::Encoded => inside,
         }
     }
@@ -106,9 +116,47 @@ enum Owner {
     Coded(usize),
 }
 
-/// The bytes of a file of `len` bytes, each with the encoded body that it
-/// is of, else with the first leaf that covers it: parts that follow one
-/// another from the first byte to the last, none empty.
+/// The size of the numbers of a leaf that is a number or an array of them.
+fn number(leaf: &Leaf) -> Option<usize> {
+    let element = leaf.what.strip_prefix("array of ").unwrap_or(&leaf.what);
+    Prim::from_name(element).map(Prim::size)
+}
+
+/// What a part is with the field before it, when the two are one field:
+/// numbers of one array, or bit fields that share a byte. `reach` is where
+/// the leaves of the field before end.
+fn joined(leaves: &[Leaf], before: &Part, part: &Part, reach: u64) -> Option<Inside> {
+    let (first, next) = (&leaves[before.leaf?], &leaves[part.leaf?]);
+    let bits = |leaf: &Leaf| Kind::of(&leaf.what) == Kind::Bits;
+    if bits(first) && bits(next) {
+        return (next.start < reach).then_some(Inside::Whole);
+    }
+    // The numbers of an array are leaves of one field of the description,
+    // one after the other, each of the bytes of one number.
+    let size = number(next).filter(|size| Some(*size) == number(first))?;
+    let whole = (part.start, part.end) == (next.start as usize, next.end as usize);
+    let alike = first.path == next.path && first.what == next.what;
+    let from_first = before.start == first.start as usize;
+    let in_step = from_first && (part.start - before.start).is_multiple_of(size);
+    (whole && alike && in_step && before.inside != Inside::Encoded)
+        .then_some(Inside::Elements(size))
+}
+
+/// The fields of a file of `len` bytes: parts that follow one another from
+/// the first byte to the last, none empty. The rule is one, for the truth
+/// and for a candidate:
+///
+/// - a byte is of the encoded body that it is in, else of the first leaf
+///   that covers it, and the bytes of one leaf that follow one another are
+///   a field;
+/// - the numbers of an array of plain numbers are one field, whether the
+///   description reads them as a column, in one leaf, or one at a time, in
+///   leaves of the same field that follow one another;
+/// - bit fields are one field from a byte boundary to the next byte
+///   boundary where one of them ends: those that share a byte are
+///   together;
+/// - an encoded body is one field;
+/// - bytes that no leaf covers, as what ends a text, are a field.
 pub fn parts(len: usize, leaves: &[Leaf], coded: &[Coded]) -> Vec<Part> {
     let mut owner = vec![Owner::None; len];
     for (index, body) in coded.iter().enumerate() {
@@ -123,9 +171,9 @@ pub fn parts(len: usize, leaves: &[Leaf], coded: &[Coded]) -> Vec<Part> {
             }
         }
     }
-    let mut parts: Vec<(Part, Owner)> = Vec::new();
+    let mut runs: Vec<(Part, Owner)> = Vec::new();
     for (at, owner) in owner.into_iter().enumerate() {
-        match parts.last_mut() {
+        match runs.last_mut() {
             Some((last, of)) if *of == owner => last.end = at + 1,
             _ => {
                 let part = Part {
@@ -140,11 +188,38 @@ pub fn parts(len: usize, leaves: &[Leaf], coded: &[Coded]) -> Vec<Part> {
                         _ => Inside::Whole,
                     },
                 };
-                parts.push((part, owner));
+                runs.push((part, owner));
             }
         }
     }
-    parts.into_iter().map(|(part, _)| part).collect()
+    let mut parts: Vec<Part> = Vec::new();
+    let mut reach = 0;
+    for (mut part, _) in runs {
+        let leaf = part.leaf.map(|leaf| &leaves[leaf]);
+        let joins = parts
+            .last()
+            .and_then(|last| joined(leaves, last, &part, reach));
+        match (parts.last_mut(), joins) {
+            (Some(last), Some(inside)) => {
+                last.end = part.end;
+                last.inside = inside;
+                reach = reach.max(leaf.map_or(0, |leaf| leaf.end));
+            }
+            _ => {
+                // A column is an array of numbers in one leaf.
+                let column = |leaf: &&Leaf| {
+                    let all = (leaf.start as usize, leaf.end as usize) == (part.start, part.end);
+                    all && leaf.what.starts_with("array of ")
+                };
+                if let Some(size) = leaf.filter(column).and_then(number) {
+                    part.inside = Inside::Elements(size);
+                }
+                reach = leaf.map_or(0, |leaf| leaf.end);
+                parts.push(part);
+            }
+        }
+    }
+    parts
 }
 
 /// The fields of a file under a description, or why it does not read the
@@ -177,11 +252,32 @@ pub fn plain_path(path: &str) -> String {
 }
 
 impl Format {
+    /// What was said that a leaf of the truth is for.
+    fn said(&self, leaf: &Leaf) -> Option<&Role> {
+        self.roles.get(&plain_path(&leaf.path))
+    }
+
+    /// What a field of the truth is for, by its first leaf. Bit fields
+    /// that are one field are for what the first of them that is said to
+    /// be for something is for: a byte of flags is a flag whichever of its
+    /// bits is read first.
+    fn role_of(&self, part: &Part, leaf: &Leaf, leaves: &[Leaf]) -> Role {
+        let bits = |leaf: &&Leaf| Kind::of(&leaf.what) == Kind::Bits;
+        let here =
+            |leaf: &&Leaf| (leaf.start as usize) < part.end && part.start < leaf.end as usize;
+        let together = leaves.iter().filter(bits).filter(here);
+        let said = together.filter_map(|leaf| self.said(leaf)).next();
+        match (bits(&leaf), said) {
+            (true, Some(role)) => *role,
+            _ => self.role(leaf),
+        }
+    }
+
     /// What a leaf of the truth is for: what who drew the format said of
     /// its field, else a constant is a magic, bytes that no field reads are
     /// padding, and anything else is a payload.
     pub fn role(&self, leaf: &Leaf) -> Role {
-        let said = self.roles.get(&plain_path(&leaf.path));
+        let said = self.said(leaf);
         match (said, leaf.what.as_str()) {
             (Some(role), _) => *role,
             (None, "constant") => Role::Magic,
@@ -209,7 +305,7 @@ impl Format {
                 end: part.end,
                 field: leaf.path.clone(),
                 kind: Kind::of(&leaf.what),
-                role: self.role(leaf),
+                role: self.role_of(&part, leaf, leaves),
             },
             (_, None) => Label {
                 start: part.start,

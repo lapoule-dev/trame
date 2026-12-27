@@ -9,7 +9,7 @@ use trame_bench::battery::format::{Coded, Format, HELD, Made, NEVER_RARE, SEEN, 
 use trame_bench::battery::labels::{Inside, Kind, Label, Part, parts, plain_path, written};
 use trame_bench::battery::piece::Role;
 use trame_bench::battery::say::{constant, expr, named, sized, ty};
-use trame_bench::battery::table::DEVELOPMENT;
+use trame_bench::battery::table::{DEVELOPMENT, Entry};
 use trame_core::model::{Library, Process, What};
 use trame_score::Leaf;
 use trame_testing::tag;
@@ -63,11 +63,12 @@ fn a_byte_is_of_the_first_leaf_that_covers_it() {
             part(4, 6, Some(1))
         ]
     );
-    // The same field read twice is two parts, and a leaf of no byte is none.
+    // The same bytes read twice are two parts, and a leaf of no byte is
+    // none.
     let leaves = [
-        leaf(0, 1, "a", "u1"),
+        leaf(0, 1, "a", "bytes"),
         leaf(1, 1, "none", "bytes"),
-        leaf(1, 2, "a", "u1"),
+        leaf(1, 2, "a", "bytes"),
     ];
     assert_eq!(
         parts(2, &leaves, &[]),
@@ -81,6 +82,159 @@ fn a_byte_is_of_the_first_leaf_that_covers_it() {
     );
     assert_eq!(parts(3, &[], &[]), [part(0, 3, None)]);
     assert_eq!(parts(0, &[], &[]), []);
+}
+
+#[test]
+fn the_numbers_of_an_array_are_one_field_however_they_are_read() {
+    let numbers = |start: usize, end: usize, leaf: usize, size: usize| Part {
+        inside: Inside::Elements(size),
+        ..part(start, end, Some(leaf))
+    };
+    // A number, three numbers of one field one after the other, a number.
+    let leaves = [
+        leaf(0, 2, "r/len", "u2le"),
+        leaf(2, 4, "r/items", "u2le"),
+        leaf(4, 6, "r/items", "u2le"),
+        leaf(6, 8, "r/items", "u2le"),
+        leaf(8, 9, "r/last", "u1"),
+    ];
+    let fields = [
+        part(0, 2, Some(0)),
+        numbers(2, 8, 1, 2),
+        part(8, 9, Some(4)),
+    ];
+    assert_eq!(parts(9, &leaves, &[]), fields);
+    // The same array read as a column, in one leaf, is the same field.
+    let column = [
+        leaf(0, 2, "r/len", "u2le"),
+        leaf(2, 8, "r/items", "array of u2le"),
+        leaf(8, 9, "r/last", "u1"),
+    ];
+    let as_column = [
+        part(0, 2, Some(0)),
+        numbers(2, 8, 1, 2),
+        part(8, 9, Some(2)),
+    ];
+    assert_eq!(parts(9, &column, &[]), as_column);
+    // Between two of its numbers a boundary is not judged; inside a
+    // number it is, and so are its two ends.
+    let array = fields[1];
+    assert!(array.unjudged(4) && array.unjudged(6));
+    assert!(!array.unjudged(3) && !array.unjudged(5) && !array.unjudged(7));
+    assert!(!array.unjudged(2) && !array.unjudged(8));
+    // Two numbers of the same type that are two fields of the description
+    // are two fields.
+    let apart = [leaf(0, 2, "r/a", "u2le"), leaf(2, 4, "r/b", "u2le")];
+    assert_eq!(
+        parts(4, &apart, &[]),
+        [part(0, 2, Some(0)), part(2, 4, Some(1))]
+    );
+    // The elements of an array of structures are not numbers of one
+    // array: each has its fields, and the same field comes again later.
+    let records = [
+        leaf(0, 1, "r::rec/tag", "u1"),
+        leaf(1, 3, "r::rec/n", "u2le"),
+        leaf(3, 4, "r::rec/tag", "u1"),
+        leaf(4, 6, "r::rec/n", "u2le"),
+    ];
+    assert_eq!(parts(6, &records, &[]).len(), 4);
+    // Nor are bytes or texts that come again, nor numbers of the same
+    // field that do not touch.
+    let texts = [leaf(0, 3, "r/s", "text"), leaf(3, 6, "r/s", "text")];
+    assert_eq!(parts(6, &texts, &[]).len(), 2);
+    let bytes = [leaf(0, 3, "r/s", "bytes"), leaf(3, 6, "r/s", "bytes")];
+    assert_eq!(parts(6, &bytes, &[]).len(), 2);
+    let far = [leaf(0, 2, "r/n", "u2le"), leaf(3, 5, "r/n", "u2le")];
+    assert_eq!(
+        parts(5, &far, &[]),
+        [part(0, 2, Some(0)), part(2, 3, None), part(3, 5, Some(1))]
+    );
+    // A number of which another leaf has a byte is not a whole element.
+    let cut = [
+        leaf(0, 2, "r/n", "u2le"),
+        leaf(2, 3, "r/x", "bytes"),
+        leaf(2, 4, "r/n", "u2le"),
+    ];
+    assert_eq!(parts(4, &cut, &[]).len(), 3);
+    // Nor is one that is read again from the middle of the one before:
+    // the byte that is left of it is not a number.
+    let again = [leaf(0, 2, "r/n", "u2le"), leaf(1, 3, "r/n", "u2le")];
+    assert_eq!(
+        parts(3, &again, &[]),
+        [part(0, 2, Some(0)), part(2, 3, Some(1))]
+    );
+}
+
+#[test]
+fn bit_fields_are_one_field_up_to_the_byte_boundary_where_one_ends() {
+    let bits = |start: u64, end: u64, name: &str, width: u8| {
+        leaf(start, end, &format!("r/{name}"), &format!("b{width}"))
+    };
+    // b5 then b11: sixteen bits, one field of two bytes, where the byte
+    // boundary in the middle is no boundary of a field.
+    let leaves = [bits(0, 1, "a", 5), bits(0, 2, "b", 11)];
+    assert_eq!(parts(2, &leaves, &[]), [part(0, 2, Some(0))]);
+    // b9 then b7 the same.
+    let leaves = [bits(0, 2, "a", 9), bits(1, 2, "b", 7)];
+    assert_eq!(parts(2, &leaves, &[]), [part(0, 2, Some(0))]);
+    // b4, b4, b8: a field ends at the first byte boundary, and the b8 is
+    // a field of its own.
+    let leaves = [bits(0, 1, "a", 4), bits(0, 1, "b", 4), bits(1, 2, "c", 8)];
+    assert_eq!(
+        parts(2, &leaves, &[]),
+        [part(0, 1, Some(0)), part(1, 2, Some(2))]
+    );
+    // b3, b13, then b4, b12: two fields of two bytes.
+    let leaves = [
+        bits(0, 1, "a", 3),
+        bits(0, 2, "b", 13),
+        bits(2, 3, "c", 4),
+        bits(2, 4, "d", 12),
+    ];
+    assert_eq!(
+        parts(4, &leaves, &[]),
+        [part(0, 2, Some(0)), part(2, 4, Some(2))]
+    );
+    // b3, b7, b14: the third starts in the byte where the second ends,
+    // which is not where the first does: three bytes, one field.
+    let leaves = [bits(0, 1, "a", 3), bits(0, 2, "b", 7), bits(1, 3, "c", 14)];
+    assert_eq!(parts(3, &leaves, &[]), [part(0, 3, Some(0))]);
+    // Bits and a number that follows them are two fields.
+    let leaves = [bits(0, 1, "a", 8), leaf(1, 2, "r/n", "u1")];
+    assert_eq!(parts(2, &leaves, &[]).len(), 2);
+    // A byte of eight flags of one bit is one field, of the first read.
+    let flags: Vec<Leaf> = (0..8).map(|at| bits(0, 1, &format!("f{at}"), 1)).collect();
+    assert_eq!(parts(1, &flags, &[]), [part(0, 1, Some(0))]);
+}
+
+#[test]
+fn bit_fields_that_are_one_field_are_for_what_one_of_them_is_for() {
+    let optional = |entry: &&Entry| entry.family == Family::Optional && entry.level == 2;
+    let format = DEVELOPMENT.iter().find(optional).unwrap().format().unwrap();
+    let mut flags = 0;
+    for file in files(&format, 6) {
+        let labels = format.labels(&file.bytes, &file.leaves);
+        let bits: Vec<&Label> = (labels.iter())
+            .filter(|label| label.kind == Kind::Bits)
+            .collect();
+        // The byte of flags is one label, and it is a flag, though the
+        // bit that is read first says nothing.
+        let said = |leaf: &&Leaf| {
+            leaf.what == "b1" && format.roles.get(&plain_path(&leaf.path)) == Some(&Role::Flag)
+        };
+        let first = file.leaves.iter().find(|leaf| leaf.what == "b1").unwrap();
+        assert!(!said(&first), "{first:?}");
+        let flag = file.leaves.iter().find(said).unwrap();
+        let of_flags = bits.iter().find(|label| label.start == flag.start as usize);
+        let of_flags = of_flags.unwrap();
+        assert_eq!(
+            (of_flags.end - of_flags.start, of_flags.role),
+            (1, Role::Flag)
+        );
+        assert_eq!(of_flags.field, first.path);
+        flags += 1;
+    }
+    assert_eq!(flags, 6);
 }
 
 #[test]
@@ -326,10 +480,21 @@ fn every_byte_has_one_label_and_the_boundaries_are_those_of_the_truth() {
                 leaf.end > leaf.start && others.count() == 1
             };
             for leaf in file.leaves.iter().filter(alone) {
+                let (start, end) = (leaf.start as usize, leaf.end as usize);
                 let label = labels
                     .iter()
-                    .find(|label| label.start == leaf.start as usize);
+                    .find(|label| label.start <= start && start < label.end);
                 let label = label.unwrap_or_else(|| panic!("{about}: {leaf:?}"));
+                // The numbers of an array are one label, of the field
+                // that they all are of, and bit fields that share bytes
+                // with others are not alone.
+                if (label.start, label.end) != (start, end) && label.kind == Kind::Number {
+                    assert!(label.end >= end && label.field == leaf.path, "{about}");
+                    assert_eq!((start - label.start) % (end - start), 0, "{about}");
+                    assert_eq!(label.kind, Kind::of(&leaf.what), "{about}");
+                    continue;
+                }
+                assert_eq!(label.start, start, "{about}: {leaf:?}");
                 // Bytes that no leaf paid and that the truth decodes are
                 // an encoded body, which another test holds: what ends
                 // the body, when something does, is a label after it.
