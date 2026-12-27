@@ -1,0 +1,368 @@
+//! What the scorer does with each thing that a description may say: every
+//! construct of the model, and every node of an expression in every place
+//! where one may stand.
+//!
+//! Each is a small description with files made for it. What the scorer does
+//! with it is one of the cases of [`Is`], and the tables hold which.
+
+use trame_cli::{Engine, Parser};
+use trame_core::expr::Expr;
+use trame_core::model::{Attr, Extent, Library, Size, Switch, What, known};
+use trame_score::{Files, Score, score, score_parser};
+use trame_testing::lowering::library;
+use trame_testing::model::{named, number, ty};
+
+/// What the scorer does with something that a description says.
+#[derive(Clone, Copy, Debug)]
+enum Is {
+    /// A rule uses it: the files cost fewer bits than under the same
+    /// description with these words changed for those, which says the same
+    /// without it.
+    Fewer(&'static str, &'static str),
+    /// It is paid without being used, or it says nothing: the files cost
+    /// the same bits as under the same description with these words
+    /// changed for those.
+    Same(&'static str, &'static str),
+    /// It is scored, and each byte is paid by a leaf that reads it.
+    Scored,
+    /// It is scored, and bytes are left to what no leaf paid, or leaves pay
+    /// nothing: how many bytes no leaf paid, how many leaves were found
+    /// with a byte that was paid, how many with bytes that are not in the
+    /// file.
+    Left(u64, u64, u64),
+    /// It has no score: why holds these words.
+    Refused(&'static str),
+}
+use Is::{Fewer, Left, Refused, Same, Scored};
+
+/// The score of a description on files that are all seen.
+fn scored(library: &Library, files: &[&[u8]]) -> Result<Score, String> {
+    let files = Files {
+        seen: files,
+        held: &[],
+    };
+    score(library, &files).map_err(|why| why.to_string())
+}
+
+/// A description written as Kaitai writes one, named `t` when it does not
+/// say its name.
+fn described(text: &str) -> Library {
+    match text.starts_with("meta:") {
+        true => library(text),
+        false => library(&format!("meta: {{id: t}}\n{text}")),
+    }
+}
+
+/// What is left to what no leaf paid, and the leaves that pay nothing.
+fn left(score: &Score) -> (u64, u64, u64) {
+    (
+        score.gaps.bytes,
+        score.repeated_leaves,
+        score.outside_leaves,
+    )
+}
+
+/// Holds that every engine gives the score that the reference engine gave.
+#[track_caller]
+fn the_same_by_every_engine(name: &str, library: &Library, files: &[&[u8]], score: &Score) {
+    let files = Files {
+        seen: files,
+        held: &[],
+    };
+    for engine in Engine::ALL {
+        let parser = Parser::new(library, engine).expect("a parser");
+        let partial = score_parser(&parser, &files);
+        assert!(partial.not_read.is_empty(), "{name}: {engine:?}");
+        assert_eq!(&partial.score, score, "{name}: {engine:?}");
+    }
+}
+
+/// Holds that the scorer does this with a description on files.
+#[track_caller]
+fn holds(name: &str, text: &str, files: &[&[u8]], is: Is) {
+    let library = described(text);
+    let found = scored(&library, files);
+    let other = |from: &str, to: &str| {
+        assert!(text.contains(from), "{name}: `{from}` is not in it");
+        let other = described(&text.replacen(from, to, 1));
+        scored(&other, files).unwrap_or_else(|why| panic!("{name}, without: {why}"))
+    };
+    match (is, found) {
+        (Refused(words), Err(why)) => assert!(why.contains(words), "{name}: {why}"),
+        (Refused(_), Ok(_)) => panic!("{name}: it has a score"),
+        (_, Err(why)) => panic!("{name}: {why}"),
+        (Fewer(from, to), Ok(score)) => {
+            let other = other(from, to);
+            assert!(score.data_bits < other.data_bits, "{name}: {score:?}");
+            the_same_by_every_engine(name, &library, files, &score);
+        }
+        (Same(from, to), Ok(score)) => {
+            let other = other(from, to);
+            assert_eq!(score.data_bits, other.data_bits, "{name}");
+            the_same_by_every_engine(name, &library, files, &score);
+        }
+        (Scored, Ok(score)) => {
+            assert_eq!(left(&score), (0, 0, 0), "{name}");
+            the_same_by_every_engine(name, &library, files, &score);
+        }
+        (Left(gaps, repeated, outside), Ok(score)) => {
+            assert_eq!(left(&score), (gaps, repeated, outside), "{name}");
+            the_same_by_every_engine(name, &library, files, &score);
+        }
+    }
+}
+
+/// Each construct of a description: its name, the description, files that
+/// it reads, and what the scorer does with it.
+#[rustfmt::skip]
+const CONSTRUCTS: &[(&str, &str, &[&[u8]], Is)] = &[
+    ("contents", "seq:\n  - {id: magic, contents: AB}\n  - {id: rest, size-eos: true}", &[b"AB\x01", b"AB\x02\x03"], Fewer("contents: AB", "size: 2")),
+    ("contents under a repeat", "seq:\n  - {id: magic, contents: AB, repeat: expr, repeat-expr: 2}", &[b"ABAB", b"ABAB"], Fewer("contents: AB", "size: 2")),
+    ("contents in a type used twice", "seq:\n  - {id: a, type: mark}\n  - {id: n, type: u1}\n  - {id: b, type: mark}\ntypes:\n  mark:\n    seq:\n      - {id: magic, contents: AB}", &[b"AB\x01AB", b"AB\x02AB"], Fewer("contents: AB", "size: 2")),
+    ("contents in a type that a switch chooses", "seq:\n  - {id: tag, type: u1}\n  - id: body\n    type:\n      switch-on: tag\n      cases:\n        1: one\n        2: two\ntypes:\n  one:\n    seq:\n      - {id: magic, contents: AB}\n  two:\n    seq:\n      - {id: n, type: u2be}", &[b"\x01AB", b"\x02xy", b"\x01AB"], Fewer("contents: AB", "size: 2")),
+    ("bytes of a size", "seq:\n  - {id: body, size: 2}", &[b"ab", b"cd"], Scored),
+    ("bytes sized by a field", "seq:\n  - {id: n, type: u1}\n  - {id: body, size: n}", &[b"\x02ab", b"\x01c"], Scored),
+    ("bytes to the end", "seq:\n  - {id: body, size-eos: true}", &[b"ab", b"c"], Scored),
+    ("bytes to a terminator", "seq:\n  - {id: body, terminator: 0}\n  - {id: rest, size-eos: true}", &[b"ab\x00x", b"c\x00"], Left(2, 0, 0)),
+    ("bytes to a terminator kept", "seq:\n  - {id: body, terminator: 0, include: true}\n  - {id: rest, size-eos: true}", &[b"ab\x00x", b"c\x00"], Scored),
+    ("bytes to a terminator left", "seq:\n  - {id: body, terminator: 0, consume: false}\n  - {id: rest, size-eos: true}", &[b"ab\x00x", b"c\x00"], Scored),
+    ("bytes to a terminator or the end", "seq:\n  - {id: body, terminator: 0, eos-error: false}", &[b"ab\x00", b"c"], Left(1, 0, 0)),
+    ("bytes of a size cut at a terminator", "seq:\n  - {id: body, size: 4, terminator: 0}", &[b"ab\x00x", b"c\x00yz"], Same(", terminator: 0", "")),
+    ("bytes of a size without their padding", "seq:\n  - {id: body, size: 4, pad-right: 0x20}", &[b"ab  ", b"c   "], Same(", pad-right: 0x20", "")),
+    ("text of a size", "seq:\n  - {id: s, type: str, size: 2, encoding: ASCII}", &[b"ab", b"cd"], Same("type: str, size: 2, encoding: ASCII", "size: 2")),
+    ("text in UTF-8", "seq:\n  - {id: s, type: str, size: 2, encoding: UTF-8}", &[b"ab", b"\xc3\xa9"], Same("type: str, size: 2, encoding: UTF-8", "size: 2")),
+    ("text in UTF-16", "seq:\n  - {id: s, type: str, size: 4, encoding: UTF-16LE}", &[b"a\x00b\x00", b"c\x00d\x00"], Same("type: str, size: 4, encoding: UTF-16LE", "size: 4")),
+    ("text to a zero", "seq:\n  - {id: s, type: strz, encoding: ASCII}\n  - {id: rest, size-eos: true}", &[b"ab\x00x", b"c\x00"], Left(2, 0, 0)),
+    ("a number", "seq:\n  - {id: n, type: u2be}", &[b"\x00\x01", b"\x00\x02"], Scored),
+    ("a number with a sign", "seq:\n  - {id: n, type: s4le}", &[b"\xff\xff\xff\xff", b"\x02\x00\x00\x00"], Scored),
+    ("a number of eight bytes", "seq:\n  - {id: n, type: u8le}", &[b"\xff\xff\xff\xff\xff\xff\xff\xff", b"\x02\x00\x00\x00\x00\x00\x00\x00"], Scored),
+    ("a float of four bytes", "seq:\n  - {id: n, type: f4le}", &[b"\x00\x00\x80\x3f", b"\x00\x00\x00\x40"], Scored),
+    ("a float of eight bytes", "seq:\n  - {id: n, type: f8be}", &[b"\x3f\xf0\x00\x00\x00\x00\x00\x00", b"\x40\x00\x00\x00\x00\x00\x00\x00"], Scored),
+    ("a number in the order of its type", "meta: {id: t, endian: be}\nseq:\n  - {id: n, type: u2}", &[b"\x00\x01", b"\x00\x02"], Scored),
+    ("an order chosen by a field that is not read yet", "meta:\n  id: t\n  endian:\n    switch-on: order\n    cases:\n      1: le\n      2: be\nseq:\n  - {id: order, type: u1}\n  - {id: n, type: u2}", &[b"\x01\x01\x00", b"\x02\x00\x01"], Refused("no parser")),
+    ("bits", "seq:\n  - {id: high, type: b3}\n  - {id: low, type: b13}", &[b"\xa5\x80", b"\xa5\x00"], Scored),
+    ("bits from the lowest", "meta: {id: t, bit-endian: le}\nseq:\n  - {id: high, type: b3}\n  - {id: low, type: b13}", &[b"\xa5\x80", b"\xa5\x00"], Scored),
+    ("a truth of one bit", "seq:\n  - {id: flag, type: b1}\n  - {id: other, type: b7}", &[b"\x80", b"\x01"], Scored),
+    ("a structure", "seq:\n  - {id: head, type: head}\n  - {id: rest, size-eos: true}\ntypes:\n  head:\n    seq:\n      - {id: n, type: u1}", &[b"\x01ab", b"\x02"], Scored),
+    ("a structure of a size", "seq:\n  - {id: head, type: head, size: 2}\ntypes:\n  head:\n    seq:\n      - {id: n, type: u1}", &[b"\x01a", b"\x02b"], Left(2, 0, 0)),
+    ("a structure to a terminator", "seq:\n  - {id: head, type: head, terminator: 0}\ntypes:\n  head:\n    seq:\n      - {id: n, type: u1}", &[b"\x01a\x00", b"\x02\x00"], Left(3, 0, 0)),
+    ("a structure that is handed a value", "seq:\n  - {id: n, type: u1}\n  - {id: body, type: sub(n + 1)}\ntypes:\n  sub:\n    params:\n      - {id: len, type: u1}\n    seq:\n      - {id: body, size: len}", &[b"\x01ab", b"\x00c"], Scored),
+    ("a structure whose parent is said", "seq:\n  - {id: n, type: u1}\n  - {id: mid, type: mid}\ntypes:\n  mid:\n    seq:\n      - {id: low, type: low, parent: _parent}\n  low:\n    seq:\n      - {id: body, size: _parent.n}", &[b"\x01a", b"\x02bc"], Scored),
+    ("a type that a value chooses", "seq:\n  - {id: tag, type: u1}\n  - id: body\n    type:\n      switch-on: tag\n      cases:\n        1: one\n        _: two\ntypes:\n  one:\n    seq:\n      - {id: n, type: u1}\n  two:\n    seq:\n      - {id: n, type: u2be}", &[b"\x01\x07", b"\x02xy", b"\x01\x07"], Scored),
+    ("a type that a value chooses in bytes of a size", "seq:\n  - {id: tag, type: u1}\n  - id: body\n    size: 2\n    type:\n      switch-on: tag\n      cases:\n        1: one\ntypes:\n  one:\n    seq:\n      - {id: n, type: u1}", &[b"\x01\x07z", b"\x02xy", b"\x01\x07z"], Left(2, 0, 0)),
+    ("an enum on a field", "seq:\n  - {id: n, type: u1, enum: kind}\nenums:\n  kind:\n    1: one\n    2: two", &[b"\x01", b"\x02", b"\x03"], Same(", enum: kind", "")),
+    ("valid: in-enum", "seq:\n  - {id: n, type: u1, enum: kind, valid: {in-enum: true}}\nenums:\n  kind:\n    1: one\n    2: two", &[b"\x01", b"\x02", b"\x01"], Same(", valid: {in-enum: true}", "")),
+    ("valid: a constant", "seq:\n  - {id: n, type: u1, valid: 7}", &[b"\x07", b"\x07"], Fewer(", valid: 7", "")),
+    ("valid: eq", "seq:\n  - {id: a, type: u1}\n  - {id: n, type: u1, valid: {eq: a + 1}}", &[b"\x07\x08", b"\x01\x02"], Fewer(", valid: {eq: a + 1}", "")),
+    ("valid: eq on bytes", "seq:\n  - {id: n, size: 2, valid: {eq: '[65, 66]'}}", &[b"AB", b"AB"], Fewer(", valid: {eq: '[65, 66]'}", "")),
+    ("valid: eq on text", "seq:\n  - {id: n, type: str, size: 2, encoding: ASCII, valid: {eq: '\"AB\"'}}", &[b"AB", b"AB"], Fewer(", valid: {eq: '\"AB\"'}", "")),
+    ("valid: min", "seq:\n  - {id: n, type: u1, valid: {min: 250}}", &[b"\xfa", b"\xfb", b"\xfa"], Same(", valid: {min: 250}", "")),
+    ("valid: max", "seq:\n  - {id: n, type: u1, valid: {max: 3}}", &[b"\x01", b"\x02", b"\x01"], Same(", valid: {max: 3}", "")),
+    ("valid: min and max", "seq:\n  - {id: n, type: u1, valid: {min: 1, max: 2}}", &[b"\x01", b"\x02", b"\x01"], Same(", valid: {min: 1, max: 2}", "")),
+    ("valid: any-of", "seq:\n  - {id: n, type: u1, valid: {any-of: [1, 2, 9]}}", &[b"\x01", b"\x02", b"\x01"], Same(", valid: {any-of: [1, 2, 9]}", "")),
+    ("valid: expr", "seq:\n  - {id: n, type: u1, valid: {expr: _ % 2 == 1}}", &[b"\x01", b"\x03", b"\x01"], Same(", valid: {expr: _ % 2 == 1}", "")),
+    ("repeat: expr", "seq:\n  - {id: n, type: u1}\n  - {id: all, type: u1, repeat: expr, repeat-expr: n}", &[b"\x02ab", b"\x01c"], Scored),
+    ("repeat: eos", "seq:\n  - {id: all, type: u1, repeat: eos}", &[b"ab", b"c"], Scored),
+    ("repeat: until", "seq:\n  - {id: all, type: u1, repeat: until, repeat-until: _ == 0}\n  - {id: rest, size-eos: true}", &[b"ab\x00x", b"c\x00"], Scored),
+    ("repeat: structures", "seq:\n  - {id: all, type: pair, repeat: eos}\ntypes:\n  pair:\n    seq:\n      - {id: a, type: u1}\n      - {id: b, type: u1}", &[b"abcd", b"ef"], Scored),
+    ("if", "seq:\n  - {id: n, type: u1}\n  - {id: more, type: u1, if: n == 1}\n  - {id: rest, size-eos: true}", &[b"\x01ab", b"\x00c"], Scored),
+    ("an instance that is computed", "seq:\n  - {id: n, type: u1}\n  - {id: body, size: twice}\ninstances:\n  twice:\n    value: n * 2", &[b"\x01ab", b"\x00"], Scored),
+    ("an instance that is computed under a condition", "seq:\n  - {id: n, type: u1}\ninstances:\n  twice:\n    value: n * 2\n    if: n > 0", &[b"\x01", b"\x00"], Scored),
+    ("an instance at a position", "seq:\n  - {id: at, type: u1}\n  - {id: rest, size-eos: true}\ninstances:\n  far:\n    pos: at\n    type: u1", &[b"\x02ab", b"\x01c"], Left(0, 2, 0)),
+    ("an instance at a position that is asked for", "seq:\n  - {id: at, type: u1}\n  - {id: body, size: far}\n  - {id: rest, size-eos: true}\ninstances:\n  far:\n    pos: at\n    type: u1", &[b"\x02\x01\x01", b"\x01\x00"], Left(0, 2, 0)),
+    ("an instance in another stream", "seq:\n  - {id: at, type: u1}\n  - {id: sub, type: sub, size: 1}\n  - {id: rest, size-eos: true}\ntypes:\n  sub:\n    seq:\n      - {id: x, type: u1}\n    instances:\n      far:\n        io: _root._io\n        pos: _root.at\n        type: u1", &[b"\x02ab", b"\x01c"], Left(0, 2, 0)),
+    ("an instance with no position", "seq:\n  - {id: n, type: u1}\ninstances:\n  next:\n    type: u1", &[b"\x01", b"\x02"], Scored),
+    ("process: xor by a constant", "seq:\n  - {id: body, size: 2, process: xor(0x20)}", &[b"ab", b"cd"], Left(4, 0, 2)),
+    ("process: xor by a constant, a structure", "seq:\n  - {id: body, size: 2, process: xor(0x20), type: pair}\ntypes:\n  pair:\n    seq:\n      - {id: a, type: u1}\n      - {id: b, type: u1}", &[b"ab", b"cd"], Left(4, 0, 4)),
+    ("process: xor by a field", "seq:\n  - {id: key, type: u1}\n  - {id: body, size: 2, process: xor(key)}", &[b"\x20ab", b"\x01cd"], Left(4, 0, 2)),
+    ("process: rol", "seq:\n  - {id: body, size: 2, process: rol(1)}", &[b"ab", b"cd"], Left(4, 0, 2)),
+    ("process: ror", "seq:\n  - {id: body, size: 2, process: ror(1)}", &[b"ab", b"cd"], Left(4, 0, 2)),
+    ("process: zlib", "seq:\n  - {id: body, size-eos: true, process: zlib}", &[b"\x78\x9c\x4b\x4c\x4a\x06\x00\x02\x4d\x01\x27", b"\x78\x9c\x4b\x4c\x4a\x06\x00\x02\x4d\x01\x27"], Left(22, 0, 2)),
+    ("relation: len", "seq:\n  - {id: n, type: u1, -relation: {len: body}}\n  - {id: body, size: n}\n  - {id: rest, size-eos: true}", &[b"\x02abx", b"\x01c"], Same(", -relation: {len: body}", "")),
+    ("relation: count", "seq:\n  - {id: n, type: u1, -relation: {count: all}}\n  - {id: all, type: u1, repeat: expr, repeat-expr: n}", &[b"\x02ab", b"\x01c"], Same(", -relation: {count: all}", "")),
+    ("relation: offset", "seq:\n  - {id: at, type: u1, -relation: {offset: body}}\n  - {id: pad, size: at - 1}\n  - {id: body, size-eos: true}", &[b"\x02ab", b"\x01c"], Same(", -relation: {offset: body}", "")),
+    ("relation: checksum", "seq:\n  - {id: body, size: 2}\n  - {id: sum, type: u4be, -relation: {checksum: crc32, field: body}}", &[b"ab\x9e\x83\x48\x6d", b"ab\x9e\x83\x48\x6d"], Same(", -relation: {checksum: crc32, field: body}", "")),
+    ("layers: hex", "seq:\n  - {id: body, size: 4, -layers: [hex]}", &[b"6162", b"6364"], Left(8, 0, 2)),
+    ("layers: hex, a structure", "seq:\n  - {id: body, size: 4, type: pair, -layers: [hex]}\ntypes:\n  pair:\n    seq:\n      - {id: a, type: u1}\n      - {id: b, type: u1}", &[b"6162", b"6364"], Left(8, 0, 4)),
+    ("layers: with what its encoder was told", "seq:\n  - {id: body, size: 4, type: pair, -layers: [{codec: base64, padding: true}]}\ntypes:\n  pair:\n    seq:\n      - {id: a, type: u1}\n      - {id: b, type: u1}", &[b"YWI=", b"Y2Q="], Left(8, 0, 4)),
+    ("layers: chosen by a value", "seq:\n  - {id: how, type: u1}\n  - {id: body, size: 4, -layers: [{switch-on: how, cases: {0: none, 1: hex}}]}", &[b"\x016162", b"\x00abcd"], Left(8, 0, 2)),
+    ("joined", "seq:\n  - {id: parts, size: 2, repeat: eos}\ninstances:\n  all:\n    -join: parts\n    type: u4be", &[b"abcd", b"efgh"], Refused("not made again")),
+    ("bytes that nothing explains", "seq:\n  - {id: n, type: u1}\n  - {id: body, size: 2, -opaque: true}", &[b"\x01ab", b"\x02cd"], Same(", -opaque: true", "")),
+    ("a type that nothing defines", "meta: {id: t, ks-opaque-types: true}\nseq:\n  - {id: body, type: elsewhere}", &[b"ab", b"cd"], Refused("no parser")),
+    ("parameters on the first type", "meta: {id: t}\nparams:\n  - {id: len, type: u1}\nseq:\n  - {id: body, size: len}", &[b"ab", b"cd"], Refused("no parser")),
+    ("a type that nothing reaches", "seq:\n  - {id: n, type: u1}\ntypes:\n  unused:\n    seq:\n      - {id: s, type: strz, encoding: ASCII}", &[b"\x01", b"\x02"], Scored),
+    ("a number in an order that a value chooses", "seq:\n  - {id: order, type: u1}\n  - {id: body, type: sub}\ntypes:\n  sub:\n    meta:\n      endian:\n        switch-on: _parent.order\n        cases:\n          1: le\n          2: be\n    seq:\n      - {id: n, type: u2}", &[b"\x01\x01\x00", b"\x02\x00\x01"], Scored),
+    ("valid on each of a repeat", "seq:\n  - {id: all, type: u1, repeat: eos, valid: {max: 9}}", &[b"\x01\x02", b"\x03"], Same(", valid: {max: 9}", "")),
+    ("valid eq on each of a repeat", "seq:\n  - {id: all, type: u1, repeat: eos, valid: {eq: _index}}", &[b"\x00\x01", b"\x00"], Same(", valid: {eq: _index}", "")),
+    ("text to a zero in UTF-16", "seq:\n  - {id: s, type: strz, encoding: UTF-16LE}\n  - {id: rest, size-eos: true}", &[b"a\x00\x00\x00x", b"\x00\x00"], Left(4, 0, 0)),
+    ("an instance that some files are without", "seq:\n  - {id: at, type: u1}\n  - {id: rest, size-eos: true}\ninstances:\n  far:\n    pos: at\n    type: u2be", &[b"\x01abc", b"\x09ab"], Left(0, 1, 0)),
+    ("an instance of a repeat", "seq:\n  - {id: rest, size-eos: true}\ninstances:\n  far:\n    pos: 0\n    type: u1\n    repeat: expr\n    repeat-expr: 2", &[b"abc", b"dab"], Left(0, 2, 0)),
+    ("a relation that does not hold", "seq:\n  - {id: n, type: u1, -relation: {len: rest}}\n  - {id: rest, size-eos: true}", &[b"\x02ab", b"\x07c"], Same(", -relation: {len: rest}", "")),
+    ("valid eq its own field", "seq:\n  - {id: n, type: u1, valid: {eq: n}}", &[b"\x02", b"\x07"], Same(", valid: {eq: n}", "")),
+    ("valid eq an instance over the same bytes", "seq:\n  - {id: n, type: u1, valid: {eq: again}}\ninstances:\n  again:\n    pos: 0\n    type: u1", &[b"\x02", b"\x07"], Left(0, 2, 0)),
+    ("valid eq through an instance", "seq:\n  - {id: n, type: u1, valid: {eq: same - 1}}\ninstances:\n  same:\n    value: n + 1", &[b"\x02", b"\x07"], Same(", valid: {eq: same - 1}", "")),
+    ("valid on a float", "seq:\n  - {id: n, type: f4le, valid: {eq: 0.0}}", &[b"\x00\x00\x00\x00", b"\x00\x00\x00\x80"], Fewer(", valid: {eq: 0.0}", "")),
+    ("valid eq on text that a zero cuts", "seq:\n  - {id: s, type: str, size: 4, terminator: 0, encoding: ASCII, valid: {eq: '\"ab\"'}}", &[b"ab\x00x", b"ab\x00y"], Fewer(", valid: {eq: '\"ab\"'}", "")),
+    ("valid eq on text in UTF-16", "seq:\n  - {id: s, type: str, size: 4, encoding: UTF-16LE, valid: {eq: '\"ab\"'}}", &[b"a\x00b\x00", b"a\x00b\x00"], Fewer(", valid: {eq: '\"ab\"'}", "")),
+    ("valid min on text", "seq:\n  - {id: s, type: str, size: 2, encoding: ASCII, valid: {min: '\"ab\"'}}", &[b"ab", b"ac"], Same(", valid: {min: '\"ab\"'}", "")),
+    ("valid any-of on bytes", "seq:\n  - {id: s, size: 2, valid: {any-of: ['[65, 66]', '[67, 68]']}}", &[b"AB", b"CD"], Same(", valid: {any-of: ['[65, 66]', '[67, 68]']}", "")),
+    ("switch on a string", "seq:\n  - {id: tag, type: str, size: 1, encoding: ASCII}\n  - id: body\n    type:\n      switch-on: tag\n      cases:\n        '\"a\"': one\n        '\"b\"': two\ntypes:\n  one:\n    seq:\n      - {id: n, type: u1}\n  two:\n    seq:\n      - {id: n, type: u2be}", &[b"a\x07", b"bxy"], Scored),
+    ("two cases of one type", "seq:\n  - {id: tag, type: u1}\n  - id: body\n    type:\n      switch-on: tag\n      cases:\n        1: u2be\n        2: u2be\n        3: u1", &[b"\x01ab", b"\x02ab", b"\x03a"], Scored),
+    ("repeat of bytes of a size", "seq:\n  - {id: parts, size: 2, repeat: eos}", &[b"abcd", b"ef"], Scored),
+];
+
+#[test]
+fn each_construct_is_held() {
+    for (name, text, files, is) in CONSTRUCTS {
+        holds(name, text, files, *is);
+    }
+}
+
+/// An expression for each node that an expression has, which is worth 2
+/// where the first field of the description, `a`, is 2. The node that it is
+/// for is the one that the others hang from, or stand under.
+const NODES: &[(&str, &str)] = &[
+    ("Int", "2"),
+    ("Float", "2.0.to_i"),
+    ("Str", "\"ab\".length"),
+    ("Bool", "true.to_i + 1"),
+    ("Name", "a"),
+    ("EnumLit", "kind::two.to_i"),
+    ("Array", "[1, 2].size"),
+    ("Unary", "-(-2)"),
+    ("Binary", "a + 0"),
+    ("Ternary", "a == 2 ? 2 : 3"),
+    ("Member", "_root.a"),
+    ("Call", "\"abc\".substring(0, 2).length"),
+    ("Index", "[2, 3][0]"),
+    ("Cast", "a.as<u1>"),
+    ("SizeOf", "sizeof<u2>"),
+    ("Interp", "f\"x{a}\".length"),
+];
+
+/// Each place where an expression may stand: its name, what follows the
+/// first field in the sequence, what follows the sequence, and a file. `E`
+/// is where the expression goes.
+#[rustfmt::skip]
+const PLACES: &[(&str, &str, &str, &[u8])] = &[
+    ("size", "  - {id: body, size: 'E'}\n", "", b"\x02xy"),
+    ("repeat-expr", "  - {id: body, type: u2be, repeat: expr, repeat-expr: 'E'}\n", "", b"\x02wxyz"),
+    ("repeat-until", "  - {id: body, type: u1, repeat: until, repeat-until: '_ == (E)'}\n", "", b"\x02\x05\x02"),
+    ("if", "  - {id: body, type: u1, if: '(E) == 2'}\n", "", b"\x02\x07"),
+    ("switch-on", "  - id: body\n    type:\n      switch-on: 'E'\n      cases:\n        2: one\n", "types:\n  one:\n    seq:\n      - {id: n, type: u1}\n", b"\x02\x07"),
+    ("case", "  - id: body\n    type:\n      switch-on: a\n      cases:\n        'E': one\n", "types:\n  one:\n    seq:\n      - {id: n, type: u1}\n", b"\x02\x07"),
+    ("valid/eq", "  - {id: body, type: u1, valid: {eq: 'E'}}\n", "", b"\x02\x02"),
+    ("valid/min", "  - {id: body, type: u1, valid: {min: 'E'}}\n", "", b"\x02\x05"),
+    ("valid/max", "  - {id: body, type: u1, valid: {max: 'E'}}\n", "", b"\x02\x01"),
+    ("valid/any-of", "  - {id: body, type: u1, valid: {any-of: ['E', 7]}}\n", "", b"\x02\x07"),
+    ("valid/expr", "  - {id: body, type: u1, valid: {expr: '_ >= (E)'}}\n", "", b"\x02\x05"),
+    ("instance/value", "  - {id: body, size: v}\n", "instances:\n  v:\n    value: 'E'\n", b"\x02xy"),
+    ("instance/if", "  - {id: body, size: v}\n", "instances:\n  v:\n    value: 2\n    if: '(E) == 2'\n", b"\x02xy"),
+    ("instance/pos", "  - {id: body, size: far}\n", "instances:\n  far:\n    pos: '(E) - 2'\n    type: u1\n", b"\x02xy"),
+    ("argument", "  - {id: body, type: 'sub(E)'}\n", "types:\n  sub:\n    params:\n      - {id: n, type: u1}\n    seq:\n      - {id: body, size: n}\n", b"\x02xy"),
+    ("process", "  - {id: body, size: 2, process: 'xor(E)'}\n", "", b"\x02xy"),
+];
+
+/// The description of a place, with an expression in it.
+fn placed(seq: &str, after: &str, expr: &str) -> String {
+    let fill = |text: &str| text.replace('E', expr);
+    let kinds = "enums:\n  kind:\n    2: two\n";
+    let first = "seq:\n  - {id: a, type: u1}\n";
+    format!("{first}{}{}{kinds}", fill(seq), fill(after))
+}
+
+/// What the scorer does with a node of an expression in a place.
+fn node_is(place: &str, node: &str) -> Is {
+    match place {
+        // The field is free when its expression is made of literals, of
+        // the fields before it and of arithmetic on them. It is paid as any
+        // other when it is not, and nothing is said.
+        "valid/eq" => match node {
+            "Int" | "Name" | "Unary" | "Binary" => Fewer(", valid: {eq: 'E'}", ""),
+            _ => Same(", valid: {eq: 'E'}", ""),
+        },
+        "valid/min" => Same(", valid: {min: 'E'}", ""),
+        "valid/max" => Same(", valid: {max: 'E'}", ""),
+        "valid/any-of" => Same(", valid: {any-of: ['E', 7]}", ""),
+        "valid/expr" => Same(", valid: {expr: '_ >= (E)'}", ""),
+        // The instance pays its byte, and the bytes that hold it pay
+        // nothing as a leaf.
+        "instance/pos" => Left(0, 1, 0),
+        // No leaf pays the bytes that are decoded.
+        "process" => Left(2, 0, 1),
+        _ => Scored,
+    }
+}
+
+#[test]
+fn each_node_of_an_expression_is_held_in_each_place() {
+    for (place, seq, after, file) in PLACES {
+        for (node, expr) in NODES {
+            let name = format!("{node} in {place}");
+            let is = match node_is(place, node) {
+                Fewer(from, to) => (from.replace('E', expr), to),
+                Same(from, to) => (from.replace('E', expr), to),
+                _ => (String::new(), ""),
+            };
+            let is = match (node_is(place, node), &is) {
+                (Fewer(..), (from, to)) => Fewer(from.clone().leak(), to),
+                (Same(..), (from, to)) => Same(from.clone().leak(), to),
+                (other, _) => other,
+            };
+            holds(&name, &placed(seq, after, expr), &[file], is);
+        }
+    }
+}
+
+/// The stream that an instance is read from is an expression too: one that
+/// is worth a stream.
+#[test]
+fn an_expression_that_is_a_stream_is_held() {
+    let text = "seq:\n  - {id: at, type: u1}\n  - {id: sub, type: sub, size: 1}\n  - {id: rest, size-eos: true}\ntypes:\n  sub:\n    seq:\n      - {id: x, size: far}\n    instances:\n      far:\n        io: E\n        pos: 0\n        type: u1";
+    for io in ["_root._io", "_parent._io", "_io"] {
+        let name = format!("io: {io}");
+        holds(
+            &name,
+            &text.replace('E', io),
+            &[b"\x01\x01b"],
+            Left(0, 1, 0),
+        );
+    }
+}
+
+/// A constant that is one case of a choice, beside bytes of which nothing
+/// is said.
+fn constant_as_a_case(case: What) -> Library {
+    let choice = What::Switch(Switch {
+        on: Expr::Name("tag".into()),
+        cases: vec![(Some(Expr::Int(1)), case), (None, What::Bytes)],
+    });
+    let body = Attr {
+        extent: Some(Extent::Sized {
+            size: Size::Bytes(Expr::Int(2)),
+            terminator: None,
+            pad_right: None,
+        }),
+        ..named("body", choice)
+    };
+    Library::alone(ty("t", vec![named("tag", number("u1")), body]))
+}
+
+#[test]
+fn what_no_description_of_kaitai_says_is_held() {
+    // A constant as a case is paid as the bytes of the other cases are.
+    let files: [&[u8]; 3] = [b"\x01AB", b"\x02xy", b"\x01AB"];
+    let constant = scored(&constant_as_a_case(What::Magic(b"AB".to_vec())), &files).unwrap();
+    let bytes = scored(&constant_as_a_case(What::Bytes), &files).unwrap();
+    assert_eq!(constant.data_bits, bytes.data_bits);
+    // Lines, each to its end: the ends are left to what no leaf paid.
+    let lines: [&[u8]; 2] = [b"ab\ncd\n", b"x\nyz"];
+    assert_eq!(left(&scored(&known::lines(), &lines).unwrap()), (3, 0, 0));
+    // Composites: a list after its count, of numbers and of texts.
+    let lists: [&[u8]; 1] = [b"\x01\x00\x00\x00\x00\x07\x01\x00\x02\x00ab"];
+    assert_eq!(left(&scored(&known::lists(), &lists).unwrap()), (0, 0, 0));
+    // A structure of which a part is known, and the rest is bytes.
+    let part: [&[u8]; 1] = [b"\x01\x00abcdefghijkl\x02\x00"];
+    let score = scored(&known::part_known(), &part).unwrap();
+    assert_eq!(left(&score), (0, 0, 0));
+}
