@@ -798,10 +798,11 @@ pub(crate) mod testing {
         }
     }
 
-    /// The body of a record, found once: its tag is 7, and its length 9.
+    /// The body of a record, found in two files that are the same: its tag is
+    /// 7, and its length 9.
     pub(crate) fn body(bytes: &[u8]) -> Leaf<'_> {
-        let view = View {
-            file: 0,
+        let view = |file| View {
+            file,
             start: 0,
             bytes,
             tag: Some(7),
@@ -818,10 +819,13 @@ pub(crate) mod testing {
             tag,
             cases: 0,
             context: Context {
-                before: vec![before(0, shape::TAG, &[7]), before(1, shape::LENGTH, &[9])],
+                before: vec![
+                    before(0, shape::TAG, &[7, 7]),
+                    before(1, shape::LENGTH, &[9, 9]),
+                ],
                 ..Context::default()
             },
-            views: vec![view],
+            views: [0, 1].map(view).into(),
         }
     }
 }
@@ -957,7 +961,7 @@ mod tests {
         // Two records of a tag of one byte, a length of one byte and as
         // many bytes: a chain from the first byte.
         let bytes = [1u8, 2, 9, 9, 2, 3, 9, 9, 9];
-        let sums = Sums::of(&[&bytes[..]]);
+        let sums = Sums::of(&[&bytes[..]; 2]);
         // The description has no such place: the shapes refuse each
         // draft, which says what was drafted, by move.
         let library = Library::alone(Type::default());
@@ -973,7 +977,7 @@ mod tests {
         // among them.
         let together = drafted(&leaf, Part::Together);
         let kinds: Vec<Kind> = together.keys().copied().collect();
-        assert_eq!(kinds, [Kind::Case, Kind::Cut]);
+        assert_eq!(kinds, [Kind::Prefix, Kind::Case, Kind::Cut]);
         // Each part of the chain, apart: nothing but chains.
         let parts: Vec<u64> = (0..=MAX_CUT)
             .map(|from| {
@@ -1027,7 +1031,7 @@ mod tests {
     #[test]
     fn a_leaf_as_deep_as_the_bound_is_left_as_it_is() {
         let bytes = *b"abcabc";
-        let sums = Sums::of(&[&bytes[..]]);
+        let sums = Sums::of(&[&bytes[..]; 2]);
         let library = Library::alone(Type::default());
         let mut leaf = body(&bytes);
         leaf.place.types = vec!["t1".to_string(); MAX_DEPTH];
@@ -1048,7 +1052,8 @@ mod tests {
         // Its moves are drafted. The description has no such place: the
         // shapes refuse each, which is counted apart, and none is a move
         // that is proposed.
-        let refused = BTreeMap::from([(Kind::Case, 1), (Kind::Cut, 5)]);
+        let refused = [(Kind::Prefix, 1), (Kind::Case, 1), (Kind::Cut, 5)];
+        let refused = BTreeMap::from(refused);
         assert_eq!(proposed.refused, refused);
         assert_eq!((proposed.drafted.len(), proposed.moves.len()), (0, 0));
     }

@@ -15,9 +15,9 @@
 //! tells no bytes apart. Nothing here knows a format: the move looks at
 //! the fields that the moves before it made, whatever they are.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use crate::moves::before::{Number, firsts, numbers};
+use crate::moves::before::{Number, firsts, numbers, twice};
 use crate::moves::{
     Bound, CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Move, Reached, Seen, VALUES, is_body,
 };
@@ -55,7 +55,7 @@ impl Move for Engine {
 /// out when that costs less. The tag of a record is not one of them for
 /// the body of the record: that is a case ([`crate::moves::case`]). A
 /// field is tried with the [`CASES_AT_ONCE`] of its values that hold the
-/// most bytes, and no others.
+/// most bytes, of those that two views have at least, and no others.
 fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let plain = leaf.context.is == Is::Bytes && leaf.cases == 0 && !leaf.room;
@@ -76,10 +76,12 @@ fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     };
     // What the leaf costs when the bytes of one value are told apart, the
     // first `skip` bytes of each view being left out: the value that costs
-    // least, among those that hold the most bytes.
+    // least, among those that two views have and that hold the most bytes.
     let cost = |number: &Number, skip: usize| {
+        let again = twice(number.values.iter().copied());
         let mut held = BTreeMap::<u64, usize>::new();
-        for (value, view) in number.values.iter().zip(&leaf.views) {
+        let views = number.values.iter().zip(&leaf.views);
+        for (value, view) in views.filter(|(value, _)| again.contains(value)) {
             *held.entry(*value).or_default() += view.bytes.len() - skip;
         }
         let mut most: Vec<(u64, usize)> = held.into_iter().collect();
@@ -113,8 +115,7 @@ fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             continue;
         }
         for number in numbers(before, false) {
-            let values: BTreeSet<u64> = number.values.iter().copied().collect();
-            if values.len() > CASES_AT_ONCE {
+            if twice(number.values.iter().copied()).len() > CASES_AT_ONCE {
                 reached.at(&VALUES);
             }
             if let Some((after, value)) = cost(&number, 0) {

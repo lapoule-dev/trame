@@ -2,6 +2,8 @@
 //! field read as a number, and the first bytes of the views of a leaf.
 //! It is no move.
 
+use std::collections::BTreeSet;
+
 use trame_core::prim::Prim;
 
 use crate::moves::{Seen, varies, whole_bits};
@@ -60,6 +62,21 @@ pub(super) fn numbers(before: &Before, orders: bool) -> Vec<Number<'_>> {
             more: 0.0,
         }],
     }
+}
+
+/// The values that come twice at least, among those of the views of a leaf:
+/// what a value says of the bytes is shown by two views that have it. With
+/// one, the bytes of that view are apart from the others and no more: a
+/// file never seen has little chance to have the same value, and what the
+/// value saved was that one view's.
+pub(super) fn twice(values: impl Iterator<Item = u64>) -> BTreeSet<u64> {
+    let (mut once, mut again) = (BTreeSet::new(), BTreeSet::new());
+    for value in values {
+        if !once.insert(value) {
+            again.insert(value);
+        }
+    }
+    again
 }
 
 impl Number<'_> {
