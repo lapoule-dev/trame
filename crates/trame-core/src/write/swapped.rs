@@ -17,7 +17,7 @@ use super::{
     Change, Dropped, Edit, File, Free, Left, Other, Put, Refused, Step, Unmade, Unsaid, Writer,
     Written, given_unheld, layout, steps, sums,
 };
-use crate::computed::{At, FIRST, Leaf, Looked, Read};
+use crate::computed::{At, FIRST, Leaf, Looked, Read, Spans, Values};
 use crate::contents::{Item, bits};
 use crate::lower::{Lowered, Reading, ender_width};
 use crate::model::{Attr, Extent, What};
@@ -946,6 +946,10 @@ impl Writer<'_> {
         }
         self.look(input, parsed, |values, reads| {
             let by = holder.map_or(FIRST, |holder| holder as At + 1);
+            if let Some(why) = holder.and_then(|holder| untyped(parsed, values, reads, holder)) {
+                let of = path_of(&self.ways(parsed, holder, None).unwrap_or_default());
+                return no(asked, format!("the type of {of} is not known{why}"));
+            }
             let (ty, of) = values.type_at(by);
             let mut all = 0..of.seq.len() + of.instances.len();
             let Some(place) = all.find(|place| values.name_at(ty, *place) == name) else {
@@ -1132,6 +1136,39 @@ fn ender(attr: &Attr) -> Option<(u8, usize)> {
         _ => return None,
     };
     Some((byte, ender_width(byte, encoding, zero_ended).into()))
+}
+
+/// Why the type of a structure of the file is not known, where it is not:
+/// what it is was not found when the file was looked at, for another reason
+/// than the steps, and neither is which fields it may have. It is asked for
+/// again, as the field that it is in what holds it, which says why: that
+/// comes after a colon.
+fn untyped<'v>(
+    parsed: &Parsed,
+    values: &Values<'v, Spans<'v>>,
+    reads: &[Option<Read<'v>>],
+    field: usize,
+) -> Option<String> {
+    let around = |field: usize| {
+        let holds = |one: &usize| one + parsed.spans[*one].inside as usize >= field;
+        (0..field).rev().find(holds)
+    };
+    // An element is the field that its list is, in what holds the list.
+    let is_list = |one: &usize| reads[*one].is_some_and(|read| read.array);
+    let (within, nth) = match around(field).filter(is_list) {
+        Some(list) => {
+            let held = kids(parsed, Some(list));
+            (around(list), held.iter().position(|kid| *kid == field))
+        }
+        None => (around(field), None),
+    };
+    let within = within.map_or(FIRST, |within| within as At + 1);
+    let Some(slot) = reads[field].and_then(|read| values.slot(within, read.place())) else {
+        return Some(String::new());
+    };
+    let slot = nth.map_or(slot, |nth| slot.element(nth));
+    let known = values.opened(field as At + 1, slot);
+    known.err().map(|why| format!(": {why}"))
 }
 
 /// The fields right in one, or those of the first structure.

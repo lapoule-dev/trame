@@ -205,6 +205,35 @@ fn a_field_that_a_condition_says_comes_and_goes() {
     );
 }
 
+/// A structure that holds nothing says nothing of its type, and a text in
+/// no encoding chooses none: a file with such a one is read, and nothing comes
+/// in a structure whose type is not known. That is said, and of which one.
+#[test]
+fn nothing_comes_in_a_structure_whose_type_is_not_known() {
+    swaps(
+        r#"
+        seq: [{id: n, type: u1}, {id: s, type: str, size: 1}, {id: x, type: {switch-on: s, cases: {'"a"': g, _: h}}}, {id: r, size-eos: true}], types: {g: {seq: []}, h: {seq: [{id: y, type: u1, if: _root.n == 77}]}} => 02 'b' 05 => +x.y 9 => 4d620905 n
+        => 02 ff 05 => +x.y 9 => x.y: the type of x is not known: invalid ASCII text
+        => 02 ff 05 => +x.z 9 => x.z: the type of x is not known: invalid ASCII text
+        => 02 ff 05 => -x.y => x.y: it is not there
+        => 02 ff 05 => r: 0607 => 02ff0607
+        ## In a list, each one.
+        seq: [{id: n, type: u1}, {id: s, type: str, size: 1}, {id: x, type: {switch-on: s, cases: {'"a"': g, _: h}}, repeat: expr, repeat-expr: 2}], types: {g: {seq: []}, h: {seq: [{id: y, type: u1, if: _root.n == 77}]}} => 02 ff => +x[0].y 9 => x[0].y: the type of x[0] is not known: invalid ASCII text
+        => 02 ff => +x[1].y 9 => x[1].y: the type of x[1] is not known: invalid ASCII text
+        ## Each element is asked as the one that it is.
+        seq: [{id: n, type: u1}, {id: k, type: str, size: 1, repeat: expr, repeat-expr: 2}, {id: x, type: {switch-on: 'k[_index]', cases: {'"a"': g, _: h}}, repeat: expr, repeat-expr: 2}], types: {g: {seq: []}, h: {seq: [{id: y, type: u1, if: _root.n == 77}]}} => 02 'b' ff => +x[1].y 9 => x[1].y: the type of x[1] is not known: invalid ASCII text
+        => 02 ff 'b' => +x[0].y 9 => x[0].y: the type of x[0] is not known: invalid ASCII text
+        ## In another structure, alone and in a list, after one that is known and before one.
+        seq: [{id: n, type: u1}, {id: o, type: o, repeat: expr, repeat-expr: 2}], types: {o: {seq: [{id: s, type: str, size: 1}, {id: k, type: u1}, {id: x, type: {switch-on: s, cases: {'"a"': g, _: h}}}, {id: l, type: {switch-on: s, cases: {'"a"': g, _: i}}, repeat: expr, repeat-expr: 2}]}, g: {seq: []}, h: {seq: [{id: y, type: u1, if: _parent.k == 77}]}, i: {seq: [{id: y, type: u1, if: _root.n == 78}]}} => 02 'b' 01 ff 01 => +o[0].x.y 9 => 02624d09ff01 o[0].k
+        => 02 'b' 01 ff 01 => +o[1].x.y 9 => o[1].x.y: the type of o[1].x is not known: invalid ASCII text
+        => 02 'b' 01 ff 01 => +o[1].l[0].y 9 => o[1].l[0].y: the type of o[1].l[0] is not known: invalid ASCII text
+        => 02 'b' 01 ff 01 => +o[1].l[1].y 9 => o[1].l[1].y: the type of o[1].l[1] is not known: invalid ASCII text
+        => 02 ff 01 'b' 01 => +o[0].l[1].y 9 => o[0].l[1].y: the type of o[0].l[1] is not known: invalid ASCII text
+        => 02 ff 01 'b' 01 => +o[1].x.y 9 => 02ff01624d09 o[1].k
+        "#,
+    );
+}
+
 /// What cannot be done, and why.
 #[test]
 fn what_would_move_what_is_shared_is_refused() {
