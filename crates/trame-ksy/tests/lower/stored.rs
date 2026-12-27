@@ -21,6 +21,7 @@ fn of(plan: Plan) -> Lowered {
         reading: Reading::Structure,
         names: None,
         instance: None,
+        unexplained: false,
     };
     Lowered {
         fields: plan.fields.iter().map(field).collect(),
@@ -115,12 +116,13 @@ seq:
 instances:
   f: {pos: a * 2, type: s2, if: b == e::one}
   g: {value: 'c[0] + 1.5'}
+  h: {pos: 0, size: 1, -opaque: true}
 enums: {e: {1: one}}
 ";
     all.extend(to_bytes(&lowered(source)));
     assert_eq!(
         Hash::of(&all).to_string(),
-        "d9bd27d5c84c1d2f503bb169196ca0d0f8af62a7bdc4f397a092026f632a8a4a"
+        "7de53edcbcce2f21c70b2819a5cc1b518d800d51ac03a6ebdc1c41efb087d575"
     );
 }
 

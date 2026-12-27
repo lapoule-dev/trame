@@ -135,7 +135,7 @@ impl Lowerer<'_> {
                 order(ty).is_some() && order(ty) == order(by)
             }
             What::Str { encoding: None, .. } => self.encoding(ty) == self.encoding(by),
-            What::Number(Number::Exact(_)) | What::Bytes | What::Str { .. } => true,
+            What::Number(Number::Exact(_)) | What::Bytes | What::Opaque | What::Str { .. } => true,
             _ => false,
         };
         for expr in exprs {

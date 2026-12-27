@@ -108,6 +108,7 @@ fn the_library_gives_the_data_and_what_was_left_out_of_it() {
             json: BOXES_DATA.into(),
             left_out: boxes_left_out(),
             uncomputed: Vec::new(),
+            unexplained: Vec::new(),
         };
         assert_eq!(data, expected, "{engine:?}");
         // Parsing alone gives the same data, and checking the same list,

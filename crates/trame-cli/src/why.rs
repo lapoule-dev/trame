@@ -402,6 +402,7 @@ mod tests {
                 reading: Reading::Array,
                 names: None,
                 instance: Some(0),
+                unexplained: false,
             }],
             enums: Vec::new(),
             unread: Vec::new(),
@@ -596,6 +597,7 @@ mod tests {
             reading: Reading::Structure,
             names: None,
             instance: None,
+            unexplained: false,
         };
         let lowered = Lowered {
             fields: plan.fields.iter().map(field).collect(),
@@ -652,6 +654,7 @@ mod tests {
                 reading: Reading::Structure,
                 names: None,
                 instance: None,
+                unexplained: false,
             }],
             enums: Vec::new(),
             unread: Vec::new(),

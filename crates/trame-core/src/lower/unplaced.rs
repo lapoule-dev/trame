@@ -295,9 +295,7 @@ fn is_other(attr: &Attr) -> bool {
     while let Some(what) = left.pop() {
         match what {
             What::Switch(choice) => left.extend(choice.cases.iter().map(|(_, what)| what)),
-            What::Opaque | What::Text(_) | What::Composite { .. } | What::TypeParam(_) => {
-                return true;
-            }
+            What::Text(_) | What::Composite { .. } | What::TypeParam(_) => return true,
             _ => {}
         }
     }

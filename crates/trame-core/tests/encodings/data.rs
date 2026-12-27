@@ -23,6 +23,7 @@ fn written(encoding: Option<&str>, cut: Cut, input: &[u8]) -> String {
             reading,
             names: None,
             instance: None,
+            unexplained: false,
         }],
         enums: Vec::new(),
         unread: Vec::new(),

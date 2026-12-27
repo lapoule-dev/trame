@@ -47,9 +47,10 @@ impl<'a> Lowerer<'a> {
         let after = self.nodes[scope.ty].ty.seq.len();
         let shape = Field {
             name,
-            reading,
             names,
             instance: scope.reading.map(|place| place - after),
+            unexplained: attr.what == What::Opaque && matches!(reading, Reading::Bytes(_)),
+            reading,
         };
         let ids = self.field_ids.entry((scope.ty, scope.place())).or_default();
         if let Some(&id) = ids.iter().find(|&&id| self.shapes[id as usize] == shape) {
@@ -81,6 +82,7 @@ impl<'a> Lowerer<'a> {
             names: self.names_of(names, &reading),
             reading,
             instance: Some(index),
+            unexplained: false,
         };
         let id = self.fields.len() as u32;
         self.worths.ids.insert((ty, index), id);
@@ -463,7 +465,15 @@ impl<'a> Lowerer<'a> {
                 ops.push(switch_or(on, cases, default));
                 ops
             }
-            What::Opaque => vec![self.no(scope, "enrich/opaque")],
+            // They are bytes, of a field that says that nothing explains them,
+            // which a choice of several may read or not.
+            What::Opaque => {
+                let own = Attr {
+                    what: What::Opaque,
+                    ..attr.clone()
+                };
+                self.bytes(scope, &own)
+            }
             What::Text(text) => self.text(scope, attr, text),
             What::Composite { .. } | What::TypeParam(_) => self.of_use(scope, attr, what, None),
         }
@@ -669,10 +679,11 @@ fn shared(choice: &Switch<What>) -> Option<&'static str> {
 }
 
 /// What an attribute reads as an expression names it: one of the types of a
-/// choice of strings, which are all in one encoding, stands for all of them.
-/// Anything else is what it is.
+/// choice of strings, which are all in one encoding, stands for all of them,
+/// and an opaque region is its bytes. Anything else is what it is.
 pub(super) fn named_as(what: &What) -> &What {
     match what {
+        What::Opaque => &What::Bytes,
         What::Switch(choice) if sort(what) == Some("a string") => &choice.cases[0].1,
         what => what,
     }

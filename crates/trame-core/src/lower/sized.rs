@@ -227,7 +227,7 @@ impl<'a> Lowerer<'a> {
             Is::Many(ty, attr) => self.is_of(ty, attr, &attr.what),
             Is::List(one) => Some(*one),
             Is::One(_, attr) => match attr.what {
-                What::Bytes | What::Magic(_) => Some(BYTE),
+                What::Bytes | What::Opaque | What::Magic(_) => Some(BYTE),
                 _ => None,
             },
             _ => None,

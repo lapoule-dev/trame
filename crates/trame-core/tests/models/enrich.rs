@@ -1,6 +1,5 @@
-//! What the model says that Kaitai's grammar cannot: stored, hashed, and,
-//! but for text, refused by name by the lowering, which does not read it
-//! yet.
+//! What the model says that Kaitai's grammar cannot: stored, hashed, and
+//! read, or refused by name by the lowering.
 
 use trame_core::expr::Expr;
 use trame_core::hash::Hash;
@@ -16,7 +15,7 @@ use trame_core::model::{
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::Prim;
-use trame_testing::model::{expr, refused};
+use trame_testing::model::{expr, lowered, refused};
 
 use crate::written::{holding, many};
 use crate::{kept, told_apart, unknown_tag};
@@ -603,8 +602,30 @@ fn an_opaque_region_is_not_bytes() {
     ]);
 }
 
+/// An opaque region is a field of bytes that says so, and nothing else does:
+/// not its array, nor bytes that another case of a choice reads.
 #[test]
-fn the_lowering_refuses_an_opaque_region_by_name() {
-    let opaque = holding(vec![number(), sized(What::Opaque)]);
-    assert_eq!(refused(&opaque), ["t/_unnamed1: enrich/opaque"]);
+fn the_lowering_says_which_fields_nothing_explains() {
+    let choice = What::Switch(Switch {
+        on: expr("n"),
+        cases: vec![(Some(expr("1")), What::Opaque), (None, What::Bytes)],
+    });
+    let many = Attr {
+        repeat: Some(Repeat::ToEnd),
+        ..sized(What::Opaque)
+    };
+    for (attr, expected) in [
+        (sized(What::Opaque), &[false, true][..]),
+        (sized(What::Bytes), &[false, false]),
+        (sized(choice), &[false, true, false]),
+        (many, &[false, false, true]),
+    ] {
+        let lowered = lowered(&holding(vec![number(), attr]));
+        let unexplained = lowered.fields.iter().map(|field| field.unexplained);
+        let unexplained: Vec<bool> = unexplained.collect();
+        assert_eq!(unexplained, expected, "{:?}", lowered.fields);
+        assert_eq!(lowered.leaves_unexplained(), expected.contains(&true));
+    }
+    let endless = holding(vec![number(), Attr::new(What::Opaque)]);
+    assert_eq!(refused(&endless), ["t/_unnamed1: attr/bytes with no size"]);
 }

@@ -737,6 +737,7 @@ struct Raw {
     repeat: Option<String>,
     repeat_expr: Option<Expr>,
     repeat_until: Option<Expr>,
+    opaque: bool,
 }
 
 fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
@@ -790,6 +791,7 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             "io" if instance => field.io = Some(expression(value, "attr/io")?),
             relations::KEY => attr.relation = Some(relations::relation(value)?),
             layers::KEY => attr.layers = layers::layers(key, value)?,
+            ours::OPAQUE => raw.opaque = boolean(value, "opaque/not a truth")?,
             other if document(other) => {}
             other if note(other) => ours::passed(key, other)?,
             other => {
@@ -828,8 +830,13 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         }
     };
     let mut what = match (raw.contents, raw.ty) {
+        (Some(_), _) | (_, Some(_)) if raw.opaque => {
+            let said = "what nothing explains has no type and no contents";
+            return refuse(node, "opaque/with a type", said);
+        }
         (Some(bytes), None) => What::Magic(bytes),
         (None, Some(ty)) => ty,
+        (None, None) if raw.opaque => What::Opaque,
         (None, None) => What::Bytes,
         (Some(_), Some(_)) => {
             return refuse(node, "attr/contents", "contents has no type");
@@ -928,7 +935,7 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
     // What cannot delimit itself needs an extent, and what has a fixed width
     // takes none.
     let construct = match (&attr.what, &attr.extent) {
-        (What::Bytes, None) => "attr/bytes with no size",
+        (What::Bytes | What::Opaque, None) => "attr/bytes with no size",
         (
             What::Str {
                 zero_ended: false, ..

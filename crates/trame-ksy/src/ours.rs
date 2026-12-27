@@ -10,10 +10,16 @@ use crate::import::{Res, refuse};
 use crate::yaml::Yaml;
 use crate::{layers, relations};
 
+/// The key of a field of bytes that nothing explains
+/// ([`What::Opaque`](trame_core::model::What::Opaque)), whose value is then
+/// true. They have a size or a terminator, as any bytes do, and no type.
+pub(crate) const OPAQUE: &str = "-opaque";
+
 /// The keys that are ours, and where each is read.
-const OURS: [(&str, &str); 2] = [
+const OURS: [(&str, &str); 3] = [
     (relations::KEY, "a field that is read"),
     (layers::KEY, "a field that is read"),
+    (OPAQUE, "a field that is read"),
 ];
 
 pub(crate) fn is(name: &str) -> bool {

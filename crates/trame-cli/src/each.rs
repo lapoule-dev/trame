@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use trame_core::computed::Uncomputed;
 use trame_core::contents::Item;
-use trame_core::lower::{Field, Given, LeftOut, Reading, lower_given};
+use trame_core::lower::{Field, Given, LeftOut, Reading, Unexplained, lower_given};
 use trame_core::model::Library;
 use trame_core::model::elements::{Whole, elements};
 use trame_core::plan::Parsed;
@@ -321,9 +321,14 @@ impl Each<'_> {
                 }
             )
         });
+        let unexplained = by.unexplained(fields).into_iter();
+        let unexplained = unexplained.filter(|one| self.is_new(&one.path)).map(|one| {
+            let path = self.placed(&one.path);
+            format!("nothing explains {}", Unexplained { path, ..one })
+        });
         Ok(Read {
             elements: elements.collect(),
-            told: left.chain(not).collect(),
+            told: left.chain(not).chain(unexplained).collect(),
             stopped: None,
         })
     }

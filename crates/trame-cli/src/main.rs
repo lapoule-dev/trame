@@ -67,6 +67,10 @@
 //! standard error says where it stopped, in which field and why, one line
 //! for each thing that could not go on at that place.
 //!
+//! A description may say that nothing explains some bytes (`-opaque`). They
+//! are printed as any bytes are, and standard error says how many they are
+//! and where the first are, of `parse` as of `check`.
+//!
 //! A description may say what a field has to be, a checksum among others
 //! (`-relation`). `check` works each out, and standard error says those that
 //! do not hold: where the field is, what it is and what it should be, or why
@@ -206,7 +210,8 @@ use trame_cli::corpus;
 use trame_cli::formats::{Format, Formats};
 use trame_cli::parquet::{self, Selection};
 use trame_cli::{
-    Comes, Edit, Engine, Error, LeftOut, Making, Other, Parser, Rest, Unsaid, Value, batch, given,
+    Comes, Edit, Engine, Error, LeftOut, Making, Other, Parser, Rest, Unexplained, Unsaid, Value,
+    batch, given,
 };
 
 const USAGE: &str = "\
@@ -603,6 +608,7 @@ fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
         let mut told = left(data.left_out);
         let uncomputed = data.uncomputed.iter();
         told.extend(uncomputed.map(|one| format!("not computed: {one}")));
+        told.extend(unexplained(&data.unexplained));
         let mut json = data.json;
         if args.whole {
             let rest = whole(parser, &input)
@@ -637,8 +643,30 @@ fn line(args: &Args, parser: &Parser, file: &Path) -> Line {
     // Checked by the plan that keeps no field, which goes deeper.
     let not_told = |error| one(format!("what was left out is not told: {error}"));
     let mut told = checked.left_out.map_or_else(not_told, left);
+    if parser.lowered().leaves_unexplained() {
+        told.extend(match parser.fields(&input) {
+            Ok(Some(parsed)) => unexplained(&parser.unexplained(&parsed)),
+            Ok(None) => Some(format!("what nothing explains is not told: {NOT}")),
+            // Recording every field can be too much where checking is not.
+            Err(error) => Some(format!("what nothing explains is not told: {error}")),
+        });
+    }
     told.extend(unheld(parser, &input));
     Ok((line, told))
+}
+
+/// What is said, on one line, of the bytes of a file that its description
+/// says nothing explains.
+fn unexplained(all: &[Unexplained]) -> Option<String> {
+    let bytes: u64 = all.iter().map(|one| one.bytes).sum();
+    Some(match all {
+        [] => return None,
+        [one] => format!("nothing explains {one}"),
+        [first, ..] => {
+            let count = all.len();
+            format!("nothing explains {bytes} bytes, in {count} fields, the first {first}")
+        }
+    })
 }
 
 /// What is said of the relations of the description that do not hold in a

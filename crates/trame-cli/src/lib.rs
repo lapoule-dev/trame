@@ -105,7 +105,7 @@ pub use told::Told;
 pub use trame_core::computed::{TooMuch, Uncomputed};
 pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
 pub use trame_core::found::Found;
-pub use trame_core::lower::{LeftOut, Misfit, Missing, Unfit, Value};
+pub use trame_core::lower::{LeftOut, Misfit, Missing, Unexplained, Unfit, Value};
 pub use trame_core::plan::{Arg, BothWays, Function, Functions, Left, NotRead, Reader};
 pub use trame_core::write::{Among, Change, Comes, Dropped, Other, Put, Rest, Unsaid};
 pub use trame_ksy::check::Fault;
@@ -448,6 +448,9 @@ pub struct Data {
     /// The computed instances that are not in the data: they could not be
     /// worked out for this file.
     pub uncomputed: Vec<Uncomputed>,
+    /// The bytes that the description says nothing explains. They are in the
+    /// data as any bytes are.
+    pub unexplained: Vec<Unexplained>,
 }
 
 /// What a file holds, in memory.
@@ -716,6 +719,12 @@ impl Parser {
             true => self.lowered.left_out(parsed),
             false => Vec::new(),
         }
+    }
+
+    /// The bytes of a file that its description says nothing explains, by a
+    /// run that gave these fields ([`Parser::fields`]).
+    pub fn unexplained(&self, parsed: &Parsed) -> Vec<Unexplained> {
+        self.lowered.unexplained(parsed)
     }
 
     /// Says how many bytes the parser will read in all, for the engine that
@@ -998,6 +1007,7 @@ impl Parser {
             json: json.finish(),
             left_out: self.left_out(&parsed),
             uncomputed,
+            unexplained: self.unexplained(&parsed),
         }))
     }
 }

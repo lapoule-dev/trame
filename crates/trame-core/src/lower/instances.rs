@@ -383,6 +383,7 @@ impl Lowerer<'_> {
             reading: Reading::LeftOut(why),
             names: None,
             instance: Some(index),
+            unexplained: false,
         };
         let ids = self.field_ids.entry((scope.ty, scope.place())).or_default();
         if let Some(&id) = ids.iter().find(|&&id| self.shapes[id as usize] == shape) {

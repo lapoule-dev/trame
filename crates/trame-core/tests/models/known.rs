@@ -291,7 +291,7 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
         ("lines", &[]),
         ("record in json", &["enrich/layer that is json"]),
         ("names", &[]),
-        ("part known", &["enrich/opaque"]),
+        ("part known", &[]),
         ("lists", &[]),
         ("records", &[]),
     ] {
