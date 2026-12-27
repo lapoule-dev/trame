@@ -194,6 +194,45 @@ fn both_engines_stop_the_same_when_steps_run_out_in_what_is_asked_of_a_tree() {
 }
 
 #[test]
+fn a_key_that_no_step_is_left_to_undo_is_not_said_to_be_another() {
+    // All that is asked shares the steps, and takes more of them than the
+    // text does.
+    let has = |key: usize| format!(r#"h{key}: {{value: '_io.has("{key}")'}}"#);
+    let others: Vec<String> = (0..60).map(has).collect();
+    let instances = format!(
+        r#"{{{}, n: {{value: '_io["n"].as<u1>'}}, has: {{value: '_io.has("n")'}}}}"#,
+        others.join(", ")
+    );
+    let field = "{id: d, size-eos: true, type: doc, -layers: [json]}";
+    let both = Both::new(&format!(
+        "{{meta: {{id: t}}, seq: [{field}], types: {{doc: {{instances: {instances}}}}}}}"
+    ));
+    // The keys before the one that is asked for, and that one, have escapes.
+    let text = br#"{"\u0061": 1, "\ud800": 2, "b\n": 3, "\u006e": 4}"#;
+    let (whole, taken) = both.within(text, most_steps(text.len()));
+    let whole = whole.unwrap().expect("no match");
+    let data = both.data(&whole, text);
+    assert!(
+        data.ends_with(r#""h59":false,"n":4,"has":true}}"#),
+        "{data}"
+    );
+    let mut too_long = 0;
+    for most in 0..taken {
+        let Ok(parsed) = both.within(text, most).0 else {
+            continue;
+        };
+        let parsed = parsed.expect("no match");
+        for left in both.lowered.left_out(&parsed) {
+            assert_eq!(left.why, Missing::TooLong, "{most}: {left:?}");
+            too_long += 1;
+        }
+        let said = both.data(&parsed, text);
+        assert!(!said.contains(r#""has":false"#), "{most}: {said}");
+    }
+    assert!(too_long > 0);
+}
+
+#[test]
 fn what_is_asked_of_a_tree_is_paid_in_steps() {
     // The count of a list is found by going over its elements: a step for
     // each sixteen of them, which a run that asks nothing does not take.

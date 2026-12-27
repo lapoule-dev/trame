@@ -34,7 +34,9 @@
 //! - `node.as<s8>` is the number that a leaf writes, for any of the
 //!   integers and floats of the language without a byte order,
 //!   `node.as<str>` its text, what stands for something else undone, and
-//!   `node.as<bool>` what a condition is;
+//!   `node.as<bool>` what a condition is. A whole number is one that is
+//!   written as one, `-0` and not `1.0` nor `1e3`, and none is given that the
+//!   type does not hold;
 //! - an instance reads from a leaf that is a text (`io: node`, with
 //!   `size-eos` or nothing): bytes, or a type, in what its own layers make
 //!   of the text. A syntax among them makes of the type one that speaks of
