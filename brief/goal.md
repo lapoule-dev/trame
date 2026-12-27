@@ -16,6 +16,12 @@ Output, for a given input:
 3. a parser **and** a serializer for the best structure, verified byte for byte;
 4. the most useful next piece of evidence to ask the user for.
 
+Decisions of the maintainer (2026-12-26): a search gives candidates, not one
+candidate (section 8). What is shown of them shows only what is possible: a
+format that is impossible (section 8.0) is not shown. And what gives them
+their order is a scorer with several criteria, rather than a judge
+(section 6).
+
 The research bet of this project is specific, and the code must be able to
 prove or refute it:
 
