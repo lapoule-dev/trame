@@ -375,7 +375,12 @@ crates/
                 `benches/writing`, from values to the bytes of a file; and the
                 `family` command, which puts the known formats in one
                 graph (`family`): forms, proofs and the kernel that takes
-                them again, what forms have in common, the page
+                them again, what forms have in common, the page; and the
+                `battery` command (`battery`): formats drawn with their
+                truth and their files (`families`, `format`, `written`),
+                the label of each byte (`labels`), wrong files and files of
+                no format (`wrong`, `none`), a search measured against the
+                truth (`measure`, `run`)
   trame-testing what the tests share: a description, its plan or what is
                 refused of it, its data by every engine, the samples
   trame-lab     the instrument of the research: `trame-lab spans`, where
@@ -389,9 +394,10 @@ crates/
                 (`set`); the `trame-score` command; it sums nothing and
                 names no winner
   trame-search  a first search: descriptions that are possible on the files
-                seen, found from the files alone, best first; the moves
-                (`moves`, `chain`), what a leaf covers in every file
-                (`views`), the descriptions it builds (`shape`), and the
+                seen, found from the files alone, best first; the moves, a
+                file each and a line of one table (`moves/`), what a leaf
+                covers in every file (`views`), the descriptions it builds
+                (`shape`), how a candidate is told (`outline`), and the
                 `trame-search` command; it knows no format
   xtask         the commands of the repository: `cargo xtask`, checks and
                 the pack of known formats: `cargo xtask formats
