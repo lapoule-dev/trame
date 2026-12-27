@@ -159,6 +159,8 @@ pub mod code;
 mod description;
 pub mod evidence;
 pub mod fit;
+#[cfg(test)]
+mod guard;
 mod next;
 pub mod rules;
 pub mod set;
@@ -632,9 +634,12 @@ impl<'p> Reader<'p> {
     /// The same, without what a file that is not read is not: none for
     /// such a file.
     fn made_again(&self, input: &[u8]) -> Result<Option<Read>, Why> {
-        let Some(parsed) = made_again(self.parser, input)? else {
-            return Ok(None);
-        };
+        let parsed = made_again(self.parser, input)?;
+        parsed.map(|parsed| self.asked(input, parsed)).transpose()
+    }
+
+    /// A file that was read, with what its run asked of each byte.
+    fn asked(&self, input: &[u8], parsed: Parsed) -> Result<Read, Why> {
         let asks = match &self.machine {
             None => None,
             Some(machine) => Some(machine.ask(input).map_err(|why| {
@@ -647,7 +652,7 @@ impl<'p> Reader<'p> {
                 Why::GaveUp(why.into())
             })?),
         };
-        Ok(Some(Read { parsed, asks }))
+        Ok(Read { parsed, asks })
     }
 }
 

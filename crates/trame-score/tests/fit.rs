@@ -282,6 +282,66 @@ seq:
     }
 }
 
+/// A count below nothing is one of no element, which the run reads: it is
+/// one of the values that may come.
+#[test]
+fn the_files_that_a_count_below_nothing_reads_share_one_at_most() {
+    let all = |fields: &str| shares(&library(&format!("meta: {{id: t}}\n{fields}")), 256, 2);
+    let rest = "  - {id: rest, size-eos: true}\n";
+    let signed = "seq:
+  - {id: n, type: s1}
+  - {id: items, type: u1, repeat: expr, repeat-expr: n}
+";
+    let less = "seq:
+  - {id: n, type: u1}
+  - {id: items, type: one, repeat: expr, repeat-expr: n - 3}
+";
+    let one = "types:\n  one:\n    seq:\n      - {id: v, type: u1}\n";
+    // Every value that is counted reads some file: they share one exactly.
+    for fields in [
+        format!("{signed}{rest}"),
+        format!("{less}{rest}{one}"),
+        signed.into(),
+        format!(
+            "seq:\n  - {{id: records, type: record, repeat: eos}}\ntypes:\n  record:\n{}",
+            {
+                let inside = signed.replace("\n  ", "\n      ");
+                inside.replacen("seq:", "    seq:", 1)
+            }
+        ),
+    ] {
+        for share in all(&fields) {
+            close(share, 1.0);
+        }
+    }
+}
+
+/// A description that reads any bytes at all, as records whose count is
+/// always below nothing: it determines nothing of them.
+#[test]
+fn records_that_any_bytes_are_have_no_evidence() {
+    let description = library(
+        "meta: {id: t}
+seq:
+  - {id: records, type: record, repeat: eos}
+types:
+  record:
+    seq:
+      - {id: n, type: u1}
+      - {id: items, type: u1, repeat: expr, repeat-expr: n - 255}
+",
+    );
+    let mut state = 1u32;
+    let bytes = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(0x0019_660d).wrapping_add(0x3c6e_f35f);
+        (state >> 24) as u8
+    });
+    let file: Vec<u8> = bytes.take(1000).collect();
+    let score = scored(&description, &[file]);
+    assert_eq!(score.structure.determined_bits, 0.0);
+    assert_eq!(score.structure.evidence_bits, -score.description_bits);
+}
+
 /// A chain whose bodies are zeros: it reads no file with a byte above the
 /// length of the file, so that the files of six values are all those it
 /// reads of five bytes at most.
