@@ -7,15 +7,54 @@
 //! expressions name keep their names: `tag` and `length`. So two searches
 //! that come to the same description by other ways write the same library,
 //! and it is known to have been seen.
+//!
+//! A field changes its name when a move puts fields before it, and every
+//! expression that names it follows ([`name`]): in every place where an
+//! expression stands in a field, and through every kind of expression.
+//! What has **no rule** here is an error, and never left as it is
+//! ([`NoRule`]): a name inside it would name another field afterwards,
+//! without a word. A search writes none of these, and stops on one.
+
+use std::fmt;
 
 use trame_core::expr::{BinOp, Expr};
-use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, Type, Valid, What};
+use trame_core::model::{
+    Attr, Endian, Extent, Library, Number, Process, Repeat, Size, Switch, Type, Valid, What,
+};
 use trame_core::prim::Prim;
 
 /// The name of the field of a record that says what the record is.
 pub(crate) const TAG: &str = "tag";
 /// The name of the field of a record that says how long it is.
 pub(crate) const LENGTH: &str = "length";
+
+/// What a description says that a search has no rule for, and where: a
+/// search stops on it and returns it, as nothing here may be left as it is
+/// without a rule that says so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoRule {
+    /// What it is, in words.
+    pub what: &'static str,
+    /// Where it stands: a type, `first::nested`, or one of its fields,
+    /// `first::nested/name`.
+    pub at: String,
+}
+
+impl fmt::Display for NoRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the search has no rule for {}, in {}",
+            self.what, self.at
+        )
+    }
+}
+
+impl std::error::Error for NoRule {}
+
+/// A description that a move built, nothing when the shapes refuse the
+/// change, or what the description says that has no rule.
+pub(crate) type Shaped = Result<Option<Library>, NoRule>;
 
 /// Where a leaf is in a description.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,17 +202,160 @@ pub(crate) fn when_room(attr: Attr, count: u64) -> Attr {
     }
 }
 
+/// The whole number that an expression is, when it is one written as it
+/// is: every other expression is worked out, and is none.
+pub(crate) fn literal(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Int(value) => Some(*value),
+        Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::Name(_)
+        | Expr::EnumLit { .. }
+        | Expr::Array(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Ternary(..)
+        | Expr::Member(..)
+        | Expr::Call(..)
+        | Expr::Index(..)
+        | Expr::Cast(..)
+        | Expr::SizeOf { .. }
+        | Expr::Interp(_) => None,
+    }
+}
+
+/// The name that an expression is, when it is one name and no more.
+pub(crate) fn a_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(name) => Some(name),
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::EnumLit { .. }
+        | Expr::Array(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Ternary(..)
+        | Expr::Member(..)
+        | Expr::Call(..)
+        | Expr::Index(..)
+        | Expr::Cast(..)
+        | Expr::SizeOf { .. }
+        | Expr::Interp(_) => None,
+    }
+}
+
+/// The two sides of an operation, with what it is, when an expression is
+/// one of two sides.
+pub(crate) fn binary(expr: &Expr) -> Option<(BinOp, &Expr, &Expr)> {
+    match expr {
+        Expr::Binary(op, left, right) => Some((*op, left, right)),
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::Name(_)
+        | Expr::EnumLit { .. }
+        | Expr::Array(_)
+        | Expr::Unary(..)
+        | Expr::Ternary(..)
+        | Expr::Member(..)
+        | Expr::Call(..)
+        | Expr::Index(..)
+        | Expr::Cast(..)
+        | Expr::SizeOf { .. }
+        | Expr::Interp(_) => None,
+    }
+}
+
+/// What an expression is a member of, and the name of the member, when it
+/// is one: `of.name`.
+pub(crate) fn member(expr: &Expr) -> Option<(&Expr, &str)> {
+    match expr {
+        Expr::Member(of, name) => Some((of, name)),
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::Name(_)
+        | Expr::EnumLit { .. }
+        | Expr::Array(_)
+        | Expr::Unary(..)
+        | Expr::Binary(..)
+        | Expr::Ternary(..)
+        | Expr::Call(..)
+        | Expr::Index(..)
+        | Expr::Cast(..)
+        | Expr::SizeOf { .. }
+        | Expr::Interp(_) => None,
+    }
+}
+
+/// Whether a field reads bits.
+pub(crate) fn is_bits(what: &What) -> bool {
+    match what {
+        What::Bits { .. } => true,
+        What::Magic(_)
+        | What::Bytes
+        | What::Str { .. }
+        | What::Number(_)
+        | What::User { .. }
+        | What::Composite { .. }
+        | What::TypeParam(_)
+        | What::Switch(_)
+        | What::Opaque
+        | What::Text(_) => false,
+    }
+}
+
+/// The whole number without a sign that a field reads, when it reads one
+/// whose order is written.
+pub(crate) fn unsigned(what: &What) -> Option<Prim> {
+    match what {
+        What::Number(Number::Exact(prim)) => {
+            (prim.kind() == trame_core::prim::Kind::Unsigned).then_some(*prim)
+        }
+        What::Number(Number::Default { .. })
+        | What::Magic(_)
+        | What::Bytes
+        | What::Str { .. }
+        | What::Bits { .. }
+        | What::User { .. }
+        | What::Composite { .. }
+        | What::TypeParam(_)
+        | What::Switch(_)
+        | What::Opaque
+        | What::Text(_) => None,
+    }
+}
+
 /// How many bytes a field takes, when the description fixes them: bytes of
 /// a size that is written as a number, or a number.
 fn fixed(attr: &Attr) -> Option<u64> {
-    let sized = match &attr.extent {
+    let size = match &attr.extent {
         Some(Extent::Sized { size, .. }) => Some(size),
-        _ => None,
+        Some(Extent::Terminated(_)) | None => None,
     };
-    match (&attr.what, sized) {
-        (What::Bytes, Some(Size::Bytes(Expr::Int(count)))) => u64::try_from(*count).ok(),
+    match (&attr.what, size) {
+        (What::Bytes, Some(Size::Bytes(count))) => u64::try_from(literal(count)?).ok(),
+        (What::Bytes, Some(Size::ToEnd) | None) => None,
         (What::Number(Number::Exact(prim)), None) => Some(prim.size() as u64),
-        _ => None,
+        (What::Number(Number::Exact(_)), Some(_)) => None,
+        (What::Number(Number::Default { .. }), _) => None,
+        (
+            What::Magic(_)
+            | What::Str { .. }
+            | What::Bits { .. }
+            | What::User { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Switch(_)
+            | What::Opaque
+            | What::Text(_),
+            _,
+        ) => None,
     }
 }
 
@@ -183,7 +365,7 @@ fn fixed(attr: &Attr) -> Option<u64> {
 pub(crate) fn has_room(attr: &Attr) -> bool {
     // Bits are read from one byte or two: the first field of bits made of
     // a field keeps its condition.
-    let bits = matches!(attr.what, What::Bits { .. }) && attr.extent.is_none();
+    let bits = is_bits(&attr.what) && attr.extent.is_none();
     let of_bits = bits && [1, 2].iter().any(|bytes| attr.cond == Some(room(*bytes)));
     attr.cond.is_some() && (attr.cond == fixed(attr).map(room) || of_bits)
 }
@@ -196,6 +378,16 @@ pub(crate) fn tag_is(value: u64) -> Expr {
         Box::new(tag),
         Box::new(Expr::Int(i128::from(value))),
     )
+}
+
+/// Where a search starts: one field of bytes to the end of the file, named
+/// as a search names. It is the null of the scorer, with these names.
+pub(crate) fn start() -> Library {
+    let field = Parts {
+        seq: vec![named("f0", to_end())],
+        types: Vec::new(),
+    };
+    Library::alone(ty("null", field))
 }
 
 /// The type at a place, to read it.
@@ -216,10 +408,8 @@ pub(crate) fn once(library: &Library, place: &Place) -> bool {
         return false;
     };
     for id in &place.types {
-        let reads = |attr: &&Attr| match &attr.what {
-            What::User { path, .. } => path.first() == Some(id),
-            _ => false,
-        };
+        let reads =
+            |attr: &&Attr| structure_of(&attr.what).is_some_and(|path| path.first() == Some(id));
         let mut fields = ty.seq.iter().filter(reads);
         let (Some(field), None) = (fields.next(), fields.next()) else {
             return false;
@@ -227,10 +417,46 @@ pub(crate) fn once(library: &Library, place: &Place) -> bool {
         let nested = ty.types.iter().find(|one| one.id == *id);
         match nested {
             Some(nested) if field.repeat.is_none() && field.cond.is_none() => ty = nested,
-            _ => return false,
+            Some(_) | None => return false,
         }
     }
     true
+}
+
+/// The name of the structure that a field reads, as it is written, when a
+/// structure is what it reads: a field read by the value of another reads
+/// no one structure.
+pub(crate) fn structure_of(what: &What) -> Option<&[String]> {
+    match what {
+        What::User { path, .. } => Some(path),
+        What::Magic(_)
+        | What::Bytes
+        | What::Str { .. }
+        | What::Number(_)
+        | What::Bits { .. }
+        | What::Composite { .. }
+        | What::TypeParam(_)
+        | What::Switch(_)
+        | What::Opaque
+        | What::Text(_) => None,
+    }
+}
+
+/// The `switch-on` of a field that is read by the value of another.
+pub(crate) fn switch_of(what: &What) -> Option<&Switch<What>> {
+    match what {
+        What::Switch(switch) => Some(switch),
+        What::Magic(_)
+        | What::Bytes
+        | What::Str { .. }
+        | What::Number(_)
+        | What::Bits { .. }
+        | What::User { .. }
+        | What::Composite { .. }
+        | What::TypeParam(_)
+        | What::Opaque
+        | What::Text(_) => None,
+    }
 }
 
 /// The type at a place, to change it.
@@ -252,7 +478,15 @@ pub(crate) fn reach(attr: &Attr) -> Option<Reach> {
     let plain = match &attr.what {
         What::Bytes => true,
         What::Switch(switch) => switch.default() == Some(&What::Bytes),
-        _ => false,
+        What::Magic(_)
+        | What::Str { .. }
+        | What::Number(_)
+        | What::Bits { .. }
+        | What::User { .. }
+        | What::Composite { .. }
+        | What::TypeParam(_)
+        | What::Opaque
+        | What::Text(_) => false,
     };
     let there = attr.cond.is_none() || has_room(attr);
     let untouched = attr.repeat.is_none()
@@ -266,14 +500,14 @@ pub(crate) fn reach(attr: &Attr) -> Option<Reach> {
             terminator: None,
             pad_right: None,
         }) => size,
-        _ => return None,
+        Some(Extent::Sized { .. } | Extent::Terminated(_)) | None => return None,
     };
     (plain && untouched).then(|| match size {
         Size::ToEnd => Reach::ToEnd,
-        Size::Bytes(Expr::Int(count)) if *count >= 0 => {
-            Reach::Fixed(u64::try_from(*count).unwrap_or(u64::MAX))
-        }
-        Size::Bytes(size) => Reach::Worked(size.clone()),
+        Size::Bytes(size) => match literal(size) {
+            Some(count) if count >= 0 => Reach::Fixed(u64::try_from(count).unwrap_or(u64::MAX)),
+            Some(_) | None => Reach::Worked(size.clone()),
+        },
     })
 }
 
@@ -281,27 +515,49 @@ pub(crate) fn reach(attr: &Attr) -> Option<Reach> {
 /// size is worked out, or that is what a `switch-on` reads when no case is
 /// taken, keeps its place: the fields are those of a type of their own,
 /// read there. Nothing when the place is that of no leaf.
-pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Option<Library> {
+pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Shaped {
     let mut library = library.clone();
-    let ty = type_at_mut(&mut library, &place.types)?;
-    let attr = ty.seq.get(place.attr)?;
-    let in_place = matches!(reach(attr)?, Reach::ToEnd | Reach::Fixed(_));
-    if in_place && attr.what == What::Bytes {
-        ty.seq.splice(place.attr..=place.attr, parts.seq);
-        ty.types.extend(parts.types);
-    } else {
-        let new = format!("new{}", ty.types.len());
-        match &mut ty.seq[place.attr].what {
-            What::Switch(switch) => {
-                let default = switch.cases.iter_mut().find(|(key, _)| key.is_none())?;
-                default.1 = user(&new);
+    let changed = (|| {
+        let ty = type_at_mut(&mut library, &place.types)?;
+        let attr = ty.seq.get(place.attr)?;
+        let in_place = matches!(reach(attr)?, Reach::ToEnd | Reach::Fixed(_));
+        if in_place && attr.what == What::Bytes {
+            ty.seq.splice(place.attr..=place.attr, parts.seq);
+            ty.types.extend(parts.types);
+        } else {
+            let new = format!("new{}", ty.types.len());
+            match &mut ty.seq[place.attr].what {
+                What::Switch(switch) => {
+                    let default = switch.cases.iter_mut().find(|(key, _)| key.is_none())?;
+                    default.1 = user(&new);
+                }
+                what @ What::Bytes => *what = user(&new),
+                // A leaf is plain bytes, or what a `switch-on` reads when
+                // no case is taken: the place is that of no leaf.
+                What::Magic(_)
+                | What::Str { .. }
+                | What::Number(_)
+                | What::Bits { .. }
+                | What::User { .. }
+                | What::Composite { .. }
+                | What::TypeParam(_)
+                | What::Opaque
+                | What::Text(_) => return None,
             }
-            what => *what = user(&new),
+            ty.types.push(self::ty(&new, parts));
         }
-        ty.types.push(self::ty(&new, parts));
+        Some(())
+    })();
+    shaped(library, changed)
+}
+
+/// A description that was changed, with the names that say where its
+/// fields are now: nothing when the change was refused.
+fn shaped(mut library: Library, changed: Option<()>) -> Shaped {
+    match changed {
+        Some(()) => name(&mut library).map(|()| Some(library)),
+        None => Ok(None),
     }
-    name(&mut library);
-    Some(library)
 }
 
 /// The description with these fields in the place of one: a number or
@@ -311,18 +567,30 @@ pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Option<Libr
 /// still. They keep nothing else of it. The field is plain bytes, a number
 /// or bits: bytes that are read by a field are more than the leaf that
 /// their other values are.
-pub(crate) fn replace(library: &Library, place: &Place, mut fields: Vec<Attr>) -> Option<Library> {
+pub(crate) fn replace(library: &Library, place: &Place, mut fields: Vec<Attr>) -> Shaped {
     let mut library = library.clone();
-    let ty = type_at_mut(&mut library, &place.types)?;
-    let attr = ty.seq.get(place.attr)?;
-    let leaf = matches!(attr.what, What::Bytes | What::Number(_) | What::Bits { .. });
-    let alone = fields.len() == 1;
-    let first = fields.first_mut().filter(|_| leaf)?;
-    first.cond = attr.cond.clone();
-    first.id = attr.id.clone().filter(|_| alone);
-    ty.seq.splice(place.attr..=place.attr, fields);
-    name(&mut library);
-    Some(library)
+    let changed = (|| {
+        let ty = type_at_mut(&mut library, &place.types)?;
+        let attr = ty.seq.get(place.attr)?;
+        let leaf = match &attr.what {
+            What::Bytes | What::Number(_) | What::Bits { .. } => true,
+            What::Magic(_)
+            | What::Str { .. }
+            | What::User { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Switch(_)
+            | What::Opaque
+            | What::Text(_) => false,
+        };
+        let alone = fields.len() == 1;
+        let first = fields.first_mut().filter(|_| leaf)?;
+        first.cond = attr.cond.clone();
+        first.id = attr.id.clone().filter(|_| alone);
+        ty.seq.splice(place.attr..=place.attr, fields);
+        Some(())
+    })();
+    shaped(library, changed)
 }
 
 /// Makes a number of a field of plain bytes that is read before a leaf, of
@@ -350,21 +618,22 @@ pub(crate) fn with_sized(
     place: &Place,
     size: &Expr,
     number: Option<(usize, Prim)>,
-) -> Option<Library> {
+) -> Shaped {
     let mut library = library.clone();
-    let ty = type_at_mut(&mut library, &place.types)?;
-    let attr = ty.seq.get(place.attr)?;
-    let less = |all: Expr| Expr::Binary(BinOp::Sub, Box::new(all), Box::new(size.clone()));
-    let rest = match reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())? {
-        Reach::ToEnd => to_end(),
-        Reach::Fixed(count) => worked(less(Expr::Int(i128::from(count)))),
-        Reach::Worked(all) => worked(less(all)),
-    };
-    ty.seq
-        .splice(place.attr..=place.attr, [worked(size.clone()), rest]);
-    number_at(ty, number)?;
-    name(&mut library);
-    Some(library)
+    let changed = (|| {
+        let ty = type_at_mut(&mut library, &place.types)?;
+        let attr = ty.seq.get(place.attr)?;
+        let less = |all: Expr| Expr::Binary(BinOp::Sub, Box::new(all), Box::new(size.clone()));
+        let rest = match reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())? {
+            Reach::ToEnd => to_end(),
+            Reach::Fixed(count) => worked(less(Expr::Int(i128::from(count)))),
+            Reach::Worked(all) => worked(less(all)),
+        };
+        ty.seq
+            .splice(place.attr..=place.attr, [worked(size.clone()), rest]);
+        number_at(ty, number)
+    })();
+    shaped(library, changed)
 }
 
 /// The description with a leaf of plain bytes read by the value of a field
@@ -381,117 +650,320 @@ pub(crate) fn with_switch(
     value: u64,
     skip: usize,
     number: Option<(usize, Prim)>,
-) -> Option<Library> {
+) -> Shaped {
     let mut library = library.clone();
-    let ty = type_at_mut(&mut library, &place.types)?;
-    let new = format!("new{}", ty.types.len());
-    let attr = ty.seq.get_mut(place.attr)?;
-    let reach = reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())?;
-    let case = (Some(Expr::Int(i128::from(value))), user(&new));
-    attr.what = What::Switch(Switch {
-        on: Expr::Name(on.into()),
-        cases: vec![case, (None, What::Bytes)],
-    });
-    let skipped = match (reach, skip as u64) {
-        (_, 0) => None,
-        (Reach::ToEnd, skip) => Some(when_room(bytes(skip), skip)),
-        (Reach::Fixed(count), skip) => {
-            let size = Expr::Int(i128::from(count.checked_sub(skip)?));
-            attr.extent = worked(size).extent;
-            Some(bytes(skip))
+    let changed = (|| {
+        let ty = type_at_mut(&mut library, &place.types)?;
+        let new = format!("new{}", ty.types.len());
+        let attr = ty.seq.get_mut(place.attr)?;
+        let reach = reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())?;
+        let case = (Some(Expr::Int(i128::from(value))), user(&new));
+        attr.what = What::Switch(Switch {
+            on: Expr::Name(on.into()),
+            cases: vec![case, (None, What::Bytes)],
+        });
+        let skipped = match (reach, skip as u64) {
+            (Reach::ToEnd | Reach::Fixed(_) | Reach::Worked(_), 0) => None,
+            (Reach::ToEnd, skip) => Some(when_room(bytes(skip), skip)),
+            (Reach::Fixed(count), skip) => {
+                let size = Expr::Int(i128::from(count.checked_sub(skip)?));
+                attr.extent = worked(size).extent;
+                Some(bytes(skip))
+            }
+            (Reach::Worked(_), _) => return None,
+        };
+        let parts = Parts {
+            seq: vec![to_end()],
+            types: Vec::new(),
+        };
+        ty.types.push(self::ty(&new, parts));
+        if let Some(skipped) = skipped {
+            ty.seq.insert(place.attr, skipped);
         }
-        (Reach::Worked(_), _) => return None,
-    };
-    let parts = Parts {
-        seq: vec![to_end()],
-        types: Vec::new(),
-    };
-    ty.types.push(self::ty(&new, parts));
-    if let Some(skipped) = skipped {
-        ty.seq.insert(place.attr, skipped);
-    }
-    number_at(ty, number)?;
-    name(&mut library);
-    Some(library)
+        number_at(ty, number)
+    })();
+    shaped(library, changed)
 }
 
 /// The description with one case more where a leaf is: the bytes that are
 /// read there when the tag of the record is worth `value` are a type of
 /// their own, which is bytes to the end.
-pub(crate) fn with_case(library: &Library, place: &Place, value: u64) -> Option<Library> {
+pub(crate) fn with_case(library: &Library, place: &Place, value: u64) -> Shaped {
     let mut library = library.clone();
-    let ty = type_at_mut(&mut library, &place.types)?;
-    let new = format!("new{}", ty.types.len());
-    let case = (Some(Expr::Int(i128::from(value))), user(&new));
-    match &mut ty.seq.get_mut(place.attr)?.what {
-        What::Switch(switch) => {
-            // The cases are in the order of their values, whatever the
-            // order they were found in.
-            let after = |(key, _): &(Option<Expr>, What)| match key {
-                Some(Expr::Int(other)) => *other > i128::from(value),
-                _ => true,
-            };
-            let place = switch.cases.iter().position(after)?;
-            switch.cases.insert(place, case);
+    let changed = (|| {
+        let ty = type_at_mut(&mut library, &place.types)?;
+        let new = format!("new{}", ty.types.len());
+        let case = (Some(Expr::Int(i128::from(value))), user(&new));
+        match &mut ty.seq.get_mut(place.attr)?.what {
+            What::Switch(switch) => {
+                // The cases are in the order of their values, whatever the
+                // order they were found in: before the first that is worth
+                // more. A case that is no whole number has no order here,
+                // and no name: the names say so ([`name`]).
+                let after = |(key, _): &(Option<Expr>, What)| match key.as_ref().map(literal) {
+                    Some(Some(other)) => other > i128::from(value),
+                    Some(None) | None => true,
+                };
+                let place = switch.cases.iter().position(after)?;
+                switch.cases.insert(place, case);
+            }
+            what @ What::Bytes => {
+                *what = What::Switch(Switch {
+                    on: Expr::Name(TAG.into()),
+                    cases: vec![case, (None, What::Bytes)],
+                });
+            }
+            What::Magic(_)
+            | What::Str { .. }
+            | What::Number(_)
+            | What::Bits { .. }
+            | What::User { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Opaque
+            | What::Text(_) => return None,
         }
-        what @ What::Bytes => {
-            *what = What::Switch(Switch {
-                on: Expr::Name(TAG.into()),
-                cases: vec![case, (None, What::Bytes)],
-            });
-        }
-        _ => return None,
-    }
-    let parts = Parts {
-        seq: vec![to_end()],
-        types: Vec::new(),
-    };
-    ty.types.push(self::ty(&new, parts));
-    name(&mut library);
-    Some(library)
+        let parts = Parts {
+            seq: vec![to_end()],
+            types: Vec::new(),
+        };
+        ty.types.push(self::ty(&new, parts));
+        Some(())
+    })();
+    shaped(library, changed)
 }
 
 /// How many cases the `switch-on` of a field has, that of no case aside.
 pub(crate) fn cases(attr: &Attr) -> usize {
-    match &attr.what {
-        What::Switch(switch) => switch.cases.iter().filter(|(key, _)| key.is_some()).count(),
-        _ => 0,
-    }
+    let keyed =
+        |switch: &Switch<What>| switch.cases.iter().filter(|(key, _)| key.is_some()).count();
+    switch_of(&attr.what).map_or(0, keyed)
 }
 
 /// Gives every field and every type of the first description the name that
-/// says where it is.
-pub(crate) fn name(library: &mut Library) {
-    if let Some(first) = library.roots.first_mut() {
-        name_type(first);
+/// says where it is, and to every expression the names that its fields
+/// took.
+///
+/// # Errors
+///
+/// When the description says something that this has no rule for
+/// ([`NoRule`]): it is left half named, and is not to be used.
+pub(crate) fn name(library: &mut Library) -> Result<(), NoRule> {
+    match library.roots.first_mut() {
+        Some(first) => {
+            let at = first.id.clone();
+            name_type(first, &at)
+        }
+        None => Ok(()),
     }
 }
 
-/// Gives the names of an expression the names that their fields took: all
-/// at once, so that a name that one field left and another took is not
-/// mistaken.
-fn rename(expr: &mut Expr, fields: &[(String, String)]) {
-    match expr {
-        Expr::Name(name) => {
-            if let Some((_, new)) = fields.iter().find(|(old, _)| old == name) {
-                *name = new.clone();
+/// Hands each name that an expression is made of to `on`: the names of the
+/// fields of the sequence that the expression stands in are among them,
+/// with `_`, `_io` and the like. It goes through every kind of expression.
+///
+/// Three have no rule, as what they name is not of that sequence, and
+/// follows other names: a member of anything but a stream, which may be a
+/// field of another structure, unless it is one of the two names that a
+/// field keeps wherever it is ([`TAG`], [`LENGTH`]); a cast to a type; the
+/// size of a type. A call names a method, which is no field.
+fn each_name(expr: &mut Expr, on: &mut dyn FnMut(&mut String)) -> Result<(), &'static str> {
+    let mut todo = vec![expr];
+    while let Some(expr) = todo.pop() {
+        match expr {
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => {}
+            // The name of an enum and of one of its values: no field.
+            Expr::EnumLit { .. } => {}
+            Expr::Name(name) => on(name),
+            Expr::Member(of, name) => {
+                let stream = a_name(of) == Some("_io");
+                if !stream && !matches!(name.as_str(), TAG | LENGTH) {
+                    return Err("a member of what is no stream in an expression");
+                }
+                todo.push(of);
+            }
+            Expr::Cast(..) => return Err("a cast to a type in an expression"),
+            Expr::SizeOf { .. } => return Err("the size of a type in an expression"),
+            Expr::Array(_)
+            | Expr::Interp(_)
+            | Expr::Unary(..)
+            | Expr::Binary(..)
+            | Expr::Ternary(..)
+            | Expr::Index(..)
+            | Expr::Call(..) => todo.extend(expr.parts_mut()),
+        }
+    }
+    Ok(())
+}
+
+/// The expressions of what a field reads: the arguments of a structure,
+/// and what a `switch-on` is chosen by, with its keys and what its cases
+/// read.
+fn what_exprs<'a>(
+    what: &'a mut What,
+    case: bool,
+    all: &mut Vec<&'a mut Expr>,
+) -> Result<(), &'static str> {
+    match what {
+        What::Magic(_)
+        | What::Bytes
+        | What::Str { .. }
+        | What::Number(_)
+        | What::Bits { .. }
+        | What::Opaque => {}
+        What::User { path: _, args } => all.extend(args),
+        What::Switch(_) if case => return Err("a `switch-on` in a case"),
+        What::Switch(switch) => {
+            all.push(&mut switch.on);
+            for (key, what) in &mut switch.cases {
+                all.extend(key);
+                what_exprs(what, true, all)?;
             }
         }
-        Expr::Unary(_, inner) => rename(inner, fields),
-        Expr::Binary(_, left, right) => {
-            rename(left, fields);
-            rename(right, fields);
-        }
-        _ => {}
+        What::Composite { .. } => return Err("a composite"),
+        What::TypeParam(_) => return Err("a type that the use gives"),
+        What::Text(_) => return Err("text of a syntax"),
+    }
+    Ok(())
+}
+
+/// Every expression of a field, wherever one may stand in it: what its
+/// size is, what it is read by and the keys of its cases, how many times
+/// it is read or until what, what it has to be worth, when it is there,
+/// the arguments of its structure and of its `process`, and what `_parent`
+/// is inside it. Each names the fields of the sequence of the field.
+///
+/// What the model says besides, which a search does not write, has no rule:
+/// a relation, a layer, bytes that are joined, what a text means.
+fn exprs_mut(attr: &mut Attr) -> Result<Vec<&mut Expr>, &'static str> {
+    let Attr {
+        id: _,
+        what,
+        extent,
+        process,
+        enum_name: _,
+        valid,
+        repeat,
+        cond,
+        parent,
+        relation,
+        layers,
+        joined,
+        means,
+        evidence: _,
+    } = attr;
+    let mut all = Vec::new();
+    what_exprs(what, false, &mut all)?;
+    match extent {
+        Some(Extent::Sized {
+            size: Size::Bytes(size),
+            terminator: _,
+            pad_right: _,
+        }) => all.push(size),
+        Some(Extent::Sized {
+            size: Size::ToEnd, ..
+        })
+        | Some(Extent::Terminated(_))
+        | None => {}
+    }
+    match process {
+        Some(Process::Xor(by) | Process::Rol(by) | Process::Ror(by)) => all.push(by),
+        Some(Process::Custom { name: _, args }) => all.extend(args),
+        Some(Process::Zlib) | None => {}
+    }
+    if let Some(valid) = valid {
+        let Valid {
+            eq,
+            min,
+            max,
+            any_of,
+            expr,
+            in_enum: _,
+        } = valid;
+        all.extend(eq);
+        all.extend(min);
+        all.extend(max);
+        all.extend(any_of);
+        all.extend(expr);
+    }
+    match repeat {
+        Some(Repeat::Times(by) | Repeat::Until(by)) => all.push(by),
+        Some(Repeat::ToEnd | Repeat::Many { min: _ }) | None => {}
+    }
+    all.extend(cond);
+    all.extend(parent);
+    match () {
+        () if relation.is_some() => Err("a relation"),
+        () if !layers.is_empty() => Err("a layer"),
+        () if joined.is_some() => Err("bytes that are joined"),
+        () if means.is_some() => Err("what a text means"),
+        () => Ok(all),
     }
 }
 
-fn name_type(ty: &mut Type) {
+/// The names that the expressions of the sequence of a type are made of:
+/// those of its fields that an expression names are among them. They are
+/// read from a copy of the sequence, so that the places where an
+/// expression stands are those where a name is changed, and no others.
+pub(crate) fn named_in(ty: &Type, at: &str) -> Result<Vec<String>, NoRule> {
+    let mut names = Vec::new();
+    for mut attr in ty.seq.iter().cloned() {
+        let field = field_at(at, &attr);
+        let no_rule = |what: &'static str| NoRule {
+            what,
+            at: field.clone(),
+        };
+        for expr in exprs_mut(&mut attr).map_err(no_rule)? {
+            each_name(expr, &mut |name| names.push(name.clone())).map_err(no_rule)?;
+        }
+    }
+    Ok(names)
+}
+
+/// Where a field is: `first::nested/name`.
+fn field_at(at: &str, attr: &Attr) -> String {
+    format!("{at}/{}", attr.id.as_deref().unwrap_or("-"))
+}
+
+fn name_type(ty: &mut Type, at: &str) -> Result<(), NoRule> {
+    let Type {
+        id: _,
+        endian,
+        bit_endian: _,
+        encoding: _,
+        imports: _,
+        params,
+        type_params: _,
+        seq,
+        instances,
+        types,
+        enums: _,
+        opaque_types: _,
+        evidence: _,
+    } = ty;
+    // What a type says besides its sequence that an expression names, or
+    // that holds one: a search writes none, and no name follows them.
+    let chosen = match endian {
+        Some(Endian::Switch(_)) => true,
+        Some(Endian::Fixed(_)) | None => false,
+    };
+    let besides = match () {
+        () if !instances.is_empty() => Some("an instance"),
+        () if !params.is_empty() => Some("a parameter"),
+        () if chosen => Some("a byte order chosen by a value"),
+        () => None,
+    };
+    if let Some(what) = besides {
+        return Err(NoRule {
+            what,
+            at: at.into(),
+        });
+    }
     let mut renamed: Vec<(String, String)> = Vec::new();
     // The fields that change their name: an expression of the sequence
     // that names one follows it.
     let mut fields: Vec<(String, String)> = Vec::new();
-    for (place, attr) in ty.seq.iter_mut().enumerate() {
+    for (place, attr) in seq.iter_mut().enumerate() {
         let keeps = matches!(attr.id.as_deref(), Some(TAG | LENGTH));
         if !keeps {
             let new = format!("f{place}");
@@ -501,48 +973,85 @@ fn name_type(ty: &mut Type) {
                 fields.push((old, new));
             }
         }
-        let mut rename = |what: &mut What, new: String| {
-            if let What::User { path, .. } = what
-                && let [id] = &mut path[..]
-            {
-                renamed.push((std::mem::replace(id, new.clone()), new));
-            }
+        let field = field_at(at, attr);
+        let no_rule = |what: &'static str| NoRule {
+            what,
+            at: field.clone(),
+        };
+        // The type that a field reads takes the name of the field.
+        let mut retype = |what: &mut What, new: String| match what {
+            What::User { path, args: _ } => match &mut path[..] {
+                [id] => {
+                    renamed.push((std::mem::replace(id, new.clone()), new));
+                    Ok(())
+                }
+                _ => Err(no_rule("a type named from another type")),
+            },
+            // No type is read here, or one that has no rule: what has
+            // none is told with the expressions, below.
+            What::Magic(_)
+            | What::Bytes
+            | What::Str { .. }
+            | What::Number(_)
+            | What::Bits { .. }
+            | What::Switch(_)
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Opaque
+            | What::Text(_) => Ok(()),
         };
         match &mut attr.what {
             What::Switch(switch) => {
                 for (key, what) in &mut switch.cases {
-                    let case = match key {
-                        Some(Expr::Int(value)) => format!("t{place}_{value}"),
-                        _ => format!("t{place}_else"),
+                    let case = match key.as_ref().map(literal) {
+                        Some(Some(value)) => format!("t{place}_{value}"),
+                        Some(None) => return Err(no_rule("a case that is no whole number")),
+                        None => format!("t{place}_else"),
                     };
-                    rename(what, case);
+                    retype(what, case)?;
                 }
             }
-            what => rename(what, format!("t{place}")),
+            what @ (What::Magic(_)
+            | What::Bytes
+            | What::Str { .. }
+            | What::Number(_)
+            | What::Bits { .. }
+            | What::User { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Opaque
+            | What::Text(_)) => retype(what, format!("t{place}"))?,
         }
     }
-    for attr in &mut ty.seq {
-        if let Some(Extent::Sized {
-            size: Size::Bytes(size),
-            ..
-        }) = &mut attr.extent
-        {
-            rename(size, &fields);
+    // All at once, so that a name that one field left and another took is
+    // not mistaken.
+    let follow = |name: &mut String| {
+        if let Some((_, new)) = fields.iter().find(|(old, _)| old == name) {
+            *name = new.clone();
         }
-        if let What::Switch(switch) = &mut attr.what {
-            rename(&mut switch.on, &fields);
+    };
+    for attr in seq.iter_mut() {
+        let field = field_at(at, attr);
+        let no_rule = |what: &'static str| NoRule {
+            what,
+            at: field.clone(),
+        };
+        for expr in exprs_mut(attr).map_err(no_rule)? {
+            each_name(expr, &mut { follow }).map_err(no_rule)?;
         }
     }
     // Each type takes the name of the field that reads it, whatever the
     // names that the others had.
-    let old: Vec<String> = ty.types.iter().map(|one| one.id.clone()).collect();
-    for (nested, old) in ty.types.iter_mut().zip(old) {
+    let old: Vec<String> = types.iter().map(|one| one.id.clone()).collect();
+    for (nested, old) in types.iter_mut().zip(old) {
         if let Some((_, new)) = renamed.iter().find(|(was, _)| *was == old) {
             nested.id = new.clone();
         }
-        name_type(nested);
+        let at = format!("{at}::{}", nested.id);
+        name_type(nested, &at)?;
     }
-    ty.types.sort_by(|one, other| one.id.cmp(&other.id));
+    types.sort_by(|one, other| one.id.cmp(&other.id));
+    Ok(())
 }
 
 /// A chain of records: the field that reads them, and their type.
@@ -599,6 +1108,44 @@ mod tests {
     use trame_core::expr::parse;
 
     use super::*;
+
+    // The shapes, on descriptions that say nothing without a rule.
+
+    fn name(library: &mut Library) {
+        super::name(library).expect("a rule");
+    }
+
+    fn put(library: &Library, place: &Place, parts: Parts) -> Option<Library> {
+        super::put(library, place, parts).expect("a rule")
+    }
+
+    fn replace(library: &Library, place: &Place, fields: Vec<Attr>) -> Option<Library> {
+        super::replace(library, place, fields).expect("a rule")
+    }
+
+    fn with_sized(
+        library: &Library,
+        place: &Place,
+        size: &Expr,
+        number: Option<(usize, Prim)>,
+    ) -> Option<Library> {
+        super::with_sized(library, place, size, number).expect("a rule")
+    }
+
+    fn with_switch(
+        library: &Library,
+        place: &Place,
+        on: &str,
+        value: u64,
+        skip: usize,
+        number: Option<(usize, Prim)>,
+    ) -> Option<Library> {
+        super::with_switch(library, place, on, value, skip, number).expect("a rule")
+    }
+
+    fn with_case(library: &Library, place: &Place, value: u64) -> Option<Library> {
+        super::with_case(library, place, value).expect("a rule")
+    }
 
     #[test]
     fn the_expressions_written_here_are_those_that_are_read() {
@@ -1025,5 +1572,387 @@ mod tests {
         };
         assert_eq!(put(&null, &place, Parts::default()), None);
         assert_eq!(with_case(&null, &place, 1), None);
+    }
+
+    /// Fields that say one name, one for each place of a field where an
+    /// expression may stand.
+    fn naming(it: &str) -> Vec<Attr> {
+        let it = || Expr::Name(it.into());
+        let structure = |args: Vec<Expr>| What::User {
+            path: vec!["x".into()],
+            args,
+        };
+        let read_by = |on: Expr, case: What| {
+            What::Switch(Switch {
+                on,
+                cases: vec![(Some(Expr::Int(1)), case), (None, What::Bytes)],
+            })
+        };
+        let with = |process: Process| Attr {
+            process: Some(process),
+            ..bytes(1)
+        };
+        let valid = Valid {
+            eq: Some(it()),
+            min: Some(it()),
+            max: Some(it()),
+            any_of: vec![it(), it()],
+            expr: Some(it()),
+            in_enum: false,
+        };
+        let custom = Process::Custom {
+            name: "p".into(),
+            args: vec![it(), it()],
+        };
+        vec![
+            // Its size, and what it is read by.
+            worked(it()),
+            Attr {
+                what: read_by(it(), What::Bytes),
+                ..to_end()
+            },
+            // The arguments of its structure, in a case too.
+            Attr::new(structure(vec![it(), it()])),
+            Attr {
+                what: read_by(Expr::Int(0), structure(vec![it()])),
+                ..to_end()
+            },
+            // Those of what is undone on its bytes.
+            with(Process::Xor(it())),
+            with(Process::Rol(it())),
+            with(Process::Ror(it())),
+            with(custom),
+            // What it has to be worth.
+            Attr {
+                valid: Some(valid),
+                ..bytes(1)
+            },
+            // How many times it is read, and until what.
+            Attr {
+                repeat: Some(Repeat::Times(it())),
+                ..bytes(1)
+            },
+            Attr {
+                repeat: Some(Repeat::Until(it())),
+                ..bytes(1)
+            },
+            // When it is there, and what `_parent` is inside it.
+            Attr {
+                cond: Some(it()),
+                ..bytes(1)
+            },
+            Attr {
+                parent: Some(it()),
+                ..bytes(1)
+            },
+        ]
+    }
+
+    /// A description of a first field of this name, then of these.
+    fn after(first: &str, rest: Vec<Attr>) -> Library {
+        let one = Prim::from_name("u1").unwrap();
+        let mut seq = vec![named(first, number(one))];
+        seq.extend(rest);
+        let parts = Parts {
+            seq,
+            types: Vec::new(),
+        };
+        Library::alone(ty("null", parts))
+    }
+
+    #[test]
+    fn a_name_is_followed_in_every_place_where_an_expression_stands() {
+        // The first field has a name that is not that of its place, and
+        // every expression says it.
+        let mut library = after("old", naming("old"));
+        name(&mut library);
+        // The same, written with the name of its place: nothing to follow.
+        let mut expected = after("f0", naming("f0"));
+        name(&mut expected);
+        assert_eq!(library, expected);
+        assert_eq!(expected.roots[0].seq[0].id.as_deref(), Some("f0"));
+        // The names that the expressions are made of are read in the same
+        // places: twenty times the field.
+        let names = named_in(&library.roots[0], "null").unwrap();
+        assert_eq!(names, vec!["f0"; 20]);
+    }
+
+    #[test]
+    fn a_name_is_followed_through_every_kind_of_expression() {
+        use trame_core::expr::UnOp;
+        let every = |it: &str| {
+            let it = || Box::new(Expr::Name(it.into()));
+            let stream = Box::new(Expr::Name("_io".into()));
+            let text = Expr::Interp(vec![Expr::Str("a".into()), *it()]);
+            let label = Expr::EnumLit {
+                path: vec!["e".into()],
+                label: "v".into(),
+            };
+            Expr::Array(vec![
+                Expr::Int(1),
+                Expr::Float(1.5),
+                Expr::Str("old".into()),
+                Expr::Bool(true),
+                label,
+                Expr::Unary(UnOp::Neg, it()),
+                Expr::Binary(BinOp::Add, Box::new(Expr::Int(1)), it()),
+                Expr::Ternary(it(), it(), it()),
+                Expr::Index(it(), it()),
+                Expr::Call(it(), "to_s".into(), vec![*it()]),
+                // A member of a stream, and the two names that are kept.
+                Expr::Member(stream, "size".into()),
+                Expr::Member(it(), TAG.into()),
+                Expr::Member(Box::new(text), LENGTH.into()),
+            ])
+        };
+        let mut library = after("old", vec![worked(every("old"))]);
+        name(&mut library);
+        let mut expected = after("f0", vec![worked(every("f0"))]);
+        name(&mut expected);
+        // A text that is the old name is no name: it stays.
+        assert_eq!(library, expected);
+        let names = named_in(&library.roots[0], "null").unwrap();
+        let fields = names.iter().filter(|name| *name == "f0").count();
+        assert_eq!((fields, names.len()), (11, 12), "{names:?}");
+    }
+
+    #[test]
+    fn what_a_search_has_no_rule_for_is_an_error_and_says_where() {
+        use trame_core::expr::UnOp;
+        use trame_core::hash::Hash;
+        use trame_core::model::{
+            Codec, Instance, InstanceBody, Joined, Layer, Level, Meaning, Param, Quantity, Region,
+            Relation, Text,
+        };
+        let it = || Box::new(Expr::Name("f0".into()));
+        let cast = || Expr::Cast(it(), "u1".into());
+        let deep = Expr::Binary(
+            BinOp::Add,
+            Box::new(Expr::Int(1)),
+            Box::new(Expr::Unary(UnOp::Neg, Box::new(cast()))),
+        );
+        let size_of = Expr::SizeOf {
+            ty: "t".into(),
+            bits: false,
+        };
+        let composite = What::Composite {
+            hash: Hash::of(b"composite"),
+            args: Vec::new(),
+            types: Vec::new(),
+        };
+        let read_by = |key: Expr, case: What| Attr {
+            what: What::Switch(Switch {
+                on: Expr::Name("f0".into()),
+                cases: vec![(Some(key), case), (None, What::Bytes)],
+            }),
+            ..to_end()
+        };
+        let inner = What::Switch(Switch {
+            on: Expr::Int(0),
+            cases: vec![(None, What::Bytes)],
+        });
+        let joined = Joined {
+            of: Expr::Name("f0".into()),
+            each: Expr::Name("_".into()),
+            cond: None,
+        };
+        let far = What::User {
+            path: vec!["a".into(), "b".into()],
+            args: Vec::new(),
+        };
+        let fields: Vec<(Attr, &str)> = vec![
+            // In an expression, at any depth.
+            (worked(cast()), "a cast to a type in an expression"),
+            (worked(deep), "a cast to a type in an expression"),
+            (worked(size_of), "the size of a type in an expression"),
+            (
+                worked(Expr::Member(it(), "other".into())),
+                "a member of what is no stream in an expression",
+            ),
+            // What a field reads.
+            (Attr::new(composite), "a composite"),
+            (
+                Attr::new(What::TypeParam("t".into())),
+                "a type that the use gives",
+            ),
+            (
+                Attr::new(What::Text(Text::Ahead(Box::new(What::Bytes)))),
+                "text of a syntax",
+            ),
+            (read_by(Expr::Int(1), inner), "a `switch-on` in a case"),
+            (
+                read_by(Expr::Name("f0".into()), What::Bytes),
+                "a case that is no whole number",
+            ),
+            (Attr::new(far), "a type named from another type"),
+            // What a field says besides.
+            (
+                Attr {
+                    relation: Some(Relation::is(Quantity::Len(Region::field("f0")))),
+                    ..bytes(1)
+                },
+                "a relation",
+            ),
+            (
+                Attr {
+                    layers: vec![Layer::new(Codec::Hex, Level::Frozen)],
+                    ..bytes(1)
+                },
+                "a layer",
+            ),
+            (
+                Attr {
+                    joined: Some(joined),
+                    ..bytes(1)
+                },
+                "bytes that are joined",
+            ),
+            (
+                Attr {
+                    means: Some(Meaning::Number { base: 10 }),
+                    ..bytes(1)
+                },
+                "what a text means",
+            ),
+        ];
+        for (attr, what) in fields {
+            let mut library = after("f0", vec![named("f1", attr)]);
+            let no_rule = NoRule {
+                what,
+                at: "null/f1".into(),
+            };
+            // The names are not read either, in the views.
+            assert_eq!(named_in(&library.roots[0], "null").err(), {
+                let renaming = [
+                    "a case that is no whole number",
+                    "a type named from another type",
+                ];
+                (!renaming.contains(&what)).then(|| no_rule.clone())
+            });
+            assert_eq!(super::name(&mut library), Err(no_rule));
+        }
+        // What a type says besides its sequence.
+        let instance = Instance {
+            id: "i".into(),
+            body: InstanceBody::Value {
+                value: Expr::Int(1),
+                enum_name: None,
+                cond: None,
+                evidence: None,
+            },
+        };
+        let param = Param {
+            id: "p".into(),
+            ty: None,
+            enum_name: None,
+        };
+        let chosen = Endian::Switch(Switch {
+            on: Expr::Int(1),
+            cases: Vec::new(),
+        });
+        let types: Vec<(Type, &str)> = vec![
+            (
+                Type {
+                    instances: vec![instance],
+                    ..Type::default()
+                },
+                "an instance",
+            ),
+            (
+                Type {
+                    params: vec![param],
+                    ..Type::default()
+                },
+                "a parameter",
+            ),
+            (
+                Type {
+                    endian: Some(chosen),
+                    ..Type::default()
+                },
+                "a byte order chosen by a value",
+            ),
+        ];
+        for (more, what) in types {
+            // In the first type, and in one that a field reads.
+            let mut library = after("f0", vec![to_end()]);
+            let first = library.roots[0].clone();
+            library.roots[0] = Type {
+                id: first.id.clone(),
+                seq: first.seq.clone(),
+                ..more.clone()
+            };
+            let at = "null".to_string();
+            assert_eq!(super::name(&mut library), Err(NoRule { what, at }));
+            let nested = Type {
+                id: "x".into(),
+                seq: vec![to_end()],
+                ..more
+            };
+            let mut library = after("f0", vec![Attr::new(user("x"))]);
+            library.roots[0].types.push(nested);
+            let at = "null::t1".to_string();
+            assert_eq!(super::name(&mut library), Err(NoRule { what, at }));
+        }
+        let no_rule = NoRule {
+            what: "a relation",
+            at: "null::t1/f0".into(),
+        };
+        assert_eq!(
+            no_rule.to_string(),
+            "the search has no rule for a relation, in null::t1/f0"
+        );
+        // A byte order that is written is no choice.
+        let mut library = after("f0", vec![to_end()]);
+        library.roots[0].endian = Some(Endian::Fixed(trame_core::prim::Order::Big));
+        assert_eq!(super::name(&mut library), Ok(()));
+    }
+
+    #[test]
+    fn a_change_of_what_has_no_rule_is_an_error_and_a_change_refused_is_none() {
+        let one = Prim::from_name("u1").unwrap();
+        let cast = Expr::Cast(Box::new(Expr::Name("f0".into())), "u1".into());
+        let mut library = after("f0", vec![bytes(8), worked(cast)]);
+        library.roots[0].seq[0] = named("f0", bytes(1));
+        library.roots[0].seq[1].id = Some("f1".into());
+        library.roots[0].seq[2].id = Some("f2".into());
+        let no_rule = Err(NoRule {
+            what: "a cast to a type in an expression",
+            at: "null/f2".into(),
+        });
+        let size = Expr::Name("f0".into());
+        let parts = || Parts {
+            seq: vec![bytes(2), bytes(6)],
+            types: Vec::new(),
+        };
+        // Each change names the description again: it sees the cast, and
+        // the two fields put in the place of one move the field that
+        // holds it.
+        let moved = Err(NoRule {
+            what: "a cast to a type in an expression",
+            at: "null/f3".into(),
+        });
+        assert_eq!(super::put(&library, &at(1), parts()), moved);
+        assert_eq!(super::replace(&library, &at(0), vec![bits(8)]), no_rule);
+        let number = Some((0, one));
+        assert_eq!(super::with_sized(&library, &at(1), &size, number), moved);
+        let switched = super::with_switch(&library, &at(1), "f0", 7, 0, number);
+        assert_eq!(switched, no_rule);
+        assert_eq!(super::with_case(&library, &at(1), 7), no_rule);
+        // A change that is refused is refused before any name: nothing.
+        assert_eq!(super::put(&library, &at(9), parts()), Ok(None));
+        assert_eq!(super::replace(&library, &at(9), vec![bits(8)]), Ok(None));
+        assert_eq!(super::with_sized(&library, &at(9), &size, None), Ok(None));
+        let switched = super::with_switch(&library, &at(9), "f0", 7, 0, None);
+        assert_eq!(switched, Ok(None));
+        assert_eq!(super::with_case(&library, &at(9), 7), Ok(None));
+    }
+
+    #[test]
+    fn the_start_is_the_null_of_the_scorer_with_the_names_of_a_search() {
+        let mut null = trame_score::null();
+        name(&mut null);
+        assert_eq!(start(), null);
+        assert_eq!(start().roots[0].seq[0].id.as_deref(), Some("f0"));
     }
 }

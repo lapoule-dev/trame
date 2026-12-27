@@ -97,6 +97,7 @@ mod shape;
 pub mod views;
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::num::NonZero;
 use std::time::{Duration, Instant};
 
@@ -109,7 +110,8 @@ use trame_score::{Files, Impossible, Leaf, Score, Why};
 pub use always::Always;
 pub use moves::{Kind, Proposal, Proposed, Reached};
 pub use outline::{Signed, outline, outline_with};
-pub use shape::{Place, Reach};
+pub use shape::{NoRule, Place, Reach};
+pub use views::NoLeaves;
 
 /// How far a search goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,9 +449,64 @@ fn kept(nodes: &[Node], front: &[usize]) -> Vec<usize> {
 
 /// Where a search starts: the null, with the names that a search gives.
 pub fn start() -> Library {
-    let mut start = trame_score::null();
-    shape::name(&mut start);
-    start
+    shape::start()
+}
+
+/// Why a search found nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failed {
+    /// The start has no score on the files: no engine reads them.
+    NoScore(Impossible),
+    /// A description says something that the search has no rule for: an
+    /// expression, or what holds one, that the names of the fields are not
+    /// followed through. The search stops there: it does not go on with a
+    /// description that it may have written wrong.
+    NoRule(NoRule),
+}
+
+impl fmt::Display for Failed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failed::NoScore(why) => write!(f, "{why}"),
+            Failed::NoRule(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for Failed {}
+
+impl From<Impossible> for Failed {
+    fn from(why: Impossible) -> Failed {
+        Failed::NoScore(why)
+    }
+}
+
+impl From<NoRule> for Failed {
+    fn from(why: NoRule) -> Failed {
+        Failed::NoRule(why)
+    }
+}
+
+/// The leaves of a candidate that is taken to be expanded. Nothing when it
+/// has none on these files, which the ledger counts.
+///
+/// # Errors
+///
+/// When the candidate says something that the search has no rule for.
+fn to_expand<'f>(
+    library: &Library,
+    seen: &[&'f [u8]],
+    threads: NonZero<usize>,
+    ledger: &mut Ledger,
+) -> Result<Option<Vec<views::Leaf<'f>>>, NoRule> {
+    match views::fields(library, seen, threads) {
+        Ok(leaves) => Ok(Some(leaves)),
+        Err(NoLeaves::NoRule(why)) => Err(why),
+        Err(NoLeaves::NoParser(_) | NoLeaves::NotRead(_)) => {
+            ledger.not_expanded += 1;
+            Ok(None)
+        }
+    }
 }
 
 /// Searches descriptions of the files seen. The files kept out are tried on
@@ -457,12 +514,24 @@ pub fn start() -> Library {
 ///
 /// # Errors
 ///
-/// When the null has no score on the files: no engine reads them.
-pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, Impossible> {
+/// When the null has no score on the files: no engine reads them. When a
+/// description says something that the search has no rule for
+/// ([`NoRule`]): the search stops there and returns it.
+pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, Failed> {
+    search_from(start(), seen, held, limits)
+}
+
+/// [`search`], from another start: a description that is possible on the
+/// files seen, named as a search names.
+fn search_from(
+    start: Library,
+    seen: &[&[u8]],
+    held: &[&[u8]],
+    limits: &Limits,
+) -> Result<Found, Failed> {
     let begun = Instant::now();
     let threads = limits.threads;
     let files = Files { seen, held: &[] };
-    let start = start();
     let score = |library: &Library| trame_score::score_on(library, &files, threads);
     let null = score(&start)?;
     let sums = views::Sums::of(seen);
@@ -502,11 +571,10 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         nodes[next].expanded = true;
         ledger.expanded += 1;
         let library = nodes[next].library.clone();
-        let Ok(leaves) = views::fields(&library, seen, threads) else {
-            ledger.not_expanded += 1;
+        let Some(leaves) = to_expand(&library, seen, threads, &mut ledger)? else {
             continue;
         };
-        let proposed = moves::proposals(&library, &leaves, &sums, threads);
+        let proposed = moves::proposals(&library, &leaves, &sums, threads)?;
         reached.add(&proposed.reached);
         for (kind, count) in &proposed.drafted {
             ledger.proposed += count;
@@ -592,20 +660,28 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
     };
     let mut keep = |id: &usize| {
         let library = &nodes[*id].library;
-        let leaves = views::leaves(library, seen, threads).unwrap_or_default();
+        let leaves = match views::leaves(library, seen, threads) {
+            Ok(leaves) => leaves,
+            Err(NoLeaves::NoRule(why)) => return Err(why),
+            Err(NoLeaves::NoParser(_) | NoLeaves::NotRead(_)) => Vec::new(),
+        };
         let always = always::always(&leaves, &mut reached);
-        Some(Kept {
+        let Ok(score) = whole(library) else {
+            return Ok(None);
+        };
+        Ok(Some(Kept {
             id: *id,
             outline: outline_with(library, &always, nodes[*id].signed),
             always,
             claims: nodes[*id].claims.clone(),
             predicted_read: nodes[*id].predicted_read,
             expected_saving_bits: nodes[*id].expected_saving_bits,
-            score: whole(library).ok()?,
+            score,
             spans: spans(library),
-        })
+        }))
     };
-    let kept = kept.iter().filter_map(&mut keep).collect();
+    let kept: Result<Vec<Option<Kept>>, NoRule> = kept.iter().map(&mut keep).collect();
+    let kept = kept?.into_iter().flatten().collect();
     Ok(Found {
         stopped,
         null: whole(&start)?,
@@ -778,5 +854,116 @@ mod tests {
         // A front that is short is kept whole.
         let short = [9, 8, 7, 6, 5, 4, 3, 2, 0, 1];
         assert_eq!(kept(&nodes[..10], &front[..10]), short);
+    }
+
+    /// Files of one byte that counts, so many bytes, then others.
+    fn counted() -> Vec<Vec<u8>> {
+        let file = |seed: u8| {
+            let count = 2 + seed % 3;
+            let mut file = vec![count];
+            file.extend((0..count + 6).map(|at| at.wrapping_mul(37) ^ seed.wrapping_mul(11)));
+            file
+        };
+        (0..4).map(file).collect()
+    }
+
+    /// A description that reads these files, with a size that a search has
+    /// no rule for: a field of the first type, named from it.
+    fn no_rule_for() -> (Library, NoRule) {
+        use trame_core::expr::parse;
+        use trame_core::prim::Prim;
+        let one = Prim::from_name("u1").unwrap();
+        let seq = vec![
+            shape::number(one),
+            shape::worked(parse("_root.f0").unwrap()),
+            shape::to_end(),
+        ];
+        let seq = seq.into_iter().enumerate();
+        let seq = seq.map(|(place, attr)| shape::named(&format!("f{place}"), attr));
+        let parts = shape::Parts {
+            seq: seq.collect(),
+            types: Vec::new(),
+        };
+        let no_rule = NoRule {
+            what: "a member of what is no stream in an expression",
+            at: "null/f1".into(),
+        };
+        (Library::alone(shape::ty("null", parts)), no_rule)
+    }
+
+    #[test]
+    fn a_search_stops_on_what_it_has_no_rule_for() {
+        let files = counted();
+        let seen: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+        let (start, no_rule) = no_rule_for();
+        // The scorer reads the files with it: the search is what stops.
+        let one = NonZero::new(1).unwrap();
+        let files = Files {
+            seen: &seen,
+            held: &[],
+        };
+        let score = trame_score::score_on(&start, &files, one);
+        assert!(score.is_ok(), "{score:?}");
+        let limits = Limits {
+            budget: 4,
+            threads: one,
+            ..Limits::default()
+        };
+        let failed = search_from(start.clone(), &seen, &[], &limits).unwrap_err();
+        assert_eq!(failed, Failed::NoRule(no_rule.clone()));
+        // It stops when it takes the candidate to expand it, and counts
+        // it nowhere.
+        let mut ledger = Ledger::default();
+        let leaves = to_expand(&start, &seen, one, &mut ledger);
+        assert_eq!(leaves.err(), Some(no_rule.clone()));
+        assert_eq!(ledger.not_expanded, 0);
+        assert_eq!(
+            failed.to_string(),
+            "the search has no rule for a member of what is no stream in an expression, \
+             in null/f1"
+        );
+        // A search that expands nothing tells the candidates that it keeps:
+        // it stops there as well.
+        let limits = Limits {
+            budget: 0,
+            ..limits
+        };
+        let failed = search_from(start, &seen, &[], &limits).unwrap_err();
+        assert_eq!(failed, Failed::NoRule(no_rule));
+        // The start of a search has nothing without a rule.
+        assert!(search(&seen, &[], &limits).is_ok());
+    }
+
+    #[test]
+    fn a_search_whose_start_has_no_score_says_why() {
+        let files = counted();
+        let seen: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+        // A start that reads none of the files: a constant that they do
+        // not begin with.
+        let parts = shape::Parts {
+            seq: vec![
+                shape::named("f0", shape::constant(b"none")),
+                shape::named("f1", shape::to_end()),
+            ],
+            types: Vec::new(),
+        };
+        let start = Library::alone(shape::ty("null", parts));
+        let limits = Limits::default();
+        let failed = search_from(start.clone(), &seen, &[], &limits).unwrap_err();
+        let Failed::NoScore(why) = &failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(why.file, Some(0));
+        assert_eq!(failed.to_string(), why.to_string());
+        // A candidate that does not read the files has no leaves to
+        // expand: it is counted, and is no error.
+        let mut ledger = Ledger::default();
+        let leaves = to_expand(&start, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.is_none()), Ok(true));
+        assert_eq!(ledger.not_expanded, 1);
+        // One that reads them has its leaves.
+        let leaves = to_expand(&self::start(), &seen, limits.threads, &mut ledger);
+        let leaves = leaves.unwrap().expect("leaves");
+        assert_eq!((leaves.len(), ledger.not_expanded), (1, 1));
     }
 }

@@ -96,7 +96,7 @@ pub(crate) fn whole(seen: &Seen) -> Vec<Draft> {
             .filter_map(|name| Prim::from_name(name))
             .collect(),
         Is::Number(prim) if prims(width).contains(&prim.name()) => vec![prim],
-        _ => Vec::new(),
+        Is::Bytes | Is::Number(_) | Is::Bits { .. } => Vec::new(),
     };
     let streams = &leaf.context.streams;
     let less = |prim: &Prim| {
@@ -160,7 +160,7 @@ pub(crate) fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         }
         Is::Number(_) if small => (Is::Bytes, 8 * width as u32),
         Is::Bits { width, .. } if width >= 2 => (leaf.context.is, u32::from(width)),
-        _ => return Vec::new(),
+        Is::Bytes | Is::Number(_) | Is::Bits { .. } => return Vec::new(),
     };
     // A field that an expression names keeps its place.
     if leaf.context.named {
@@ -249,7 +249,7 @@ fn numbers(before: &Before, orders: bool) -> Vec<Number<'_>> {
         // One bit is true or false, and no number: nothing is so many
         // times it, and no case is one of its values.
         (Is::Bits { width: 1, .. }, _) => Vec::new(),
-        _ => vec![Number {
+        (Is::Number(_) | Is::Bits { .. }, _) => vec![Number {
             before,
             made: None,
             values,

@@ -6,7 +6,7 @@ mod common;
 use common::{ONE, Random, gaining, holds, proposed, record, recorded, slices};
 use trame_search::moves::{Kind, MAX_CONSTANT, Proposal};
 use trame_search::views::leaves;
-use trame_search::{outline, start};
+use trame_search::{NoLeaves, outline, start};
 
 /// So many files of random bytes, of lengths that differ.
 fn random_files(seed: u64, files: usize, len: usize) -> Vec<Vec<u8>> {
@@ -425,7 +425,8 @@ fn a_description_that_does_not_read_a_file_has_no_leaves() {
     assert_eq!(rest.views[1].bytes, &files[1][5..]);
     files[1][0] = b'm';
     let unread = leaves(&prefix.library, &slices(&files), ONE);
-    assert_eq!(unread, Err("file 1 is not read".to_string()));
+    assert_eq!(unread, Err(NoLeaves::NotRead(1)));
+    assert_eq!(unread.unwrap_err().to_string(), "file 1 is not read");
 }
 
 #[test]
