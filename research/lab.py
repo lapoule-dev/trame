@@ -186,6 +186,27 @@ def bits_int(value):
     return float(length - 1 + 2 * (length.bit_length() - 1) + 1)
 
 
+def bits_whole(value):
+    """A whole number with a sign, by the code of Elias: 0, -1, 1, -2, 2 and
+    so on take the places of 0, 1, 2, 3, 4."""
+    value = int(value)
+    return bits_int(2 * value if value >= 0 else -2 * value - 1)
+
+
+def bits_learnt(values, base, theta=1.0):
+    """The bits of each value of a sequence, by a code that learns as they
+    come: a value met `c` times among the `i` before it has the chance
+    `(c + theta * base(value)) / (i + theta)`, where `base` gives the chance
+    of a value that was not met yet. Decoder: the same counts. It is a code
+    as far as the chances that `base` gives sum to one at most."""
+    seen, bits = {}, np.empty(len(values))
+    for at, value in enumerate(values):
+        met = seen.get(value, 0)
+        bits[at] = -np.log2((met + theta * base(value)) / (at + theta))
+        seen[value] = met + 1
+    return bits
+
+
 def unlzma(packed):
     return lzma.decompress(packed, format=lzma.FORMAT_RAW, filters=_LZMA2)
 
