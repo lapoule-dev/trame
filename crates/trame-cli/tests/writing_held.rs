@@ -381,6 +381,11 @@ fn the_bytes_that_no_value_says_are_counted_once() {
         seq: [{id: a, type: e, size: 4, pad-right: 0x20}], instances: {FAR}, E => {a: {v: 1}} => 01202020 3
         ## In what is decoded.
         seq: [{id: a, type: o, size: 4, process: xor(1)}], instances: {FAR}, types: {o: {seq: [{id: v, type: u1}], instances: {x: {pos: 3, type: u1}}}} => {a: {v: 1, x: 2}} => 00010103 2
+        ## Under a layer, two, and a process with one: as many as what they
+        ## decode to has, and none for the bytes that are encoded.
+        seq: [{id: a, type: o, size: 8, -layers: [hex]}], instances: {FAR}, types: {o: {seq: [{id: v, type: u1}], instances: {x: {pos: 3, type: u1}}}} => {a: {v: 1, x: 2}} => 3031303030303032 2
+        seq: [{id: a, type: o, size: 8, -layers: [hex, hex]}], instances: {FAR}, types: {o: {seq: [{id: v, type: u1}], instances: {x: {pos: 1, type: u1}}}} => {a: {v: 1, x: 2}} => 3330333133303332 0
+        seq: [{id: a, type: o, size: 6, process: xor(1), -layers: [hex]}], instances: {FAR}, types: {o: {seq: [{id: v, type: u1}], instances: {x: {pos: 2, type: u1}}}} => {a: {v: 1, x: 2}} => 313031313133 1
         ## What is given beside the values.
         seq: [{id: a, type: e, size: 4}], instances: {FAR}, E => {a: {v: 1, _rest: {after: '020304'}}} => 01020304 3
         ";
@@ -456,6 +461,8 @@ fn what_stands_or_ends_past_the_last_place_of_a_file_is_refused() {
         P {pos: n, size: 1, type: e}}, E => {n: 18446744073709551614, x: {v: 1}} => x: 18446744073709551606 bytes that no value says: MOST
         => {n: FAR, x: {v: 1}} => x: 18446744073709551607 bytes that no value says: MOST
         P {pos: n, size: 1, process: xor(1)}} => {n: 18446744073709551614, x: '07'} => x: 18446744073709551606 bytes that no value says: MOST
+        => {n: FAR, x: '07'} => x: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, size: 2, -layers: [hex]}} => {n: 18446744073709551614, x: '07'} => x: 18446744073709551606 bytes that no value says: MOST
         => {n: FAR, x: '07'} => x: 18446744073709551607 bytes that no value says: MOST
         P {pos: n, type: u1, repeat: expr, repeat-expr: 2}} => {n: FAR, x: [1, 2]} => x: 18446744073709551607 bytes that no value says: MOST
         P {pos: n, type: strz}} => {n: FAR, x: ab} => x: 18446744073709551607 bytes that no value says: MOST
@@ -751,6 +758,32 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
             "",
             "",
         ),
+        // What chooses the codec of a layer: with none, the bytes are read as
+        // they are.
+        "codecs" | "few codecs" => {
+            let (count, long) = if which == "codecs" {
+                (1200, 5000)
+            } else {
+                (4, 8)
+            };
+            let chosen = format!("{{switch-on: '{TEXT}', cases: {{0: none, _: hex}}}}");
+            let field = format!("{{id: v, size: 1, -layers: [{chosen}]}}");
+            costly_of(count, long, &field, "", "")
+        }
+        // Whether an instance joins the bytes of each element.
+        "joins" | "few joins" => {
+            let (count, long) = if which == "joins" {
+                (1200, 5000)
+            } else {
+                (4, 8)
+            };
+            let (part, input) = costly_of(count, long, "{id: v, size: 1}", "", "");
+            let is_one = TEXT
+                .replace("{text}", &"a".repeat(long))
+                .replace("{long}", &long.to_string());
+            let all = format!("all: {{-join: {{of: a, each: _.v, if: '{is_one} == 0'}}}}");
+            (format!("{part}, instances: {{{all}}}"), input)
+        }
         // Structures that hold nothing and of which nothing is said: what
         // they are takes steps, which who writes a field does not ask for.
         "bare" | "few bare" => {
@@ -850,6 +883,16 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
         keys => a[1199].v: 09 => a[_].v: NOT
         keys => -a[0] => a[_].v: NOT
         keys => -a[1199] => a[_].v: NOT
+        ## So is the codec of a layer, and what an instance joins.
+        few codecs => a[3].v: 09 => 0707070902616205000102ff | w: its size is said to be 5, and is 2
+        codecs => r: 01 => a[_].v: NOT
+        codecs => a[0].v: 09 => a[_].v: NOT
+        codecs => a[1199].v: 09 => a[_].v: NOT
+        codecs => -a[1199] => a[_].v: NOT
+        few joins => all: 07070708 => 0707070802616205000102ff a[3].v | w: its size is said to be 5, and is 2
+        joins => r: 01 => all: NOT
+        joins => a[0].v: 09 => all: NOT
+        joins => -a[1199] => all: NOT
         ## And where an element goes from what a key encodes.
         few within => a[3].v.q[0]: 9 => 0707070802616205000102ff | w: its size is said to be 5, and is 2
         few within => -a[3].v.q[0] => a[3].v would take 0 bytes, and its size is 1: no field of the file says it
