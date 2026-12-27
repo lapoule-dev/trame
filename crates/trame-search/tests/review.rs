@@ -306,3 +306,58 @@ fn the_body_of_a_record_is_read_by_its_tag_as_a_case_and_not_as_a_switch() {
     let moves = proposed(&fixed, &seen).moves;
     assert!(moves.iter().all(|one| one.kind != Kind::Case));
 }
+
+#[test]
+fn it_is_told_when_more_values_hold_bytes_than_are_tried() {
+    // Records of so many tags, whose bodies have one of three sizes.
+    let records = |tags: u8| {
+        let mut random = Random::new(89);
+        let file = |random: &mut Random| {
+            let one = |random: &mut Random| {
+                let tag = 0x40 + random.below(usize::from(tags)) as u8;
+                let len = [8, 12, 20][random.below(3)];
+                record(tag, &random.bytes(len))
+            };
+            (0..6).map(|_| one(random)).collect::<Vec<_>>().concat()
+        };
+        (0..60).map(|_| file(&mut random)).collect::<Vec<Vec<u8>>>()
+    };
+    let cases = |tags: u8| {
+        let seen = records(tags);
+        let chain = the_move_on(&start(), &seen, TO_END).expect("the records");
+        let proposed = proposed(&chain.library, &seen);
+        let cases = proposed.moves.iter().filter(|one| one.kind == Kind::Case);
+        (cases.count(), proposed.reached.values)
+    };
+    // Sixteen tags: a case for each. Twenty: sixteen cases, those that
+    // hold the most bytes, and it is told once, for the body.
+    assert_eq!(cases(16), (16, 0));
+    assert_eq!(cases(20), (16, 1));
+    // A leaf after one byte of so many values: the byte is tried with
+    // sixteen of them.
+    let by_first = |values: u8| {
+        let mut random = Random::new(97);
+        let file = |random: &mut Random| {
+            let first = 0x40 + random.below(usize::from(values)) as u8;
+            [vec![first], random.bytes(10)].concat()
+        };
+        let seen: Vec<Vec<u8>> = (0..200).map(|_| file(&mut random)).collect();
+        let library = a_byte_among_bits(&[], &[]);
+        let proposed = proposed(&library, &seen);
+        let switches = proposed.moves.iter().filter(|one| one.kind == Kind::Switch);
+        (switches.count(), proposed.reached.values)
+    };
+    assert_eq!(by_first(16), (1, 0));
+    assert_eq!(by_first(20), (1, 1));
+    // The bound is told with the others.
+    let seen = records(20);
+    let limits = Limits {
+        budget: 14,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &[], &limits).unwrap();
+    let bounds = serde_json::json!(found.bounds);
+    assert_eq!(bounds["cases_at_once"].as_u64(), Some(16));
+    assert!(bounds["reached"]["values"].as_u64() >= Some(1), "{bounds}");
+}

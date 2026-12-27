@@ -37,7 +37,7 @@
 //!
 //! [`case`]: crate::moves::case
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use trame_core::expr::{BinOp, Expr};
 use trame_core::prim::Prim;
@@ -387,7 +387,9 @@ pub(crate) fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
 /// that gains most are a type of their own. The fields that gain most,
 /// [`SWITCHES_AT_ONCE`] at most, each with the first bytes of the leaf left
 /// out when that costs less. The tag of a record is not one of them for
-/// the body of the record: that is a case ([`crate::moves::case`]).
+/// the body of the record: that is a case ([`crate::moves::case`]). A
+/// field is tried with the [`CASES_AT_ONCE`] of its values that hold the
+/// most bytes, and no others ([`Reached::values`]).
 pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let plain = leaf.context.is == Is::Bytes && leaf.cases == 0 && !leaf.room;
@@ -445,6 +447,8 @@ pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             continue;
         }
         for number in numbers(before, false) {
+            let values: BTreeSet<u64> = number.values.iter().copied().collect();
+            reached.values += u64::from(values.len() > CASES_AT_ONCE);
             if let Some((after, value)) = cost(&number, 0) {
                 fields.push((after, value, number));
             }

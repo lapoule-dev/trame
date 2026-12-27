@@ -127,6 +127,11 @@ pub struct Reached {
     pub records: u64,
     /// Leaves that got no case more, having [`MAX_CASES`].
     pub cases: u64,
+    /// Times that more values of a field held the bytes of a leaf than the
+    /// [`CASES_AT_ONCE`] that were tried: a case is proposed for those
+    /// that hold the most bytes, and a field that a leaf may be read by is
+    /// tried with those and no others.
+    pub values: u64,
     /// Leaves that no move was proposed for, being [`MAX_DEPTH`] deep.
     pub depth: u64,
     /// Fields that were not cut in two fields of bits, as the row would
@@ -149,6 +154,7 @@ impl Reached {
         self.constant += other.constant;
         self.records += other.records;
         self.cases += other.cases;
+        self.values += other.values;
         self.depth += other.depth;
         self.bits += other.bits;
         self.sized += other.sized;
@@ -622,7 +628,7 @@ pub(crate) fn is_body(leaf: &Leaf) -> bool {
 /// tag value, on the body of a record that has a tag, and the bytes of one
 /// value of the field that the leaf is read by, on a leaf that a move made
 /// so ([`crate::more`]). One draft for each value, those that hold the most
-/// bytes first, [`CASES_AT_ONCE`] at most.
+/// bytes first, [`CASES_AT_ONCE`] at most ([`Reached::values`]).
 pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let body = is_body(leaf);
@@ -666,6 +672,7 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         signed: Signed::default(),
         shown: None,
     };
+    reached.values += u64::from(values.len() > CASES_AT_ONCE);
     values.iter().take(CASES_AT_ONCE).map(draft).collect()
 }
 
