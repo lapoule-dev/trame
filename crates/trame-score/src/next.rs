@@ -1346,6 +1346,37 @@ mod tests {
         });
     }
 
+    /// What may follow a byte is looked at for a bounded number of steps. A
+    /// byte whose end was not seen counts among those that may come: were
+    /// it left out unless it is that of the file, each file would be alone
+    /// where it was looked at, and the files would share two.
+    #[test]
+    fn a_byte_that_is_not_looked_at_to_the_end_may_come() {
+        let byte = |first, last| Op::Byte(ByteSet::span(first, last));
+        for steps in [50, 2 * ASIDE] {
+            let mut body = vec![Op::Choice(vec![byte(1, 3), byte(4, 255)])];
+            body.extend((0..steps).map(|_| Op::Not(Box::new(byte(3, 3)))));
+            let plan = Plan {
+                rules: vec![trame_core::plan::Rule {
+                    name: "r".into(),
+                    params: 0,
+                    slots: 0,
+                    body: Op::Seq(body),
+                    gives: Vec::new(),
+                }],
+                fields: Vec::new(),
+            };
+            let machine = Machine::of(&plan, Vec::new(), Vec::new());
+            assert_eq!(machine.ask(&[0]), Err(Unasked::Refused));
+            let shares = (1..=255u8).map(|byte| {
+                let asks = machine.ask(&[byte]).expect("a file that is read");
+                1.0 / f64::from(asks.bytes[0].among.len())
+            });
+            let shares: f64 = shares.sum();
+            assert!((shares - 1.0).abs() < 1e-9, "{steps} steps: {shares}");
+        }
+    }
+
     #[test]
     fn a_run_that_takes_too_long_is_an_error() {
         // A loop that reads a byte a round, over so many bytes.
