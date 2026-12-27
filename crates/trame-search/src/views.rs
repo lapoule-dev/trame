@@ -1,17 +1,21 @@
-//! The leaves of plain bytes of a candidate, each with its views: the bytes
-//! that it covers at every place where it was found, in every file.
+//! The leaves of a candidate, each with its views: the bytes that it covers
+//! at every place where it was found, in every file. A leaf is a field of
+//! plain bytes, or a number or bits that a move made of one. With each
+//! comes what is around it: the stream that holds each view, where its
+//! sequence starts, and what the fields read before it are worth there.
 
 use std::num::NonZero;
 use std::ops::ControlFlow;
 
 use trame_cli::{Engine, Parser, batch};
+use trame_core::expr::Expr;
 use trame_core::lower::Reading;
-use trame_core::model::{Attr, Library, Number, Type, What};
+use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, Type, What};
 use trame_core::plan::Parsed;
-use trame_core::prim::{Kind, Prim};
+use trame_core::prim::{Kind, Order, Prim};
 use trame_score::code::counted_bits;
 
-use crate::shape::{Place, Reach, TAG, cases, reach, type_at};
+use crate::shape::{Place, Reach, TAG, cases, has_room, reach, type_at};
 
 /// The bytes of a leaf at one place where it was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +155,71 @@ pub struct Tag {
     pub(crate) prim: Prim,
 }
 
-/// A leaf of plain bytes of a candidate.
+/// What a field that a move may change is read as.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Is {
+    /// Plain bytes.
+    #[default]
+    Bytes,
+    /// A whole number without a sign.
+    Number(Prim),
+    /// Bits, the first of its bytes highest: how many bits of its bytes
+    /// the fields before it took, and how many it takes.
+    Bits { taken: u8, width: u8 },
+}
+
+impl Is {
+    /// What the bytes of one view are worth, read so: nothing for bytes
+    /// that are no number of one, two, four or eight bytes.
+    pub fn value(self, bytes: &[u8]) -> Option<u64> {
+        let whole = || {
+            let word = bytes
+                .iter()
+                .fold(0u64, |word, byte| word << 8 | u64::from(*byte));
+            (bytes.len() <= 8).then_some(word)
+        };
+        match self {
+            Is::Bytes => whole(),
+            Is::Number(prim) => prim.read(bytes),
+            Is::Bits { taken, width } => {
+                let all = 8 * bytes.len() as u32;
+                let down = all.checked_sub(u32::from(taken) + u32::from(width))?;
+                let mask = u64::MAX >> (64 - u32::from(width.clamp(1, 64)));
+                Some(whole()? >> down & mask)
+            }
+        }
+    }
+
+    /// How many bits a value read so has, in bytes of this many.
+    pub fn width(self, bytes: usize) -> u32 {
+        match self {
+            Is::Bits { width, .. } => u32::from(width),
+            Is::Bytes | Is::Number(_) => 8 * bytes as u32,
+        }
+    }
+}
+
+/// A field that is read before a leaf in the sequence of the leaf, and is
+/// a number, bits, or plain bytes of one byte or two: what a size or a case
+/// may depend on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Before {
+    /// Its place among the fields of its type, and its name there.
+    pub attr: usize,
+    pub name: String,
+    pub is: Is,
+    /// Whether it is there only when there is room for it.
+    pub room: bool,
+    /// How many bytes it is read from.
+    pub bytes: usize,
+    /// For each view of the leaf, what it is worth there, its bytes read
+    /// the first highest, and where it starts in the file. Nothing where it
+    /// was not read, or not from the file.
+    pub at: Vec<Option<(u64, usize)>>,
+}
+
+/// A leaf of a candidate: a field that a move may change. It is plain
+/// bytes, or a number or bits that a move made of plain bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Leaf<'f> {
     /// Its field: `first::nested/name`.
@@ -167,9 +235,43 @@ pub struct Leaf<'f> {
     pub tag: Option<Tag>,
     /// How many cases its `switch-on` has already.
     pub cases: usize,
+    /// What it is, and what is around it.
+    pub context: Context,
     /// In the order of the files, and of the walk in each.
     pub views: Vec<View<'f>>,
 }
+
+/// What a leaf is, and what is around it: what the moves that depend on
+/// the stream of a leaf, or on the fields before it, look at.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Context {
+    pub is: Is,
+    /// The field that its `switch-on` depends on, when it has one that is
+    /// a field read before it in its sequence: which of
+    /// [`Context::before`].
+    pub on: Option<usize>,
+    /// Whether an expression of its sequence names it: such a field keeps
+    /// its place and its value.
+    pub named: bool,
+    /// How many fields of bits there are in a row where it is, itself
+    /// included, when it is one.
+    pub row: usize,
+    /// The fields read before it in its sequence that a size or a case may
+    /// depend on, the nearest [`MAX_BEFORE`] at most, in their order.
+    pub before: Vec<Before>,
+    /// Whether it has more such fields before it than [`MAX_BEFORE`].
+    pub more_before: bool,
+    /// For each view, the stream that holds it: where the stream starts in
+    /// the file, and how many bytes it has.
+    pub streams: Vec<(usize, usize)>,
+    /// For each view, where the sequence of the leaf starts in the file:
+    /// the first byte of the structure that it is a field of.
+    pub seqs: Vec<usize>,
+}
+
+/// The most fields before a leaf that a size or a case of it is looked for
+/// in: the nearest.
+pub const MAX_BEFORE: usize = 16;
 
 impl Leaf<'_> {
     /// How many files have one view of it at least.
@@ -178,6 +280,16 @@ impl Leaf<'_> {
         files.sort_unstable();
         files.dedup();
         files.len()
+    }
+
+    /// What it is worth in each view, read as what it is: nothing when a
+    /// view has no such value.
+    pub fn values(&self) -> Option<Vec<u64>> {
+        let values = self
+            .views
+            .iter()
+            .map(|view| self.context.is.value(view.bytes));
+        values.collect()
     }
 }
 
@@ -192,6 +304,39 @@ fn place_of<'a>(library: &'a Library, path: &str) -> Option<(&'a Type, Place)> {
     Some((ty, Place { types, attr }))
 }
 
+/// What a field is read as, when it is one that a move made: a whole
+/// number without a sign, or bits, read once, with no condition but that
+/// of room. A move may change it when nothing more is said of it: one that
+/// has to be worth something is `given`, and is a field that a leaf after
+/// it may depend on still.
+fn made(attr: &Attr, reading: &Reading, given: bool) -> Option<Is> {
+    let there = attr.cond.is_none() || has_room(attr);
+    let untouched = attr.repeat.is_none()
+        && there
+        && attr.process.is_none()
+        && attr.layers.is_empty()
+        && (given || attr.valid.is_none())
+        && attr.extent.is_none();
+    match (&attr.what, reading) {
+        _ if !untouched => None,
+        (What::Number(Number::Exact(_)), Reading::Number(prim)) => {
+            (prim.kind() == Kind::Unsigned).then_some(Is::Number(*prim))
+        }
+        (
+            What::Bits { .. },
+            Reading::Bits {
+                taken,
+                width,
+                order: Order::Big,
+            },
+        ) => Some(Is::Bits {
+            taken: *taken,
+            width: *width,
+        }),
+        _ => None,
+    }
+}
+
 /// The leaves of plain bytes of a description, with their views in these
 /// files. A file that the description does not read is an error: a
 /// candidate reads every file.
@@ -200,18 +345,54 @@ pub fn leaves<'f>(
     files: &[&'f [u8]],
     threads: NonZero<usize>,
 ) -> Result<Vec<Leaf<'f>>, String> {
+    let mut all = fields(library, files, threads)?;
+    all.retain(|leaf| leaf.context.is == Is::Bytes);
+    Ok(all)
+}
+
+/// The leaves of a description, with their views in these files: those of
+/// plain bytes, and the numbers and the bits that a move may change. A
+/// file that the description does not read is an error.
+pub fn fields<'f>(
+    library: &Library,
+    files: &[&'f [u8]],
+    threads: NonZero<usize>,
+) -> Result<Vec<Leaf<'f>>, String> {
     let parser = Parser::new(library, Engine::Reference).map_err(|error| error.to_string())?;
     let lowered = parser.lowered();
     let paths = &lowered.plan.fields;
     let mut leaves = Vec::new();
-    // For each field of the plan, the leaf that it is.
+    // For each field of the plan: the leaf that it is, whether it is read
+    // in a stream of its own, and what it is worth when a leaf may depend
+    // on it.
     let mut leaf_of = vec![None; paths.len()];
+    let mut own_stream = vec![false; paths.len()];
+    let mut worth: Vec<Option<Is>> = vec![None; paths.len()];
+    // The fields of the plan that a field of a type is: bits are one for
+    // each place that they may take in their bytes.
+    let fields_of = |types: &str, attr: &Attr| {
+        let path = attr.id.as_deref().map(|id| format!("{types}/{id}"));
+        let same = |one: &(usize, &String)| Some(one.1) == path.as_ref();
+        let all = paths.iter().enumerate().filter(same);
+        all.map(|one| one.0).collect::<Vec<usize>>()
+    };
     for (field, (path, one)) in paths.iter().zip(&lowered.fields).enumerate() {
         let Some((ty, place)) = place_of(library, path) else {
             continue;
         };
         let attr = &ty.seq[place.attr];
-        let (Reading::Bytes(_), Some(reach)) = (&one.reading, reach(attr)) else {
+        let holds = matches!(attr.what, What::User { .. } | What::Switch(_));
+        own_stream[field] = holds && matches!(attr.extent, Some(Extent::Sized { .. }));
+        let plain = match (&one.reading, reach(attr)) {
+            (Reading::Bytes(_), Some(reach)) => Some((Is::Bytes, reach)),
+            _ => None,
+        };
+        let size = |is: Is| match is {
+            Is::Number(prim) => prim.size() as u64,
+            _ => 0,
+        };
+        let made = made(attr, &one.reading, false).map(|is| (is, Reach::Fixed(size(is))));
+        let Some((is, reach)) = plain.or(made) else {
             continue;
         };
         let unsigned = |attr: &&Attr| match &attr.what {
@@ -220,7 +401,7 @@ pub fn leaves<'f>(
         };
         let is_tag = |attr: &&Attr| attr.id.as_deref() == Some(TAG);
         let tag = ty.seq[..place.attr].iter().filter(unsigned).find(is_tag);
-        let tag = tag.and_then(|_| {
+        let tag = tag.filter(|_| is == Is::Bytes).and_then(|_| {
             let tag = format!("{}/{TAG}", path.rsplit_once('/')?.0);
             let field = paths.iter().position(|path| *path == tag)?;
             match lowered.fields.get(field)?.reading {
@@ -228,21 +409,98 @@ pub fn leaves<'f>(
                 _ => None,
             }
         });
+        // The fields before it that a size or a case may depend on.
+        let types = path.rsplit_once('/').map_or("", |(types, _)| types);
+        let mut before = Vec::new();
+        for (at, other) in ty.seq[..place.attr].iter().enumerate() {
+            let small = matches!(self::reach(other), Some(Reach::Fixed(1 | 2)));
+            let is = |field: &usize| match &lowered.fields[*field].reading {
+                Reading::Bytes(_) if small && other.what == What::Bytes => Some(Is::Bytes),
+                reading => self::made(other, reading, true),
+            };
+            let fields = fields_of(types, other);
+            let read: Option<Vec<Is>> = fields.iter().map(is).collect();
+            let first = read.as_ref().and_then(|read| read.first().copied());
+            if let (Some(read), Some(is), Some(name)) = (read, first, &other.id) {
+                for (field, is) in fields.iter().zip(read) {
+                    worth[*field] = Some(is);
+                }
+                before.push((
+                    fields,
+                    Before {
+                        attr: at,
+                        name: name.clone(),
+                        is,
+                        room: other.cond.is_some(),
+                        bytes: 0,
+                        at: Vec::new(),
+                    },
+                ));
+            }
+        }
+        let more_before = before.len() > MAX_BEFORE;
+        let before = before.split_off(before.len().saturating_sub(MAX_BEFORE));
+        let on = match &attr.what {
+            What::Switch(Switch {
+                on: Expr::Name(on), ..
+            }) => before.iter().position(|(_, one)| one.name == *on),
+            _ => None,
+        };
+        let bits = |attr: &&Attr| matches!(attr.what, What::Bits { .. });
+        let row = match is {
+            Is::Bits { .. } => {
+                let back = ty.seq[..place.attr].iter().rev().take_while(bits).count();
+                back + ty.seq[place.attr..].iter().take_while(bits).count()
+            }
+            _ => 0,
+        };
+        let named = |id: &String| names(ty, id) || stops(library, &place, id);
+        let named = attr.id.as_ref().is_some_and(named);
         leaf_of[field] = Some(leaves.len());
-        leaves.push(Leaf {
-            path: path.clone(),
-            cases: cases(attr),
-            place,
-            reach,
-            room: attr.cond.is_some(),
-            tag,
-            views: Vec::new(),
-        });
+        leaves.push((
+            Leaf {
+                path: path.clone(),
+                cases: cases(attr),
+                place,
+                reach,
+                room: attr.cond.is_some(),
+                tag,
+                context: Context {
+                    is,
+                    on,
+                    named,
+                    row,
+                    more_before,
+                    ..Context::default()
+                },
+                views: Vec::new(),
+            },
+            before,
+        ));
     }
     let mut tags = vec![None; paths.len()];
-    for tag in leaves.iter().filter_map(|leaf| leaf.tag.as_ref()) {
+    for tag in leaves.iter().filter_map(|(leaf, _)| leaf.tag.as_ref()) {
         tags[tag.field] = Some(tag.prim);
     }
+    // The fields of the plan that each leaf depends on, and the leaves.
+    let depends: Vec<Vec<Vec<usize>>> = leaves
+        .iter()
+        .map(|(_, before)| before.iter().map(|(fields, _)| fields.clone()).collect())
+        .collect();
+    let mut leaves: Vec<Leaf> = leaves
+        .into_iter()
+        .map(|(mut leaf, before)| {
+            leaf.context.before = before.into_iter().map(|(_, one)| one).collect();
+            leaf
+        })
+        .collect();
+    let plan = Fields {
+        leaf_of: &leaf_of,
+        tags: &tags,
+        own_stream: &own_stream,
+        worth: &worth,
+        depends: &depends,
+    };
     let mut unread = None;
     batch::in_order(
         files.len(),
@@ -250,7 +508,7 @@ pub fn leaves<'f>(
         |file| parser.fields(files[file]).ok().flatten(),
         |file, parsed| match parsed {
             Some(parsed) => {
-                found(file, files[file], &parsed, &leaf_of, &tags, &mut leaves);
+                found(file, files[file], &parsed, &plan, &mut leaves);
                 ControlFlow::Continue(())
             }
             None => {
@@ -259,10 +517,108 @@ pub fn leaves<'f>(
             }
         },
     );
-    match unread {
-        Some(file) => Err(format!("file {file} is not read")),
-        None => Ok(leaves),
+    if let Some(file) = unread {
+        return Err(format!("file {file} is not read"));
     }
+    // Bits are a field of the plan for each place that they may take in
+    // their bytes: the leaf is the one that was read. Bits read at two
+    // places are no leaf: no move would see all their views.
+    let read = |path: &String| {
+        let same = |leaf: &&Leaf| leaf.path == *path && !leaf.views.is_empty();
+        leaves.iter().filter(same).count()
+    };
+    let many: Vec<usize> = leaves.iter().map(|leaf| read(&leaf.path)).collect();
+    let mut many = many.into_iter();
+    leaves.retain(|leaf| match many.next() {
+        Some(0) | None => true,
+        Some(1) => !leaf.views.is_empty(),
+        Some(_) => false,
+    });
+    Ok(leaves)
+}
+
+/// Whether the type of a place is read until one of its fields is worth
+/// something: the field that reads it, in the type above, is repeated
+/// until an expression that names `_.id`.
+fn stops(library: &Library, place: &Place, id: &str) -> bool {
+    fn within(expr: &Expr, id: &str) -> bool {
+        let last = |of: &Expr| matches!(of, Expr::Name(last) if last == "_");
+        matches!(expr, Expr::Member(of, name) if name == id && last(of))
+            || expr.parts().into_iter().any(|part| within(part, id))
+    }
+    let Some((this, above)) = place.types.split_last() else {
+        return false;
+    };
+    let reads = |attr: &&Attr| match &attr.what {
+        What::User { path, .. } => path.last() == Some(this),
+        _ => false,
+    };
+    let until = |attr: &Attr| match &attr.repeat {
+        Some(Repeat::Until(until)) => within(until, id),
+        _ => false,
+    };
+    type_at(library, above).is_some_and(|ty| ty.seq.iter().filter(reads).any(until))
+}
+
+/// Whether an expression of the sequence of a type names a field.
+fn names(ty: &Type, id: &str) -> bool {
+    fn within(expr: &Expr, id: &str) -> bool {
+        matches!(expr, Expr::Name(name) if name == id)
+            || expr.parts().into_iter().any(|part| within(part, id))
+    }
+    let named = |attr: &Attr| {
+        let size = match &attr.extent {
+            Some(Extent::Sized {
+                size: Size::Bytes(size),
+                ..
+            }) => Some(size),
+            _ => None,
+        };
+        let on = match &attr.what {
+            What::Switch(switch) => Some(&switch.on),
+            _ => None,
+        };
+        let repeat = match &attr.repeat {
+            Some(Repeat::Times(by) | Repeat::Until(by)) => Some(by),
+            _ => None,
+        };
+        let equal = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref());
+        let all = [size, on, repeat, equal, attr.cond.as_ref()];
+        all.into_iter().flatten().any(|expr| within(expr, id))
+    };
+    ty.seq.iter().any(named)
+}
+
+/// What is known of the fields of a plan, to find the views of the leaves.
+struct Fields<'a> {
+    /// For each field of the plan, the leaf that it is.
+    leaf_of: &'a [Option<usize>],
+    /// What it is read as, when it is the tag of a leaf.
+    tags: &'a [Option<Prim>],
+    /// Whether what it holds is read in a stream of its own.
+    own_stream: &'a [bool],
+    /// What it is read as, when a leaf may depend on it.
+    worth: &'a [Option<Is>],
+    /// For each leaf, the fields that it may depend on: for each, the
+    /// fields of the plan that it is.
+    depends: &'a [Vec<Vec<usize>>],
+}
+
+/// A field that holds the one being looked at.
+struct Around {
+    /// Where it ends among the fields.
+    end: usize,
+    /// The tag last read in it.
+    tag: Option<u64>,
+    /// Where it starts in the file.
+    start: usize,
+    /// The stream that its fields are read in: where it starts in the file
+    /// and how many bytes it has.
+    stream: (usize, usize),
+    /// What the fields read in it so far are worth, for those that a leaf
+    /// may depend on: the field of the plan, its value, where it starts and
+    /// how many bytes it is read from.
+    worth: Vec<(usize, u64, usize, usize)>,
 }
 
 /// Adds the views of one file to the leaves.
@@ -270,15 +626,19 @@ fn found<'f>(
     file: usize,
     input: &'f [u8],
     parsed: &Parsed,
-    leaf_of: &[Option<usize>],
-    tags: &[Option<Prim>],
+    plan: &Fields,
     leaves: &mut [Leaf<'f>],
 ) {
-    // The fields that hold the one being looked at, outermost first: where
-    // each ends among the fields, and the tag last read in it.
-    let mut around: Vec<(usize, Option<u64>)> = vec![(parsed.spans.len(), None)];
+    // The fields that hold the one being looked at, outermost first.
+    let mut around = vec![Around {
+        end: parsed.spans.len(),
+        tag: None,
+        start: 0,
+        stream: (0, input.len()),
+        worth: Vec::new(),
+    }];
     for (at, span) in parsed.spans.iter().enumerate() {
-        while around.last().is_some_and(|(end, _)| *end <= at) {
+        while around.len() > 1 && around.last().is_some_and(|holder| holder.end <= at) {
             around.pop();
         }
         let field = span.field as usize;
@@ -288,29 +648,85 @@ fn found<'f>(
         // What is not in the file has no view: its bytes were decoded or
         // made.
         let bytes = ends.and_then(|(start, end)| Some((start, input.get(start..end)?)));
-        if let (Some(Some(prim)), Some((_, bytes)), Some(holder)) =
-            (tags.get(field), bytes, around.last_mut())
-        {
-            holder.1 = prim.read(bytes);
+        let Some(holder) = around.last_mut() else {
+            return;
+        };
+        if let (Some(Some(prim)), Some((_, bytes))) = (plan.tags.get(field), bytes) {
+            holder.tag = prim.read(bytes);
         }
-        if let (Some(Some(leaf)), Some((start, bytes))) = (leaf_of.get(field), bytes) {
+        if let (Some(Some(is)), Some((start, bytes))) = (plan.worth.get(field), bytes)
+            && let Some(value) = is.value(bytes)
+        {
+            holder.worth.retain(|one| one.0 != field);
+            holder.worth.push((field, value, start, bytes.len()));
+        }
+        let (stream, inner) = (holder.stream, holder.start);
+        if let (Some(Some(leaf)), Some((start, bytes))) = (plan.leaf_of.get(field), bytes) {
+            let worth = |fields: &Vec<usize>| {
+                let one = holder.worth.iter().find(|one| fields.contains(&one.0))?;
+                Some((one.1, one.2, one.3))
+            };
+            let before: Vec<Option<(u64, usize, usize)>> =
+                plan.depends[*leaf].iter().map(worth).collect();
             // The record is the nearest field around that read a tag.
-            let nearest = around.iter().rev().find_map(|(_, tag)| *tag);
-            let tag = leaves[*leaf].tag.as_ref().and(nearest);
-            leaves[*leaf].views.push(View {
+            let nearest = around.iter().rev().find_map(|holder| holder.tag);
+            let leaf = &mut leaves[*leaf];
+            for (one, worth) in leaf.context.before.iter_mut().zip(before) {
+                one.bytes = worth.map_or(one.bytes, |worth| worth.2);
+                one.at.push(worth.map(|worth| (worth.0, worth.1)));
+            }
+            leaf.context.streams.push(stream);
+            leaf.context.seqs.push(inner);
+            leaf.views.push(View {
                 file,
                 start,
                 bytes,
-                tag,
+                tag: leaf.tag.as_ref().and(nearest),
             });
         }
-        around.push((at + 1 + span.inside as usize, None));
+        let own = plan.own_stream.get(field).copied().unwrap_or(false);
+        let stream = match (own, ends) {
+            (true, Some((start, end))) => (start, end.saturating_sub(start)),
+            _ => stream,
+        };
+        around.push(Around {
+            end: at + 1 + span.inside as usize,
+            tag: None,
+            start: ends.map_or(inner, |(start, _)| start),
+            stream,
+            worth: Vec::new(),
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_is_worth_what_its_bytes_say_read_as_what_it_is() {
+        let bytes = [0xa5, 0x3c];
+        assert_eq!(Is::Bytes.value(&bytes), Some(0xa53c));
+        assert_eq!(Is::Bytes.value(&bytes[..1]), Some(0xa5));
+        let le = Is::Number(Prim::from_name("u2le").unwrap());
+        assert_eq!(le.value(&bytes), Some(0x3ca5));
+        assert_eq!(le.value(&bytes[..1]), None);
+        // Bits, the first of the bytes highest: three bits after four.
+        let bits = |taken, width| Is::Bits { taken, width };
+        assert_eq!(bits(4, 3).value(&bytes), Some(0b010));
+        assert_eq!(bits(0, 4).value(&bytes), Some(0xa));
+        assert_eq!(bits(0, 16).value(&bytes), Some(0xa53c));
+        assert_eq!(bits(15, 1).value(&bytes), Some(0));
+        assert_eq!(bits(13, 1).value(&bytes), Some(1));
+        assert_eq!(bits(7, 1).value(&bytes[..1]), Some(1));
+        // More bits than the bytes have, and more bytes than a number.
+        assert_eq!(bits(6, 3).value(&bytes[..1]), None);
+        assert_eq!(Is::Bytes.value(&[0; 9]), None);
+        assert_eq!(Is::Bytes.value(&[0xff; 8]), Some(u64::MAX));
+        // How many bits a value has.
+        assert_eq!((Is::Bytes.width(2), le.width(2)), (16, 16));
+        assert_eq!(bits(4, 3).width(2), 3);
+    }
 
     #[test]
     fn the_bytes_of_a_long_run_are_counted_as_if_they_were_read() {

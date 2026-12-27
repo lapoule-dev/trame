@@ -658,7 +658,7 @@ mod tests {
 
     use super::*;
     use crate::shape::Place;
-    use crate::views::Tag;
+    use crate::views::{Context, Tag};
 
     /// The body of a record, found once.
     fn body(bytes: &[u8]) -> Leaf<'_> {
@@ -679,6 +679,7 @@ mod tests {
             room: false,
             tag,
             cases: 0,
+            context: Context::default(),
             views: vec![view],
         }
     }
@@ -702,6 +703,7 @@ mod tests {
             room: false,
             tag: None,
             cases: 0,
+            context: Context::default(),
             views: views.iter().map(view).collect(),
         }
     }
