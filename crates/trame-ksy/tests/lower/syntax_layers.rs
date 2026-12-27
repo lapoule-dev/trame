@@ -21,7 +21,10 @@ fn said(part: &str) -> String {
 fn said_of(doc: &str) -> String {
     let field = "{id: d, size-eos: true, type: doc, -layers: [json]}";
     let row = "row: {instances: {x: {value: _io.size}}}";
-    said(&format!("seq: [{field}], types: {{doc: {{{doc}}}, {row}}}"))
+    let more = "pair: {seq: [{id: b, type: u1}]}, inner: {}";
+    said(&format!(
+        "seq: [{field}], types: {{doc: {{{doc}}}, {row}, {more}}}"
+    ))
 }
 
 #[test]
@@ -91,9 +94,25 @@ fn what_reads_bytes_where_a_syntax_gives_a_tree_is_refused_by_name() {
         instances: {a: {io: '_io[0]', size: 2}} => t::doc/a: tree/size in a tree
         instances: {a: {io: '_io[0]', terminator: 0}} => t::doc/a: tree/size in a tree
         instances: {a: {io: '_io[0]', size-eos: true, process: xor(1)}} => t::doc/a: tree/process on a node
+        # A leaf is read whole, which a type that has no layer need not say.
+        instances: {a: {io: '_io[0]', size-eos: true}} => lowered
+        instances: {a: {io: '_io[0]', type: pair}} => lowered
+        instances: {a: {io: '_io[0]', size-eos: true, type: pair, -layers: [hex]}} => lowered
+        instances: {a: {io: '_io[0]', size-eos: true, type: inner, -layers: [json]}} => lowered
         ",
         |cells| said_of(cells[0]),
     );
+    // Layers cover the bytes that a size gives, in a leaf as elsewhere.
+    for layer in ["hex", "json"] {
+        let a = format!("{{io: '_io[0]', type: inner, -layers: [{layer}]}}");
+        let source = described(&format!(
+            "types: {{doc: {{instances: {{a: {a}}}}}, inner: {{}}}}"
+        ));
+        assert_eq!(
+            import(&source).unwrap_err().construct,
+            "layers/with no size"
+        );
+    }
 }
 
 #[test]

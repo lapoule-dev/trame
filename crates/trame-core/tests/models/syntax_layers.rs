@@ -8,6 +8,7 @@ use trame_core::contents::Shown;
 use trame_core::expr::Expr;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, lower};
+use trame_core::model::store::MAX_TYPE_DEPTH;
 use trame_core::model::{
     Alphabet, Attr, Codec, Extent, Instance, InstanceBody, Layer, Level, Library, Size, Switch,
     Text, Type, What, known,
@@ -107,6 +108,41 @@ fn a_layer_with_no_size_is_refused_by_name_before_its_syntax_is_read() {
     let refused = lower(&Library::alone(root)).expect_err("lowered");
     let refused: Vec<String> = refused.iter().map(ToString::to_string).collect();
     assert_eq!(refused, ["t/_unnamed0: enrich/layer with no size"]);
+}
+
+/// What nests too deep is not copied, so that what is said of a tree is not
+/// written as what reads it: the layer that is still there is refused by its
+/// own name, beside what nests.
+#[test]
+fn a_syntax_that_is_not_rewritten_is_refused_by_its_name() {
+    let nested = |depth: usize, codec: Codec| {
+        let any = Type {
+            id: "any".into(),
+            ..Type::default()
+        };
+        // The first type is one deep, and holds the others.
+        let inside = (2..=depth).fold(any.clone(), |inside, _| Type {
+            id: "around".into(),
+            types: vec![inside],
+            ..Type::default()
+        });
+        let root = Type {
+            id: "t".into(),
+            seq: vec![under(&[codec], user("any"))],
+            types: vec![any, inside],
+            ..Type::default()
+        };
+        match lower(&Library::alone(root)) {
+            Ok(_) => Vec::new(),
+            Err(refused) => refused.iter().map(ToString::to_string).collect(),
+        }
+    };
+    for (codec, name) in [(Codec::Json, "json"), (Codec::Yaml, "yaml")] {
+        assert_eq!(nested(MAX_TYPE_DEPTH - 1, codec), [""; 0], "{name}");
+        let refused = nested(MAX_TYPE_DEPTH, codec);
+        let layer = format!("t/_unnamed0: enrich/layer that is {name}");
+        assert!(refused.contains(&layer), "{refused:?}");
+    }
 }
 
 /// A type of this name, read with no argument.

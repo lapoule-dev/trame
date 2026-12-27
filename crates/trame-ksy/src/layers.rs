@@ -24,7 +24,8 @@
 //! The last layer may be a syntax, one of the names of [`SYNTAXES`]: what
 //! comes out of the layers before it is a text, and the type of the field
 //! speaks of the tree that the text writes, which is kept as it is written
-//! ([`Level::Tree`]).
+//! ([`Level::Tree`]). `{codec: json}` says the same as `json`, as it does for
+//! any codec: a syntax takes no setting, and what is kept of it is its tree.
 //!
 //! ```yaml
 //! seq:
@@ -135,15 +136,21 @@ fn coding(node: &Yaml) -> Res<Coding> {
     Ok(choice.into())
 }
 
+/// How a layer gives its bytes back when nothing is said of its encoder: a
+/// syntax by the tree that it gives, which has all that the text says, and a
+/// codec by the bytes, which are kept. A choice is one of codecs.
+fn level(coded: &Coding) -> Level {
+    match coded {
+        Coding::Fixed(codec) if codec.of_bytes().is_none() => Level::Tree,
+        Coding::Fixed(_) | Coding::Switch(_) => Level::Frozen,
+    }
+}
+
 /// One layer: its codec, or a mapping of what its encoder was told too.
 fn layer(node: &Yaml) -> Res<Layer> {
     if !matches!(node, Yaml::Map(_)) || node.get("switch-on").is_some() {
         let coded = coding(node)?;
-        // A syntax gives its tree, which is all that its text says.
-        let level = match coded {
-            Coding::Fixed(Codec::Json | Codec::Yaml) => Level::Tree,
-            _ => Level::Frozen,
-        };
+        let level = level(&coded);
         return Ok(Layer::new(coded, level));
     }
     let (mut coded, mut settings) = (None, Vec::new());
@@ -163,7 +170,7 @@ fn layer(node: &Yaml) -> Res<Layer> {
         return refuse(node, "layers/codec", "a layer has a codec");
     };
     let level = match settings.is_empty() {
-        true => Level::Frozen,
+        true => level(&coded),
         false => Level::Exact(settings),
     };
     Ok(Layer::new(coded, level))

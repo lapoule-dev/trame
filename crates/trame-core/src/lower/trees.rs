@@ -27,8 +27,10 @@
 //!   and so on from there, to any depth: `_io["a"][0]["b"]`. A key and a
 //!   number are any expression of that type, worked out as any other is: a
 //!   constant, a field of the file (`_io[_root.name]`), a parameter, another
-//!   leaf (`_io[_io["key"].as<str>]`), or what is made of these;
-//! - `node.size` is how many members a map has, or elements a list;
+//!   leaf (`_io[_io["key"].as<str>]`), or what is made of these. Of several
+//!   members of one key, it is the first, and nothing leads to the others;
+//! - `node.size` is how many members a map has, one for each of its keys, or
+//!   elements a list;
 //! - `node.has("key")` is whether a map has that key, and `node.has(2)`
 //!   whether a list has an element of that number;
 //! - `node.as<s8>` is the number that a leaf writes, for any of the
@@ -37,10 +39,12 @@
 //!   `node.as<bool>` what a condition is. A whole number is one that is
 //!   written as one, `-0` and not `1.0` nor `1e3`, and none is given that the
 //!   type does not hold;
-//! - an instance reads from a leaf that is a text (`io: node`, with
-//!   `size-eos` or nothing): bytes, or a type, in what its own layers make
-//!   of the text. A syntax among them makes of the type one that speaks of
-//!   the tree written there;
+//! - an instance reads from a leaf that is a text (`io: node`): bytes, or a
+//!   type, in what its own layers make of the text. The leaf is read whole:
+//!   no other size than `size-eos` is said, and that one has to be where
+//!   there are layers, which cover the bytes that a size gives. A type with
+//!   no layer may leave it out. A syntax among the layers makes of the type
+//!   one that speaks of the tree written there;
 //! - an instance whose type reads no bytes and has no layer is that type
 //!   speaking of the node (`io: node`, `type: item`): there `_io` is the
 //!   node;

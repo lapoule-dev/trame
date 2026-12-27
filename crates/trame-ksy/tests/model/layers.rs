@@ -7,7 +7,7 @@ use trame_core::model::{
 };
 use trame_ksy::check::check_alone;
 use trame_ksy::import::import;
-use trame_ksy::layers::{CODECS, KNOBS};
+use trame_ksy::layers::{CODECS, KNOBS, SYNTAXES};
 use trame_testing::tables::table;
 
 /// A description whose only field has these keys.
@@ -37,6 +37,17 @@ fn a_layer_is_a_name_or_a_name_with_what_its_encoder_was_told() {
         let expected = [Layer::new(codec, Level::Frozen)];
         assert_eq!(layers(&format!("[{name}]")), expected, "{name}");
         assert_eq!(layers(&format!("[{{codec: {name}}}]")), expected, "{name}");
+    }
+    // A syntax is kept as its tree, whichever way it is said. A choice is not
+    // one of trees: one that has a syntax is refused, whatever its level.
+    for (name, codec) in SYNTAXES {
+        let expected = [Layer::new(codec, Level::Tree)];
+        assert_eq!(layers(&format!("[{name}]")), expected, "{name}");
+        assert_eq!(layers(&format!("[{{codec: {name}}}]")), expected, "{name}");
+        let choice = format!("{{switch-on: k, cases: {{0: {name}}}}}");
+        for said in [format!("[{choice}]"), format!("[{{codec: {choice}}}]")] {
+            assert_eq!(layers(&said)[0].level, Level::Frozen, "{said}");
+        }
     }
     let base64 = Codec::Base64(Alphabet::Standard);
     let set = |knob, value| Setting {

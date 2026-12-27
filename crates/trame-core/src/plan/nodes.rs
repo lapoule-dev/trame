@@ -19,7 +19,7 @@
 //! |---|---|---|
 //! | [`ROOT`] | the structure that read the text | its node, 8 bytes |
 //! | [`NODE`] | a node, steps | the node they lead to, 8 bytes |
-//! | [`COUNT`] | a node, steps | how many members or elements, 8 bytes |
+//! | [`COUNT`] | a node, steps | how many keys or elements, 8 bytes |
 //! | [`HAS`] | a node, steps, a key or a number | whether it is there, 1 byte |
 //! | [`ITEMS`] | a node, steps | the nodes of the elements of a list, 8 bytes each |
 //! | [`TEXT`] | a node, steps | the text of a leaf, what stands for something else undone |
@@ -36,11 +36,15 @@
 //! What is asked of a node that is not there, or that is of another sort,
 //! is not answered, nor what is asked by a key that has no value: there is
 //! no match where the answer is needed, and elsewhere what asked is left out
-//! by name. Of two members of a map with the same key, the first
-//! is the one that the key leads to. Going through the members of a map or
-//! the elements of a list takes steps of the run, one for each [`RUN_STEP`]
-//! of them.
+//! by name. Of several members of a map with the same key, the first is the
+//! one that the key leads to, and the others are neither found nor counted: a
+//! map has as many members as it has keys. Going through the members of a map
+//! or the elements of a list takes steps of the run, one for each [`RUN_STEP`]
+//! of them. Counting the members of a map takes one more for each of them,
+//! and one for each [`RUN_STEP`] bytes of a key.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use super::function::{Arg, Each, Handed, SoFar, Trees};
@@ -53,7 +57,7 @@ const OWN: &str = " ";
 pub const ROOT: &str = " tree";
 /// The member of a map by its key, or the element of a list by its number.
 pub const NODE: &str = " node";
-/// How many members a map has, or how many elements a list.
+/// How many keys a map has, or how many elements a list.
 pub const COUNT: &str = " count";
 /// Whether a map has a key, or a list an element of that number.
 pub const HAS: &str = " has";
@@ -119,6 +123,15 @@ fn not<T>(why: impl Into<String>) -> Answered<T> {
     Err(Unanswered::Not(why.into()))
 }
 
+/// A key of a map.
+#[derive(PartialEq, Eq, Hash)]
+enum Key<'a> {
+    Text(Cow<'a, [u8]>),
+    /// One that has no value, as one that writes half of a character: it is
+    /// no text that anyone asks for, and is as it is written.
+    Nothing(&'a [u8]),
+}
+
 /// The tree, as the fields of a run.
 struct Tree<'a> {
     run: SoFar<'a>,
@@ -169,20 +182,33 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// Whether a key of a map is this text. One that has no value, as one that
-    /// writes half of a character, is no text that anyone asks for: the
-    /// members after it are found.
-    fn is_key(&self, at: usize, key: &str, left: &mut u64) -> Answered<bool> {
+    /// What a key of a map is asked by.
+    fn key(&self, at: usize, left: &mut u64) -> Answered<Key<'a>> {
         let span = &self.spans()[at];
+        let written = self.written(span)?;
         match (self.trees.sort(span.field), span.inside) {
             // What stands for something else is undone first.
-            (Some(Sort::Text), 1..) => match self.worth(at, left) {
-                Ok(worth) => Ok(worth.root().as_str() == Some(key)),
-                Err(Unanswered::Not(_)) => Ok(false),
-                Err(why) => Err(why),
-            },
-            _ => Ok(self.written(span)? == key.as_bytes()),
+            (Some(Sort::Text), 1..) => {
+                let text = match self.worth(at, left) {
+                    Ok(worth) => worth.root().as_str().map(|text| text.as_bytes().to_vec()),
+                    Err(Unanswered::Not(_)) => None,
+                    Err(why) => return Err(why),
+                };
+                Ok(text.map_or(Key::Nothing(written), |text| Key::Text(text.into())))
+            }
+            _ => Ok(Key::Text(written.into())),
         }
+    }
+
+    /// How many keys a map has, whose fields these are.
+    fn keys(&self, held: &[usize], left: &mut u64) -> Answered<usize> {
+        let mut known = HashSet::new();
+        for pair in held.chunks_exact(2) {
+            let long = self.written(&self.spans()[pair[0]])?.len();
+            take(left, 1 + long as u64 / RUN_STEP)?;
+            known.insert(self.key(pair[0], left)?);
+        }
+        Ok(known.len())
     }
 
     /// What a leaf is worth.
@@ -201,8 +227,9 @@ impl<'a> Tree<'a> {
         let held = self.held(index, left)?;
         match (sort, by) {
             (Sort::Map, Arg::Str(key)) => {
+                let key = Key::Text(key.as_bytes().into());
                 for pair in held.chunks_exact(2) {
-                    if self.is_key(pair[0], key, left)? {
+                    if self.key(pair[0], left)? == key {
                         return Ok(Some(pair[1]));
                     }
                 }
@@ -339,7 +366,10 @@ pub(super) fn asked(
             let (index, _, sort) = tree.node(led_to(&tree, args, left)?)?;
             let held = tree.held(index, left)?;
             match (name, sort) {
-                (COUNT, Sort::Map) => Ok(number(held.len() as i64 / 2, index)),
+                (COUNT, Sort::Map) => {
+                    let keys = tree.keys(&held, left)?;
+                    Ok(number(keys as i64, index))
+                }
                 (COUNT, Sort::List) => Ok(number(held.len() as i64, index)),
                 (COUNT, _) => not("neither a list nor a map"),
                 (_, Sort::List) => {

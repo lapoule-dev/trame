@@ -180,8 +180,8 @@ fn a_description_speaks_of_the_members_and_the_elements_of_a_tree() {
         # A step that the tree itself gives.
         _io["list"][_io["n"].as<s8> + 6].as<s8> => 2
         _io["list"][0].as<s8> + _io["list"][1].as<s8> * 10 => 21
-        # How many members or elements.
-        _io.size => 15
+        # How many members or elements: the member written twice is one.
+        _io.size => 14
         _io["list"].size => 3
         _io["empty"].size => 0
         _io["a"]["b"].size => 2
@@ -617,6 +617,53 @@ fn a_key_that_has_no_value_hides_none_of_the_others() {
         );
         assert_eq!(left_out(&source, text.as_bytes()), [], "{syntax}");
     }
+}
+
+/// What is counted of a map is what may be asked of it: the keys that lead to
+/// a member. The first of those written for one key is that member, and no
+/// path leads to the others.
+#[test]
+fn a_map_has_as_many_members_as_it_has_keys() {
+    let instances = [
+        "size: {value: _io.size}",
+        r#"a: {value: '_io["a"].as<s8>'}"#,
+        r#"b: {value: '_io["b"].as<s8>'}"#,
+    ];
+    let [json, yaml] = ["json", "yaml"].map(|syntax| parsers(&speaking(syntax, &instances, "")));
+    table(
+        r#"
+        {} => {"size":0}
+        {"a": 1, "b": 2} => {"size":2,"a":1,"b":2}
+        # Written twice, one after the other or not, and more.
+        {"a": 1, "a": 2} => {"size":1,"a":1}
+        {"a": 1, "b": 2, "a": 3} => {"size":2,"a":1,"b":2}
+        {"b": 1, "a": 2, "a": 3, "b": 4, "a": 5} => {"size":2,"a":2,"b":1}
+        # The same key, however it is written.
+        {"\u0061": 1, "a": 2, "\u0062": 3} => {"size":2,"a":1,"b":3}
+        # The sort of what they lead to is all the same.
+        {"a": 1, "a": null, "a": {"a": 1}} => {"size":1,"a":1}
+        # Keys that have no value are not that of another, and are one when written the same.
+        {"\ud800": 1, "a": 2, "\ud801": 3, "\\ud800": 4} => {"size":4,"a":2}
+        {"\ud800": 1, "a": 2, "\ud800": 3} => {"size":2,"a":2}
+        "#,
+        |cells| {
+            let of = |parsers: &[Parser; 3], text: &str| {
+                let data = agreed(parsers, text.as_bytes()).expect("no match");
+                let d = data
+                    .strip_prefix(r#"{"d":"#)
+                    .and_then(|d| d.strip_suffix('}'));
+                d.unwrap_or(&data).to_string()
+            };
+            let of_json = of(&json, cells[0]);
+            // The same map, one member to a line.
+            let members = cells[0].trim_matches(['{', '}']);
+            if !members.is_empty() && !members.contains('{') {
+                let lines = members.replace(", ", "\n") + "\n";
+                assert_eq!(of(&yaml, &lines), of_json, "{lines}");
+            }
+            of_json
+        },
+    );
 }
 
 #[test]
@@ -1391,7 +1438,7 @@ fn the_texts_of_the_corpus_are_the_same_under_a_layer_as_alone() {
             let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
             assert!(agreed(&hexed, hex.as_bytes()) == wanted, "{path}");
             // How many members or elements it has is what another reader
-            // of the syntax counts.
+            // of the syntax counts, which keeps one member for each key.
             let count = agreed(&counted, bytes);
             if syntax == "json" {
                 let other: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
