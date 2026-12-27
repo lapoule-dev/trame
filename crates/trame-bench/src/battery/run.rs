@@ -22,7 +22,9 @@ use trame_score::set::Set;
 
 use super::format::{parser, read, refuses};
 use super::labels::parts;
-use super::measure::{Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched};
+use super::measure::{
+    Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched, share,
+};
 use super::none;
 use super::table::Battery;
 use super::written::{FORMATS, root, store_of};
@@ -69,12 +71,15 @@ pub struct Measured {
 /// and every boundary of the truth is missed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Against {
-    pub precision: f64,
-    pub recall: f64,
-    pub f1: f64,
+    /// None when the candidate proposes no boundary.
+    pub precision: Option<f64>,
+    /// None when the truth has no boundary.
+    pub recall: Option<f64>,
+    /// None when neither has one.
+    pub f1: Option<f64>,
     /// The share of the fields of the truth that the candidate has with
-    /// both their ends.
-    pub exact: f64,
+    /// both their ends: none when there is no held file.
+    pub exact: Option<f64>,
     pub counts: Boundaries,
 }
 
@@ -528,10 +533,7 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
             if runs.is_empty() {
                 continue;
             }
-            let share = |part: usize, of: usize| match of {
-                0 => 1.0,
-                of => part as f64 / of as f64,
-            };
+            let share = |part: usize, of: usize| share(part as u64, of as u64);
             // Every mean is over all the formats of the line, but for
             // those that have no value.
             let over = |value: &dyn Fn(&Of, &Run) -> Option<f64>| {
@@ -541,16 +543,16 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 family: family.into(),
                 seen: *seen,
                 formats: runs.len(),
-                held_read: over(&|of, run| Some(share(run.candidate.held_read, of.held))),
-                wrong_refused: over(&|of, run| Some(share(run.candidate.wrong_refused, of.wrong))),
+                held_read: over(&|of, run| share(run.candidate.held_read, of.held)),
+                wrong_refused: over(&|of, run| share(run.candidate.wrong_refused, of.wrong)),
                 saved_seen: over(&|_, run| run.candidate.saved_seen),
                 saved_held: over(&|_, run| run.candidate.saved_held),
                 truth_saved_seen: over(&|_, run| run.truth.saved_seen),
                 truth_saved_held: over(&|_, run| run.truth.saved_held),
-                precision: over(&|_, run| Some(run.boundaries.precision)),
-                recall: over(&|_, run| Some(run.boundaries.recall)),
-                f1: over(&|_, run| Some(run.boundaries.f1)),
-                exact: over(&|_, run| Some(run.boundaries.exact)),
+                precision: over(&|_, run| run.boundaries.precision),
+                recall: over(&|_, run| run.boundaries.recall),
+                f1: over(&|_, run| run.boundaries.f1),
+                exact: over(&|_, run| run.boundaries.exact),
             });
         }
     }
@@ -590,7 +592,7 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
         let head = "Seen | Held read | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact | Wrong refused";
@@ -619,10 +621,10 @@ impl Document {
                     percent(found.saved_held),
                     percent(truth.saved_seen),
                     percent(truth.saved_held),
-                    percent(Some(edges.precision)),
-                    percent(Some(edges.recall)),
-                    percent(Some(edges.f1)),
-                    percent(Some(edges.exact)),
+                    percent(edges.precision),
+                    percent(edges.recall),
+                    percent(edges.f1),
+                    percent(edges.exact),
                     found.wrong_refused,
                     of.wrong,
                     truth.wrong_refused,
