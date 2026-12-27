@@ -136,6 +136,64 @@ impl Bytes {
     }
 }
 
+/// A coder of the bytes that come where a run stands, of which only some
+/// may come each time ([`crate::next`]): the mean of two codes, as
+/// [`Bytes`] is.
+///
+/// - one that learns: `P(b) = (seen(b) + 1/2) / s`, where `s` is the sum of
+///   `seen(b') + 1/2` over the bytes `b'` that may come this time;
+/// - one that learns nothing: each of the `k` bytes that may come costs
+///   `log2 k` bits.
+///
+/// Both add up to one over the bytes that may come, whatever they are this
+/// time, and so does their mean. Where any byte may come it is [`Bytes`]. A
+/// byte that is the only one that may come costs nothing and teaches
+/// nothing. Where what may come changes from one time to the next, what a
+/// sequence costs depends on its order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Among {
+    seen: [u32; 256],
+    spent: [f64; 2],
+}
+
+impl Default for Among {
+    fn default() -> Among {
+        Among {
+            seen: [0; 256],
+            spent: [0.0; 2],
+        }
+    }
+}
+
+impl Among {
+    fn costs(&self, byte: u8, may: impl Iterator<Item = u8>) -> [f64; 2] {
+        let (mut all, mut count) = (0.0, 0u32);
+        for one in may {
+            all += f64::from(self.seen[usize::from(one)]) + 0.5;
+            count += 1;
+        }
+        let seen = f64::from(self.seen[usize::from(byte)]) + 0.5;
+        [(all / seen).log2(), f64::from(count).log2()]
+    }
+
+    /// What a byte costs now, among those that may come, which it is one of.
+    pub fn cost(&self, byte: u8, may: impl Iterator<Item = u8>) -> f64 {
+        mean(&self.spent, &self.costs(byte, may))
+    }
+
+    /// What a byte costs now, and it is seen once more.
+    pub fn take(&mut self, byte: u8, may: impl Iterator<Item = u8>) -> f64 {
+        let costs = self.costs(byte, may);
+        let cost = mean(&self.spent, &costs);
+        if costs[1] > 0.0 {
+            self.spent = [self.spent[0] + costs[0], self.spent[1] + costs[1]];
+            let seen = &mut self.seen[usize::from(byte)];
+            *seen = seen.saturating_add(1);
+        }
+        cost
+    }
+}
+
 /// What bytes cost a [`Bytes`] that has seen nothing, from how many there
 /// are of each value: the order they come in changes nothing, so their
 /// counts say it. It is what [`Bytes::take_all`] gives, to the rounding of
@@ -506,5 +564,36 @@ mod tests {
         // A field that reads no bit has one value, which costs nothing.
         let mut none = Whole::new(0);
         assert_eq!((none.take(0), none.take(0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn bytes_that_may_come_add_up_to_one_whatever_they_are() {
+        let mut coder = Among::default();
+        let sets: [&[u8]; 4] = [b"ab", b"abcdef", b"c", b"fa"];
+        for (turn, byte) in b"aabcccfbafaca".iter().enumerate() {
+            for set in sets {
+                let costs = set.iter().map(|b| coder.cost(*b, set.iter().copied()));
+                let sum: f64 = costs.map(|cost| (-cost).exp2()).sum();
+                assert!((sum - 1.0).abs() < 1e-9, "{sum}");
+            }
+            let set = sets
+                .iter()
+                .cycle()
+                .skip(turn)
+                .find(|set| set.contains(byte));
+            let set = set.expect("a set with it");
+            let cost = coder.cost(*byte, set.iter().copied());
+            assert_eq!(coder.take(*byte, set.iter().copied()), cost);
+        }
+        // The only one that may come costs nothing, and is not learned.
+        let before = coder.clone();
+        assert_eq!(coder.take(7, [7].into_iter()), 0.0);
+        assert_eq!(coder, before);
+        // Where any byte may come it is the coder of bytes.
+        let (mut among, mut bytes) = (Among::default(), Bytes::new());
+        for byte in b"what comes next" {
+            let cost = among.take(*byte, 0..=255);
+            assert!((cost - bytes.take(*byte)).abs() < 1e-9);
+        }
     }
 }

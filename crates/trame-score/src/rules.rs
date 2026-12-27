@@ -25,6 +25,7 @@
 //! | a byte order that a value chooses | rule | known: the run chose it from values decoded before |
 //! | a parameter, and its type | rule | known: the structure above handed it |
 //! | a type parameter | rule | the type handed says what is read |
+//! | a type that reads itself, a type read from several places | rule | its fields are paid each time they are read, by the same coders |
 //!
 //! # What a field says
 //!
@@ -46,13 +47,14 @@
 //! | `valid`: `min`, `max`, `any-of` that are not constants, or of a float, of bytes | **no score** | |
 //! | `valid`: `expr` | **no score** | |
 //! | `valid` on a structure, on a `switch-on`, on numbers read in a row | **no score** | |
-//! | text (`type: str`, `strz`), in any encoding | **no score** | |
-//! | a terminator, a size with a terminator, a size with padding | **no score** | |
-//! | `repeat` as many as are there | **no score** | |
+//! | text (`type: str`) of a size, in any encoding | rule | paid as bytes: no run refuses bytes that are not in the encoding, so it determines nothing |
+//! | a size with a terminator, a size with padding | rule | paid as bytes: where the value ends in its bytes refuses none of them |
+//! | a terminator, `strz` | rule: what may come next | see below |
+//! | `repeat` as many as are there | rule: what may come next | see below |
 //! | `process`, layers, joined streams | **no score** | |
 //! | a relation: a length, a count, an offset, a checksum | **no score** | |
-//! | pieces of text: a run, a choice, what is ahead, what is not there | **no score** | |
-//! | a meaning | **no score** | |
+//! | pieces of text: a constant, a run of bytes of a set, a choice, what is ahead, what is not there | rule: what may come next | see below |
+//! | a meaning | rule | it says what the bytes are worth, and the run refuses none for it |
 //! | a type that the description does not define | **no score** | |
 //!
 //! # What an instance says
@@ -101,6 +103,39 @@
 //! core gives what it is worth where the run checks it. A float has no
 //! score either (its value is not its bits), nor bytes and text.
 //!
+//! # Text, repetitions and terminators
+//!
+//! Where a text ends, which alternative it takes, how often a piece of it
+//! comes back and where a terminator stands are not known before the bytes
+//! are read: the bytes say it. Nothing is paid for them apart. What is paid
+//! is each byte that the run looks at, among those **that may come next**
+//! there ([`crate::next`]): those with which the run goes on. A description
+//! that says one of these things is run byte by byte, and:
+//!
+//! - under the code of what the description allows, the byte costs the
+//!   logarithm of how many may come. A constant costs nothing; a byte of a
+//!   run costs the logarithm of how many its set has, with those that may
+//!   follow the run; the first byte of a choice that of how many bytes its
+//!   alternatives start with;
+//! - under the code that learns, it is paid by the coder of the place where
+//!   the run stands, among those that may come
+//!   ([`code::Among`](crate::code::Among));
+//! - a leaf costs its bytes, and a byte that no leaf has, as a separator or
+//!   a terminator, is explained when some byte may not come there;
+//! - bytes that the run steps over without a look, of a size or to the end
+//!   of the stream, are paid as they are anywhere, and so are the numbers
+//!   and the bits of a field that nothing may give up for another
+//!   ([`crate::next`]).
+//!
+//! Such a description that also has something that the run byte by byte
+//! lacks (bytes that are decoded, or that an expression makes) has no
+//! score.
+//!
+//! An alternative that has a name is a field, and what is said there is a
+//! [`Construction`](crate::Construction). One that has none, or a name that
+//! another has too, is told apart by nothing in a plan: what it says is
+//! counted in the whole description, and in no construction.
+//!
 //! # An expression anywhere else
 //!
 //! In a size, a count, the condition of a repeat, `if`, `switch-on` and
@@ -124,6 +159,7 @@ use trame_core::prim::Kind as NumberKind;
 
 use crate::Impossible;
 use crate::fit::{self, Fit, Hold};
+use crate::next::lacking;
 
 /// Why a description has no score whatever the files: it says something
 /// that the scorer has no rule for.
@@ -290,21 +326,26 @@ impl Says {
 }
 
 /// Where a description says something of the bytes of a field.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Stated<'a> {
     pub says: Says,
     /// The type that holds the field, as the tree of the library numbers
-    /// it, and the place of the field in its sequence.
+    /// it, the place of the field in its sequence, and for an alternative
+    /// of a text, its place among those of the field, and so on inwards.
     pub ty: usize,
-    pub place: usize,
+    pub place: Vec<usize>,
     pub attr: &'a Attr,
 }
 
 /// What a description says, once every thing it says has a rule.
 pub(crate) struct Said<'a> {
     /// The attributes, by the path of their fields in a plan:
-    /// `first::nested/name`.
-    places: HashMap<String, &'a Attr>,
+    /// `first::nested/name`. None for a path that several have, as the
+    /// alternatives without a name of a text have that of its field.
+    places: HashMap<String, Option<&'a Attr>>,
+    /// The paths of the alternatives of a text, and of the fields that
+    /// choose: what is read there may be given up for the next one.
+    chosen: HashSet<String>,
     /// The instances that are computed, by the same path.
     computed: HashSet<String>,
     /// The values that a `valid` allows, by the same path.
@@ -320,6 +361,10 @@ pub(crate) struct Said<'a> {
     /// The fields that are repeated to the end of their stream, by the
     /// same path, with the bytes that one element takes at least.
     to_end: HashMap<String, u64>,
+    /// Whether something is said that takes what may come next at each byte
+    /// ([`crate::next`]): text, a terminator, a repeat of as many as are
+    /// there.
+    asks: bool,
 }
 
 /// What the fields of the plan of a description pay, and what each is to
@@ -329,6 +374,12 @@ pub(crate) struct Ruled {
     /// For a whole number that sizes a field after it, what it sizes.
     pub fits: Vec<Option<Fit>>,
     pub holds: Vec<Hold>,
+    /// Whether something is said that takes what may come next at each byte
+    /// ([`crate::next`]).
+    pub asks: bool,
+    /// The fields that may be given up for another: a number is then read
+    /// byte by byte.
+    pub chosen: Vec<bool>,
 }
 
 /// Whether everything that a description says has a rule. It reads no file.
@@ -431,17 +482,42 @@ fn plain(path: &str) -> String {
     out
 }
 
+/// Whether an attribute says something that takes what may come next at
+/// each byte.
+fn asks(attr: &Attr) -> bool {
+    fn what(one: &What) -> bool {
+        match one {
+            What::Text(_) => true,
+            What::Str { zero_ended, .. } => *zero_ended,
+            What::Composite { types, .. } => types.iter().any(what),
+            What::Switch(switch) => switch.cases.iter().any(|(_, one)| what(one)),
+            What::Number(_)
+            | What::Bits { .. }
+            | What::Magic(_)
+            | What::Bytes
+            | What::User { .. }
+            | What::TypeParam(_)
+            | What::Opaque => false,
+        }
+    }
+    what(&attr.what)
+        || matches!(attr.extent, Some(Extent::Terminated(_)))
+        || matches!(attr.repeat, Some(Repeat::Many { .. }))
+}
+
 impl<'a> Said<'a> {
     pub(crate) fn of(library: &'a Library) -> Result<Said<'a>, Unscored> {
         let tree = Tree::new(library);
         let mut said = Said {
             places: HashMap::new(),
+            chosen: HashSet::new(),
             computed: HashSet::new(),
             allowed: HashMap::new(),
             stated: Vec::new(),
             fits: HashMap::new(),
             own: HashSet::new(),
             to_end: HashMap::new(),
+            asks: false,
         };
         let Some(&first) = tree.roots().first() else {
             return Ok(said);
@@ -490,24 +566,13 @@ impl<'a> Said<'a> {
                 None => format!("_unnamed{place}"),
             };
             let path = format!("{at}/{name}");
-            let before = &ty.seq[..place];
-            self.attr(attr, before, &path)?;
-            if let Some(allowed) = allowed(tree, index, attr, &path)? {
-                self.allowed.insert(path.clone(), allowed);
-            }
-            let said = [
-                (matches!(attr.what, What::Magic(_)), Says::Contents),
-                (attr.valid.is_some(), Says::Valid),
-            ];
-            for (_, says) in said.into_iter().filter(|(said, _)| *said) {
-                let stated = Stated {
-                    says,
-                    ty: index,
-                    place,
-                    attr,
-                };
-                self.stated.push((path.clone(), stated));
-            }
+            let stated = Stated {
+                says: Says::Valid,
+                ty: index,
+                place: vec![place],
+                attr,
+            };
+            self.field(tree, stated, &ty.seq[..place], &path)?;
             if let Some(fit) = Fit::of(tree, index, place) {
                 self.fits.insert(path.clone(), fit);
             }
@@ -519,7 +584,6 @@ impl<'a> Said<'a> {
                 self.to_end
                     .insert(path.clone(), fit::round(tree, index, attr));
             }
-            self.places.insert(path, attr);
         }
         for instance in &ty.instances {
             let path = format!("{at}/{}", instance.id);
@@ -541,27 +605,66 @@ impl<'a> Said<'a> {
         Ok(())
     }
 
+    /// A field of a sequence or an alternative of a text, whose path is
+    /// `path`: what is said there, then in the alternatives that it holds.
+    fn field(
+        &mut self,
+        tree: &Tree<'a>,
+        here: Stated<'a>,
+        before: &'a [Attr],
+        path: &str,
+    ) -> Result<(), Unscored> {
+        let attr = here.attr;
+        self.attr(attr, before, path)?;
+        self.asks |= asks(attr);
+        // The path of another: nothing is said of what it is.
+        let alone = !self.places.contains_key(path);
+        self.places.insert(path.to_string(), alone.then_some(attr));
+        if let Some(allowed) = allowed(tree, here.ty, attr, path)? {
+            self.allowed.insert(path.to_string(), allowed);
+        }
+        let said = [
+            (matches!(attr.what, What::Magic(_)), Says::Contents),
+            (attr.valid.is_some(), Says::Valid),
+        ];
+        for (_, says) in said.into_iter().filter(|(said, _)| *said) {
+            let stated = Stated {
+                says,
+                ..here.clone()
+            };
+            self.stated.push((path.to_string(), stated));
+        }
+        let What::Text(Text::Choice(alternatives)) = &attr.what else {
+            return Ok(());
+        };
+        self.chosen.insert(path.to_string());
+        let holder = path.rsplit_once('/').map_or(path, |(holder, _)| holder);
+        for (place, alternative) in alternatives.iter().enumerate() {
+            let path = match &alternative.id {
+                Some(id) => format!("{holder}/{id}"),
+                None => path.to_string(),
+            };
+            self.chosen.insert(path.clone());
+            let mut stated = here.clone();
+            stated.place.push(place);
+            stated.attr = alternative;
+            self.field(tree, stated, before, &path)?;
+        }
+        Ok(())
+    }
+
     fn attr(&self, attr: &'a Attr, before: &[Attr], at: &str) -> Result<(), Unscored> {
-        self.what(&attr.what, false, at)?;
+        self.what(&attr.what, before, false, at)?;
         match &attr.extent {
             None => {}
+            // The size is known, and so is the end of the stream. Where the
+            // value ends in its bytes refuses none of them.
             Some(Extent::Sized {
-                size,
-                terminator,
-                pad_right,
-            }) => {
-                match size {
-                    // Known, and so is the end of the stream.
-                    Size::Bytes(_) | Size::ToEnd => {}
-                }
-                if terminator.is_some() {
-                    return Err(no("a size with a terminator", at));
-                }
-                if pad_right.is_some() {
-                    return Err(no("a size with padding (`pad-right`)", at));
-                }
-            }
-            Some(Extent::Terminated(_)) => return Err(no("a terminator", at)),
+                size: Size::Bytes(_) | Size::ToEnd,
+                terminator: _,
+                pad_right: _,
+            }) => {}
+            Some(Extent::Terminated(_)) => {}
         }
         match &attr.process {
             None => {}
@@ -599,10 +702,7 @@ impl<'a> Said<'a> {
             None => {}
             // Known: a count, the end of the stream, and a condition on the
             // element that was decoded.
-            Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Until(_)) => {}
-            Some(Repeat::Many { .. }) => {
-                return Err(no("a repeat of as many as are there", at));
-            }
+            Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Until(_) | Repeat::Many { .. }) => {}
         }
         if let Some(relation) = &attr.relation {
             let what = match relation.of.first() {
@@ -637,35 +737,35 @@ impl<'a> Said<'a> {
         if attr.joined.is_some() {
             return Err(no("joined streams", at));
         }
-        if attr.means.is_some() {
-            return Err(no("a meaning", at));
-        }
-        // `if`, `parent`: known. The name, the name of an enum and evidence
-        // say nothing of the bytes.
+        // `if`, `parent`: known. The name, the name of an enum, a meaning and
+        // evidence say nothing of the bytes.
         Ok(())
     }
 
     /// What a field is. `case`: it is one case of a `switch-on`.
-    fn what(&self, what: &'a What, case: bool, at: &str) -> Result<(), Unscored> {
+    fn what(&self, what: &'a What, before: &[Attr], case: bool, at: &str) -> Result<(), Unscored> {
         match what {
             What::Magic(_) if case => Err(no("`contents` as a case of a `switch-on`", at)),
             What::Magic(_) | What::Bytes | What::Bits { .. } | What::Opaque => Ok(()),
             What::Number(Number::Exact(_) | Number::Default { .. }) => Ok(()),
-            What::Str { .. } => Err(no("text (`type: str`)", at)),
+            What::Str { .. } => Ok(()),
             // Its arguments are known. The type is one that is read, and is
             // looked at as such.
             What::User { .. } | What::TypeParam(_) => Ok(()),
             What::Composite { types, .. } => {
-                types.iter().try_for_each(|one| self.what(one, case, at))
+                let mut types = types.iter();
+                types.try_for_each(|one| self.what(one, before, case, at))
             }
             What::Switch(switch) => {
                 let mut cases = switch.cases.iter();
-                cases.try_for_each(|(_, one)| self.what(one, true, at))
+                cases.try_for_each(|(_, one)| self.what(one, before, true, at))
             }
-            What::Text(Text::Run { .. }) => Err(no("text: a run of bytes of a set", at)),
-            What::Text(Text::Choice(_)) => Err(no("text: a choice", at)),
-            What::Text(Text::Ahead(_)) => Err(no("text: what is ahead", at)),
-            What::Text(Text::Not(_)) => Err(no("text: what is not there", at)),
+            What::Text(Text::Run { .. }) => Ok(()),
+            What::Text(Text::Choice(alternatives)) => {
+                let mut alternatives = alternatives.iter();
+                alternatives.try_for_each(|one| self.attr(one, before, at))
+            }
+            What::Text(Text::Ahead(one) | Text::Not(one)) => self.what(one, before, case, at),
         }
     }
 
@@ -677,7 +777,12 @@ impl<'a> Said<'a> {
             pay: Vec::new(),
             fits: Vec::new(),
             holds: Vec::new(),
+            asks: self.asks,
+            chosen: Vec::new(),
         };
+        if let Some((what, rule)) = lacking(&lowered.plan).filter(|_| self.asks) {
+            return Err(no(format!("{what} with text"), rule));
+        }
         for (path, field) in fields {
             let pay = self.pay(path, &field.reading)?;
             let plain = plain(path);
@@ -696,13 +801,15 @@ impl<'a> Said<'a> {
                     .map_or(Hold::Same, |least| Hold::ToEnd(*least)),
                 _ => Hold::Same,
             });
+            ruled.chosen.push(self.chosen.contains(&plain));
             ruled.pay.push(pay);
         }
         Ok(ruled)
     }
 
     /// The fields of a plan that one thing said is about, and what each
-    /// would pay were it not said.
+    /// would pay were it not said: none where the plan does not tell the
+    /// field from another.
     pub(crate) fn without(
         &self,
         lowered: &Lowered,
@@ -711,7 +818,8 @@ impl<'a> Said<'a> {
     ) -> Result<Vec<(usize, Pay)>, Unscored> {
         let paths = lowered.plan.fields.iter();
         let fields = paths.zip(&lowered.fields).enumerate();
-        let its = fields.filter(|(_, (path, _))| plain(path) == at);
+        let told = matches!(self.places.get(at), Some(Some(_)));
+        let its = fields.filter(|(_, (path, _))| told && plain(path) == at);
         its.map(|(index, (path, field))| {
             let pay = self.pay_as(path, &field.reading, Some(says))?;
             Ok((index, pay))
@@ -749,12 +857,15 @@ impl<'a> Said<'a> {
             Reading::Opaque | Reading::Found => {
                 return Err(no("a type that the description does not define", path));
             }
-            Reading::Text { .. } => return Err(no("text", path)),
-            Reading::Means(_) => return Err(no("a meaning", path)),
             Reading::Number(_)
             | Reading::Bits { .. }
             | Reading::Column { .. }
-            | Reading::Bytes(_) => *place.ok_or_else(unknown)?,
+            | Reading::Text { .. }
+            | Reading::Means(_)
+            | Reading::Bytes(_) => match place.ok_or_else(unknown)? {
+                Some(attr) => attr,
+                None => return Ok(Pay::Read),
+            },
         };
         let constant = matches!(attr.what, What::Magic(_)) && without != Some(Says::Contents);
         let valid = attr.valid.as_ref();
@@ -763,7 +874,7 @@ impl<'a> Said<'a> {
         let allowed = allowed.filter(|_| without != Some(Says::Valid));
         let equal = valid.and_then(|valid| valid.eq.as_ref());
         match reading {
-            Reading::Bytes(_) if constant => Ok(Pay::Fixed),
+            Reading::Bytes(_) | Reading::Text { .. } if constant => Ok(Pay::Fixed),
             Reading::Number(of) if equal.is_some() => match of.kind() {
                 NumberKind::Unsigned | NumberKind::Signed => Ok(Pay::Fixed),
                 NumberKind::Float => Err(no("`valid/eq` on a float", path)),
