@@ -11,6 +11,7 @@ use trame_bench::battery::rng::Rng;
 use trame_bench::battery::say::{constant, named, to_end};
 use trame_bench::battery::table::{DEVELOPMENT, Entry};
 use trame_core::model::{Switch, Type, What};
+use trame_core::plan::Rule;
 use trame_core::write::Put;
 use trame_testing::tag;
 
@@ -120,6 +121,51 @@ fn no_case_of_a_switch_of_a_truth_is_written_twice() {
     for (at, body) in bodies.iter().enumerate() {
         assert!(!bodies[..at].contains(body), "{body:?}");
     }
+}
+
+/// What the truth of a format reads, without the names that it gives to
+/// its types and to its fields: the rules of its plan, each by its slots,
+/// its body and what it gives.
+fn unnamed(format: &Format) -> Vec<String> {
+    let plan = &format.reader().lowered().plan;
+    let rule = |rule: &Rule| {
+        format!(
+            "{} {} {:?} {:?}",
+            rule.params, rule.slots, rule.body, rule.gives
+        )
+    };
+    plan.rules.iter().map(rule).collect()
+}
+
+#[tag(slow)]
+#[test]
+fn no_two_truths_of_the_battery_are_the_same() {
+    let formats: Vec<Format> = (DEVELOPMENT.iter())
+        .map(|entry| entry.format().unwrap())
+        .collect();
+    assert_eq!(formats.len(), 50);
+    for (at, format) in formats.iter().enumerate() {
+        for other in &formats[..at] {
+            let about = format!("{} and {}", other.name, format.name);
+            // Not as they are written, and not with other names for the
+            // same things either.
+            assert_ne!(other.truth, format.truth, "{about}");
+            assert_ne!(unnamed(other), unnamed(format), "{about}");
+        }
+    }
+    // The same format drawn again is the same, and so is the same
+    // structure under other names: the comparison sees through names.
+    let again = DEVELOPMENT[0].format().unwrap();
+    assert_eq!(unnamed(&again), unnamed(&formats[0]));
+    let one = |names: [&str; 3]| {
+        let rest = to_end(named(names[2], What::Bytes));
+        let seq = vec![constant(names[1], b"ab"), rest];
+        let piece = Piece::of(seq, |_| Ok(Vec::new()));
+        Format::of(names[0].into(), (Family::Plain, 1, 9), piece).unwrap()
+    };
+    let (first, second) = (one(["one", "magic", "rest"]), one(["two", "start", "all"]));
+    assert_ne!(first.truth, second.truth);
+    assert_eq!(unnamed(&first), unnamed(&second));
 }
 
 #[test]
