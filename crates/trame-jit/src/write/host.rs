@@ -156,6 +156,10 @@ impl Drop for Running<'_> {
 
 impl Run for Running<'_> {
     fn structure(&self, host: &mut dyn Host, one: Entered) -> Option<Result<Stood, Refused>> {
+        // The code counts places in a signed word, and adds to them: one
+        // that is past what that holds is left to the reference, which says
+        // why nothing stands there.
+        i64::try_from(one.stood.at).ok()?;
         let state = self.state.get();
         // SAFETY: the state is that of this run, which one thread has, and no
         // reference to it is alive: the functions below that call the host,

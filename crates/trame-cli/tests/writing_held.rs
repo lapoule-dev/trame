@@ -405,6 +405,26 @@ fn what_stands_or_ends_past_the_last_place_of_a_file_is_refused() {
     holds(&far(lines));
 }
 
+/// A structure that stands so far is written by the reference, whichever
+/// engine writes the others: code counts places in a signed word, where the
+/// end of what stands at the last ones would be before their start.
+#[test]
+fn a_structure_that_stands_past_the_last_place_of_a_file_is_refused_by_every_engine() {
+    let lines = "
+        P {pos: n, type: e}}, E => {n: 9, x: {v: 1}} => 00000000000000090001
+        => {n: HALF, x: {v: 1}} => x.v: 9223372036854775799 bytes that no value says: MOST
+        => {n: 9223372036854775808, x: {v: 1}} => x.v: 9223372036854775800 bytes that no value says: MOST
+        => {n: 18446744073709551614, x: {v: 1}} => x.v: 18446744073709551606 bytes that no value says: MOST
+        => {n: FAR, x: {v: 1}} => x.v: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, type: g}}, types: {g: {seq: [{id: v, type: b3}]}} => {n: FAR, x: {v: 1}} => x.v: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, type: g}}, types: {g: {seq: [{id: w, type: u2, repeat: expr, repeat-expr: 2}]}} => {n: FAR, x: {w: [1, 2]}} => x.w: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, type: g}}, types: {g: {seq: [{id: w, type: e}]}, e: {seq: [{id: v, type: u1}]}} => {n: FAR, x: {w: {v: 1}}} => x.w.v: 18446744073709551607 bytes that no value says: MOST
+        ## With the byte that nothing says in what has a size there.
+        P {pos: n, type: g}}, types: {g: {seq: [{id: w, size: 2, type: e}]}, e: {seq: [{id: v, type: u1}]}} => {n: FAR, x: {w: {v: 1}}} => x.w: 18446744073709551608 bytes that no value says: MOST
+        ";
+    holds(&far(lines));
+}
+
 /// Lines about what stands far, as they are written short: P is a number
 /// with what stands at the position that it says, E and G are a type of one
 /// byte and one of none.

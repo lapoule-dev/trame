@@ -241,6 +241,33 @@ fn what_the_window_has_is_not_written_over() {
     }
 }
 
+/// Code counts places in a signed word, and adds to them: a structure that
+/// stands past what that holds is left to the reference, which refuses in its
+/// words what would end past the last place of a file.
+#[test]
+fn a_structure_that_stands_past_a_signed_word_is_left_to_the_reference() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be}, seq: [{id: n, type: u8}], \
+         instances: {x: {pos: n, type: e}}, types: {e: {seq: [{id: v, type: u1}]}}}",
+    );
+    let file = |n: i128| {
+        let x = map(&[("v", Put::Int(1))]);
+        map(&[("n", Put::Int(n)), ("x", x)])
+    };
+    let near = bytes(&both, &file(9)).unwrap();
+    assert_eq!(near, [0, 0, 0, 0, 0, 0, 0, 9, 0, 1]);
+    assert_eq!(bytes(&both, &file(i128::from(i64::MAX))), None);
+    let past = i128::from(i64::MAX) + 1;
+    for n in [past, i128::from(u64::MAX) - 1, i128::from(u64::MAX)] {
+        let reference = both.writer().make(&file(n), None).unwrap_err();
+        let code = both.writer().with_code(&both.program);
+        let by_code = code.make(&file(n), None).unwrap_err();
+        assert_eq!(by_code.refused, reference.refused, "{n}");
+        let why = format!("{:?}", reference.refused);
+        assert!(why.contains("x.v") && why.contains("bytes that no value says"));
+    }
+}
+
 /// Code writes a long list of numbers with no look at each of them, but for
 /// one that is named, or when each is written in its turn.
 #[test]
