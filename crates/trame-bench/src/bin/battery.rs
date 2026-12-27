@@ -29,6 +29,11 @@
 //! table from a document on its standard input. Neither says anything of
 //! the time or of the machine.
 //!
+//! A search that fails, or a truth or a candidate that the scorer gives no
+//! score, is told in the document with why, and nothing is counted in its
+//! place: the other runs are done, each is named on standard error, and
+//! the command ends with a failure.
+//!
 //! The sealed battery is drawn, written and measured only when it is asked
 //! for by name, and the output then says that it was opened.
 
@@ -175,20 +180,24 @@ fn list(battery: Battery, only: Option<&str>, files: usize) -> String {
     lines.join("\n") + "\n"
 }
 
+/// What a command prints, and what it could not measure: the second is
+/// told apart, and makes the command fail.
+type Told = (String, Vec<String>);
+
 fn json(document: &Document) -> Result<String, String> {
     let text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
     Ok(text + "\n")
 }
 
-fn run(args: &[String]) -> Result<String, String> {
+fn run(args: &[String]) -> Result<Told, String> {
     let asked = asked(args)?;
     let battery = asked.battery.unwrap_or(Battery::Development);
     let only = asked.only.as_deref();
     match (asked.command.as_str(), &asked.out) {
-        ("list", None) => Ok(list(battery, only, asked.files)),
+        ("list", None) => Ok((list(battery, only, asked.files), Vec::new())),
         ("write", Some(out)) => {
             let written = written::write(Path::new(out), battery, only, batch::cores())?;
-            Ok(written.told(battery))
+            Ok((written.told(battery), Vec::new()))
         }
         ("run", Some(out)) => {
             let how = run::Asked {
@@ -200,10 +209,11 @@ fn run(args: &[String]) -> Result<String, String> {
                 only: asked.only.clone(),
             };
             let document = run::run(Path::new(out), battery, &how)?;
-            match asked.table {
-                true => Ok(document.table()),
-                false => json(&document),
-            }
+            let text = match asked.table {
+                true => document.table(),
+                false => json(&document)?,
+            };
+            Ok((text, document.failures()))
         }
         ("table", None) => {
             let mut text = String::new();
@@ -211,7 +221,7 @@ fn run(args: &[String]) -> Result<String, String> {
             read.map_err(|error| format!("standard input: {error}"))?;
             let document: Document =
                 serde_json::from_str(&text).map_err(|error| format!("not a document: {error}"))?;
-            Ok(document.table())
+            Ok((document.table(), document.failures()))
         }
         _ => Err(USAGE.to_string()),
     }
@@ -220,9 +230,15 @@ fn run(args: &[String]) -> Result<String, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok(text) => {
+        Ok((text, unmeasured)) => {
             print!("{text}");
-            ExitCode::SUCCESS
+            for one in &unmeasured {
+                eprintln!("not measured: {one}");
+            }
+            match unmeasured.is_empty() {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            }
         }
         Err(error) => {
             eprintln!("{error}");
