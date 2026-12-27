@@ -113,7 +113,7 @@ fn only_what_passes_the_counts_too_is_above_the_bound() {
     let line = &lines(&with(29.0), &[5])[0];
     assert_eq!(
         (line.greatest, line.above, line.surprise),
-        (Some(30.0), [3, 2, 1], 1.0)
+        (Some(30.0), [4, 3, 1], 1.0)
     );
 }
 
@@ -202,7 +202,7 @@ fn formats() -> Vec<Of> {
         of("a_2", &|| {
             let more = [6.0, -1.0, 30.0];
             vec![
-                one("a field dropped", "a_2/x", &[7.0, -9.0]),
+                one("a field dropped", "a_2/x", &[2.0, 9.0]),
                 one("a field dropped", "a_2/y", &more),
             ]
         }),
@@ -224,9 +224,10 @@ fn the_greatest_of_a_draw_is_held_against_the_bound() {
     };
     let any = line(ANY, Chance::Uniform);
     assert_eq!((any.formats, any.descriptions, any.read_none), (2, 8, 5));
-    // Two draws of the first format have some, and three of the second.
+    // Two draws of the first format have some, and three of the second,
+    // where each of the two descriptions has the most of a draw.
     assert_eq!((any.draws, any.nothing), (2 * DRAWS, 2 * DRAWS - 5));
-    assert_eq!((any.greatest, any.above), (Some(30.0), [3, 2, 1]));
+    assert_eq!((any.greatest, any.above), (Some(30.0), [4, 3, 1]));
     assert!(any.bound && any.surprise < RARE);
     let truth = line(TRUTH, Chance::Uniform);
     assert_eq!(
@@ -250,7 +251,7 @@ fn the_greatest_of_a_draw_is_held_against_the_bound() {
         "a_2, 5 seen, uniform: a field dropped at a_2/y has 30.0 bits of \"evidence, seen\", ";
     assert!(one.starts_with(told), "{one}");
     assert!(
-        all.starts_with("all the formats, 5 seen, uniform: 2 of 40 draws are above 5 bits"),
+        all.starts_with("all the formats, 5 seen, uniform: 3 of 40 draws are above 5 bits"),
         "{all}"
     );
     assert_eq!(faults(&formats[..1], &[5]), Vec::<String>::new());
@@ -359,9 +360,9 @@ fn an_evidence_above_the_bound_makes_the_command_fail() {
         error.starts_with("above the bound: a_2, 5 seen, uniform: "),
         "{error}"
     );
-    let told = "| any description | 5 | uniform | evidence, seen | yes | 2 | 8 | 5 | 40 | 35 | 30.0 | 3 | 2 | 1 | ";
+    let told = "| any description | 5 | uniform | evidence, seen | yes | 2 | 8 | 5 | 40 | 35 | 30.0 | 4 | 3 | 1 | ";
     assert!(above.table().contains(told), "{}", above.table());
-    let told = "| any description | 5 | shuffled | evidence, seen | no | 2 | 8 | 5 | 40 | 35 | 30.0 | 3 | 2 | 1 | - |";
+    let told = "| any description | 5 | shuffled | evidence, seen | no | 2 | 8 | 5 | 40 | 35 | 30.0 | 4 | 3 | 1 | - |";
     assert!(above.table().contains(told));
     assert!(above.table().contains("from the seed 0xabc"));
     let told = "| a_2 | 5 | uniform | evidence, seen | 30.0 | 0.0 | a field dropped | a_2/y | ";
