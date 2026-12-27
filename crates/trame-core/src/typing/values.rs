@@ -21,6 +21,9 @@ enum Takes {
     TwoWholes,
     /// The name of an encoding, written out.
     Encoding,
+    /// The key of a map or the number of an element, in the tree of a
+    /// syntax.
+    Key,
 }
 
 impl Takes {
@@ -30,6 +33,7 @@ impl Takes {
             Takes::Whole => "a whole number",
             Takes::MaybeWhole => "a whole number or nothing",
             Takes::TwoWholes => "two whole numbers",
+            Takes::Key => "a string or a whole number",
             Takes::Encoding => "a string",
         }
     }
@@ -425,6 +429,9 @@ impl<'a> Typing<'a> {
             (Kind::Float | Kind::Bool | Kind::Enum(_), "to_i") => (Takes::Nothing, Kind::Int),
             (Kind::Stream, "size" | "pos") => (Takes::Nothing, Kind::Int),
             (Kind::Stream, "eof") => (Takes::Nothing, Kind::Bool),
+            // In the tree of a syntax: whether a map has a key, or a list
+            // an element of that number.
+            (Kind::Stream, "has") => (Takes::Key, Kind::Bool),
             _ => {
                 return Err(Wrong::NoMethod {
                     name: name.to_string(),
@@ -437,6 +444,7 @@ impl<'a> Typing<'a> {
             (Takes::Whole | Takes::MaybeWhole, [one]) => one.is_whole(),
             (Takes::TwoWholes, [one, other]) => one.is_whole() && other.is_whole(),
             (Takes::Encoding, [one]) => matches!(one, Kind::Str | Kind::Unknown),
+            (Takes::Key, [one]) => one.is_whole() || matches!(one, Kind::Str | Kind::Unknown),
             _ => false,
         };
         if !fits {

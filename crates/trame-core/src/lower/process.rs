@@ -72,7 +72,9 @@
 //! streams too and the codec has files made so, as gzip does. A codec that
 //! a value chooses is a number that the run works out, as it does a key, and
 //! where the value is that of no case there is no match. What is
-//! refused under a layer is a bit field, and a layer that is a syntax.
+//! refused under a layer is a bit field. A layer that is a syntax gives a
+//! tree and no bytes: what is said of it is written first as what reads it
+//! (`trees`), and one that is still there is refused by name.
 
 use crate::expr::Expr;
 use crate::model::{self, Attr, Coding, Extent, Process, Switch, What};

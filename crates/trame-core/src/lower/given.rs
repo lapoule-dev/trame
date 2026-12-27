@@ -473,7 +473,7 @@ pub(super) fn each_placed(ty: &mut Type, on: &mut dyn FnMut(Option<usize>, &mut 
 }
 
 /// Goes through the expressions of a field.
-fn each_of(attr: &mut Attr, on: &mut dyn FnMut(&mut Expr)) {
+pub(super) fn each_of(attr: &mut Attr, on: &mut dyn FnMut(&mut Expr)) {
     let mut todo = vec![&mut attr.what];
     while let Some(what) = todo.pop() {
         match what {

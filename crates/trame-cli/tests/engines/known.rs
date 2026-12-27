@@ -4,7 +4,6 @@
 use trame_cli::{Engine, Making, Parser, given};
 use trame_core::model::{Library, known};
 use trame_testing::files::sample;
-use trame_testing::model::refused;
 use trame_testing::tables::bytes;
 
 /// A structure, by its name.
@@ -101,19 +100,17 @@ fn composites_are_read() {
     );
 }
 
-/// The texts are read and written with the texts (`making_texts`). A layer
-/// that is a syntax gives a tree and no bytes: nothing reads one yet.
+/// The texts are read and written with the texts (`making_texts`), and the
+/// record under a layer that is a syntax is read with such layers
+/// (`syntax_layers`): nothing writes one yet.
 #[test]
-fn the_only_one_that_no_engine_reads_has_a_syntax_for_a_layer() {
+fn every_one_is_read() {
     let read = ["png", "part known", "names", "lists", "records"];
     let texts = ["json", "yaml", "lines"];
+    let layers = ["record in json"];
     for (name, library) in known::all() {
-        match name {
-            "record in json" => assert_eq!(
-                refused(&library),
-                ["record_in_json/document: enrich/layer that is json"]
-            ),
-            name => assert!(read.contains(&name) || texts.contains(&name), "{name}"),
-        }
+        assert!(Parser::new(&library, Engine::Reference).is_ok(), "{name}");
+        let known = [&read[..], &texts, &layers].concat();
+        assert!(known.contains(&name), "{name}");
     }
 }
