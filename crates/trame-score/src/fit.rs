@@ -2,7 +2,8 @@
 //! fit in what is left of its stream.
 //!
 //! A run refuses a size that goes past the end of its stream, a size below
-//! nothing, and elements that are not all there. A whole number that such a
+//! nothing, and elements that are not all there. A count below nothing is
+//! not refused: it is a count of no element. A whole number that such a
 //! size or such a count is made of is therefore not any value of its
 //! width: it is one of those for which what it sizes fits. The decoder
 //! knows which they are when it gets to the number, since it knows how
@@ -24,7 +25,9 @@
 //! are those for which the bytes sized, `s`, are such that
 //!
 //! - `s` is not below nothing, and with the least that the fields between
-//!   the two and the fields after take, it is not more than `left`;
+//!   the two and the fields after take, it is not more than `left`. Every
+//!   number whose count is below nothing sizes nothing, and is counted
+//!   wherever nothing may be sized;
 //! - where the sequence is that of the first type, nothing may be left
 //!   after it, since a file that is not read to its end has no score:
 //!   with the most that the other fields take, `s` is not less than what
@@ -266,6 +269,9 @@ pub struct Fit {
     plus: i128,
     unit: u64,
     exact: bool,
+    /// Whether it counts elements: a count below nothing is none of them,
+    /// and a size below nothing is refused.
+    counts: bool,
     /// What the fields between the two take, and those after.
     between: Takes,
     after: Takes,
@@ -308,12 +314,23 @@ impl Fit {
             plus,
             unit,
             exact: true,
+            counts: false,
             between: Takes::NOTHING,
             after: Takes::NOTHING,
             low,
             high,
             allowed: None,
         })
+    }
+
+    /// The same, where the number says how many elements of `unit` bytes
+    /// follow it: below nothing it says that there is none, where a size
+    /// below nothing is refused.
+    pub fn counting(self) -> Fit {
+        Fit {
+            counts: true,
+            ..self
+        }
     }
 
     /// The same, where the fields of its sequence take so many bytes
@@ -372,14 +389,14 @@ impl Fit {
                         ..
                     }),
                     None,
-                ) => affine(size, name).map(|by| (by, 1, true)),
+                ) => affine(size, name).map(|by| (by, 1, true, false)),
                 (_, Some(Repeat::Times(count))) => affine(count, name).and_then(|by| {
                     let one = element(tree, ty, sized, 0);
-                    (one.least > 0).then_some((by, one.least, one.is_exact()))
+                    (one.least > 0).then_some((by, one.least, one.is_exact(), true))
                 }),
                 _ => None,
             };
-            let Some(((times, plus), unit, exact)) = found else {
+            let Some(((times, plus), unit, exact, counts)) = found else {
                 continue;
             };
             if times < 1 {
@@ -390,6 +407,7 @@ impl Fit {
                 plus,
                 unit,
                 exact,
+                counts,
                 between: all(tree, ty, &seq[place + 1..at], 0),
                 after: all(tree, ty, &seq[at + 1..], 0),
                 low,
@@ -408,6 +426,10 @@ impl Fit {
     /// The values for which what is sized takes from `least` to `most`
     /// bytes: the first and the last, when there is one.
     fn values(&self, least: i128, most: i128) -> Option<(i128, i128)> {
+        // Nothing fits where not even nothing does.
+        if most < 0 {
+            return None;
+        }
         let unit = i128::from(self.unit);
         // So many units: all of those that are whole, when the bytes are
         // taken exactly.
@@ -415,7 +437,11 @@ impl Fit {
             true => (ceil(least.max(0), unit), floor(most, unit)),
             false => (0, floor(most, unit)),
         };
-        let first = ceil(first.checked_sub(self.plus)?, self.times).max(self.low);
+        let first = match self.counts && first <= 0 {
+            // Any count below nothing is that of no element.
+            true => self.low,
+            false => ceil(first.checked_sub(self.plus)?, self.times).max(self.low),
+        };
         let last = floor(last.checked_sub(self.plus)?, self.times).min(self.high);
         (first <= last).then_some((first, last))
     }
@@ -511,6 +537,7 @@ mod tests {
             plus,
             unit: 1,
             exact: true,
+            counts: false,
             between,
             after,
             low: 0,
@@ -563,6 +590,33 @@ mod tests {
         assert_eq!(count(true).count(10, Tail::Nothing, false), 0);
         // Elements of four bytes at least: nothing says how many fill it.
         assert_eq!(count(false).count(12, Tail::Nothing, false), 4);
+        // A count that is the number less two: nothing, one and two are no
+        // element, where such sizes are refused; and none of them fills
+        // four bytes.
+        let less = |counts: bool| Fit {
+            plus: -2,
+            counts,
+            ..count(true)
+        };
+        assert_eq!(less(false).count(9, Tail::Any, false), 3);
+        assert_eq!(less(true).count(9, Tail::Any, false), 5);
+        assert!(less(true).has(0, 9, Tail::Any));
+        assert!(!less(false).has(0, 9, Tail::Any));
+        assert_eq!(less(true).count(4, Tail::Nothing, false), 1);
+        assert_eq!(less(true).count(0, Tail::Nothing, false), 3);
+        // With a sign: the numbers below nothing are no element either.
+        let signed = Fit {
+            low: -128,
+            high: 127,
+            ..less(true)
+        };
+        assert_eq!(signed.count(9, Tail::Any, false), 133);
+        // Where two bytes come between, and there is one: nothing fits.
+        let around = Fit {
+            between: Takes::exactly(2),
+            ..less(true)
+        };
+        assert_eq!(around.count(1, Tail::Any, false), 0);
     }
 
     #[test]
