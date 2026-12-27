@@ -96,6 +96,8 @@ use trame_core::model::{
 };
 use trame_core::prim::Kind as NumberKind;
 
+use crate::Impossible;
+
 /// Why a description has no score whatever the files: it says something
 /// that the scorer has no rule for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -116,6 +118,58 @@ impl fmt::Display for Unscored {
 
 impl std::error::Error for Unscored {}
 
+/// Why a description has no score on files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub enum NoScore {
+    /// It says something that the scorer has no rule for: so it is
+    /// whatever the files.
+    Unscored(Unscored),
+    /// It is not possible on the files seen.
+    Impossible(Impossible),
+}
+
+impl fmt::Display for NoScore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoScore::Unscored(why) => why.fmt(f),
+            NoScore::Impossible(why) => why.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for NoScore {}
+
+impl From<Unscored> for NoScore {
+    fn from(why: Unscored) -> NoScore {
+        NoScore::Unscored(why)
+    }
+}
+
+impl From<Impossible> for NoScore {
+    fn from(why: Impossible) -> NoScore {
+        NoScore::Impossible(why)
+    }
+}
+
+impl NoScore {
+    /// Why the description is not possible on the files, when that is why
+    /// it has no score.
+    pub fn impossible(&self) -> Option<&Impossible> {
+        match self {
+            NoScore::Impossible(why) => Some(why),
+            NoScore::Unscored(_) => None,
+        }
+    }
+
+    /// What the scorer has no rule for, when that is why there is no score.
+    pub fn unscored(&self) -> Option<&Unscored> {
+        match self {
+            NoScore::Unscored(why) => Some(why),
+            NoScore::Impossible(_) => None,
+        }
+    }
+}
+
 fn no(construct: impl Into<String>, at: &str) -> Unscored {
     Unscored {
         construct: construct.into(),
@@ -133,7 +187,7 @@ pub(crate) enum Pay {
 }
 
 /// What a description says, once every thing it says has a rule.
-struct Said<'a> {
+pub(crate) struct Said<'a> {
     /// The attributes, by the path of their fields in a plan:
     /// `first::nested/name`.
     places: HashMap<String, &'a Attr>,
@@ -150,6 +204,11 @@ pub fn ruled(library: &Library) -> Result<(), Unscored> {
         // when it is scored.
         Err(_) => Ok(()),
     }
+}
+
+/// What each field of the plan of a description pays.
+pub(crate) fn rules(library: &Library, lowered: &Lowered) -> Result<Vec<Pay>, Unscored> {
+    Said::of(library)?.rules(lowered)
 }
 
 /// The name of a node of an expression.
@@ -191,7 +250,7 @@ fn plain(path: &str) -> String {
 }
 
 impl<'a> Said<'a> {
-    fn of(library: &'a Library) -> Result<Said<'a>, Unscored> {
+    pub(crate) fn of(library: &'a Library) -> Result<Said<'a>, Unscored> {
         let tree = Tree::new(library);
         let mut said = Said {
             places: HashMap::new(),
@@ -402,7 +461,7 @@ impl<'a> Said<'a> {
     }
 
     /// What each field of a plan pays.
-    fn rules(&self, lowered: &Lowered) -> Result<Vec<Pay>, Unscored> {
+    pub(crate) fn rules(&self, lowered: &Lowered) -> Result<Vec<Pay>, Unscored> {
         let paths = lowered.plan.fields.iter();
         let fields = paths.zip(&lowered.fields);
         fields

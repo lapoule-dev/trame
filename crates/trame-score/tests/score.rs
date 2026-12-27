@@ -7,12 +7,22 @@ use trame_core::expr::Expr;
 use trame_core::model::{Attr, Enum, Evidence, Instance, InstanceBody, Library, Type, Valid, What};
 use trame_core::prim::Order;
 use trame_score::code::{Bytes, length_bits};
-use trame_score::{Files, Impossible, Score, Why, description_bits, null, score, score_on};
+use trame_score::{
+    Files, Impossible, NoScore, Score, Why, description_bits, null, score, score_on,
+};
 use trame_testing::drawn::drawn;
 use trame_testing::model::{literal, named, number, sized, ty};
 use trame_testing::tag;
 
+/// Why a description is not possible, when that is why it has no score.
 #[track_caller]
+fn impossible(why: NoScore) -> Impossible {
+    match why {
+        NoScore::Impossible(why) => why,
+        NoScore::Unscored(why) => panic!("{why}"),
+    }
+}
+
 fn close(one: f64, other: f64) {
     assert!(
         (one - other).abs() <= 1e-9 * one.abs().max(1.0),
@@ -92,7 +102,7 @@ fn the_null_is_possible_on_any_bytes_and_pays_each_byte_in_order() {
 #[test]
 fn a_constant_that_a_file_does_not_hold_makes_the_description_impossible() {
     let files: [&[u8]; 3] = [b"AB\x01", b"AC\x01", b"XY"];
-    let Impossible { file, why } = score(&marked(), &seen(&files)).unwrap_err();
+    let Impossible { file, why } = impossible(score(&marked(), &seen(&files)).unwrap_err());
     // The first file that fails, and where: nothing of what it holds.
     assert_eq!(file, Some(1));
     let Why::NotRead { at, field, reason } = &why else {
@@ -111,7 +121,7 @@ fn a_constant_that_a_file_does_not_hold_makes_the_description_impossible() {
 fn a_description_that_reads_less_than_a_file_is_impossible() {
     let short = Library::alone(ty("short", vec![named("n", number("u2be"))]));
     let files: [&[u8]; 2] = [b"ab", b"abc"];
-    let why = score(&short, &seen(&files)).unwrap_err();
+    let why = impossible(score(&short, &seen(&files)).unwrap_err());
     assert_eq!(why.file, Some(1));
     assert_eq!(why.why, Why::Short { read: 2, of: 3 });
     assert_eq!(why.to_string(), "file 1: 2 bytes read of 3");
@@ -122,6 +132,7 @@ fn a_description_that_gives_no_parser_is_impossible() {
     // A size that names a field which is not there.
     let fields = vec![sized(named("body", What::Bytes), "missing")];
     let why = score(&Library::alone(ty("t", fields)), &seen(&[b"ab"])).unwrap_err();
+    let why = impossible(why);
     assert_eq!(why.file, None);
     assert!(matches!(why.why, Why::NoParser(_)), "{why}");
 }
@@ -199,39 +210,21 @@ fn read_twice() -> Library {
 }
 
 #[test]
-fn two_leaves_over_the_same_bytes_do_not_pay_twice() {
+fn an_instance_that_is_read_has_no_score() {
     let files: [&[u8]; 2] = [b"abcd", b"abef"];
-    let score = score(&read_twice(), &seen(&files)).unwrap();
-    let (first, again) = (field(&score, "t/first"), field(&score, "t/again"));
-    assert_eq!((first.found, first.bytes), (2, 4));
-    // It is found, and what it finds was paid.
-    assert_eq!(
-        (again.what.as_str(), again.found, again.bytes, again.bits),
-        ("u2be", 2, 0, 0.0)
-    );
-    assert_eq!(score.repeated_leaves, 2);
-    // Each of the eight bytes is paid once, by the number or by the bytes.
-    let paid: u64 = score.fields.iter().map(|field| field.bytes).sum();
-    assert_eq!((paid, score.gaps.bytes, score.bytes), (8, 0, 8));
-    close(
-        score.data_bits,
-        score.length_bits + first.bits + field(&score, "t/rest").bits,
-    );
+    let why = score(&read_twice(), &seen(&files)).unwrap_err();
+    let why = why.unscored().expect("no rule").clone();
+    assert_eq!(why.at, "t/again");
+    assert!(why.construct.contains("an instance that is read"), "{why}");
+    // What paid the bytes of a file is not told either.
+    let why = trame_score::leaves(&read_twice(), b"abcd").unwrap_err();
+    assert_eq!(why.unscored().map(|why| why.at.as_str()), Some("t/again"));
 }
 
-/// Two bytes are read at the end of four: the two before are a gap.
+/// Four bytes that hold a structure which reads none of them.
 fn padded() -> Library {
-    let last = Instance {
-        id: "last".into(),
-        body: InstanceBody::Read {
-            pos: Some(Expr::Int(2)),
-            io: None,
-            attr: Box::new(Attr::new(number("u2be"))),
-        },
-    };
     let padded = sized(named("pad", trame_testing::model::user("nothing")), "4");
     let first = Type {
-        instances: vec![last],
         types: vec![ty("nothing", Vec::new())],
         ..ty("t", vec![padded])
     };
@@ -242,12 +235,9 @@ fn padded() -> Library {
 fn the_bytes_that_no_leaf_reads_are_paid_by_one_coder() {
     let files: [&[u8]; 2] = [b"aaXY", b"aaXY"];
     let score = score(&padded(), &seen(&files)).unwrap();
-    assert_eq!((score.gaps.bytes, field(&score, "t/last").bytes), (4, 4));
-    close(score.gaps.bits, Bytes::new().take_all(b"aaaa"));
-    close(
-        score.data_bits,
-        score.length_bits + score.gaps.bits + field(&score, "t/last").bits,
-    );
+    assert_eq!((score.gaps.bytes, score.explained_bytes), (8, 0));
+    close(score.gaps.bits, Bytes::new().take_all(b"aaXYaaXY"));
+    close(score.data_bits, score.length_bits + score.gaps.bits);
 }
 
 #[test]
@@ -452,19 +442,12 @@ fn the_leaves_of_the_first_file_take_the_bits_of_its_score() {
     let score = score(&marked(), &seen(&files)).unwrap();
     let bits: f64 = leaves.iter().map(|leaf| leaf.bits).sum();
     close(score.data_bits, score.length_bits + bits);
-    // A leaf that finds bytes already paid is not told: it paid nothing.
-    let leaves = trame_score::leaves(&read_twice(), b"abcd").unwrap();
-    let paths: Vec<&str> = leaves.iter().map(|leaf| leaf.path.as_str()).collect();
-    assert_eq!(paths, ["t/first", "t/rest"]);
     // The bytes that no leaf paid are told as a run, after the leaves.
     let leaves = trame_score::leaves(&padded(), b"aaXY").unwrap();
     let all: Vec<_> = leaves.iter().map(told).collect();
-    let expected = [(2, 4, "t/last", "u2be"), (0, 2, "", "gap")];
-    let expected =
-        expected.map(|(start, end, path, what)| (start, end, path.to_string(), what.to_string()));
-    assert_eq!(all, expected);
-    close(leaves[1].bits, Bytes::new().take_all(b"aa"));
+    assert_eq!(all, [(0, 4, String::new(), "gap".to_string())]);
+    close(leaves[0].bits, Bytes::new().take_all(b"aaXY"));
     let short = Library::alone(ty("short", vec![named("n", number("u2be"))]));
-    let why = trame_score::leaves(&short, b"abc").unwrap_err();
+    let why = impossible(trame_score::leaves(&short, b"abc").unwrap_err());
     assert_eq!(why.why, Why::Short { read: 2, of: 3 });
 }
