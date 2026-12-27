@@ -260,10 +260,12 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
         ("max_bits_row", 8),
         ("max_cases", 64),
         ("max_constant", 1024),
+        ("max_cut", 8),
         ("max_depth", 8),
         ("max_records", 65536),
         ("seconds", 1200),
         ("sized_at_once", 4),
+        ("stops", 6),
         ("switches_at_once", 3),
     ];
     let mut expected: Vec<String> = bounds.iter().map(|(name, _)| name.to_string()).collect();
@@ -276,7 +278,8 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
     // How many times each was reached: the count of each is there, those
     // that were never reached too.
     let counts = [
-        "before", "bits", "cases", "constant", "depth", "records", "sized", "switched", "values",
+        "before", "bits", "cases", "constant", "cut", "depth", "records", "sized", "stops",
+        "switched", "values",
     ];
     assert_eq!(names(&said["reached"]), counts);
     for count in counts {
@@ -284,6 +287,7 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
         assert_eq!(times, Some(found.bounds.reached.of(count)), "{count}");
     }
     assert_eq!(found.bounds.reached.of("constant"), 0);
+    assert!(found.bounds.reached.of("cut") >= 1);
     assert_eq!(found.bounds.reached.of("no such count"), 0);
     // Files that start with more bytes that are the same than a constant
     // may have: the bound is reached, and its count says so.

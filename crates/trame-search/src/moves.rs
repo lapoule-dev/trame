@@ -122,11 +122,16 @@ pub const MAX_CASES: usize = 64;
 /// for, being as deep.
 pub const MAX_DEPTH: usize = 8;
 
-/// The most bytes that a cut takes off the start of a leaf, and that a
-/// chain leaves before its first record.
+/// The most bytes that a cut takes off the start of a leaf, that a chain
+/// leaves before its first record, and that are left out of a leaf read by
+/// the value of a field. [`Reached`] counts, as `cut`, the leaves that a
+/// cut could be made further in: those are the leaves where a chain that
+/// starts further in was not looked for either.
 pub const MAX_CUT: usize = 8;
 
-/// How many tag values are tried as the last of a chain.
+/// How many tag values are tried as the last of a chain: those that the
+/// walks meet latest. [`Reached`] counts, as `stops`, the shapes of chain
+/// from one offset whose walks all meet more tags.
 pub const STOPS: usize = 6;
 
 /// How many values of a field are tried at one time for the bytes of a
@@ -159,6 +164,18 @@ pub(crate) const VALUES: Bound = Bound {
     reached: "values",
 };
 
+pub(crate) const CUT: Bound = Bound {
+    name: "max_cut",
+    most: MAX_CUT,
+    reached: "cut",
+};
+
+pub(crate) const STOPPED: Bound = Bound {
+    name: "stops",
+    most: STOPS,
+    reached: "stops",
+};
+
 pub(crate) const DEPTH: Bound = Bound {
     name: "max_depth",
     most: MAX_DEPTH,
@@ -179,7 +196,7 @@ pub(crate) const BEFORE: Bound = Bound {
 pub fn bounds() -> Vec<Bound> {
     use crate::more::{ROW, SIZED, SWITCHED};
     vec![
-        CONSTANT, RECORDS, CASES, VALUES, DEPTH, ROW, SIZED, SWITCHED, BEFORE,
+        CONSTANT, RECORDS, STOPPED, CASES, VALUES, CUT, DEPTH, ROW, SIZED, SWITCHED, BEFORE,
     ]
 }
 
@@ -592,14 +609,18 @@ pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
 /// The first bytes of the leaf, as a leaf of their own. In a leaf whose
 /// size the description does not fix, they are there when there is room
 /// for them: the views all have as many, and nothing says that a leaf is
-/// never shorter.
-pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
+/// never shorter. [`MAX_CUT`] bytes at most.
+pub(crate) fn cut(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let shortest = leaf.views.iter().map(|view| view.bytes.len()).min();
     let longest = leaf.views.iter().map(|view| view.bytes.len()).max();
     // Something is left after the cut, in one view at least.
-    let most = shortest.unwrap_or(0).min(MAX_CUT);
-    let most = most.min(longest.unwrap_or(0).saturating_sub(1));
+    let room = shortest.unwrap_or(0);
+    let room = room.min(longest.unwrap_or(0).saturating_sub(1));
+    if room > MAX_CUT {
+        reached.at(&CUT);
+    }
+    let most = room.min(MAX_CUT);
     let fixed = matches!(leaf.reach, Reach::Fixed(_));
     let draft = |first: usize| {
         let firsts = seen.counts(|bytes| &bytes[..first]);
@@ -789,7 +810,7 @@ fn of_leaf(
                 drafts.extend(prefix(&seen, reached));
                 drafts.extend(suffix(&seen, reached));
                 drafts.extend(case(&seen, reached));
-                drafts.extend(cut(&seen));
+                drafts.extend(cut(&seen, reached));
                 drafts.extend(number(&seen));
                 drafts.extend(sized(&seen, reached));
                 drafts.extend(switch(&seen, reached));
@@ -1101,17 +1122,35 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_that_could_be_made_further_in_than_the_bound_is_counted() {
+        let sums = Sums::of(&[]);
+        let cuts = |bytes: &[u8]| {
+            let mut leaf = body(bytes);
+            leaf.reach = Reach::ToEnd;
+            let mut reached = Reached::default();
+            let drafts = cut(&Seen::new(&leaf, &sums), &mut reached);
+            (drafts.len(), reached.of("cut"))
+        };
+        // One byte is left after the last cut: no cut is left out.
+        assert_eq!(cuts(&[0; 4]), (3, 0));
+        assert_eq!(cuts(&[0; MAX_CUT + 1]), (MAX_CUT, 0));
+        // One cut more could be made.
+        assert_eq!(cuts(&[0; MAX_CUT + 2]), (MAX_CUT, 1));
+        assert_eq!(cuts(&[0; 300]), (MAX_CUT, 1));
+    }
+
+    #[test]
     fn each_bound_has_a_name_and_a_count_of_its_own() {
         let bounds = bounds();
         let names: std::collections::BTreeSet<&str> = bounds.iter().map(|one| one.name).collect();
         let counts: std::collections::BTreeSet<&str> =
             bounds.iter().map(|one| one.reached).collect();
-        assert_eq!((bounds.len(), names.len(), counts.len()), (9, 9, 9));
+        assert_eq!((bounds.len(), names.len(), counts.len()), (11, 11, 11));
         // The times a bound is reached are counted under its own name, and
         // added up.
         let mut reached = Reached::none(&bounds);
         assert!(bounds.iter().all(|one| reached.of(one.reached) == 0));
-        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 9);
+        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 11);
         reached.at(&CASES);
         reached.at(&CASES);
         reached.at(&DEPTH);
