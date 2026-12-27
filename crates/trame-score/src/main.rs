@@ -13,7 +13,10 @@
 //! where an import that starts with `/` is looked for, before the directory
 //! of the description.
 //!
-//! It prints one JSON document to standard output, and ends with 0. With
+//! It prints one JSON document to standard output, and ends with 0. The
+//! score tells each thing that the description says of the bytes of a
+//! field, with its support and its evidence, the most evidence first
+//! ([`trame_score::Construction`]). With
 //! the score comes what paid the bytes of the first file seen that the
 //! description reads ([`trame_score::leaves`]): where each leaf is, its
 //! field, what it is and its bits, and no byte of the file. What is

@@ -1,0 +1,301 @@
+//! The evidence that files give for a description, and for each thing that
+//! it says.
+//!
+//! # The evidence of a description
+//!
+//! Under the code of what a description allows
+//! ([`Structure`](crate::Structure)), the files seen take `free_bits` where
+//! bytes with no structure take 8 bits each. The description is chosen with
+//! the files in sight, among all those that can be written, and is paid by
+//! its own bits. Its **evidence** is what is left:
+//!
+//! ```text
+//! evidence_bits = determined_bits - description_bits
+//! ```
+//!
+//! It is the logarithm of how unlikely the files are, were their bytes
+//! drawn with no structure: every value as likely, whatever the lengths of
+//! the files. The chance that some description then has an evidence of `k`
+//! bits or more on them is at most `2^-k`, for any number of files and
+//! whatever was tried to find it. "It cannot be chance" is that bound, and
+//! no other number is made of it.
+//!
+//! The proof is the no-hypercompression inequality (Grünwald and Roos 2019,
+//! eq. 27; Bloem and de Rooij 2020, eq. 1). Bytes with no structure give
+//! every set of files of these lengths the chance `2^-(8 * bytes)`. A
+//! description `D` gives the sets that it reads `free(D)` bits, and these
+//! sets share one at most: `2^-free(D)` add up to one at most over them
+//! (Kraft, which the tests of the code hold by enumeration). The bits of
+//! the descriptions are the lengths of a prefix code
+//! ([`description_bits`]): `2^-description_bits(D)` add up to one at most
+//! over all of them. So the sum over `D` of `2^evidence(D)` has a mean of
+//! one at most under bytes with no structure, and by the inequality of
+//! Markov it is `2^k` or more with a chance of `2^-k` at most. The evidence
+//! of one description is the logarithm of one term of that sum.
+//!
+//! Two things are needed, and tests hold both: the bits of a description
+//! are those of a prefix code, and bytes with no structure are a code that
+//! wastes nothing, 8 bits a byte, the lengths of the files being given on
+//! both sides. Nothing is asked of the files: they need not be independent,
+//! nor the places of one file. The bound says that the bytes are not
+//! without structure. It does not say that the description is the right
+//! one (Bloem and de Rooij 2018).
+//!
+//! The null written as a description says nothing and pays to say so: its
+//! evidence is the opposite of its bits. A file that disobeys makes the
+//! description impossible ([`Impossible`](crate::Impossible)): it has no
+//! score then, and no evidence. The evidence of a score over the files
+//! that are read ([`Partial`](crate::Partial)) is that of these files, as
+//! if they were all the files.
+//!
+//! # Files kept out
+//!
+//! A description is not chosen with the files kept out in sight, so its
+//! bits are not taken from what it determines of them. It need not read
+//! them all: a bit a file says whether it does. The evidence of the files
+//! kept out is what the description determines of those that it reads,
+//! less one bit for each file kept out. The bound is the same: for one
+//! file drawn with no structure, `2^(determined - 1)` when it is read and
+//! `2^-1` when it is not have a mean of one at most; files drawn so are
+//! independent, the means multiply, and Markov ends it.
+//!
+//! # The evidence of one thing said
+//!
+//! A [`Construction`] is one thing that a description says of the bytes of
+//! a field, and that it would read the same files without, and more: a
+//! `contents`, a `valid`. Its evidence is against the description that
+//! says all the rest and not this, the next weaker one ([`without`]):
+//! Bloem and de Rooij (2018) credit one pattern by coding everything else
+//! exactly as the null does.
+//!
+//! - `determined_bits`: the bits that the weaker description leaves free
+//!   and this one does not, over every place where the field is found, in
+//!   one file as from file to file. `views` counts these places and
+//!   `files` the files that have one: the support. `view_bits` is what one
+//!   place gives.
+//! - `stated_bits`: what saying it costs, the bytes being cut the same
+//!   way. For a `valid`, the bits that the description is longer by than
+//!   the weaker one: the count is not a sum there, since the values of an
+//!   enum are paid once something names them, so the difference is taken.
+//!   For a constant, 8 bits a byte: the weaker description reads bytes of
+//!   the same size, and the count gives the size of bytes more bits than
+//!   the length of a constant, which is not something that the constant
+//!   says.
+//! - `evidence_bits = determined_bits - stated_bits`.
+//!
+//! Each place that obeys adds exactly what the construction determines
+//! there, and the statement is paid once: the evidence is linear in the
+//! views, those of one file as those of many.
+//!
+//! Under the weaker description, where the bytes of the field are free,
+//! the chance that something said at that place has `k` bits of evidence
+//! or more is `2^-k` at most. The things that can be said at one place
+//! share one: `2^-stated_bits` add up to one at most over every `valid`,
+//! since the count is a prefix code, and over the constants of one length,
+//! which are `2^(8 * length)`. Then Markov, as above. A search that tries
+//! every place of a description has as many chances as places: the
+//! evidence that holds whatever was tried is that of the whole
+//! description, which pays for every place.
+//!
+//! One file alone gives evidence when the statement is shorter than what
+//! it determines there: a small number in a wide field, an equality with
+//! the size of the file. It is evidence by the same bound, and it is all
+//! that one file gives. A constant gives none in one file: it is said byte
+//! for byte.
+//!
+//! What another thing already implies has no evidence of its own. A
+//! `valid` that allows every value of its type determines nothing, and
+//! neither does a `valid` that gives again the bytes of a constant, nor
+//! the constant beside it: the weaker description still says it. The
+//! evidence is then the opposite of the statement.
+//!
+//! The bits determined by the constructions add up to those of the
+//! description, when no two say the same thing. The statements do not add
+//! up to its bits: a description also pays to cut the bytes into fields,
+//! which determines nothing. The evidence of the whole is so that of its
+//! constructions, less the bits that say none of them.
+
+use serde::Serialize;
+use trame_core::expr::Expr;
+use trame_core::lower::Lowered;
+use trame_core::model::tree::Tree;
+use trame_core::model::{Attr, Extent, Library, Size, What};
+
+use crate::description_bits;
+use crate::rules::{Pay, Said, Says, Stated, Unscored, no};
+
+/// One thing that a description says of the bytes of a field, and what
+/// the files seen show for it: see the module.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Construction {
+    /// The field, as [`Field::path`](crate::Field::path) without what its
+    /// type was handed.
+    pub path: String,
+    /// What is said: `contents` or `valid`.
+    pub what: &'static str,
+    /// In how many files the field was found, and how many times in all:
+    /// every one obeys, or there is no score.
+    pub files: u64,
+    pub views: u64,
+    /// The bits that the description determines and that it would not
+    /// without this.
+    pub determined_bits: f64,
+    /// What one view determines: `determined_bits / views`.
+    pub view_bits: f64,
+    /// What saying it costs.
+    pub stated_bits: f64,
+    /// `determined_bits - stated_bits`.
+    pub evidence_bits: f64,
+}
+
+/// Where a description says something, as the walk of the files needs it.
+pub(crate) struct Place {
+    pub path: String,
+    pub says: Says,
+    /// The fields of the plan that it is about, and what each would pay
+    /// were it not said.
+    pub fields: Vec<(usize, Pay)>,
+    pub stated_bits: f64,
+}
+
+/// How often the fields of a place were found.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Support {
+    pub views: u64,
+    pub files: u64,
+    /// The last file where one was found, counted from one.
+    pub last: usize,
+}
+
+impl Support {
+    /// Counts a view in a file, which is counted from one.
+    pub(crate) fn add(&mut self, file: usize) {
+        self.views += 1;
+        if self.last != file {
+            self.last = file;
+            self.files += 1;
+        }
+    }
+}
+
+/// Every place where a description says something of the bytes of a field,
+/// in the order of its types and of their fields.
+pub(crate) fn places(
+    library: &Library,
+    said: &Said,
+    lowered: &Lowered,
+) -> Result<Vec<Place>, Unscored> {
+    if said.stated.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tree = Tree::new(library);
+    let described = description_bits(library);
+    let place = |(path, stated): &(String, Stated)| {
+        let stated_bits = match (stated.says, &stated.attr.what) {
+            (Says::Contents, What::Magic(bytes)) => 8.0 * bytes.len() as f64,
+            _ => {
+                let weaker = weaker(library, &tree, stated);
+                let weaker = weaker.ok_or_else(|| no("a field that is not found again", path))?;
+                described - description_bits(&weaker)
+            }
+        };
+        Ok(Place {
+            path: path.clone(),
+            says: stated.says,
+            fields: said.without(lowered, path, stated.says)?,
+            stated_bits,
+        })
+    };
+    said.stated.iter().map(place).collect()
+}
+
+/// What the files show for each place: the bits of each field of the plan
+/// that the description leaves free, and those that it would leave free
+/// without what is said there.
+pub(crate) fn constructions(
+    places: &[Place],
+    support: &[Support],
+    free: impl Fn(usize, Option<Pay>) -> f64,
+) -> Vec<Construction> {
+    let construction = |(place, support): (&Place, &Support)| {
+        let fields = place.fields.iter();
+        let determined: f64 = fields
+            .map(|(field, without)| free(*field, Some(*without)) - free(*field, None))
+            .sum();
+        Construction {
+            path: place.path.clone(),
+            what: place.says.name(),
+            files: support.files,
+            views: support.views,
+            determined_bits: determined,
+            view_bits: match support.views {
+                0 => 0.0,
+                views => determined / views as f64,
+            },
+            stated_bits: place.stated_bits,
+            evidence_bits: determined - place.stated_bits,
+        }
+    };
+    let mut all: Vec<Construction> = places.iter().zip(support).map(construction).collect();
+    // The most evidence first; the order of the description where two have
+    // as much.
+    all.sort_by(|one, other| other.evidence_bits.total_cmp(&one.evidence_bits));
+    all
+}
+
+/// The description that says all that this one says but one thing of a
+/// field: the next weaker one. `path` is the field
+/// ([`Construction::path`]) and `what` is `contents` or `valid`
+/// ([`Construction::what`]). Without its `valid`, a field is read as it
+/// was; without its `contents`, it is bytes of the same size. None when
+/// the description does not say this of that field.
+pub fn without(library: &Library, path: &str, what: &str) -> Option<Library> {
+    let said = Said::of(library).ok()?;
+    let is = |(at, stated): &&(String, Stated)| at == path && stated.says.name() == what;
+    let (_, stated) = said.stated.iter().find(is)?;
+    weaker(library, &Tree::new(library), stated)
+}
+
+/// The description without one thing that it says.
+fn weaker(library: &Library, tree: &Tree, stated: &Stated) -> Option<Library> {
+    let mut weaker = library.clone();
+    let attr = attr_mut(&mut weaker, tree, stated.ty, stated.place)?;
+    match (stated.says, &attr.what) {
+        (Says::Valid, _) => attr.valid = None,
+        (Says::Contents, What::Magic(bytes)) => {
+            let size = Size::Bytes(Expr::Int(bytes.len() as i128));
+            attr.extent = Some(Extent::Sized {
+                size,
+                terminator: None,
+                pad_right: None,
+            });
+            attr.what = What::Bytes;
+        }
+        (Says::Contents, _) => return None,
+    }
+    Some(weaker)
+}
+
+/// A field of a library, by the type that holds it in the tree of the
+/// same library and by its place there.
+fn attr_mut<'a>(
+    library: &'a mut Library,
+    tree: &Tree,
+    ty: usize,
+    place: usize,
+) -> Option<&'a mut Attr> {
+    // The names of the types from the one that holds the field up to the
+    // first of its description.
+    let nodes = tree.nodes();
+    let mut names = Vec::new();
+    let mut at = ty;
+    while let Some(parent) = nodes.get(at)?.parent {
+        names.push(nodes[at].ty.id.as_str());
+        at = parent;
+    }
+    let mut found = library.roots.get_mut(nodes[at].file)?;
+    for name in names.iter().rev() {
+        found = found.types.iter_mut().find(|one| one.id == *name)?;
+    }
+    found.seq.get_mut(place)
+}

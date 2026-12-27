@@ -196,7 +196,7 @@ impl NoScore {
     }
 }
 
-fn no(construct: impl Into<String>, at: &str) -> Unscored {
+pub(crate) fn no(construct: impl Into<String>, at: &str) -> Unscored {
     Unscored {
         construct: construct.into(),
         at: at.to_string(),
@@ -269,6 +269,36 @@ fn constant(expr: &Expr, of: &str, at: &str) -> Result<i128, Unscored> {
     }
 }
 
+/// Something that a description says of the bytes of a field, and that it
+/// would read the same files without, and more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Says {
+    /// What the bytes are (`contents`).
+    Contents,
+    /// Which values are allowed (`valid`).
+    Valid,
+}
+
+impl Says {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Says::Contents => "contents",
+            Says::Valid => "valid",
+        }
+    }
+}
+
+/// Where a description says something of the bytes of a field.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stated<'a> {
+    pub says: Says,
+    /// The type that holds the field, as the tree of the library numbers
+    /// it, and the place of the field in its sequence.
+    pub ty: usize,
+    pub place: usize,
+    pub attr: &'a Attr,
+}
+
 /// What a description says, once every thing it says has a rule.
 pub(crate) struct Said<'a> {
     /// The attributes, by the path of their fields in a plan:
@@ -278,6 +308,9 @@ pub(crate) struct Said<'a> {
     computed: HashSet<String>,
     /// The values that a `valid` allows, by the same path.
     allowed: HashMap<String, Allowed>,
+    /// What is said of the bytes of a field, with the path of the field: in
+    /// the order of the types, then of their fields.
+    pub(crate) stated: Vec<(String, Stated<'a>)>,
 }
 
 /// Whether everything that a description says has a rule. It reads no file.
@@ -387,6 +420,7 @@ impl<'a> Said<'a> {
             places: HashMap::new(),
             computed: HashSet::new(),
             allowed: HashMap::new(),
+            stated: Vec::new(),
         };
         let Some(&first) = tree.roots().first() else {
             return Ok(said);
@@ -439,6 +473,19 @@ impl<'a> Said<'a> {
             self.attr(attr, before, &path)?;
             if let Some(allowed) = allowed(tree, index, attr, &path)? {
                 self.allowed.insert(path.clone(), allowed);
+            }
+            let said = [
+                (matches!(attr.what, What::Magic(_)), Says::Contents),
+                (attr.valid.is_some(), Says::Valid),
+            ];
+            for (_, says) in said.into_iter().filter(|(said, _)| *said) {
+                let stated = Stated {
+                    says,
+                    ty: index,
+                    place,
+                    attr,
+                };
+                self.stated.push((path.clone(), stated));
             }
             self.places.insert(path, attr);
         }
@@ -599,7 +646,36 @@ impl<'a> Said<'a> {
             .collect()
     }
 
+    /// The fields of a plan that one thing said is about, and what each
+    /// would pay were it not said.
+    pub(crate) fn without(
+        &self,
+        lowered: &Lowered,
+        at: &str,
+        says: Says,
+    ) -> Result<Vec<(usize, Pay)>, Unscored> {
+        let paths = lowered.plan.fields.iter();
+        let fields = paths.zip(&lowered.fields).enumerate();
+        let its = fields.filter(|(_, (path, _))| plain(path) == at);
+        its.map(|(index, (path, field))| {
+            let pay = self.pay_as(path, &field.reading, Some(says))?;
+            Ok((index, pay))
+        })
+        .collect()
+    }
+
     fn pay(&self, path: &str, reading: &Reading) -> Result<Pay, Unscored> {
+        self.pay_as(path, reading, None)
+    }
+
+    /// What a field of a plan pays, or would pay were one thing not said
+    /// of it.
+    fn pay_as(
+        &self,
+        path: &str,
+        reading: &Reading,
+        without: Option<Says>,
+    ) -> Result<Pay, Unscored> {
         let plain = plain(path);
         let place = self.places.get(&plain);
         let unknown = || no("a field that nothing of the description is found for", path);
@@ -625,17 +701,22 @@ impl<'a> Said<'a> {
             | Reading::Column { .. }
             | Reading::Bytes(_) => *place.ok_or_else(unknown)?,
         };
-        let equal = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref());
+        let constant = matches!(attr.what, What::Magic(_)) && without != Some(Says::Contents);
+        let valid = attr.valid.as_ref();
+        let valid = valid.filter(|_| without != Some(Says::Valid));
+        let allowed = self.allowed.get(&plain);
+        let allowed = allowed.filter(|_| without != Some(Says::Valid));
+        let equal = valid.and_then(|valid| valid.eq.as_ref());
         match reading {
-            Reading::Bytes(_) if matches!(attr.what, What::Magic(_)) => Ok(Pay::Fixed),
+            Reading::Bytes(_) if constant => Ok(Pay::Fixed),
             Reading::Number(of) if equal.is_some() => match of.kind() {
                 NumberKind::Unsigned | NumberKind::Signed => Ok(Pay::Fixed),
                 NumberKind::Float => Err(no("`valid/eq` on a float", path)),
             },
-            Reading::Number(of) => match (self.allowed.get(&plain), of.kind()) {
+            Reading::Number(of) => match (allowed, of.kind()) {
                 (None, _) => Ok(Pay::Read),
                 (Some(_), NumberKind::Float) => {
-                    let form = attr.valid.as_ref().and_then(set_of).unwrap_or("`valid`");
+                    let form = valid.and_then(set_of).unwrap_or("`valid`");
                     Err(no(format!("{form} on a float"), path))
                 }
                 (Some(allowed), kind) => {
@@ -649,14 +730,14 @@ impl<'a> Said<'a> {
                     Ok(Pay::Among(allowed.count(low, high)))
                 }
             },
-            Reading::Bits { width, .. } if equal.is_none() => match self.allowed.get(&plain) {
+            Reading::Bits { width, .. } if equal.is_none() => match allowed {
                 None => Ok(Pay::Read),
                 Some(allowed) => {
                     let high = (1i128 << u32::from(*width).min(64)) - 1;
                     Ok(Pay::Among(allowed.count(0, high)))
                 }
             },
-            Reading::Column { .. } if attr.valid.is_some() => {
+            Reading::Column { .. } if valid.is_some() => {
                 Err(no("`valid` on numbers read in a row", path))
             }
             _ if equal.is_some() => Ok(Pay::Fixed),
