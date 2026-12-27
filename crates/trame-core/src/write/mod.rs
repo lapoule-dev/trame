@@ -2164,7 +2164,7 @@ fn rules<'v>(values: &Values<'v, Spans<'v>>, reads: &Reads<'v>) -> Rules<'v> {
                     // Under zero there are none.
                     is: if said == Said::Count { is.max(0) } else { is },
                     wanted,
-                    must: said != Said::Size || !values.is_number(field),
+                    must: said != Said::Size || !values.is_number(field) || attr.is_layered(),
                     is_only_told: false,
                 });
             }

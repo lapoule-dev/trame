@@ -302,7 +302,7 @@ impl<'a> Values<'a, Spans<'a>> {
     }
 
     /// Whether a field is a number, which is as long as it is whatever size
-    /// is said of it.
+    /// is said of it, unless that is of what it is decoded from.
     pub(crate) fn is_number(&self, index: usize) -> bool {
         let field = self.source().field(index as At + 1);
         field.is_some_and(|field| matches!(field.reading, Reading::Number(_)))

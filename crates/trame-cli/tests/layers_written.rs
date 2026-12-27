@@ -464,6 +464,30 @@ fn what_follows_a_number_under_its_layer_stays() {
 }
 
 #[test]
+fn the_size_of_a_number_under_a_layer_is_what_it_is_encoded_to() {
+    let library = library(
+        "{meta: {id: t, endian: le}, seq: [{id: len, type: u1}, \
+         {id: a, size: len, type: u8, -layers: [zlib]}, {id: z, type: u1}]}",
+    );
+    let file = |number: u64| {
+        let packed = under("zlib", &number.to_le_bytes());
+        [&[packed.len() as u8][..], &packed, b"z"].concat()
+    };
+    let (input, other) = (file(0), file(0x0123_4567_89ab_cdef));
+    assert_ne!(input.len(), other.len());
+    for (engine, parser) in engines(&library) {
+        let written = set(&parser, &input, "a", "0x0123456789abcdef");
+        assert_eq!(written.bytes, other, "{engine}");
+        assert_eq!(written.followed, [0], "{engine}");
+        // One that is given and is not so is refused by its name.
+        let values = given::values(r#"{"len":3,"a":0,"z":122}"#).unwrap();
+        let why = parser.make(&values.values).map(|made| made.bytes);
+        let said = format!("len: 3 is given, and {} follows from the rest", input[0]);
+        assert_eq!(why.unwrap_err().to_string(), said, "{engine}");
+    }
+}
+
+#[test]
 fn the_command_tells_a_layer_that_is_not_encoded_as_it_was() {
     let source = "{meta: {id: t, endian: le}, seq: [{id: n, type: u4}, \
          {id: a, size: n, type: p, -layers: [zlib]}, {id: z, type: u1}], \
