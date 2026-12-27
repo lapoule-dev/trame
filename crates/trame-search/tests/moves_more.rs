@@ -1314,12 +1314,15 @@ fn bits_that_are_read_at_two_places_of_their_byte_are_no_leaf() {
 
 #[test]
 fn a_search_changes_the_bits_that_its_moves_made() {
-    // Two bytes of three fields of bits: five bits of any value, five
-    // others, and six that are always the same. A field of bits that a
-    // cut made is cut again.
+    // Two bytes of three fields of bits: five bits of three values, five of
+    // any value, and six that are always the same. A field of bits that a
+    // cut made is cut again. Were the first five of any value too, the ten
+    // bits before the last six would be, and nothing would tell a cut among
+    // them from none.
     let mut random = Random::new(47);
     let file = |random: &mut Random| {
-        let word = (random.below(32) << 11 | random.below(32) << 6 | 0x2a) as u16;
+        let first = [3, 12, 25][random.below(3)];
+        let word = (first << 11 | random.below(32) << 6 | 0x2a) as u16;
         [&word.to_be_bytes()[..], &random.bytes(12)].concat()
     };
     let seen: Vec<Vec<u8>> = (0..300).map(|_| file(&mut random)).collect();
