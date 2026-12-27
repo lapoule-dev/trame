@@ -93,8 +93,11 @@ pub fn piece(ask: &mut Ask<'_>) -> Result<Piece, Bound> {
         let args = Vec::new();
         (Some(key), What::User { path, args })
     };
-    // The rare body has a case of its own, at the end.
-    let mut cases: Vec<_> = (0..cased).chain([count - 1]).map(case).collect();
+    // The rare body has a case of its own, at the end: with names it comes
+    // after the bodies that have none, and without it is the last of those
+    // that all have one. No case is written twice.
+    let rare = (cased < count).then_some(count - 1);
+    let mut cases: Vec<_> = (0..cased).chain(rare).map(case).collect();
     if named_keys {
         let path = vec![bodies[cased].id.clone()];
         let args = Vec::new();

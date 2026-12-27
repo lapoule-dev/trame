@@ -9,8 +9,8 @@ use trame_bench::battery::format::{Fault, Format, MAX_FILE, TRIES, refused};
 use trame_bench::battery::piece::{Bound, MAX_DEPTH, Names, Piece, joined};
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::say::{constant, named, to_end};
-use trame_bench::battery::table::DEVELOPMENT;
-use trame_core::model::What;
+use trame_bench::battery::table::{DEVELOPMENT, Entry};
+use trame_core::model::{Switch, Type, What};
 use trame_core::write::Put;
 use trame_testing::tag;
 
@@ -73,6 +73,53 @@ possible! {
     twenty_files_of_each_shared_format_are_possible: Shared,
     twenty_files_of_each_ordered_format_are_possible: Ordered,
     twenty_files_of_each_mixed_format_are_possible: Mixed,
+}
+
+/// The switches of a type and of the types inside it.
+fn switches<'a>(ty: &'a Type, into: &mut Vec<&'a Switch<What>>) {
+    for attr in &ty.seq {
+        if let What::Switch(switch) = &attr.what {
+            into.push(switch);
+        }
+    }
+    for inner in &ty.types {
+        switches(inner, into);
+    }
+}
+
+#[test]
+fn no_case_of_a_switch_of_a_truth_is_written_twice() {
+    let mut seen = 0;
+    for entry in DEVELOPMENT {
+        let format = entry.format().unwrap();
+        let mut all = Vec::new();
+        for root in &format.truth.roots {
+            switches(root, &mut all);
+        }
+        for switch in &all {
+            let keys: Vec<_> = switch.cases.iter().map(|(key, _)| key).collect();
+            for (at, key) in keys.iter().enumerate() {
+                assert!(!keys[..at].contains(key), "{}: {key:?}", format.name);
+            }
+            assert!(keys.len() > 1, "{}", format.name);
+        }
+        let switched = entry.family == Family::Switched && entry.level < 3;
+        assert!(!switched || !all.is_empty(), "{}", format.name);
+        seen += all.len();
+    }
+    assert!(seen >= 4, "{seen} switches");
+    // At level 1 every body has a case, the rare one too, and there are
+    // as many cases as bodies: four to six.
+    let plain = |entry: &&Entry| entry.family == Family::Switched && entry.level == 1;
+    let format = DEVELOPMENT.iter().find(plain).unwrap().format().unwrap();
+    let mut all = Vec::new();
+    switches(&format.truth.roots[0], &mut all);
+    assert_eq!(all.len(), 1);
+    let bodies: Vec<&What> = all[0].cases.iter().map(|(_, body)| body).collect();
+    assert!((4..=6).contains(&bodies.len()), "{}", bodies.len());
+    for (at, body) in bodies.iter().enumerate() {
+        assert!(!bodies[..at].contains(body), "{body:?}");
+    }
 }
 
 #[test]
