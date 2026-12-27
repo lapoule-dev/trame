@@ -1,10 +1,11 @@
 //! What a file that is written is held to, where that is easy to get wrong:
 //! by every engine.
 
-use trame_cli::{Making, Parser, given};
+use trame_cli::{Edit, Making, Parser, given};
 use trame_core::hash::Hash;
 use trame_testing::engines::parsers;
 use trame_testing::tables::{bytes, table};
+use trame_testing::tag;
 
 fn source(part: &str) -> String {
     format!("{{meta: {{id: t, endian: be, encoding: ASCII}}, {part}}}")
@@ -20,7 +21,8 @@ fn by_each(part: &str, answer: impl Fn(&Parser) -> String) -> String {
 }
 
 /// What a file becomes with changes, as `path: value; path: value`: its
-/// bytes, then the fields that changed too, or why it is not written.
+/// bytes, then the fields that changed too and what is told of it, or why it
+/// is not written.
 fn written(parser: &Parser, input: &[u8], changes: &str) -> String {
     let changes: Vec<(&str, &str)> = changes
         .split_terminator("; ")
@@ -34,7 +36,11 @@ fn written(parser: &Parser, input: &[u8], changes: &str) -> String {
     let followed = written.followed.iter();
     let paths = followed.map(|field| parser.path_of(&written.fields, *field));
     let all = [hex.collect()].into_iter().chain(paths);
-    all.collect::<Vec<String>>().join(" ")
+    let mut told = all.collect::<Vec<String>>().join(" ");
+    for one in &written.not_so {
+        told += &format!(" | {one}");
+    }
+    told
 }
 
 /// The file that values make, or why it is not made.
@@ -42,6 +48,25 @@ fn made(parser: &Parser, values: &str) -> String {
     let values = given::values(values).unwrap().values;
     match parser.make_with(&values, &Making::default()) {
         Ok(made) => made
+            .bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+        Err(why) => why.to_string(),
+    }
+}
+
+/// What a file becomes with an element that goes, `-a[1]`, or one that
+/// comes, `+a[1] 7`: its bytes, or why it is not written.
+fn swapped(parser: &Parser, input: &[u8], edit: &str) -> String {
+    let (path, value) = edit[1..].split_once(' ').unwrap_or((&edit[1..], ""));
+    let value = given::comes(value).unwrap_or_default();
+    let edit = match edit.starts_with('+') {
+        true => Edit::Add(path, &value),
+        false => Edit::Remove(path),
+    };
+    match parser.edit(input, &[edit]) {
+        Ok(written) => written
             .bytes
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -225,4 +250,328 @@ fn the_zeros_given_beside_values_are_counted_before_they_are_made() {
         => {a: {v: 1, _rest: {after: [18446744073709551615, 2]}}, b: 2} => a._rest: 18446744073709551615 bytes that no value says are given, and there is room for 1 byte
         ",
     );
+}
+
+/// Why a file is not written when the steps that it has ran out.
+const NOT: &str = "what is said of it cannot be worked out: more work than there is for this file";
+
+/// What is told of a file whose list `a` has so many elements, which are all
+/// the same: without them, and without which of them is named where the
+/// steps ran out, which is after the first and before the last.
+fn of_some(told: &str, count: usize) -> String {
+    let told = told.strip_prefix(&"07".repeat(count)).unwrap_or(told);
+    let named = told
+        .strip_prefix("a[")
+        .and_then(|rest| rest.split_once(']'));
+    match named {
+        Some((nth, rest)) if rest.ends_with(NOT) && count > 8 => {
+            let nth: usize = nth.parse().unwrap();
+            assert!(0 < nth && nth < count - 1, "{told}");
+            format!("a[_]{rest}")
+        }
+        _ => told.to_string(),
+    }
+}
+
+/// A description of which each element of `a` takes as many steps as `long`,
+/// and a file of it with `count` of them. `said` is what says the size of
+/// each, with the text or the numbers that are that long, and the same in
+/// `beside`, which is the other fields of an element.
+fn costly(count: usize, long: usize, said: &str, beside: &str) -> (String, Vec<u8>) {
+    let fields = format!("{{id: v, size: '{said}'}}{beside}");
+    costly_of(count, long, &fields, "", "")
+}
+
+/// The same, of elements that have these fields, in a type that has `more`
+/// besides its sequence, and in a file that has `first` before them.
+fn costly_of(
+    count: usize,
+    long: usize,
+    fields: &str,
+    more: &str,
+    first: &str,
+) -> (String, Vec<u8>) {
+    let filled = |with: &str| {
+        let with = with.replace("{text}", &"a".repeat(long));
+        with.replace("{ones}", &vec!["1"; long].join(", "))
+            .replace("{long}", &long.to_string())
+    };
+    let part = format!(
+        "seq: [{}{{id: a, type: e, repeat: expr, repeat-expr: {count}}}, {{id: n, type: u1}}, \
+         {{id: t, size: n}}, {{id: k, type: u1}}, \
+         {{id: w, size: k, type: {{switch-on: k, cases: {{_: u2}}}}}}, \
+         {{id: c, type: u1, -relation: {{value: n}}}}, {{id: r, size-eos: true}}], \
+         types: {{e: {{seq: [{}]{}}}}}",
+        filled(first),
+        filled(fields),
+        filled(more)
+    );
+    let mut input = vec![7; count];
+    input.extend([2, 0x61, 0x62, 5, 0, 1, 2, 0xff]);
+    (part, input)
+}
+
+/// What a description says of each field is worked out in the steps that a
+/// file has, and a file is held to all of it: when they run out, it is not
+/// written, and the field at which they did is named. Nothing is then left
+/// out of what follows from a change, nor of what is told.
+#[tag(slow)]
+#[test]
+fn a_file_is_not_written_when_the_steps_run_out_before_all_that_is_said_of_it() {
+    // A text that is written in an expression takes a step for each of its
+    // bytes, and a list one for each of its numbers. What is made ready of a
+    // description says in few steps that the sizes of the second are so, and
+    // nothing of the first: the evaluator is asked.
+    const TEXT: &str = "\"{text}\".length - {long} + 1";
+    const LIST: &str = "[{ones}][0]";
+    let kinds = |which: &str| match which {
+        "few" => costly(4, 8, TEXT, ""),
+        "texts" => costly(1200, 5000, TEXT, ""),
+        "lists" => costly(1200, 5000, LIST, ""),
+        // A condition, and what a field that is not there would be.
+        "conditions" => costly(
+            1200,
+            5000,
+            "1",
+            ", {id: x, size: 0, if: '\"{text}\".length > 0'}",
+        ),
+        "absent" => costly(
+            1200,
+            5000,
+            "1",
+            ", {id: x, if: '\"a\" == \"b\"', type: {switch-on: '\"{text}\".length', cases: {{long}: u1}}}",
+        ),
+        // A count, a position, and what ends a list.
+        "counts" => costly(
+            1200,
+            5000,
+            "1",
+            ", {id: l, type: u1, repeat: expr, repeat-expr: '\"{text}\".length - {long}'}",
+        ),
+        "positions" => costly_of(
+            1200,
+            5000,
+            "{id: v, size: 1}",
+            ", instances: {p: {pos: '\"{text}\".length - {long}', type: u1}}",
+            "",
+        ),
+        "ends" => costly_of(
+            1200,
+            5000,
+            "{id: v, type: u1, repeat: until, repeat-until: '_ == \"{text}\".length - {long} + 7'}",
+            "",
+            "",
+        ),
+        // A field of the file itself that is not there.
+        "first" => costly_of(
+            4,
+            4_300_000,
+            "{id: v, size: 1}",
+            "",
+            "{id: x, type: u1, if: '\"{text}\".length == 0'}, ",
+        ),
+        _ => panic!("{which}"),
+    };
+    let lines = format!(
+        "
+        ## What follows from a change, and what is told of the file.
+        few => t: 616263 => 0361626305000103ff n c | w: its size is said to be 5, and is 2
+        few => r: 01 => 0261620500010201 | w: its size is said to be 5, and is 2
+        few => a[0].v: 0809 => a[0].v would take 2 bytes, and its size is 1: no field of the file says it
+        few => {{n: 2, t: '6162', k: 5, w: 1, c: 2, r: 'ff'}} => 02616205000102ff
+        few => {{t: '6162', k: 5, w: 1, r: 'ff'}} => 02616205000102ff
+        ## Not when what is said of the file as it is cannot all be worked out,
+        ## were it of another, which is longer and has more steps.
+        texts => r: 01 => a[_].v: {NOT}
+        texts => t: 616263 => a[_].v: {NOT}
+        texts => r: LONG => a[_].v: {NOT}
+        texts => {{n: 2, t: '6162', k: 5, w: 1, c: 2, r: 'ff'}} => a[_].v: {NOT}
+        texts => {{n: 2, t: '6162', k: 5, w: 1, r: 'ff'}} => a[_].v: {NOT}
+        conditions => r: 01 => a[_].x: {NOT}
+        absent => r: 01 => a[_].x: {NOT}
+        ## What is found to be so in few steps is so.
+        lists => r: 01 => 0261620500010201 | w: its size is said to be 5, and is 2
+        lists => {{n: 2, t: '6162', k: 5, w: 1, c: 2, r: 'ff'}} => 02616205000102ff
+        ## What follows from a change, and what says a number that is not
+        ## given, go by all that is said.
+        lists => t: 616263 => a[_].v: {NOT}
+        lists => {{t: '6162', k: 5, w: 1, c: 2, r: 'ff'}} => a[_].v: {NOT}
+        lists => {{n: 2, t: '6162', k: 5, w: 1, r: 'ff'}} => a[_].v: {NOT}
+        ## A count, a position, the end of a list, and a field of the file
+        ## itself that is not there.
+        counts => r: 01 => a[_].l: {NOT}
+        positions => r: 01 => a[_].p: {NOT}
+        ends => r: 01 => a[_].v[0]: {NOT}
+        first => r: 01 => x: {NOT}
+        ## An element that goes, and one that comes.
+        few => -a[0] => a would have 3 elements, and its number of elements is 4: no field of the file says it
+        texts => -a[0] => a[_].v: {NOT}
+        texts => +a[0] {{v: '07'}} => a[_].v: {NOT}
+        "
+    );
+    table(&lines, |cells| {
+        let [which, given] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let (part, input) = kinds(which);
+        let count = input.len() - 8;
+        let told = by_each(&part, |parser| match given.strip_prefix('{') {
+            Some(others) => {
+                let all = vec!["{v: '07'}"; count].join(", ");
+                made(parser, &format!("{{a: [{all}], {others}"))
+            }
+            None if given.starts_with(['-', '+']) => swapped(parser, &input, given),
+            None => written(parser, &input, &given.replace("LONG", &"00".repeat(6000))),
+        });
+        of_some(&told, count)
+    });
+}
+
+/// A description in which what says the size of `z` is worked out in as many
+/// steps as `long`, and is turned round in so many times as many: each of
+/// its `levels` works out again what the one below is.
+fn deep(long: usize, levels: usize) -> (String, Vec<u8>) {
+    let part = format!(
+        "seq: [{{id: n, type: u1}}, {{id: z, size: '\"{}\".length - {long} + n{}'}}, \
+         {{id: r, size-eos: true}}]",
+        "a".repeat(long),
+        " + 0".repeat(levels)
+    );
+    (part, vec![2, 0x61, 0x62, 0xff])
+}
+
+/// The steps that a file has are also those of what follows from a change,
+/// of what is told of it, of its relations and of the keys of what is
+/// encoded in it: when they run out there, the file is not written either,
+/// and not for another reason.
+#[tag(slow)]
+#[test]
+fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
+    const TEXT: &str = "\"{text}\".length - {long}";
+    let kinds = |which: &str| match which {
+        "shallow" => deep(8, 40),
+        "turned" => deep(150_000, 40),
+        "related" => costly_of(
+            1200,
+            5000,
+            &format!("{{id: v, type: u1, -relation: {{value: '{TEXT} + 7'}}}}"),
+            "",
+            "",
+        ),
+        "keys" => costly_of(
+            1200,
+            5000,
+            &format!("{{id: v, size: 1, process: xor({TEXT} + 1)}}"),
+            "",
+            "",
+        ),
+        "few keys" => costly_of(
+            4,
+            8,
+            &format!("{{id: v, size: 1, process: xor({TEXT} + 1)}}"),
+            "",
+            "",
+        ),
+        // One that lacks a field, by itself more than a file has steps.
+        "alone" | "few alone" => {
+            let long = if which == "alone" { 4_300_000 } else { 8 };
+            let part = format!(
+                "seq: [{{id: n, type: u1}}, \
+                 {{id: x, type: {{switch-on: '\"{}\".length', cases: {{0: g, _: h}}}}}}, \
+                 {{id: r, size-eos: true}}], \
+                 types: {{g: {{seq: []}}, h: {{seq: [{{id: y, type: u1, if: _root.n == 77}}]}}}}",
+                "a".repeat(long)
+            );
+            (part, vec![2, 0xff])
+        }
+        // Two relations are within the steps of a file, and three are not.
+        // The last one does not hold.
+        "two" | "three" => {
+            let long = 1_500_000;
+            let part = format!(
+                "seq: [{{id: n, type: u1}}, {{id: a, type: e, repeat: expr, repeat-expr: n}}], \
+                 types: {{e: {{seq: [{{id: v, type: u1, \
+                 -relation: {{value: '\"{}\".length - {long} + 1'}}}}]}}}}",
+                "a".repeat(long)
+            );
+            let input = if which == "two" {
+                vec![2, 1, 9]
+            } else {
+                vec![3, 1, 1, 9]
+            };
+            (part, input)
+        }
+        // A list in what a key encodes.
+        "within" | "few within" => {
+            let (count, long) = if which == "within" {
+                (1200, 5000)
+            } else {
+                (4, 8)
+            };
+            costly_of(
+                count,
+                long,
+                &format!("{{id: v, size: 1, type: g, process: xor({TEXT} + 1)}}"),
+                ", types: {g: {seq: [{id: q, type: u1, repeat: eos}]}}",
+                "",
+            )
+        }
+        _ => panic!("{which}"),
+    };
+    let lines = "
+        shallow => z: 616263 => 03616263ff n
+        shallow => r: 01 => 02616201
+        shallow => {z: '616263', r: 'ff'} => 03616263ff
+        shallow => {z: '', r: 'ff'} => 00ff
+        ## What follows from a change goes by how what is said is turned round,
+        ## and so does what says a number that is not given.
+        turned => z: 616263 => z: NOT
+        turned => {z: '616263', r: 'ff'} => z: NOT
+        turned => {z: '', r: 'ff'} => z: NOT
+        ## Nothing is turned round where what is said is so and all is given.
+        turned => r: 01 => 02616201
+        turned => {n: 2, z: '6162', r: 'ff'} => 026162ff
+        ## What a relation asks for.
+        related => r: 01 => a[_].v: NOT
+        related => a[0].v: 8 => a[_].v: NOT
+        ## The key of what is encoded, whatever changes: the file is laid
+        ## out again with all of them.
+        few keys => a[3].v: 09 => 0707070802616205000102ff | w: its size is said to be 5, and is 2
+        keys => r: 01 => a[_].v: NOT
+        keys => a[0].v: 09 => a[_].v: NOT
+        keys => a[1199].v: 09 => a[_].v: NOT
+        keys => -a[0] => a[_].v: NOT
+        keys => -a[1199] => a[_].v: NOT
+        ## And where an element goes from what a key encodes.
+        few within => a[3].v.q[0]: 9 => 0707070802616205000102ff | w: its size is said to be 5, and is 2
+        few within => -a[3].v.q[0] => a[3].v would take 0 bytes, and its size is 1: no field of the file says it
+        within => -a[0].v.q[0] => a[_].v: NOT
+        within => -a[1199].v.q[0] => a[_].v: NOT
+        ## A structure whose type is not worked out lacks what it lacks all
+        ## the same.
+        few alone => r: 01 => 0201
+        few alone => n: 77 => x.y is not there, and its condition holds: (_root.n == 77), where _root.n is 77
+        few alone => +x.y 9 => 4d09ff
+        alone => r: 01 => x: NOT
+        alone => n: 77 => x: NOT
+        alone => +x.y 9 => x: NOT
+        ## A relation that did not hold is left as it is, where it is known
+        ## that it did not.
+        two => -a[0] => 0109
+        two => a[0].v: 2 => a[0].v is given 2, and 1 follows from the rest
+        three => -a[0] => a[2].v: NOT
+        three => a[0].v: 2 => a[2].v: NOT
+        ";
+    table(&lines.replace("NOT", NOT), |cells| {
+        let [which, given] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let (part, input) = kinds(which);
+        let told = by_each(&part, |parser| match &given[..1] {
+            "{" => made(parser, given),
+            "-" | "+" => swapped(parser, &input, given),
+            _ => written(parser, &input, given),
+        });
+        of_some(&told, input.len().saturating_sub(8))
+    });
 }

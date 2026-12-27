@@ -3,13 +3,13 @@
 //! What a file says of itself is worked out once for each time that the file
 //! is another, and asked for as often as it takes.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Rule, Unheld, Writer, rules, sums};
+use super::{Rule, Rules, Unheld, Writer, rules, sums};
 use crate::computed::{
-    Leaf, Looked, Read, Reads, Related, Sought, Spans, Values, Worked, most_work,
+    Leaf, Looked, Of, Read, Reads, Related, Sought, Spans, Values, Worked, most_work,
 };
 use crate::plan::Parsed;
 
@@ -24,13 +24,16 @@ pub(super) struct Seen<'v> {
     sought: Option<Sought<'v>>,
     /// All the fields that something may be said of.
     reads: OnceCell<Reads<'v>>,
-    wrong: OnceCell<Vec<Rule<'v>>>,
+    wrong: OnceCell<Rules<'v>>,
     /// Whether the description states relations.
     has_relations: bool,
-    rules: OnceCell<Vec<Rule<'v>>>,
+    rules: OnceCell<Rules<'v>>,
     related: OnceCell<Vec<Related<'v>>>,
     /// What each relation asks for.
     worked: RefCell<HashMap<Leaf, Worked>>,
+    /// What was being worked out when the evaluator had no step left, where
+    /// that was no rule.
+    gave_up_at: Cell<Option<Of>>,
 }
 
 impl<'v> Seen<'v> {
@@ -52,6 +55,7 @@ impl<'v> Seen<'v> {
             rules: OnceCell::new(),
             related: OnceCell::new(),
             worked: RefCell::default(),
+            gave_up_at: Cell::new(None),
         }
     }
 
@@ -79,7 +83,35 @@ impl<'v> Seen<'v> {
 
     /// What the expressions say of each field ([`rules`]).
     pub fn rules(&self) -> &[Rule<'v>] {
-        self.rules.get_or_init(|| rules(&self.values, self.reads()))
+        &self
+            .rules
+            .get_or_init(|| rules(&self.values, self.reads()))
+            .0
+    }
+
+    /// What the first rule is of that was asked for so far and was not
+    /// worked out for want of steps: [`Seen::rules`] and [`Seen::wrong`] lack
+    /// it, and those after it. Or what else was being worked out when they
+    /// ran out ([`Seen::asked`]).
+    pub fn lost(&self) -> Option<Of> {
+        let lost = |all: &OnceCell<Rules<'v>>| all.get().and_then(|(_, lost)| *lost);
+        let of_rules = lost(&self.wrong).or_else(|| lost(&self.rules));
+        of_rules.or(self.gave_up_at.get())
+    }
+
+    /// Whether the evaluator had no step left for something of this file: a
+    /// key, a relation, a rule or how one is turned round. It is so from
+    /// then on, whoever asked.
+    pub fn gave_up(&self) -> bool {
+        self.values.gave_up()
+    }
+
+    /// Notes that something of a field was just asked of the evaluator:
+    /// when it had no step left for it, that is the first that was lost.
+    pub fn asked(&self, of: Of) {
+        if self.gave_up() && self.lost().is_none() {
+            self.gave_up_at.set(Some(of));
+        }
     }
 
     /// How many fields the evaluator is asked of, for what is not so.
@@ -89,19 +121,22 @@ impl<'v> Seen<'v> {
 
     /// What they say that is not so.
     pub fn wrong(&self) -> &[Rule<'v>] {
-        self.wrong.get_or_init(|| {
+        let wrong = self.wrong.get_or_init(|| {
             let of = self.that(Looked::RULES, |sought| &sought.rules);
             let sought = self
                 .sought
                 .as_ref()
                 .filter(|_| self.looked.has(Looked::RULES));
+            // Steps that ran out while the fields were looked for are not
+            // read here: who writes the file asks ([`Seen::gave_up`]).
             if sought.is_some_and(|sought| of.is_empty() && !sought.is_first) {
-                return Vec::new();
+                return (Vec::new(), None);
             }
-            let mut wrong = rules(&self.values, of);
+            let (mut wrong, lost) = rules(&self.values, of);
             wrong.retain(Rule::is_wrong);
-            wrong
-        })
+            (wrong, lost)
+        });
+        &wrong.0
     }
 
     /// The relations of the fields, in their order.
@@ -121,6 +156,7 @@ impl<'v> Seen<'v> {
             return known.clone();
         }
         let worked = self.values.wanted(one);
+        self.asked(Of::Read(one.leaf));
         let mut all = self.worked.borrow_mut();
         all.insert(one.leaf, worked.clone());
         worked

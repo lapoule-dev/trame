@@ -445,7 +445,7 @@ impl Writer<'_> {
         changes: &[Change],
         swaps: &[Swap],
     ) -> Result<Edited, Box<Unmade>> {
-        let mut was = self.was(input, parsed);
+        let mut was = self.was(input, parsed)?;
         let mut now = Now {
             file: None,
             data: data.clone(),

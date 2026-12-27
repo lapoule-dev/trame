@@ -186,7 +186,7 @@ impl Writer<'_> {
             spans,
             streams,
         } = splice;
-        let keys = self.keys_of(input, parsed);
+        let keys = self.keys_known(input, parsed)?;
         let moved = Moved {
             at,
             gone,

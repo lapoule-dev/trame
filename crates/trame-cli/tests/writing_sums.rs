@@ -228,7 +228,7 @@ types: {s: {seq: [{id: b, type: u1}, {id: c, type: u1, -relation: {checksum: sum
     let why = change(6000).unwrap_err();
     assert!(
         why.ends_with(
-            "what it has to be cannot be worked out: unsupported more work than there is for this file"
+            "c: what is said of it cannot be worked out: more work than there is for this file"
         ),
         "{why}"
     );
