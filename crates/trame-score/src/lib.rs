@@ -69,6 +69,52 @@
 //! - `_io.pos` is where the run is when it checks the value: after the
 //!   field, which the decoder knows as it knows the size of the field.
 //!
+//! # The code of what the description allows
+//!
+//! The coders above learn from file to file what a description does not
+//! say: a field that is the same in 2000 files costs a few bits in all,
+//! whether the description says that it is a constant or not. The
+//! compression is real, and nothing in it credits the description that
+//! says the rule.
+//!
+//! A second code stands beside the first and learns nothing from the
+//! files ([`Structure`]). Each value is coded among the values that the
+//! description allows where it stands, all as likely:
+//!
+//! - a value that the description fixes or gives costs nothing;
+//! - a number costs the bits that it reads, and so do bits: every value of
+//!   its width is one that the run takes, whatever uses the number after;
+//! - bytes cost 8 bits each, and so do the bytes that no leaf paid; the
+//!   bits that no leaf paid cost one each;
+//! - the length of the file is paid as in the first code, and is not
+//!   counted here.
+//!
+//! The sum for a file is its **free bits**, and `8 * bytes` less them is
+//! what the description **determines** of it: the bits of the file that it
+//! gives without the message. A file of that length drawn with no structure
+//! is read by the description with a probability of `2^-determined`: the
+//! criterion is the precision of the description as a recogniser, in bits,
+//! as the share of new files that it reads is its recall. The null
+//! determines nothing.
+//!
+//! It is a code: the files of one length that a description reads have
+//! free bits whose `2^-free` add up to one at most, since at each leaf the
+//! decoder takes one of the values allowed there, which the bits tell
+//! apart. A rule gives nothing away when that holds, and the tests
+//! enumerate the files of a few bytes to hold it.
+//!
+//! Nothing is learned: the free bits of a file do not depend on the other
+//! files, and those of N files that obey a rule are N times what the rule
+//! determines. One file shows a rule as 2000 do; what tells them apart is
+//! the bits of the description, which are paid once
+//! ([`Score::description_bits`]): a constant costs its description 8 bits
+//! a byte, which is what it determines in one file. The criterion is given
+//! apart, as the others are: nothing is summed.
+//!
+//! For each field, its bits under the first code stand beside its free
+//! bits ([`Field`]): where the first are far below the second, the files
+//! show something that the description does not say.
+//!
 //! # Files kept out
 //!
 //! The files that a search never saw are coded after the files seen, one
@@ -153,10 +199,26 @@ pub struct Score {
     /// them. They explain nothing, and their
     /// bytes are paid among those that no leaf paid ([`Score::gaps`]).
     pub unvalued_leaves: u64,
+    /// What the description determines of the files seen, under the code of
+    /// what it allows.
+    pub structure: Structure,
     /// The files kept out.
     pub held: Held,
     /// Each field of the plan, in the order of the plan.
     pub fields: Vec<Field>,
+}
+
+/// The criterion of structure: files under the code of what the description
+/// allows, which learns nothing from them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Structure {
+    /// The bits of the bytes of the files when each value is one of those
+    /// that the description allows where it stands, all as likely. The
+    /// lengths of the files are not among them.
+    pub free_bits: f64,
+    /// What the description gives of the files without the message:
+    /// `8 * bytes - free_bits`.
+    pub determined_bits: f64,
 }
 
 /// What some bytes took.
@@ -180,6 +242,8 @@ pub struct Held {
     pub bits: f64,
     /// The bits of the same files under the null.
     pub null_bits: f64,
+    /// What the description determines of them.
+    pub structure: Structure,
 }
 
 /// What a field of the plan took in the files seen.
@@ -192,12 +256,21 @@ pub struct Field {
     pub what: String,
     /// How many times it was found.
     pub found: u64,
+    /// In how many files it was found: its support.
+    pub files: u64,
     /// The bytes that it paid.
     pub bytes: u64,
     /// Their bits.
     pub bits: f64,
     /// The bits that the null gave the same bytes.
     pub null_bits: f64,
+    /// The bits of what it paid under the code of what the description
+    /// allows. Where `bits` is far below, the files show something of the
+    /// field that the description does not say.
+    pub free_bits: f64,
+    /// What the description determines of what it paid: the bits that it
+    /// read, less `free_bits`.
+    pub determined_bits: f64,
 }
 
 /// Bytes of a file that were paid together: by a leaf, or as a run that no
@@ -213,6 +286,8 @@ pub struct Leaf {
     /// What it is, as [`Field::what`], or `gap` for bytes that no leaf paid.
     pub what: String,
     pub bits: f64,
+    /// Its bits under the code of what the description allows.
+    pub free_bits: f64,
 }
 
 /// Why a description has no score on files.
@@ -375,6 +450,7 @@ fn told(parser: &Parser, pay: Vec<Pay>, file: &[u8]) -> Result<Vec<Leaf>, Imposs
             .field
             .map_or_else(|| "gap".into(), |field| coding.kinds.name(field)),
         bits: told.bits,
+        free_bits: told.free,
     };
     Ok(coding
         .told
@@ -419,6 +495,27 @@ pub fn score_parser(parser: &Parser, files: &Files) -> Result<Partial, Unscored>
     }
 }
 
+/// The bits of each file under the code of what the description allows
+/// ([`Structure::free_bits`]), in the order of the files: none for a file
+/// that the description does not read to its end or does not make again. No
+/// file changes the bits of another, and the length of a file is not among
+/// its bits.
+pub fn free_bits_parser(parser: &Parser, files: &[&[u8]]) -> Result<Vec<Option<f64>>, NoScore> {
+    let Some(library) = parser.library() else {
+        let why = Why::NoParser("the description of the parser cannot be read".into());
+        return Err(Impossible { file: None, why }.into());
+    };
+    let lowered = parser.lowered();
+    let mut coding = Coding::new(lowered, rules::rules(library, lowered)?);
+    let free = |file: &&[u8]| {
+        let parsed = made_again(parser, file).ok()??;
+        let mut counts = Counts::new(lowered.fields.len());
+        coding.file(file, &parsed, &mut counts);
+        Some(counts.free_bits)
+    };
+    Ok(files.iter().map(free).collect())
+}
+
 /// What is said of a description that gives no parser: a score over no
 /// file.
 fn no_parser(library: &Library, why: Impossible) -> Partial {
@@ -444,10 +541,19 @@ fn parser(library: &Library) -> Result<Parser, Impossible> {
 /// The fields of a file that the description reads to its last byte and
 /// that the writer makes again, or why it has none.
 fn possible(parser: &Parser, input: &[u8]) -> Result<Parsed, Why> {
+    match made_again(parser, input)? {
+        Some(parsed) => Ok(parsed),
+        None => Err(not_read(parser, input)),
+    }
+}
+
+/// [`possible`], without what a file that is not read is not: none for
+/// such a file.
+fn made_again(parser: &Parser, input: &[u8]) -> Result<Option<Parsed>, Why> {
     let parsed = parser.fields(input);
     let parsed = parsed.map_err(|error| Why::GaveUp(error.to_string()))?;
     let Some(parsed) = parsed else {
-        return Err(not_read(parser, input));
+        return Ok(None);
     };
     if parsed.end != input.len() {
         return Err(Why::Short {
@@ -468,7 +574,7 @@ fn possible(parser: &Parser, input: &[u8]) -> Result<Parsed, Why> {
     let made = parser.make_with(&data, &how);
     let made = made.map_err(|why| Why::NotMade(why.to_string()))?;
     match made.bytes == input {
-        true => Ok(parsed),
+        true => Ok(Some(parsed)),
         false => Err(Why::OtherBytes),
     }
 }
@@ -550,6 +656,7 @@ fn scored(
         bytes: held.bytes,
         bits: held.bits,
         null_bits: held.null_bits,
+        structure: held.structure(),
     };
     Partial {
         score: seen.score(&lowered.plan.fields, library, &coding.kinds, held),
@@ -624,6 +731,8 @@ struct Told {
     /// The field that paid them: none for bytes that no leaf paid.
     field: Option<usize>,
     bits: f64,
+    /// Their bits under the code of what the description allows.
+    free: f64,
 }
 
 /// What files took, field by field and in all.
@@ -633,6 +742,8 @@ struct Counts {
     bits: f64,
     null_bits: f64,
     length_bits: f64,
+    /// The bits of the bytes under the code of what the description allows.
+    free_bits: f64,
     explained_bits: u64,
     gaps: Paid,
     loose_bits: u64,
@@ -645,10 +756,15 @@ struct Counts {
 #[derive(Clone, Copy, Default)]
 struct Tally {
     found: u64,
+    /// In how many files it was found, and the last of them, counted from
+    /// one.
+    files: u64,
+    last: usize,
     /// The bits it paid for: eight for a byte.
     read_bits: u64,
     bits: f64,
     null_bits: f64,
+    free_bits: f64,
 }
 
 impl Counts {
@@ -659,6 +775,7 @@ impl Counts {
             bits: 0.0,
             null_bits: 0.0,
             length_bits: 0.0,
+            free_bits: 0.0,
             explained_bits: 0,
             gaps: Paid::default(),
             loose_bits: 0,
@@ -669,6 +786,14 @@ impl Counts {
         }
     }
 
+    /// What the description determines of the files counted.
+    fn structure(&self) -> Structure {
+        Structure {
+            free_bits: self.free_bits,
+            determined_bits: 8.0 * self.bytes as f64 - self.free_bits,
+        }
+    }
+
     /// The score that these counts are, of a description whose plan has
     /// these fields.
     fn score(self, paths: &[String], library: &Library, kinds: &Kinds, held: Held) -> Score {
@@ -676,10 +801,14 @@ impl Counts {
             path: paths[index].clone(),
             what: kinds.name(index),
             found: tally.found,
+            files: tally.files,
             bytes: tally.read_bits / 8,
             bits: tally.bits,
             null_bits: tally.null_bits,
+            free_bits: tally.free_bits,
+            determined_bits: tally.read_bits as f64 - tally.free_bits,
         };
+        let structure = self.structure();
         Score {
             files: self.files,
             bytes: self.bytes,
@@ -694,6 +823,7 @@ impl Counts {
             repeated_leaves: self.repeated,
             outside_leaves: self.outside,
             unvalued_leaves: self.unvalued,
+            structure,
             held,
             fields: self.fields.iter().enumerate().map(field).collect(),
         }
@@ -846,6 +976,7 @@ impl Coding {
                 0 => {
                     let cost = self.gap.take(*byte);
                     bits += cost;
+                    to.free_bits += 8.0;
                     to.gaps.bytes += 1;
                     to.gaps.bits += cost;
                     to.gaps.null_bits += null;
@@ -854,12 +985,14 @@ impl Coding {
                             Some(run) if run.field.is_none() && run.end == at => {
                                 run.end += 1;
                                 run.bits += cost;
+                                run.free += 8.0;
                             }
                             _ => told.push(Told {
                                 start: at,
                                 end: at + 1,
                                 field: None,
                                 bits: cost,
+                                free: 8.0,
                             }),
                         }
                     }
@@ -868,6 +1001,7 @@ impl Coding {
                 paid => {
                     let loose = u64::from(paid.count_zeros());
                     bits += loose as f64;
+                    to.free_bits += loose as f64;
                     to.loose_bits += loose;
                 }
             }
@@ -958,6 +1092,15 @@ impl Coding {
             read_bits += u64::from(mask.count_ones());
             null += share * (self.before[start + place + 1] - self.before[start + place]);
         }
+        // Under the code of what the description allows: nothing for what
+        // it fixes or gives, and the bits that are read for anything else.
+        let free = match &worth {
+            Worth::Fixed => 0.0,
+            Worth::Whole(width, _) => f64::from(*width),
+            Worth::Wholes(_, width, values) => f64::from(*width) * values.len() as f64,
+            Worth::Bytes => 8.0 * bytes.len() as f64,
+        };
+        to.free_bits += free;
         let wholes = &mut self.wholes;
         let mut whole = |field: usize, width: u32, value: u64| {
             let coder = wholes.entry((field, width));
@@ -979,6 +1122,7 @@ impl Coding {
             tally.read_bits += read_bits;
             tally.bits += bits;
             tally.null_bits += null;
+            tally.free_bits += free;
         }
         if let Some(told) = &mut self.told {
             told.push(Told {
@@ -986,6 +1130,7 @@ impl Coding {
                 end,
                 field: Some(field),
                 bits,
+                free,
             });
         }
         bits
@@ -993,8 +1138,14 @@ impl Coding {
 
     /// Counts a field that was found, and pays nothing.
     fn found(&self, field: usize, to: &mut Counts) -> f64 {
+        // The file being coded is counted when it is done.
+        let file = to.files + 1;
         if let Some(tally) = to.fields.get_mut(field) {
             tally.found += 1;
+            if tally.last != file {
+                tally.last = file;
+                tally.files += 1;
+            }
         }
         0.0
     }
