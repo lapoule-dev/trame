@@ -84,17 +84,20 @@ impl Drawing {
         };
         let n = one(c);
         let (a, b) = (Self::turn(c), Self::turn(c));
-        // Products that hold in 64 bits.
-        let small = c.pick(&TURNS[..6]);
-        match c.below(12) {
+        match c.below(13) {
             0..3 => n,
             3 => format!("{n} + {a}"),
             4 => format!("{n} - {a}"),
             5 => format!("{a} - {n}"),
-            6 => format!("{n} * {small}"),
-            7 => format!("{n} * {small} * 2"),
-            8 => format!("{n} * {small} + {b}"),
-            9 => format!("({n} + {small}) * 2"),
+            6 => format!("{n} * {a}"),
+            7 => format!("{n} * {a} * {b}"),
+            // A product that is a multiple of 2^64.
+            12 => {
+                let [a, b] = c.pick(&[[1i128 << 63, 2], [1 << 32, 1 << 32], [1 << 61, 8]]);
+                format!("{n} * {a} * {b}")
+            }
+            8 => format!("{n} * {a} + {b}"),
+            9 => format!("({n} + {a}) * {b}"),
             10 => format!("-{n}"),
             _ => format!("{n} + {}", one(c)),
         }
@@ -332,6 +335,23 @@ impl<'p> Counting<'p> {
     }
 }
 
+/// Files of eight bytes and a few more, whose first eight are a number at
+/// which something turns, in one order or the other.
+fn wide(rest: &'static [u8]) -> impl Iterator<Item = Vec<u8>> {
+    let mut words: Vec<[u8; 8]> = Vec::new();
+    for turn in TURNS {
+        for near in -1..=1 {
+            let word = (turn + near) as u64;
+            words.extend([word.to_le_bytes(), word.to_be_bytes()]);
+        }
+    }
+    words.sort_unstable();
+    words.dedup();
+    words
+        .into_iter()
+        .map(move |word| [&word[..], rest].concat())
+}
+
 #[test]
 fn the_files_of_any_description_share_one_at_most() {
     let seen = Cell::new([0usize; 3]);
@@ -349,10 +369,13 @@ fn the_files_of_any_description_share_one_at_most() {
         let two = any
             .clone()
             .flat_map(|one| ends.iter().map(move |two| vec![one, *two]));
-        let shares = [
+        let mut shares = vec![
             counting.share(any.map(|one| vec![one])),
             counting.share(two),
         ];
+        if ["u8", "s8", "b64"].iter().any(|wide| text.contains(wide)) {
+            shares.extend([&[][..], &[0], &[1, 1]].map(|rest| counting.share(wide(rest))));
+        }
         let [cases, read, some] = seen.get();
         let files: usize = shares.iter().map(|(_, read)| read).sum();
         seen.set([cases + 1, read + files, some + usize::from(files > 0)]);

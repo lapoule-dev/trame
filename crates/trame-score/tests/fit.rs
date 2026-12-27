@@ -316,6 +316,77 @@ fn the_files_that_a_count_below_nothing_reads_share_one_at_most() {
     }
 }
 
+/// A run keeps 64 bits of a size: where a product leaves the same there for
+/// two values, both are read, and neither is told by the other.
+#[test]
+fn the_files_that_a_product_that_wraps_reads_share_one_at_most() {
+    let of = |number: &str, sized: &str| {
+        let rest = "  - {id: rest, size-eos: true}";
+        library(&format!(
+            "meta: {{id: t}}\nseq:\n  - {{id: n, type: {number}}}\n  - {{id: body, {sized}}}\n{rest}\n"
+        ))
+    };
+    let sizes = [
+        "size: n * 0x8000000000000000 * 2",
+        "type: u1, repeat: expr, repeat-expr: n * 0x100000000 * 0x100000000",
+    ];
+    for sized in sizes {
+        for share in shares(&of("u1", sized), 256, 2) {
+            close(share, 1.0);
+        }
+    }
+    // Of eight bytes: the values that give a size of nothing, and one byte
+    // after them.
+    let files = [
+        0u64,
+        1,
+        1 << 61,
+        1 << 62,
+        1 << 63,
+        3 << 62,
+        u64::MAX,
+        u64::MAX - 7,
+        8,
+        9,
+    ];
+    let files = files.map(|n| [&n.to_le_bytes()[..], b"a"].concat());
+    let files: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+    let share = |sized: &str| {
+        let library = of("u8le", sized);
+        let parser = Parser::new(&library, Engine::Reference).expect("a parser");
+        let free = free_bits_parser(&parser, &files).expect("a rule for everything");
+        let free: Vec<f64> = free.into_iter().flatten().collect();
+        (
+            free.len(),
+            free.iter().map(|free| (-free).exp2()).sum::<f64>(),
+        )
+    };
+    let count = |of: &str| format!("type: u1, repeat: expr, repeat-expr: {of}");
+    for by in ["n * 2", "n * 4", "n * 8"] {
+        for sized in [format!("size: {by}"), count(by)] {
+            let (read, share) = share(&sized);
+            assert!(
+                read > 1 && share <= 1.0,
+                "{sized}: {read} files share {share}"
+            );
+        }
+    }
+    // The number itself, and less a constant: no two values give one size,
+    // and the number is one of the two that fit, or of those and of the
+    // eight that are no element.
+    let byte = 0.5f64.powi(8);
+    for (sized, read, each) in [
+        ("size: n".to_string(), 2, byte / 2.0),
+        (count("n"), 2, byte / 2.0),
+        ("size: n - 8".to_string(), 2, byte / 2.0),
+        (count("n - 8"), 4, byte / 10.0),
+    ] {
+        let (found, share) = share(&sized);
+        assert_eq!(found, read, "{sized}");
+        close(share, each * f64::from(read as u32));
+    }
+}
+
 /// A description that reads any bytes at all, as records whose count is
 /// always below nothing: it determines nothing of them.
 #[test]
