@@ -7,11 +7,13 @@
 //! `doc-ref`), the descriptive entries of `meta`, the keys that start with
 //! `-`, which Kaitai's own tools ignore, and those that its compiler takes
 //! and makes nothing of where they stand, such as `consume` with no
-//! terminator. Two keys that start with `-` are read, on a field:
-//! `-relation`, which says what its value is worth
-//! ([`crate::relations`]), and `-layers`, which says what its bytes are
-//! decoded by ([`crate::layers`]). One of them where it is not read is
-//! refused, and so is one that is nearly one of them.
+//! terminator. Four keys that start with `-` are read. On a field,
+//! `-relation` says what its value is worth ([`crate::relations`]),
+//! `-layers` what its bytes are decoded by ([`crate::layers`]), and
+//! `-opaque` that nothing explains them ([`crate::ours`]). On an instance,
+//! `-join` says which elements hold the bytes that it reads
+//! ([`crate::joins`]). One of them where it is not read is refused, and so
+//! is one that is nearly one of them.
 //!
 //! Names are not resolved here: a type or an enum that is used is kept as
 //! the path that was written.
@@ -25,6 +27,7 @@ use trame_core::model::{
 };
 use trame_core::prim::{Kind, Order, Prim};
 
+use crate::joins;
 use crate::layers;
 use crate::ours;
 use crate::relations;
@@ -755,6 +758,7 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             parent: None,
             relation: None,
             layers: Vec::new(),
+            joined: None,
             means: None,
             evidence: None,
         },
@@ -791,6 +795,7 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
             "io" if instance => field.io = Some(expression(value, "attr/io")?),
             relations::KEY => attr.relation = Some(relations::relation(value)?),
             layers::KEY => attr.layers = layers::layers(key, value)?,
+            joins::KEY if instance => attr.joined = Some(joins::joined(key, value)?),
             ours::OPAQUE => raw.opaque = boolean(value, "opaque/not a truth")?,
             other if document(other) => {}
             other if note(other) => ours::passed(key, other)?,
@@ -801,6 +806,13 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
     }
     let id = raw.id.take();
     assemble(node, raw, &mut field.attr)?;
+    if field.attr.joined.is_some() {
+        if field.io.is_some() {
+            let said = "what is read is in the bytes that are joined, and in no other stream";
+            return refuse(node, "join/with io", said);
+        }
+        field.pos.get_or_insert(Expr::Int(0));
+    }
     Ok((id, field))
 }
 
@@ -813,7 +825,8 @@ fn field(node: &Yaml, instance: bool) -> Res<(Option<String>, Field)> {
 /// Under layers the size, the terminator and the padding are those of the
 /// bytes in the file, whatever is read in what they decode to: `contents`, a
 /// number and a string have them too, and a `strz` ends at a zero of what
-/// comes out.
+/// comes out. So it is of bytes that are joined, which are all taken when
+/// nothing says how many are.
 fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
     let layered = attr.is_layered();
     attr.repeat = match (raw.repeat.as_deref(), raw.repeat_expr, raw.repeat_until) {
@@ -888,7 +901,8 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
     }
     let flags = [raw.include, raw.consume, raw.eos_error];
     if layered && ends && raw.terminator.is_none() && flags.iter().any(Option::is_some) {
-        let said = "how a terminator is treated goes with one that is written, under layers";
+        let said = "how a terminator is treated goes with one that is written, under layers or \
+                    in joined bytes";
         return refuse(node, "layers/no terminator", said);
     }
     let terminator = match ends && flags.iter().any(Option::is_some) {
@@ -928,6 +942,18 @@ fn assemble(node: &Yaml, raw: Raw, attr: &mut Attr) -> Res<()> {
         *encoding = Some(written);
     }
     attr.what = what;
+    if attr.joined.is_some() && attr.extent.is_none() {
+        if attr.repeat.is_some() {
+            let said = "each would take all of the bytes that are joined: `size` says how many \
+                        it takes, or one type reads them all";
+            return refuse(node, "join/repeated with no size", said);
+        }
+        attr.extent = Some(Extent::Sized {
+            size: Size::ToEnd,
+            terminator: None,
+            pad_right: raw.pad_right,
+        });
+    }
     if layered && attr.extent.is_none() {
         let said = "layers are over bytes that a size or a terminator ends";
         return refuse(node, "layers/with no size", said);
@@ -1213,6 +1239,7 @@ enums:
             parent: None,
             relation: None,
             layers: Vec::new(),
+            joined: None,
             means: None,
             evidence: None,
         }

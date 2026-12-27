@@ -271,6 +271,8 @@ pub(super) fn said(attr: &Attr) -> Vec<(Said, &Expr)> {
     all.extend(attr.parent.iter().map(|parent| (Said::Later, parent)));
     let codecs = attr.codec_choices().flat_map(Switch::exprs);
     all.extend(codecs.map(|expr| (Said::Later, expr)));
+    let joined = attr.joined.iter();
+    all.extend(joined.map(|joined| (Said::Later, &joined.of)));
     all
 }
 

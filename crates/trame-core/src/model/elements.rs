@@ -29,8 +29,8 @@ use std::fmt;
 
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Extent, InstanceBody, Layer, Library, Process, Quantity, Repeat, Size, Switch,
-    Text, Type, What,
+    Attr, Endian, Extent, InstanceBody, Joined, Layer, Library, Process, Quantity, Repeat, Size,
+    Switch, Text, Type, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 
@@ -497,4 +497,5 @@ fn said<'a>(attr: &'a Attr, to: &mut Vec<&'a Expr>) {
         to.push(&relation.value);
     }
     to.extend(attr.layers.iter().flat_map(Layer::exprs));
+    to.extend(attr.joined.iter().flat_map(Joined::exprs));
 }

@@ -3,9 +3,9 @@
 use trame_core::model::deps::{Deps, Missing, Outside, Place, Ref, Target, Via};
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Algorithm, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer, Level,
-    Library, Number, Param, Process, Quantity, Region, Relation, Repeat, Setting, Size, Switch,
-    Text, Type, Valid, ValueType, What,
+    Algorithm, Attr, Codec, Endian, Enum, Extent, Instance, InstanceBody, Joined, Knob, Layer,
+    Level, Library, Number, Param, Process, Quantity, Region, Relation, Repeat, Setting, Size,
+    Switch, Text, Type, Valid, ValueType, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Kind, Order};
@@ -277,6 +277,20 @@ fn what_chooses_the_codec_of_a_layer_is_read() {
     };
     let mut field = attr(What::Bytes);
     field.layers = vec![Layer::new(choice, Level::Frozen)];
+    let mut root = ty("root");
+    root.seq = vec![field];
+    assert_eq!(targets(root, 3), [1, 2, 3]);
+}
+
+#[test]
+fn what_is_joined_is_read() {
+    let of = |at: usize| expr(&format!("sizeof<t{at}>"));
+    let mut field = attr(What::Bytes);
+    field.joined = Some(Joined {
+        of: of(0),
+        each: of(1),
+        cond: Some(of(2)),
+    });
     let mut root = ty("root");
     root.seq = vec![field];
     assert_eq!(targets(root, 3), [1, 2, 3]);

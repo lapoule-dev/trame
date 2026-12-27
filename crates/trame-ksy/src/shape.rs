@@ -19,6 +19,7 @@ use trame_core::expr::{self, Expr};
 use trame_core::typing::{Wrong, is_name};
 
 use crate::import::yaml_boolean;
+use crate::joins;
 use crate::scalar::{self, Plain};
 use crate::yaml::Yaml;
 
@@ -606,6 +607,8 @@ impl<'y> Shape<'y> {
         let to_end = node.get("size-eos").and_then(yaml_boolean) == Some(true);
         let what = match node.get("type").map(Yaml::text) {
             None if has("contents") => return,
+            // All of those that are joined.
+            _ if has(joins::KEY) && !has("size") => return,
             None => "these bytes",
             Some(Some("str")) => "this string",
             Some(_) => return,

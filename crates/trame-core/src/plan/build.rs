@@ -257,6 +257,15 @@ pub fn held(pos: impl Into<Num>, len: impl Into<Num>) -> Piece {
     }
 }
 
+/// The bytes of each element of a list, end to end, from the slot that holds
+/// where its last record is ([`record`]) and how many there are.
+pub fn each_of(last: usize, count: impl Into<Num>) -> Piece {
+    Piece::Each {
+        last: slot(last),
+        count: count.into(),
+    }
+}
+
 /// The eight bytes of a number, the lowest first.
 pub fn word(value: impl Into<Num>) -> Piece {
     Piece::Word(value.into())

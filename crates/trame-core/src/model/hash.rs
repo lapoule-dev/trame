@@ -48,9 +48,9 @@ use super::enrich::to_bitmap;
 use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
-    Alphabet, Attr, Codec, Coding, Constant, Endian, Enum, Extent, Instance, InstanceBody, Knob,
-    Layer, Level, Library, Meaning, Number, Own, Param, Path, Process, Quantity, Region, Relation,
-    Repeat, Setting, Size, Switch, Terminator, Text, Valid, ValueType, What,
+    Alphabet, Attr, Codec, Coding, Constant, Endian, Enum, Extent, Instance, InstanceBody, Joined,
+    Knob, Layer, Level, Library, Meaning, Number, Own, Param, Path, Process, Quantity, Region,
+    Relation, Repeat, Setting, Size, Switch, Terminator, Text, Valid, ValueType, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
@@ -539,6 +539,7 @@ impl<'a> Writer<'_, 'a> {
             parent,
             relation,
             layers,
+            joined,
             means,
             evidence: _,
         } = attr;
@@ -547,6 +548,12 @@ impl<'a> Writer<'_, 'a> {
         if let Some(means) = means {
             self.tag(3);
             self.meaning(means);
+        }
+        if let Some(Joined { of, each, cond }) = joined {
+            self.tag(4);
+            self.expr(of);
+            self.expr(each);
+            self.option(cond.as_ref(), Self::expr);
         }
         if relation.is_some() || !layers.is_empty() {
             self.tag(2);

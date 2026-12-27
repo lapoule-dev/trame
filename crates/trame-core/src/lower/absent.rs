@@ -47,8 +47,8 @@ use std::rc::Rc;
 
 use crate::expr::{BinOp, Expr, MAX_DEPTH, UnOp};
 use crate::model::{
-    Attr, Endian, Extent, Instance, InstanceBody, Param, Process, Repeat, Size, Switch, Type,
-    Valid, ValueType, What,
+    Attr, Endian, Extent, Instance, InstanceBody, Joined, Param, Process, Repeat, Size, Switch,
+    Type, Valid, ValueType, What,
 };
 use crate::typing::{Kind, Scope, Typing};
 
@@ -1514,6 +1514,30 @@ impl<'a> Absent<'a> {
         for choice in attr.codec_choices_mut() {
             self.choice(&at, choice);
         }
+        if let Some(joined) = &mut attr.joined {
+            self.joined(&at.scope, joined);
+        }
+    }
+
+    /// What an array holds is asked of each element once it is read,
+    /// whatever holds where that is joined.
+    fn joined(&self, scope: &Scope<'a>, joined: &mut Joined) {
+        let element = match self.typing.kind(scope, &joined.of) {
+            Ok(Kind::List(one)) => Some(*one),
+            _ => None,
+        };
+        let mut at = At {
+            scope: Scope {
+                element,
+                ..scope.clone()
+            },
+            holds: Vec::new(),
+        };
+        if let Some(cond) = &mut joined.cond {
+            *cond = self.truth(&at, cond);
+            at = self.under(&at, cond);
+        }
+        joined.each = self.whole(&at, &joined.each);
     }
 
     /// What a value must be. It is none of those that are nothing.

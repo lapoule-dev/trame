@@ -409,6 +409,11 @@ impl Writing {
                     self.tag(if *signed { 3 } else { 4 });
                     self.num(value);
                 }
+                Piece::Each { last, count } => {
+                    self.tag(6);
+                    self.num(last);
+                    self.num(count);
+                }
             }
         }
         self.count(make.changes.len());
@@ -686,6 +691,11 @@ mod tests {
         vec![layer(num(1)), layer(num(2)), layer(slot(0))]
     }
 
+    fn bodies_that_join_a_list() -> Vec<Op> {
+        let joined = |last: usize, count: i64| make([each_of(last, count)], [], 0, 1);
+        vec![joined(0, 1), joined(1, 0), joined(1, 1)]
+    }
+
     /// Bodies that go on past a bound: the same ways, then the same things
     /// past the same bounds, then one more here or there.
     fn bodies_that_try() -> Vec<Op> {
@@ -746,6 +756,7 @@ mod tests {
             .chain(bodies_that_come_back())
             .chain(bodies_that_are_worth())
             .chain(bodies_with_a_layer())
+            .chain(bodies_that_join_a_list())
             .map(|body| rule(0, 4, body))
             .collect();
         rules.extend([rule(0, 3, end()), rule(1, 4, end()), rule(1, 3, end())]);
@@ -878,6 +889,14 @@ mod tests {
                 .key
                 .to_string(),
             "73e483d5420c273a9d9004f68c6932a13a06d4b20c97b9aee116767fea9ebf52"
+        );
+        // With `Piece::Each`.
+        assert_eq!(
+            rule(0, 2, seq(bodies_that_join_a_list()))
+                .unit()
+                .key
+                .to_string(),
+            "732af27f7412bfdb89edb122111a76581211e2ef57bc9d56dde98e26a0de3626"
         );
         // The size of a unit is that of its writing. The prefix and the two
         // counts of the rule take 37 bytes; an empty sequence 9 more, its tag

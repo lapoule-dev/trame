@@ -519,7 +519,13 @@ fn each_of(attr: &mut Attr, on: &mut dyn FnMut(&mut Expr)) {
         .for_each(&mut *on);
     attr.codec_choices_mut()
         .flat_map(Switch::exprs_mut)
-        .for_each(on);
+        .for_each(&mut *on);
+    if let Some(joined) = &mut attr.joined {
+        [&mut joined.of, &mut joined.each]
+            .into_iter()
+            .chain(&mut joined.cond)
+            .for_each(on);
+    }
 }
 
 /// What a parameter takes from outside.

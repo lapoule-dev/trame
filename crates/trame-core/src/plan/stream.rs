@@ -5,7 +5,9 @@
 //! steps and give up at the same point. The rules are stated in the module
 //! above.
 
-use super::function::{Broken, Functions, Given, Handed, Not, SoFar, Unhanded, handed};
+use super::function::{
+    Broken, Functions, Given, Handed, Not, RECORD, SoFar, Unhanded, handed, numbers,
+};
 use super::make::{DIGITS, Part, Turn, Unmade, decimal};
 use super::reader::{Left, Made, NotRead};
 use super::run::{Recorded, Span};
@@ -561,15 +563,73 @@ impl Streams {
         left: &mut u64,
     ) -> Result<Result<(), Unmade>, Over> {
         for part in parts {
-            let mut digits = [0; DIGITS];
-            let bytes = match self.part(input, *part, &mut digits) {
-                Ok(bytes) => bytes,
+            let Part::Each { last, count } = *part else {
+                match self.join_one(input, *part, made, left)? {
+                    Ok(()) => continue,
+                    Err(why) => return Ok(Err(why)),
+                }
+            };
+            // Where they all are is known before the first is copied: what
+            // these steps leave is what pays for the bytes.
+            let each = match self.each(input, last, count, made.len(), left)? {
+                Ok(each) => each,
                 Err(why) => return Ok(Err(why)),
             };
-            self.fits(made.len() + bytes.len(), left)?;
-            made.extend_from_slice(bytes);
+            for part in each {
+                if let Err(why) = self.join_one(input, part, made, left)? {
+                    return Ok(Err(why));
+                }
+            }
         }
         Ok(Ok(()))
+    }
+
+    /// Adds the bytes of one part, which is not those of a list.
+    fn join_one(
+        &self,
+        input: &[u8],
+        part: Part<'_>,
+        made: &mut Vec<u8>,
+        left: &mut u64,
+    ) -> Result<Result<(), Unmade>, Over> {
+        let mut digits = [0; DIGITS];
+        let bytes = match self.part(input, part, &mut digits) {
+            Ok(bytes) => bytes,
+            Err(why) => return Ok(Err(why)),
+        };
+        self.fits(made.len() + bytes.len(), left)?;
+        made.extend_from_slice(bytes);
+        Ok(Ok(()))
+    }
+
+    /// The parts that the elements of a list are, in order, by the chain of
+    /// its records. Each record takes a step, of those that the `joined`
+    /// bytes before them, not paid for yet, do not need.
+    fn each(
+        &self,
+        input: &[u8],
+        mut last: i64,
+        count: i64,
+        joined: usize,
+        left: &mut u64,
+    ) -> Result<Result<Vec<Part<'static>>, Unmade>, Over> {
+        let mut each = Vec::new();
+        // There are no fewer than none.
+        for _ in 0..count {
+            take(left, 1)?;
+            self.fits(joined, left)?;
+            let there = last as u64;
+            let record = bytes_at(input, &self.list, there, there.wrapping_add(RECORD as u64));
+            let Some(record) = record else {
+                let len = RECORD as i64;
+                return Ok(Err(Unmade::Piece { pos: last, len }));
+            };
+            let [before, pos, len] = numbers(record);
+            each.push(Part::At { pos, len });
+            last = before;
+        }
+        each.reverse();
+        Ok(Ok(each))
     }
 
     /// The bytes of a part, those of a number being written in `digits`.
@@ -598,6 +658,11 @@ impl Streams {
                 Ok(word)
             }
             Part::Decimal { value, signed } => Ok(decimal(value, signed, digits)),
+            // A list is no part of another: it is taken apart before.
+            Part::Each { last, count } => Err(Unmade::Piece {
+                pos: last,
+                len: count,
+            }),
         }
     }
 

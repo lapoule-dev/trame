@@ -5,9 +5,9 @@ use trame_core::expr::{BinOp, Expr, UnOp};
 use trame_core::hash::Hash;
 use trame_core::model::{
     Algorithm, Alphabet, Attr, Codec, Constant, Endian, Enum, Evidence, Extent, Instance,
-    InstanceBody, Knob, Layer, Level, Library, Meaning, Number, Own, Param, Process, Quantity,
-    Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid, ValueType,
-    What,
+    InstanceBody, Joined, Knob, Layer, Level, Library, Meaning, Number, Own, Param, Process,
+    Quantity, Region, Relation, Repeat, Setting, Size, Switch, Terminator, Text, Type, Valid,
+    ValueType, What,
 };
 use trame_core::plan::ByteSet;
 use trame_core::prim::{Order, Prim};
@@ -487,6 +487,11 @@ impl Draw<'_> {
                 }),
                 attr: Box::new(Attr {
                     id: None,
+                    joined: self.seldom(8, |draw| Joined {
+                        of: draw.expr(1),
+                        each: draw.expr(1),
+                        cond: draw.seldom(2, |draw| draw.condition()),
+                    }),
                     ..self.attr(1)
                 }),
             },

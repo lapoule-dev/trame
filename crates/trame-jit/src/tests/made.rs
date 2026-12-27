@@ -28,6 +28,14 @@ fn between(from: impl Into<Num>, to: impl Into<Num>) -> Change {
     }
 }
 
+/// A list, in the slot 0, whose elements are the bytes of the input from the
+/// first of two numbers to the second.
+fn listed(parts: &[(i64, i64)]) -> Op {
+    let add = |&(from, to): &(i64, i64)| record(0, (num(from), num(to - from)), 1);
+    let ops = [set(0, 1)].into_iter().chain(parts.iter().map(add));
+    seq(ops.collect::<Vec<Op>>())
+}
+
 /// The streams of a run that matches, as `(start, bytes, made)`.
 fn streams(plan: &Plan, input: &[u8]) -> Vec<(u64, Vec<u8>, bool)> {
     let parsed = same(plan, input).unwrap().expect("no match");
@@ -133,11 +141,28 @@ fn both_engines_give_up_where_what_is_made_is_too_much() {
     let wide = || recoded(Encoding::Utf8, Encoding::Utf16Le);
     let forty = || vec![held(0, 40)];
     let or_not = |op| choice([op, skip(0)]);
+    let joined = || make([each_of(0, 3)], [], 0, 1);
     // As many steps as each takes, and what the streams hold at most while
     // it runs: with one fewer of either, the run ends.
     let cases = [
         (make(forty(), [], 0, 1), 1 + 1 + 2, 40),
         (make([text(&[b'a'; 40])], [], 0, 1), 1 + 1 + 2, 40),
+        // Each element of a list takes a step more, one of no byte too, and
+        // the records of the list were made before.
+        (
+            seq([listed(&[(0, 24), (9, 9), (3, 19)]), joined()]),
+            1 + 3 * (1 + 1) + 1 + 3 + 2,
+            3 * 24 + 40,
+        ),
+        // What was joined before a list is paid for once the list is read.
+        (
+            seq([
+                listed(&[(0, 0)]),
+                make([held(0, 40), each_of(0, 1)], [], 0, 1),
+            ]),
+            1 + (1 + 1) + 1 + 1 + 2,
+            24 + 40,
+        ),
         (make(forty(), [wide()], 0, 1), 1 + 1 + 2 + 5, 80),
         (make(forty(), [between(0, 1)], 0, 1), 1 + 1 + 2, 40),
         (
@@ -269,4 +294,59 @@ fn what_is_constant_in_bytes_to_make_is_read_as_it_was_written() {
     }
     let longer = [&written[..], &[0]].concat();
     assert!(crate::make::read(&longer, numbers).is_none());
+}
+
+#[test]
+fn both_engines_put_the_elements_of_a_list_end_to_end() {
+    let all = [(6, 9), (2, 2), (0, 1), (6, 8)];
+    let joined = |count: i64, around: &str| {
+        let pieces = [text(around.as_bytes()), each_of(0, count), text(b".")];
+        let made = make(pieces, [], 0, 1);
+        streams(&one(2, seq([listed(&all), made])), b"abcdefghi")
+    };
+    // The first is first, whatever is around, and no more than are asked
+    // for are read: they are the last ones.
+    let cases = [(4, "ghiagh."), (3, "agh."), (1, "gh."), (0, "."), (-1, ".")];
+    for (count, expected) in cases {
+        for around in ["", "<"] {
+            let found = joined(count, around).pop().unwrap().1;
+            assert_eq!(found, [around, expected].concat().as_bytes(), "{count}");
+        }
+    }
+}
+
+#[test]
+fn a_list_that_does_not_stand_there_is_no_match() {
+    let one_list = |last: i64, count: i64| {
+        let made = make([each_of(0, count)], [], 0, 1);
+        let records = [
+            record(0, (num(0), num(3)), 1),
+            record(0, (num(2), num(3)), 1),
+        ];
+        let [good, bad] = records;
+        seq([
+            set(0, 1),
+            good,
+            set(2, slot(0)),
+            bad,
+            set(0, slot(2) + last),
+            made,
+        ])
+    };
+    let cases = [
+        // The first alone, then the second, whose bytes end past the input.
+        (0, 1, true),
+        (24 + 1, 1, false),
+        // More than there are: before the first there is no record.
+        (0, 2, false),
+        (-8, 1, false),
+        (i64::MIN, 1, false),
+        (1 << 40, 1, false),
+        // No record is looked at.
+        (1 << 40, 0, true),
+    ];
+    for (last, count, there) in cases {
+        let found = same(&one(3, one_list(last, count)), b"abcd").unwrap();
+        assert_eq!(found.is_some(), there, "{last} {count}");
+    }
 }

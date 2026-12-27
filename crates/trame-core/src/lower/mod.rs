@@ -349,6 +349,7 @@ mod in_turn;
 mod index_of;
 mod instances;
 mod items;
+mod joined;
 mod keys;
 mod later;
 mod left_first;

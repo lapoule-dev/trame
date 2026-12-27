@@ -9,8 +9,8 @@ use trame_core::model::deps::Place;
 use trame_core::model::store::MAX_TEXT_DEPTH;
 use trame_core::model::tree::Tree;
 use trame_core::model::{
-    Algorithm, Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Knob,
-    Layer, Level, Library, Number, Own, Param, Process, Quantity, Region, Relation, Repeat,
+    Algorithm, Alphabet, Attr, Codec, Endian, Evidence, Extent, Instance, InstanceBody, Joined,
+    Knob, Layer, Level, Library, Number, Own, Param, Process, Quantity, Region, Relation, Repeat,
     Setting, Size, Switch, Terminator, Text, Type, Valid, What, known,
 };
 use trame_core::plan::ByteSet;
@@ -1274,6 +1274,39 @@ fn a_layer_is_over_bytes_that_end() {
         let seq = vec![layered(attr(what), &layers)];
         wrong(seq, LAYER, Wrong::NoExtent);
     }
+}
+
+/// Only what an instance reads from a position, and in no other stream, has
+/// a place among bytes that are joined.
+#[test]
+fn an_instance_with_a_position_reads_what_is_joined() {
+    let joined = |attr: Attr| Attr {
+        joined: Some(Joined {
+            of: expr("list"),
+            each: expr("_"),
+            cond: None,
+        }),
+        ..attr
+    };
+    let reading = |pos: Option<&str>, io, attr| {
+        let mut one = read("all", io, attr);
+        if let InstanceBody::Read { pos: at, .. } = &mut one.body {
+            *at = pos.map(expr);
+        }
+        Type {
+            instances: vec![one],
+            ..ty("t", vec![named("list", twice(sized("4", What::Bytes)))])
+        }
+    };
+    let all = || joined(to_end(What::Bytes));
+    right(reading(Some("0"), None, all()));
+    let nowhere = |root, place| wrong_in(0, root, place, &[], Wrong::JoinedNowhere);
+    nowhere(reading(None, None, all()), Place::Instance(0));
+    nowhere(reading(Some("0"), Some("_io"), all()), Place::Instance(0));
+    nowhere(ty("t", vec![all()]), Place::Seq(0));
+    // Nothing is around it that ends it.
+    let endless = reading(Some("0"), None, joined(u4()));
+    wrong_in(0, endless, Place::Instance(0), &[], Wrong::NoExtent);
 }
 
 #[test]

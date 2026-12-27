@@ -450,9 +450,10 @@ impl Lowerer<'_> {
         at(Num::Pos, Num::Pos + Num::Left, Op::Choice(ways))
     }
 
-    /// Where an instance is read: its position in the stream of its type,
-    /// or in the one that `io` names, up to the end of that stream. With no
-    /// position it is read where that takes no byte, or where `turn` says.
+    /// Where an instance is read: its position in the stream of its type, in
+    /// the one that `io` names, or among the bytes that it joins, up to the
+    /// end of that stream. With no position it is read where that takes no
+    /// byte, or where `turn` says.
     fn away(
         &mut self,
         scope: &mut Scope,
@@ -461,6 +462,17 @@ impl Lowerer<'_> {
         attr: &Attr,
         turn: Option<Away>,
     ) -> Option<Away> {
+        // The bytes that are joined are the stream of the instance: it has
+        // a position among them, and no other stream to be read in.
+        let nowhere = match (attr.joined.is_some(), pos, io) {
+            (true, None, _) => Some("enrich/join by what has no position"),
+            (true, _, Some(_)) => Some("enrich/join by what names a stream"),
+            _ => None,
+        };
+        if let Some(why) = nowhere {
+            self.refuse(scope, why);
+            return None;
+        }
         let plain = io.and_then(|io| self.uncast(scope.ty, io));
         let io = self.other_stream(scope.ty, (pos, plain.as_ref().or(io)));
         let Some(pos) = pos else {
@@ -481,13 +493,16 @@ impl Lowerer<'_> {
             true => pos.clone() + start * pos.clone().at_least(0),
             false => start + pos.clone(),
         };
-        let Some(io) = io else {
-            return Some(Away {
-                good,
-                ..Away::at(from(self.start(scope)), Num::Pos + Num::Left)
-            });
+        let (start, size) = match (&attr.joined, io) {
+            (Some(joined), _) => self.put_together(scope, joined)?,
+            (None, Some(io)) => self.named_stream(scope, io)?,
+            (None, None) => {
+                return Some(Away {
+                    good,
+                    ..Away::at(from(self.start(scope)), Num::Pos + Num::Left)
+                });
+            }
         };
-        let (start, size) = self.named_stream(scope, io)?;
         Some(Away {
             good,
             stream: Some(start.clone()),

@@ -1042,9 +1042,14 @@ impl<'m, 'a> Maker<'m, 'a> {
         let Some(slot) = self.values.slot(later.by, later.place) else {
             return self.at_the_end(later.by, deep, |values| values.ask(later.by, index));
         };
-        let InstanceBody::Read { pos, io, .. } = &of.instances[index].body else {
+        let InstanceBody::Read { pos, io, attr } = &of.instances[index].body else {
             return Ok(());
         };
+        // Its position is among bytes that other fields say, and in no stream
+        // of the file.
+        if attr.joined.is_some() {
+            return self.no(later.holder, slot, "what it joins is not written yet");
+        }
         if is_unplaced(&of.instances[index].body) {
             return self.at_the_end(later.by, deep, |values| {
                 let _ = values

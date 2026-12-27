@@ -368,7 +368,16 @@ impl From<Unhanded> for NotOne {
 
 /// How many numbers a record is, and how many bytes they are.
 const WORDS: usize = 3;
-const RECORD: usize = WORDS * size_of::<i64>();
+pub(super) const RECORD: usize = WORDS * size_of::<i64>();
+
+/// The numbers of a record, from its bytes.
+pub(super) fn numbers(record: &[u8]) -> [i64; WORDS] {
+    let mut words = [0; WORDS];
+    for (word, bytes) in words.iter_mut().zip(record.as_chunks().0) {
+        *word = i64::from_le_bytes(*bytes);
+    }
+    words
+}
 
 /// What a function is handed where a run calls it, or the place of the
 /// argument that is not there. A step is taken for each element of a list
@@ -425,12 +434,7 @@ impl<'a> Call<'a> {
 
     /// The numbers of the record at an address.
     fn record(&self, at: i64) -> Result<[i64; WORDS], Unhanded> {
-        let bytes = self.there(at, RECORD as i64)?;
-        let mut words = [0; WORDS];
-        for (word, bytes) in words.iter_mut().zip(bytes.as_chunks().0) {
-            *word = i64::from_le_bytes(*bytes);
-        }
-        Ok(words)
+        Ok(numbers(self.there(at, RECORD as i64)?))
     }
 
     /// What two numbers say. It goes as deep as lists hold one another:
