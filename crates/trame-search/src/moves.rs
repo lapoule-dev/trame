@@ -129,8 +129,8 @@ pub struct Reached {
     pub cases: u64,
     /// Leaves that no move was proposed for, being [`MAX_DEPTH`] deep.
     pub depth: u64,
-    /// Fields of bits that were not cut again, being in a row of
-    /// [`crate::more::MAX_BITS_ROW`].
+    /// Fields that were not cut in two fields of bits, as the row would
+    /// have more than [`crate::more::MAX_BITS_ROW`].
     pub bits: u64,
     /// Leaves that more sizes of a first part held for than the
     /// [`crate::more::SIZED_AT_ONCE`] that were proposed.

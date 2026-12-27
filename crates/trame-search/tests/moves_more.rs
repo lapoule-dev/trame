@@ -550,7 +550,7 @@ fn a_field_of_bits_is_cut_again() {
     }
     let lines = "f0: 3 bits, when there is room\nf1: 2 bits\nf2: 3 bits\nf3: bytes [to the end]\n";
     assert_eq!(outline(&library), lines);
-    // Each is one leaf, in a row of three.
+    // Each is one leaf, in a row of three, which the bytes are next to.
     let fields = trame_search::views::fields(&library, &slices(&seen), ONE).unwrap();
     let rows: Vec<(&str, usize, usize)> = fields
         .iter()
@@ -560,7 +560,7 @@ fn a_field_of_bits_is_cut_again() {
         ("null/f0", 3, 300),
         ("null/f1", 3, 300),
         ("null/f2", 3, 300),
-        ("null/f3", 0, 300),
+        ("null/f3", 3, 300),
     ];
     assert_eq!(rows, leaves);
     // No field of these costs less in two.

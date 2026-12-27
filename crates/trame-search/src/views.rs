@@ -255,8 +255,8 @@ pub struct Context {
     /// Whether an expression of its sequence names it: such a field keeps
     /// its place and its value.
     pub named: bool,
-    /// How many fields of bits there are in a row where it is, itself
-    /// included, when it is one.
+    /// How many fields of bits there are in a row where it is: those next
+    /// to it on either side, and itself when it is one.
     pub row: usize,
     /// The fields read before it in its sequence that a size or a case may
     /// depend on, the nearest [`MAX_BEFORE`] at most, in their order.
@@ -537,13 +537,12 @@ pub fn fields<'f>(
         let on = shape::switch_of(&attr.what).and_then(|switch| shape::a_name(&switch.on));
         let on = on.and_then(|on| before.iter().position(|(_, one)| one.name == on));
         let bits = |attr: &&Attr| shape::is_bits(&attr.what);
-        let row = match is {
-            Is::Bits { .. } => {
-                let back = ty.seq[..place.attr].iter().rev().take_while(bits).count();
-                back + ty.seq[place.attr..].iter().take_while(bits).count()
-            }
-            Is::Bytes | Is::Number(_) => 0,
+        let back = ty.seq[..place.attr].iter().rev().take_while(bits).count();
+        let after = match is {
+            Is::Bits { .. } => place.attr,
+            Is::Bytes | Is::Number(_) => place.attr + 1,
         };
+        let row = back + ty.seq[after..].iter().take_while(bits).count();
         // The names that the expressions of its sequence are made of.
         let names = named.iter().find(|(at, _)| at == types);
         let names = names.map_or(&[][..], |(_, names)| &names[..]);

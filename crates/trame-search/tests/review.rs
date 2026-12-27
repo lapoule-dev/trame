@@ -6,7 +6,7 @@ mod common;
 
 use common::{ONE, Random, holds, proposed, record, slices};
 use trame_core::expr::Expr;
-use trame_core::model::{Instance, InstanceBody, Library};
+use trame_core::model::{Attr, Extent, Instance, InstanceBody, Library, Size, Type, What};
 use trame_search::moves::{Kind, Proposal, proposals};
 use trame_search::views::{Sums, fields, leaves};
 use trame_search::{Limits, NoLeaves, NoRule, Signed, outline_with, search, start};
@@ -151,4 +151,66 @@ fn a_description_that_says_what_a_search_has_no_rule_for_has_no_views_and_no_mov
     // And no move, even with the views of the description without it:
     // each change names the fields again, and would leave the value.
     assert_eq!(proposals(&odd, &found, &sums, ONE).err(), Some(no_rule));
+}
+
+/// A description of fields of bits of these widths, one byte, fields of
+/// bits of these other widths, then bytes to the end. The widths on each
+/// side make whole bytes.
+fn a_byte_among_bits(before: &[u8], after: &[u8]) -> Library {
+    let sized = |size: Size| Attr {
+        extent: Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }),
+        ..Attr::new(What::Bytes)
+    };
+    let bits = |width: &u8| {
+        Attr::new(What::Bits {
+            width: *width,
+            order: None,
+        })
+    };
+    let mut seq: Vec<Attr> = before.iter().map(bits).collect();
+    seq.push(sized(Size::Bytes(Expr::Int(1))));
+    seq.extend(after.iter().map(bits));
+    seq.push(sized(Size::ToEnd));
+    for (place, attr) in seq.iter_mut().enumerate() {
+        attr.id = Some(format!("f{place}"));
+    }
+    let first = Type {
+        id: "null".into(),
+        seq,
+        ..Type::default()
+    };
+    Library::alone(first)
+}
+
+#[test]
+fn a_byte_next_to_a_row_of_bits_is_cut_while_the_row_is_within_its_bound() {
+    // Bytes of any value, and between them one byte of two fields of four
+    // bits, each of four values: it costs less cut where they meet.
+    let mut random = Random::new(71);
+    let highs = [1u8, 2, 6, 9];
+    let lows = [3u8, 5, 10, 12];
+    let file = |random: &mut Random| {
+        let byte = highs[random.below(4)] << 4 | lows[random.below(4)];
+        [random.bytes(1), vec![byte], random.bytes(13)].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..300).map(|_| file(&mut random)).collect();
+    let cut = |before: &[u8], after: &[u8]| {
+        let library = a_byte_among_bits(before, after);
+        let proposed = proposed(&library, &seen);
+        let byte = format!("null/f{}: 4 bits and 4 bits", before.len());
+        let cuts = proposed.moves.iter().filter(|one| one.words == byte);
+        (cuts.count(), proposed.reached.bits)
+    };
+    // Six fields of bits before it: with its two, a row of eight.
+    assert_eq!(cut(&[2, 2, 1, 1, 1, 1], &[]), (1, 0));
+    // Seven: a row of nine. It is not cut, and that is told.
+    assert_eq!(cut(&[2, 1, 1, 1, 1, 1, 1], &[]), (0, 1));
+    assert_eq!(cut(&[1; 8], &[]), (0, 1));
+    // The fields of bits after it are of the row as well.
+    assert_eq!(cut(&[4, 2, 2], &[4, 2, 2]), (1, 0));
+    assert_eq!(cut(&[4, 2, 2], &[2, 2, 2, 2]), (0, 1));
 }

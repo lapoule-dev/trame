@@ -8,8 +8,9 @@
 //!   decoder knows the size. It is a claim.
 //! - **bits**: a leaf of one byte or two, plain bytes or a number, becomes
 //!   two fields of bits, cut where the two cost least, when they cost less
-//!   than the leaf does now. A field of bits may be cut again,
-//!   [`MAX_BITS_ROW`] fields in a row at most. It claims nothing, but on a
+//!   than the leaf does now. A field of bits may be cut again. Whatever
+//!   is cut, the fields of bits that are next to each other are
+//!   [`MAX_BITS_ROW`] in a row at most. It claims nothing, but on a
 //!   field that is there when there is room for it: the first field of
 //!   bits keeps that condition and the second cannot, so the two claim
 //!   that the field is there.
@@ -45,8 +46,8 @@ use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::{Before, Counts, Is, View};
 
-/// The most fields of bits in a row: one that is in a row of as many is
-/// not cut again ([`Reached::bits`]).
+/// The most fields of bits in a row: a field is not cut where the row
+/// that its two fields would be in has more ([`Reached::bits`]).
 pub const MAX_BITS_ROW: usize = 8;
 
 /// What a number may be multiplied by to be a size.
@@ -166,7 +167,13 @@ pub(crate) fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     if leaf.context.named {
         return Vec::new();
     }
-    if leaf.context.row >= MAX_BITS_ROW {
+    // The row once it is cut: one field more where it is one of bits
+    // already, two where it is bytes or a number, next to a row.
+    let more = match leaf.context.is {
+        Is::Bits { .. } => 1,
+        Is::Bytes | Is::Number(_) => 2,
+    };
+    if leaf.context.row + more > MAX_BITS_ROW {
         reached.bits += 1;
         return Vec::new();
     }
