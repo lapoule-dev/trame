@@ -2,7 +2,9 @@
 //!
 //! Plain bytes of a fixed size become `contents`. A number, or bits, that a
 //! move made keeps its reading and has to be worth that value
-//! (`valid/eq`): the version of a structure, in bits, is always 4.
+//! (`valid/eq`): the version of a structure, in bits, is always 4. One bit
+//! is true or false in the model, and no number: it has to be one of the
+//! two.
 //!
 //! It takes a field whole. What longer bytes start with is a prefix, and
 //! what they end with a suffix: where the description fixes the size of the
@@ -21,7 +23,7 @@ use trame_core::expr::Expr;
 use crate::moves::{
     Change, Draft, MAX_CONSTANT, Move, Reached, Says, Seen, again, hex, shared, starts, then_rest,
 };
-use crate::outline::Signed;
+use crate::outline::{Signed, told};
 use crate::shape::{self, Reach};
 use crate::views::{Is, Leaf};
 
@@ -90,10 +92,16 @@ fn number(seen: &Seen) -> Option<Draft> {
     if rest.is_empty() || rest.iter().any(|value| value != first) {
         return None;
     }
-    let field = shape::given(field, Expr::Int(i128::from(*first)));
+    // One bit is a truth: compared with a number, it gives no parser.
+    let worth = match seen.leaf.context.is {
+        Is::Bits { width: 1, .. } => Expr::Bool(*first != 0),
+        Is::Bytes | Is::Number(_) | Is::Bits { .. } => Expr::Int(i128::from(*first)),
+    };
+    let words = format!("always {}", told(&worth));
+    let field = shape::given(field, worth);
     Some(Draft {
         determines: f64::from(bits) * values.len() as f64,
         claims: Some(Says::Always),
-        ..Draft::new(format!("always {first}"), Change::Fields(vec![field]), 0.0)
+        ..Draft::new(words, Change::Fields(vec![field]), 0.0)
     })
 }

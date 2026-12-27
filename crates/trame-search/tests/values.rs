@@ -160,6 +160,37 @@ fn a_field_that_is_always_worth_the_same_is_a_constant() {
 }
 
 #[test]
+fn one_bit_that_is_always_the_same_is_true_or_false() {
+    // A byte under 128, then a byte of 128 at least: one bit is always 0,
+    // and one always 1, before seven of any value.
+    let head = |_, random: &mut Random| {
+        let mut any = || random.below(128) as u8;
+        vec![any(), 0x80 | any()]
+    };
+    let library = layout(&[Bits(1), Bits(7), Bits(1), Bits(7)]);
+    let seen = files(1200, head);
+    for (field, worth, other) in [("null/f0", "false", 0x80), ("null/f2", "true", 0x00)] {
+        let bit = of_field(&library, &seen, field, Kind::Constant).expect("the bit");
+        assert_eq!(bit.words, format!("{field}: always {worth}"));
+        // The scorer finds it possible, and that it adds one bit a file.
+        adds(&library, &bit, &seen, 1.0);
+        let said = format!("{}: 1 bits, always {worth}\n", &field["null/".len()..]);
+        assert!(outline(&bit.library).contains(&said), "{said}");
+        // A file where the bit is the other is refused.
+        let mut held = files(3, head);
+        let place = usize::from(other == 0);
+        held[1][place] = held[1][place] & 0x7f | other;
+        assert_eq!(read(&library, &seen, &held), 3);
+        assert_eq!(read(&bit.library, &seen, &held), 2);
+    }
+    // One bit that takes the two values has no set and no range to say.
+    let any = files(200, |_, random| random.bytes(2));
+    for kind in [Kind::Constant, Kind::OneOf, Kind::Within] {
+        assert!(of_field(&library, &any, "null/f0", kind).is_none());
+    }
+}
+
+#[test]
 fn one_view_shows_no_constant_no_set_and_no_range() {
     let library = layout(&[Bytes(4), Is::Number("u4be"), Bits(8)]);
     let one = files(1, |_, random| random.bytes(9));
