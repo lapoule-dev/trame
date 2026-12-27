@@ -124,7 +124,8 @@ fn a_score_of_the_tree_has_neither_fields_nor_files_kept_out() {
 
 #[test]
 fn the_front_is_what_no_candidate_beats_and_what_is_kept_is_along_it() {
-    let found = searched(&sample(11, 48), &[], &limits(100));
+    // Files whose front has more candidates than are kept along it.
+    let found = searched(&sample(5, 64), &[], &limits(100));
     let of = |id: usize| {
         let score = &found.nodes[id].score;
         (bits(score, "data_bits"), bits(score, "description_bits"))
