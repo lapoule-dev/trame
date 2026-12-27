@@ -93,7 +93,8 @@ Decision of the maintainer (2026-12-26): no work is put off to a later date
 any more, and the order is layers, then the optimiser of plans (5.11), then
 Parquet, with what it needs in the grammar (point 125). To confirm, around it:
 writing is made fast meanwhile; after Parquet, a batch of files read fast; then
-the judge, whose design goes on meanwhile; then the search.
+the judge; then the search. The research that comes before the design of the
+judge (`research/README.md`) goes on meanwhile.
 
 What follows from them, to confirm: the measure of the pass is the time
 for the whole batch, compilation included, against the best parser there is
