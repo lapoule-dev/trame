@@ -198,6 +198,190 @@ fn a_description_speaks_of_the_members_and_the_elements_of_a_tree() {
     );
 }
 
+/// A description whose type `doc` speaks of the tree of a text by a key that
+/// the file has before that text: it is handed it, and names it `by`.
+fn keyed(syntax: &str, instances: &[&str]) -> String {
+    let instances: String = instances
+        .iter()
+        .map(|one| format!("      {one}\n"))
+        .collect();
+    let field = format!("{{id: d, size-eos: true, type: doc(key), -layers: [{syntax}]}}");
+    described(&format!(
+        "seq:
+  - {{id: key, type: strz, encoding: UTF-8}}
+  - {{id: n, type: u1}}
+  - {field}
+types:
+  number: {{instances: {{v: {{value: _io.as<s8>}}}}}}
+  doc:
+    params: [{{id: by, type: str}}]
+    instances:
+      which: {{value: '_io[\"k\"].as<str>'}}
+{instances}"
+    ))
+}
+
+/// The same tree in each syntax.
+const KEYED: [(&str, &str); 2] = [
+    (
+        "json",
+        r#"{"k": "b", "b": 2, "": 3, "caf\u00e9": 4, "in": {"b": [5, 6]}, "1": 8, "s": "b"}"#,
+    ),
+    (
+        "yaml",
+        "k: b\nb: 2\n\"\": 3\n\"caf\\u00e9\": 4\nin:\n  b:\n  - 5\n  - 6\n\"1\": 8\ns: b\n",
+    ),
+];
+
+/// A file of [`keyed`]: the key, a one, and the text.
+fn with_key(key: &str, text: &str) -> Vec<u8> {
+    format!("{key}\0\x01{text}").into_bytes()
+}
+
+#[test]
+fn a_key_is_any_text_whoever_gives_it() {
+    table(
+        r#"
+        # A field of the file, however it is named.
+        b => _io[by].as<s8> => 2
+        b => _io[_root.key].as<s8> => 2
+        b => _io[_parent.key].as<s8> => 2
+        (empty) => _io[by].as<s8> => 3
+        café => _io[by].as<s8> => 4
+        1 => _io[by].as<s8> => 8
+        # A leaf of the tree itself, there or by an instance.
+        b => _io[_io["k"].as<str>].as<s8> => 2
+        b => _io[_io[_io["s"].as<str>.length == 1 ? "k" : "in"].as<str>].as<s8> => 2
+        b => _io[which].as<s8> => 2
+        # Wherever it is on the path, and more than once.
+        b => _io["in"][by][1].as<s8> => 6
+        in => _io[by][which][0].as<s8> => 5
+        in => _io[by][_root.d.which][_root.n].as<s8> => 6
+        b => _io["in"][by].size => 2
+        s => _io[by].as<str> => "b"
+        # A text that is made.
+        caf => _io[by + "é"].as<s8> => 4
+        c => _io[by + "af" + "é"].as<s8> => 4
+        no => _io[_root.n.to_s].as<s8> => 8
+        bcd => _io[by.substring(0, 1)].as<s8> => 2
+        ni => _io[by.reverse][which][0].as<s8> => 5
+        b => _io.has(by + "b") => false
+        # One of two.
+        b => _io[_root.n == 1 ? by : "k"].as<s8> => 2
+        b => _io[_root.n == 2 ? by : "1"].as<s8> => 8
+        # What the tree does not have, as by a key that the description writes.
+        nope => _io[by].as<s8> => nothing
+        nope => _io["in"][by].size => nothing
+        B => _io[by].as<s8> => nothing
+        b => _io["nope"][by].as<s8> => nothing
+        b => _io["in"][by][by].as<s8> => nothing
+        # Whether it is there.
+        b => _io.has(by) => true
+        nope => _io.has(by) => false
+        (empty) => _io.has(by) => true
+        b => _io["in"].has(_io["k"].as<str>) => true
+        k => _io["in"].has(by) => false
+        b => _io["in"][by].has(by) => false
+        b => _io.has(by) and not _io.has(_io["s"].as<str> == "b" ? "x" : by) => true
+        "#,
+        |cells| {
+            let [key, expr] = [cells[0], cells[1]];
+            let key = if key == "(empty)" { "" } else { key };
+            let both = KEYED.map(|(syntax, text)| {
+                let source = keyed(syntax, &[&format!("v: {{value: '{expr}'}}")]);
+                let data = read(&source, &with_key(key, text));
+                let of_doc = data.split_once(r#""d":{"which":"b""#);
+                match of_doc.and_then(|(_, rest)| rest.strip_suffix("}}")) {
+                    Some("") => "nothing".into(),
+                    Some(v) => v.strip_prefix(r#","v":"#).unwrap_or(&data).to_string(),
+                    None => data,
+                }
+            });
+            assert_eq!(both[0], both[1], "{key} {expr}");
+            both[0].clone()
+        },
+    );
+}
+
+#[test]
+fn a_key_that_is_not_there_is_no_match_where_what_it_leads_to_is_needed() {
+    // What follows the text is as long as what the key leads to.
+    let source = described(
+        "seq:
+  - {id: key, size: 1, type: str, encoding: UTF-8}
+  - {id: d, size: 16, type: doc(key), -layers: [json]}
+  - {id: after, size: d.v}
+types: {doc: {params: [{id: by, type: str}], instances: {v: {value: '_io[by].as<u1>'}}}}
+",
+    );
+    let input = |key: u8| [&[key][..], br#"{"a": 1, "k": 5}x"#].concat();
+    assert_eq!(
+        read(&source, &input(b'a')),
+        r#"{"key":"a","d":{"v":1},"after":"78"}"#
+    );
+    // A key that the map does not have, and bytes that are no text.
+    for key in [b'z', 0xff] {
+        assert_eq!(read(&source, &input(key)), "no match", "{key:02x}");
+        for parser in parsers(&source) {
+            let why = parser.explain(&input(key)).unwrap().unwrap();
+            assert_eq!(
+                why.lines(),
+                ["at byte 17, after d: a check does not hold"],
+                "{key:02x}"
+            );
+        }
+    }
+    // Where nothing needs it, it is left out by the name of what is asked,
+    // and not said to be there or not.
+    let source = keyed("json", &["v: {value: '_io.has(by)'}"]);
+    let text = [b"\xff\0\x01", KEYED[0].1.as_bytes()].concat();
+    assert!(read(&source, &text).ends_with(r#""d":{"which":"b"}}"#));
+    let not = (String::from("d/ _io has(by)"), Missing::NoMatch);
+    assert_eq!(left_out(&source, &text), [not]);
+}
+
+#[test]
+fn a_key_of_the_file_reads_all_that_a_key_of_the_description_reads() {
+    let instances = |key: &str| {
+        [
+            format!("text: {{io: '_io[{key}]', size-eos: true}}"),
+            format!(
+                "all: {{io: '_io[\"in\"][{key}][_index]', type: number, repeat: expr, \
+                 repeat-expr: '_io[\"in\"][{key}].size'}}"
+            ),
+        ]
+    };
+    let source = |syntax: &str, key: &str| {
+        let [text, all] = instances(key);
+        keyed(syntax, &[&text, &all])
+    };
+    for (syntax, text) in KEYED {
+        for (key, expected) in [
+            ("s", r#""text":"62"}}"#),
+            ("b", r#""all":[{"v":5},{"v":6}]}}"#),
+            ("nope", r#""d":{"which":"b"}}"#),
+        ] {
+            let input = with_key(key, text);
+            let (by_file, by_text) = (source(syntax, "by"), source(syntax, &format!("\"{key}\"")));
+            let data = read(&by_file, &input);
+            assert!(data.ends_with(expected), "{data}");
+            assert_eq!(data, read(&by_text, &input));
+            // What is not there is left out by name, and as many times.
+            let left = |source: &str| -> Vec<(String, Missing)> {
+                let left = left_out(source, &input);
+                left.into_iter()
+                    .filter(|(path, _)| !path.contains(' '))
+                    .collect()
+            };
+            assert_eq!(left(&by_file), left(&by_text), "{key}");
+            assert_eq!(
+                left(&by_file).len(),
+                usize::from(key != "s") + usize::from(key != "b")
+            );
+        }
+    }
+}
+
 #[test]
 fn a_path_is_as_long_as_the_tree_is_deep() {
     // More steps than a function is handed at once: the first are a node

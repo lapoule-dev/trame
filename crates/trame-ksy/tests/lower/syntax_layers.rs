@@ -99,7 +99,7 @@ fn what_reads_bytes_where_a_syntax_gives_a_tree_is_refused_by_name() {
 #[test]
 fn what_no_list_of_a_tree_gives_is_refused_by_name() {
     table(
-        "
+        r#"
         # A repetition that is not a count of elements, or that walks none.
         instances: {a: {io: '_io[0]', size-eos: true, repeat: expr, repeat-expr: 2}}
           => t::doc/a: tree/repetition that is not a count of elements
@@ -112,12 +112,19 @@ fn what_no_list_of_a_tree_gives_is_refused_by_name() {
         # A step after the element.
         instances: {a: {io: '_io[_index][0]', size-eos: true, repeat: expr, repeat-expr: 2}}
           => t::doc/a: tree/step after an element of a repetition
+        # A key, where an element is found by its number: a constant list, a field, a leaf.
+        instances: {a: {io: '_io[["x", "y"][_index]]', size-eos: true, repeat: expr, repeat-expr: 2}}
+          => t::doc/a: tree/key that differs for each element
+        instances: {b: {value: '"xy"'}, a: {io: '_io[b.substring(_index, _index + 1)]', size-eos: true, repeat: expr, repeat-expr: 2}}
+          => t::doc/a: tree/key that differs for each element
+        instances: {a: {io: '_io["l"][_index == 0 ? "x" : "y"]', size-eos: true, repeat: expr, repeat-expr: 2}}
+          => t::doc/a: tree/key that differs for each element
         # A value asked for each element: it is asked in the type of the element.
         instances: {a: {io: '_io[_index]', size-eos: true, repeat: expr, repeat-expr: '_io[_index].size'}}
           => t::doc/a: tree/value asked for each element
         instances: {a: {io: '_io[_index]', size-eos: true, if: '_io[_index].as<s8> > 0', repeat: expr, repeat-expr: 2}}
           => t::doc/a: tree/value asked for each element
-        ",
+        "#,
         |cells| said_of(cells[0]),
     );
 }

@@ -29,9 +29,14 @@
 //! stands ([`Stream::read`](super::Stream::read)): the bytes of the text that
 //! it was made of, in the file when the text is read there as it is.
 //!
+//! A key is any text that a function may be handed: one that the plan
+//! writes, one that stands in the run ([`function`](super::function)), as a
+//! field of the file or the text of another leaf, or one made of these.
+//!
 //! What is asked of a node that is not there, or that is of another sort,
-//! is not answered: there is no match where the answer is needed, and the
-//! reason says which. Of two members of a map with the same key, the first
+//! is not answered, nor what is asked by a key that has no value: there is
+//! no match where the answer is needed, and elsewhere what asked is left out
+//! by name. Of two members of a map with the same key, the first
 //! is the one that the key leads to. Going through the members of a map or
 //! the elements of a list takes steps of the run, one for each [`RUN_STEP`]
 //! of them.
