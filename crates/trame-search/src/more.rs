@@ -41,6 +41,7 @@ use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
 use crate::moves::{CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Reached, Seen};
+use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::{Before, Counts, Is, View};
 
@@ -140,6 +141,7 @@ pub(crate) fn whole(seen: &Seen) -> Vec<Draft> {
         // nothing.
         after: 0.0,
         claims: Some(Kind::Whole),
+        signed: Signed::default(),
         shown: None,
     }]
 }
@@ -196,6 +198,7 @@ pub(crate) fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         change: Change::Fields(fields),
         after,
         claims: (plain && leaf.room).then_some(Kind::Bits),
+        signed: Signed::default(),
         shown: None,
     }]
 }
@@ -353,6 +356,7 @@ pub(crate) fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                     },
                     after: counts.bits() + seen.bits_without(&counts) + number.more,
                     claims: Some(Kind::Sized),
+                    signed: Signed::default(),
                     shown: None,
                 });
             }
@@ -470,6 +474,7 @@ pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             // for the leaf to be read by it: a file where it is absent is
             // refused.
             claims: number.before.room.then_some(Kind::Switch),
+            signed: Signed::default(),
             shown: None,
         }
     };

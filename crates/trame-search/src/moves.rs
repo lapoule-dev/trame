@@ -59,13 +59,15 @@
 //! bytes of a fixed size claims nothing: it reads the same bytes.
 //!
 //! A constant at an end of the file is a claim of its own kind, a
-//! **signature** ([`Kind::Signature`]): a prefix of the leaf that starts at
-//! the first byte of the file, or a suffix of the leaf that ends at its
-//! last byte, when every file seen has the leaf there, two files at least
-//! are seen, and the description reads the leaf once in a file: it is in
-//! the first type, or in a structure that the first type reads once. It is
-//! proposed and verified as any constant is. What tells it apart is where
-//! its bytes are, the two ends of the file, and never what they are. A
+//! **signature** ([`Kind::Signature`]): a constant that starts at the
+//! first byte of the file, or that ends at its last byte, when every file
+//! seen has the leaf there, two files at least are seen, and the
+//! description reads the leaf once in a file: it is in the first type, or
+//! in a structure that the first type reads once. It is one whichever move
+//! finds it: what a leaf starts with is at the last byte of the file when
+//! it is the whole of a leaf that ends there. It is proposed and verified
+//! as any constant is. What tells it apart is where its bytes are, the two
+//! ends of the file ([`Proposal::signed`]), and never what they are. A
 //! constant anywhere else is a plain claim: so are the bytes that the
 //! bodies of records all start with, wherever the bodies are in the files
 //! seen.
@@ -85,6 +87,7 @@ use trame_score::description_bits;
 
 use crate::chain::chains;
 use crate::more::{bits, sized, switch, whole, whole_bits};
+use crate::outline::Signed;
 use crate::shape::{self, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
 
@@ -172,9 +175,10 @@ pub enum Kind {
     Sized,
     /// Read by the value of a field before.
     Switch,
-    /// No move of its own: the kind of the claim of a prefix or of a suffix
-    /// that is at an end of the file in every file seen. It is taken as a
-    /// rule of the format, and not as a habit of the files seen.
+    /// No move of its own: the kind of the claim of a constant that is at
+    /// an end of the file in every file seen, whichever move finds it. It
+    /// is taken as a rule of the format, and not as a habit of the files
+    /// seen.
     Signature,
 }
 
@@ -246,6 +250,9 @@ pub(crate) struct Draft {
     /// The kind of its claim, when it claims of every file something that
     /// a file never seen may not have.
     pub claims: Option<Kind>,
+    /// The ends of the file where the constant that it claims is, when it
+    /// is a signature.
+    pub signed: Signed,
     /// For a move that is proposed only when what the views show is worth
     /// more than saying it: the surprise of what they show, in bits. The
     /// move is dropped, and is not counted as proposed, unless this is more
@@ -269,8 +276,11 @@ pub struct Proposal {
     /// that a file never seen may not have: bytes that are always the same,
     /// records that walk, the width of a leaf whose size the description
     /// does not fix. It is the kind of the move, or
-    /// [`Kind::Signature`] for a prefix or a suffix at an end of the file.
+    /// [`Kind::Signature`] for a constant at an end of the file.
     pub claims: Option<Kind>,
+    /// The ends of the file where the constant that it claims is, when it
+    /// is a signature: the outline of the candidate says so there.
+    pub signed: Signed,
 }
 
 /// A leaf as an engine sees it.
@@ -358,7 +368,8 @@ impl Seen<'_, '_> {
 
     /// The kind of the claim of a constant: a signature at an end of the
     /// file, and the kind of its move anywhere else.
-    fn constant(&self, kind: Kind, at_end: bool) -> Option<Kind> {
+    fn constant(&self, kind: Kind, signed: Signed) -> Option<Kind> {
+        let at_end = signed.start || signed.end;
         Some(if at_end { Kind::Signature } else { kind })
     }
 
@@ -451,7 +462,10 @@ pub(crate) fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut
 }
 
 /// The longest run of bytes that every view starts with, as a constant. At
-/// the first byte of the file in every file seen, it is a signature.
+/// the first byte of the file in every file seen, it is a signature. So it
+/// is when it is the whole of a leaf that ends at the last byte of the
+/// file in every file seen: the constant is then at that end, though it is
+/// found as what the leaf starts with.
 pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let shared = shared(leaf, starts, reached);
@@ -459,12 +473,18 @@ pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         return Vec::new();
     };
     let constant = &first.bytes[..shared];
+    let whole = leaf.views.iter().all(|view| view.bytes.len() == shared);
+    let signed = Signed {
+        start: seen.at_start(),
+        end: whole && seen.at_end(),
+    };
     vec![Draft {
         kind: Kind::Prefix,
         words: format!("starts with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
-        claims: seen.constant(Kind::Prefix, seen.at_start()),
+        claims: seen.constant(Kind::Prefix, signed),
+        signed,
         shown: None,
     }]
 }
@@ -496,12 +516,19 @@ pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         seq: vec![shape::worked(all_but(shared)), shape::constant(constant)],
         types: Vec::new(),
     };
+    // Something comes before it in one view at least: it is not at the
+    // first byte of every file.
+    let signed = Signed {
+        start: false,
+        end: seen.at_end(),
+    };
     vec![Draft {
         kind: Kind::Suffix,
         words: format!("ends with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(parts),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
-        claims: seen.constant(Kind::Suffix, seen.at_end()),
+        claims: seen.constant(Kind::Suffix, signed),
+        signed,
         shown: None,
     }]
 }
@@ -531,6 +558,7 @@ pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
             change: Change::Parts(then_rest(leaf, vec![apart], first)),
             after: firsts.bits() + seen.bits_without(&firsts),
             claims: None,
+            signed: Signed::default(),
             shown: None,
         }
     };
@@ -578,6 +606,7 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
         // Nothing but the views says that the leaf has so many bytes, when
         // the description does not fix its size: the number claims it.
         claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Kind::Number),
+        signed: Signed::default(),
         shown: None,
     };
     least.map(draft).into_iter().collect()
@@ -628,6 +657,7 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         change: Change::Case(*value),
         after: counts.bits() + seen.bits_without(counts),
         claims: None,
+        signed: Signed::default(),
         shown: None,
     };
     values.iter().take(CASES_AT_ONCE).map(draft).collect()
@@ -717,6 +747,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 library,
                 files,
                 claims: draft.claims,
+                signed: draft.signed,
             });
         }
     }

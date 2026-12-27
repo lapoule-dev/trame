@@ -42,6 +42,7 @@ use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
 use crate::moves::{Change, Draft, Kind, MAX_RECORDS, Reached, STOPS, Seen};
+use crate::outline::Signed;
 use crate::shape::{self, Chain, Parts, Reach};
 use crate::views::{Counts, View};
 
@@ -285,6 +286,7 @@ pub(crate) fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Dra
                     change: Change::Parts(parts(from, &chain)),
                     after: after(seen, from, &chain, &walks),
                     claims: Some(Kind::Chain),
+                    signed: Signed::default(),
                     shown: Some(surprise(seen, &chain, &walks)),
                 });
             }
