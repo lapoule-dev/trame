@@ -46,7 +46,8 @@ These change what is ranked or refused, and so everything measured after.
 A rank between structures, a yes or no, or how sure it is of each byte?
 Section 6 asks for the three. Only the rank is needed by a search.
 
-*Proposal:* answers kept apart, and never one number for all:
+**Decided by the maintainer (2026-12-26):** four answers kept apart, and never
+one number for all. A search sees the first two and no other:
 
 - gates: yes or no;
 - cost: an order between the structures that pass;
@@ -54,6 +55,9 @@ Section 6 asks for the three. Only the rank is needed by a search.
   does not change the order;
 - confidence: for whoever reads the result, computed after the search and
   never used by it (question 13).
+
+*What follows from it:* a search does not know, while it runs, whether its best
+candidate would be accepted. It stops on a budget set beforehand.
 
 ### 2. Is a cost a length, or only a formula?
 
