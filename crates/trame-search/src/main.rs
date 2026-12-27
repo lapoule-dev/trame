@@ -26,7 +26,8 @@
 //! seen, which it does not claim. No byte of a file is printed but those of
 //! a constant that the search found, and those that every view of a leaf
 //! starts with, ends with or is. What is wrong with its arguments goes to
-//! standard error, and it ends with 2.
+//! standard error, and it ends with 2. So does what the scorer has no rule
+//! for in a candidate: the search stops there, and nothing is printed.
 
 #![forbid(unsafe_code)]
 

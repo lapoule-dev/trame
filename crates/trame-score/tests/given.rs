@@ -121,18 +121,21 @@ fn nested(expr: &str) -> Library {
 }
 
 #[test]
-fn a_field_whose_expression_names_anything_else_is_paid() {
+fn a_field_whose_expression_names_anything_else_has_no_score() {
     let files: [&[u8]; 2] = [b"\x03\x03a", b"\x05\x05b"];
-    let mut whole = Whole::new(8);
-    let twice: f64 = [3, 5].map(|value| whole.take(value)).iter().sum();
-    // A field of the type above: the decoder knows it, and the scorer does
-    // not look for it. The field is paid as the number that it is.
+    let unscored = |library: &Library| {
+        let why = trame_score::score(library, &seen(&files)).unwrap_err();
+        why.unscored().expect("no rule").clone()
+    };
+    // A field of the type above: the decoder knows it, and the scorer has
+    // no rule that looks for it.
     for expr in ["_parent.n", "_root.n"] {
-        let score = score(&nested(expr), &seen(&files)).unwrap();
-        assert_eq!(paid(&score, "t::inner/m"), ("u1", 2, 2, twice), "{expr}");
+        let why = unscored(&nested(expr));
+        assert_eq!(why.at, "t::inner/m", "{expr}");
+        assert_eq!(why.construct, "`valid/eq` with a name after a dot");
     }
     // A value that the type works out, which is no field read before: the
-    // decoder knows it too, and the scorer does not look for it.
+    // decoder knows it too.
     let worked = Instance {
         id: "worked".into(),
         body: InstanceBody::Value {
@@ -151,8 +154,12 @@ fn a_field_whose_expression_names_anything_else_is_paid() {
         instances: vec![worked],
         ..ty("t", fields)
     };
-    let score = trame_score::score(&Library::alone(first), &seen(&files)).unwrap();
-    assert_eq!(paid(&score, "t/m"), ("u1", 2, 2, twice));
+    let why = unscored(&Library::alone(first));
+    assert_eq!(why.at, "t/m");
+    assert!(
+        why.construct
+            .contains("a name that is not a field read before")
+    );
     // The same field, said with the field itself, is given.
     let fields = vec![
         named("n", number("u1")),
@@ -161,13 +168,11 @@ fn a_field_whose_expression_names_anything_else_is_paid() {
     ];
     let score = trame_score::score(&Library::alone(ty("t", fields)), &seen(&files)).unwrap();
     assert_eq!(paid(&score, "t/m"), ("constant", 2, 2, 0.0));
-    // A field that is read later in the sequence is known to nobody when
-    // the run gets there: the description has no parser, and no score.
+    // A field that is read later in the sequence is no field read before.
     let later = given(named("m", number("u1")), "n");
     let fields = vec![later, named("n", number("u1")), rest()];
-    let library = Library::alone(ty("t", fields));
-    let why = trame_score::score(&library, &seen(&files)).unwrap_err();
-    assert!(why.to_string().contains("not read yet"), "{why}");
+    let why = unscored(&Library::alone(ty("t", fields)));
+    assert_eq!(why.at, "t/m");
 }
 
 #[test]

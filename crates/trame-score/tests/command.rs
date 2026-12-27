@@ -40,6 +40,10 @@ fn printed(test: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let description = "meta: {id: marked}\nseq:\n  - {id: magic, contents: AB}\n  \
                        - {id: n, type: u1}\n  - {id: rest, size-eos: true}\n";
     files.push(("marked.ksy".into(), description.as_bytes().to_vec()));
+    // One that says something for which the scorer has no rule.
+    let unruled = "meta: {id: unruled}\nseq:\n  - {id: magic, contents: AB}\n  \
+                   - {id: name, terminator: 0}\n";
+    files.push(("unruled.ksy".into(), unruled.as_bytes().to_vec()));
     // One that reads the second file alone, and one that reads none.
     for (name, contents) in [("second", "other"), ("none", "zzz")] {
         let description =
@@ -172,4 +176,16 @@ fn what_is_wrong_with_the_arguments_is_told_and_nothing_is_printed() {
         assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}: {err}");
         assert!(err.contains(told), "{args:?}: {err}");
     }
+}
+
+#[test]
+fn a_description_that_says_something_without_a_rule_makes_the_command_fail() {
+    let args = ["unruled.ksy", "files.tsv", "3", "held.tsv", "store"];
+    let (code, out, err) = printed("unruled", &args);
+    // It is no trouble with the arguments, and nothing is printed.
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert_eq!(
+        err.trim_end(),
+        "the scorer has no rule for a terminator, in unruled/name"
+    );
 }

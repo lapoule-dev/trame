@@ -17,6 +17,14 @@
 //! file ([`null`]). It is always possible, and what a description gains is
 //! the bits of the null minus its own.
 //!
+//! # No score
+//!
+//! A description that says something for which the scorer has no rule has
+//! no score either, whatever the files: [`Unscored`] names what, and the
+//! field where it stands. It is not an impossible description, and it is
+//! not paid as bytes of which nothing is said: the scorer stops. [`rules`]
+//! holds what has a rule, and why.
+//!
 //! # The code of the data
 //!
 //! The decoder runs the description as a reader does, and takes each value
@@ -27,20 +35,16 @@
 //! - its length costs [`code::length_bits`], so that "to the end" is known;
 //! - each leaf, in the order of the walk, is paid by the coder of its field
 //!   of the plan, which a type used in two places shares:
-//!   - a value that the description fixes (`contents`, a `valid` that is an
-//!     equality with a constant) costs nothing: the run would have refused
-//!     another;
+//!   - a value that the description fixes (`contents`) costs nothing: the
+//!     run would have refused another;
 //!   - so does a value that the description gives: a `valid` that is an
-//!     equality with an expression of what the decoder knows when it gets
-//!     there. That is literals, the fields read before it in the same
-//!     sequence, `_io.size` and `_io.pos`, and arithmetic on them. The
-//!     decoder works the value out as the run does, and takes nothing from
-//!     the message. An expression that names anything else is not looked
-//!     into: its field is paid as any other;
+//!     equality with what the decoder knows when it gets there
+//!     ([`rules`]). The decoder works the value out as the run does, and
+//!     takes nothing from the message;
 //!   - a number costs what [`code::Whole`] says of the bits it reads: an
 //!     integer of any width, bits, a float as its bit pattern, each number
 //!     of an array found as one field;
-//!   - bytes and text cost what [`code::Bytes`] says of each byte;
+//!   - bytes cost what [`code::Bytes`] says of each byte;
 //! - **each byte of the file is paid once**, by the first leaf of the walk
 //!   that covers it. A leaf with a byte that was paid already pays nothing
 //!   and teaches its coder nothing ([`Score::repeated_leaves`]);
@@ -55,28 +59,15 @@
 //!   bytes do not divide into them, or bits found in fewer bytes than hold
 //!   them, pays nothing by itself and
 //!   explains nothing: its bytes are left to the coder of the bytes that no
-//!   leaf paid ([`Score::unvalued_leaves`]). Nothing is free;
-//! - an enumeration names values and claims nothing that the reader checks:
-//!   it costs nothing and gains nothing.
+//!   leaf paid ([`Score::unvalued_leaves`]). Nothing is free.
 //!
-//! To confirm, as all that this first version chose:
+//! To confirm, as all that this version chose:
 //!
-//! - a field is known to be fixed from its attribute in the model, found by
-//!   the path of the field. A `contents` that is one case of a `switch-on`
-//!   is not found so, and is paid as bytes;
-//! - a `valid` that is a range or a list is not used: the value is paid as
-//!   any other;
-//! - a field is known to be given from the names of its expression alone:
-//!   a field of a type above (`_parent`, `_root`), an instance, a
-//!   parameter and the value of a field read before in another sequence
-//!   are known to the decoder too, and are not looked for. Nothing checks
-//!   that the field named is a value: one that is read many times, or is
-//!   a structure, makes the run refuse the file, and the description is
-//!   then not possible;
+//! - the decoder is taken to read a byte from the message when a leaf first
+//!   reads it, whatever the order of the leaves in the file: what a
+//!   sequence of bytes costs a coder does not depend on its order;
 //! - `_io.pos` is where the run is when it checks the value: after the
-//!   field, which the decoder knows as it knows the size of the field;
-//! - text that ends at a terminator is paid as its bytes are, by the coder
-//!   of its field when its span holds the terminator.
+//!   field, which the decoder knows as it knows the size of the field.
 //!
 //! # Files kept out
 //!
@@ -106,14 +97,14 @@ use std::ops::ControlFlow;
 
 use serde::Serialize;
 use trame_cli::{Engine, Making, Parser, Put, batch};
-use trame_core::expr::Expr;
 use trame_core::lower::{Lowered, Reading};
-use trame_core::model::{Attr, Extent, InstanceBody, Library, Size, Type, What, store};
+use trame_core::model::{Attr, Extent, Library, Size, Type, What, store};
 use trame_core::plan::{Parsed, Span};
 use trame_core::prim::{Order, Prim};
 
 pub use description::description_bits;
-pub use rules::{Unscored, ruled};
+use rules::Pay;
+pub use rules::{NoScore, Unscored, ruled};
 
 /// The files a description is scored on.
 #[derive(Clone, Copy, Debug)]
@@ -316,9 +307,10 @@ pub fn null() -> Library {
     })
 }
 
-/// The score of a description on files, or why it has none: it is not
-/// possible on the files seen.
-pub fn score(library: &Library, files: &Files) -> Result<Score, Impossible> {
+/// The score of a description on files, or why it has none: it says
+/// something that the scorer has no rule for, or it is not possible on the
+/// files seen.
+pub fn score(library: &Library, files: &Files) -> Result<Score, NoScore> {
     score_on(library, files, batch::cores())
 }
 
@@ -328,11 +320,14 @@ pub fn score_on(
     library: &Library,
     files: &Files,
     threads: NonZero<usize>,
-) -> Result<Score, Impossible> {
+) -> Result<Score, NoScore> {
+    // What has no rule is told first: it is so whatever the files.
+    let said = rules::Said::of(library)?;
     let parser = parser(library)?;
-    let mut partial = scored(&parser, library, files, threads, true);
+    let pay = said.rules(parser.lowered())?;
+    let mut partial = scored(&parser, library, pay, files, threads, true);
     match partial.not_read.pop() {
-        Some(first) => Err(first),
+        Some(first) => Err(first.into()),
         None => Ok(partial.score),
     }
 }
@@ -341,26 +336,33 @@ pub fn score_on(
 /// the walk, then each run of bytes that no leaf paid, with the bits that it
 /// takes when the file is the first to be coded, as the first file seen is.
 /// The length of the file is not among them.
-pub fn leaves(library: &Library, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
-    told(&parser(library)?, library, file)
+pub fn leaves(library: &Library, file: &[u8]) -> Result<Vec<Leaf>, NoScore> {
+    let said = rules::Said::of(library)?;
+    let parser = parser(library)?;
+    let pay = said.rules(parser.lowered())?;
+    Ok(told(&parser, pay, file)?)
 }
 
 /// [`leaves`], for a description that a parser was made of already, as one
 /// that was read from a file is.
-pub fn leaves_parser(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
+pub fn leaves_parser(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, NoScore> {
     match parser.library() {
-        Some(library) => told(parser, library, file),
+        Some(library) => Ok(told(
+            parser,
+            rules::rules(library, parser.lowered())?,
+            file,
+        )?),
         None => {
             let why = Why::NoParser("the description of the parser cannot be read".into());
-            Err(Impossible { file: None, why })
+            Err(Impossible { file: None, why }.into())
         }
     }
 }
 
-fn told(parser: &Parser, library: &Library, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
+fn told(parser: &Parser, pay: Vec<Pay>, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
     let parsed = possible(parser, file).map_err(|why| Impossible { file: Some(0), why })?;
     let lowered = parser.lowered();
-    let mut coding = Coding::new(lowered, library);
+    let mut coding = Coding::new(lowered, pay);
     coding.told = Some(Vec::new());
     coding.file(file, &parsed, &mut Counts::new(lowered.fields.len()));
     let leaf = |told: Told| Leaf {
@@ -385,23 +387,34 @@ fn told(parser: &Parser, library: &Library, file: &[u8]) -> Result<Vec<Leaf>, Im
 
 /// For a baseline only: the score of a description over the files seen
 /// that it reads, with which files it does not read and why. A search never
-/// calls it.
-pub fn score_where_read(library: &Library, files: &Files) -> Partial {
+/// calls it. A description that says something without a rule has no score
+/// here either.
+pub fn score_where_read(library: &Library, files: &Files) -> Result<Partial, Unscored> {
+    let said = rules::Said::of(library)?;
     match parser(library) {
-        Ok(parser) => scored(&parser, library, files, batch::cores(), false),
-        Err(why) => no_parser(library, why),
+        Ok(parser) => {
+            let pay = said.rules(parser.lowered())?;
+            Ok(scored(&parser, library, pay, files, batch::cores(), false))
+        }
+        Err(why) => Ok(no_parser(library, why)),
     }
 }
 
 /// [`score_where_read`], for a description that a parser was made of
 /// already, as one that was read from a file is: the parser reads the files,
 /// with the engine that it has.
-pub fn score_parser(parser: &Parser, files: &Files) -> Partial {
+pub fn score_parser(parser: &Parser, files: &Files) -> Result<Partial, Unscored> {
     match parser.library() {
-        Some(library) => scored(parser, library, files, batch::cores(), false),
+        Some(library) => {
+            let pay = rules::rules(library, parser.lowered())?;
+            Ok(scored(parser, library, pay, files, batch::cores(), false))
+        }
         None => {
             let why = Why::NoParser("the description of the parser cannot be read".into());
-            no_parser(&Library::default(), Impossible { file: None, why })
+            Ok(no_parser(
+                &Library::default(),
+                Impossible { file: None, why },
+            ))
         }
     }
 }
@@ -487,12 +500,13 @@ fn not_read(parser: &Parser, input: &[u8]) -> Why {
 fn scored(
     parser: &Parser,
     library: &Library,
+    pay: Vec<Pay>,
     files: &Files,
     threads: NonZero<usize>,
     all: bool,
 ) -> Partial {
     let lowered = parser.lowered();
-    let mut coding = Coding::new(lowered, library);
+    let mut coding = Coding::new(lowered, pay);
     let mut seen = Counts::new(lowered.fields.len());
     let mut not_read = Vec::new();
     batch::in_order(
@@ -712,7 +726,7 @@ impl Kinds {
     }
 }
 
-fn kinds(lowered: &Lowered, library: &Library) -> Kinds {
+fn kinds(lowered: &Lowered, pay: Vec<Pay>) -> Kinds {
     let kind = |reading: &Reading| match reading {
         Reading::Number(prim) => Kind::Number(*prim),
         Reading::Bits {
@@ -742,77 +756,19 @@ fn kinds(lowered: &Lowered, library: &Library) -> Kinds {
         .iter()
         .map(|one| kind(&one.reading))
         .collect();
-    let fixed = |(index, at): (usize, &String)| {
-        attr_at(library, at).is_some_and(|(attr, before)| is_fixed(attr, before, kinds[index]))
+    // Only a leaf is free: what holds the bytes of others pays nothing
+    // anyway.
+    let fixed = |(kind, pay): (&Kind, &Pay)| {
+        let is_leaf = !matches!(
+            kind,
+            Kind::Nothing | Kind::Structure | Kind::Array | Kind::Column { .. }
+        );
+        is_leaf && *pay == Pay::Fixed
     };
     Kinds {
-        fixed: lowered.plan.fields.iter().enumerate().map(fixed).collect(),
+        fixed: kinds.iter().zip(&pay).map(fixed).collect(),
         kinds,
     }
-}
-
-/// The attribute that a field of a plan is read for, by the path of the
-/// field: `first::nested/name`, and the attributes that are read before it
-/// in its sequence: none for an instance. An attribute without a name is
-/// `_unnamed` and its place.
-fn attr_at<'a>(library: &'a Library, at: &str) -> Option<(&'a Attr, &'a [Attr])> {
-    let (types, name) = at.rsplit_once('/')?;
-    let mut types = types.split("::");
-    let first = types.next()?;
-    let mut ty: &Type = library.roots.iter().find(|root| root.id == first)?;
-    for id in types {
-        ty = ty.types.iter().find(|one| one.id == id)?;
-    }
-    let in_seq = |place: usize| Some((ty.seq.get(place)?, ty.seq.get(..place)?));
-    let named = ty
-        .seq
-        .iter()
-        .position(|attr| attr.id.as_deref() == Some(name));
-    let placed = || {
-        let place: usize = name.strip_prefix("_unnamed")?.parse().ok()?;
-        ty.seq.get(place).filter(|attr| attr.id.is_none())?;
-        Some(place)
-    };
-    let instance = || {
-        let one = ty.instances.iter().find(|one| one.id == name)?;
-        match &one.body {
-            InstanceBody::Read { attr, .. } => Some((&**attr, &ty.seq[..0])),
-            InstanceBody::Value { .. } => None,
-        }
-    };
-    named.or_else(placed).and_then(in_seq).or_else(instance)
-}
-
-/// Whether an attribute fixes the value of the field that is read for it
-/// this way, or gives it: the run refuses any other. `before` are the
-/// attributes that are read before it in its sequence.
-fn is_fixed(attr: &Attr, before: &[Attr], kind: Kind) -> bool {
-    /// Whether the decoder knows what an expression is worth when it gets
-    /// to the field: it is made of literals, of the fields read before in
-    /// the same sequence, of the size of the stream and of the place in
-    /// it, and of arithmetic on them.
-    fn known(expr: &Expr, before: &[Attr]) -> bool {
-        match expr {
-            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::EnumLit { .. } => {
-                true
-            }
-            Expr::Name(name) => before.iter().any(|attr| attr.id.as_ref() == Some(name)),
-            Expr::Member(of, name) => {
-                matches!(&**of, Expr::Name(io) if io == "_io") && (name == "size" || name == "pos")
-            }
-            Expr::Array(_) | Expr::Unary(..) | Expr::Binary(..) => {
-                expr.parts().into_iter().all(|part| known(part, before))
-            }
-            _ => false,
-        }
-    }
-    let is_leaf = !matches!(
-        kind,
-        Kind::Nothing | Kind::Structure | Kind::Array | Kind::Column { .. }
-    );
-    let equal = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref());
-    let given = equal.is_some_and(|equal| known(equal, before));
-    is_leaf && (matches!(attr.what, What::Magic(_)) || given)
 }
 
 /// The bits of a field of bits among those of its bytes, as a number: the
@@ -848,8 +804,8 @@ fn mask_of(place: usize, taken: u8, width: u8, order: Order) -> u8 {
 }
 
 impl Coding {
-    fn new(lowered: &Lowered, library: &Library) -> Coding {
-        Coding::of(kinds(lowered, library))
+    fn new(lowered: &Lowered, pay: Vec<Pay>) -> Coding {
+        Coding::of(kinds(lowered, pay))
     }
 
     /// The coders of fields that are these to the code, when nothing was

@@ -6,7 +6,7 @@ use std::num::NonZero;
 use std::process::{Command, Stdio};
 
 use trame_bench::battery::families::Family;
-use trame_bench::battery::format::{parser, read};
+use trame_bench::battery::format::{Format, Made, parser, read};
 use trame_bench::battery::labels::{Inside, Part};
 use trame_bench::battery::measure::{
     Boundaries, Reach, Searched, TIME, TIME_LIMIT, best_of, each, limits, saved, searched, share,
@@ -21,7 +21,6 @@ use trame_bench::battery::run::{
 use trame_bench::battery::say::{constant, named, num, to_end, ty};
 use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
 use trame_bench::battery::written;
-use trame_bench::battery::wrong::Wrong;
 use trame_cli::Parser;
 use trame_core::model::{Attr, Library, What};
 use trame_score::set::Set;
@@ -904,24 +903,51 @@ fn the_command_fails_when_something_has_no_measure_and_prints_the_rest() {
     assert_eq!((table, told.as_str(), code), (whole.table(), "", Some(0)));
 }
 
-#[test]
-fn a_description_is_measured_on_the_held_files_that_it_does_not_refuse() {
-    let checked = |entry: &&trame_bench::battery::table::Entry| {
-        entry.family == Family::Checked && entry.level == 1
-    };
-    let format = DEVELOPMENT.iter().find(checked).unwrap().format().unwrap();
+/// The first files of the first format of a family: those seen, those held
+/// and some wrong ones.
+fn some_files(family: Family) -> (Format, [Vec<Vec<u8>>; 3]) {
+    let first = |entry: &&Entry| entry.family == family && entry.level == 1;
+    let format = DEVELOPMENT.iter().find(first).unwrap().format().unwrap();
     let files = format.files(30, NonZero::new(2).unwrap());
     let files: Vec<_> = files.into_iter().map(Result::unwrap).collect();
-    let tags = format.tags(&files);
-    let wrong = format.wrong(&files[20..], &tags, 16);
+    let wrong = format.wrong(&files[20..], &format.tags(&files), 16);
+    let bytes = |files: &[Made]| files.iter().map(|file| file.bytes.clone()).collect();
+    let wrong = wrong.into_iter().map(|one| one.bytes).collect();
+    let all = [bytes(&files[..10]), bytes(&files[10..20]), wrong];
+    (format, all)
+}
+
+/// Some files as they are given to a measure.
+fn given(files: &[Vec<u8>]) -> Vec<&[u8]> {
+    files.iter().map(|file| &file[..]).collect()
+}
+
+/// A truth that the scorer has no price for has no bits, with what has
+/// none; the files that it reads, and those that it refuses, are what they
+/// are.
+#[test]
+fn a_truth_that_has_no_price_is_measured_but_for_its_bits() {
+    let (format, files) = some_files(Family::Checked);
+    let [seen, held, wrong] = files.each_ref().map(|files| given(files));
     // Among the wrong files, some that are read to their last byte and
     // are refused for what does not hold in them.
-    let reads = |one: &&Wrong| read(format.reader(), &one.bytes).is_ok();
-    let unheld = wrong.iter().filter(reads);
-    assert!(unheld.count() > 0);
-    let seen: Vec<&[u8]> = files[..10].iter().map(|file| &file.bytes[..]).collect();
-    let real: Vec<&[u8]> = files[10..20].iter().map(|file| &file.bytes[..]).collect();
-    let wrong: Vec<&[u8]> = wrong.iter().map(|one| &one.bytes[..]).collect();
+    let reads = |one: &&&[u8]| read(format.reader(), one).is_ok();
+    assert!(wrong.iter().filter(reads).count() > 0);
+    let truth = run::measured(&format.truth, format.reader(), &seen, &held, &wrong);
+    assert_eq!((truth.held_read, truth.wrong_refused), (10, wrong.len()));
+    assert_eq!((truth.saved_seen, truth.saved_held), (None, None));
+    assert_eq!(truth.description_bits, None);
+    let why = truth.no_score.unwrap();
+    assert!(why.contains("no rule for a relation: a checksum"), "{why}");
+    // Its fields are found all the same.
+    let own = run::against(format.reader(), format.reader(), &held);
+    assert_eq!((own.recall, own.exact), (Some(1.0), Some(1.0)));
+}
+
+#[test]
+fn a_description_is_measured_on_the_held_files_that_it_does_not_refuse() {
+    let (format, files) = some_files(Family::Sized);
+    let [seen, real, wrong] = files.each_ref().map(|files| given(files));
     let held = [&real[..], &wrong[..]].concat();
     // The truth reads the files of the format, and no wrong one.
     let truth = run::measured(&format.truth, format.reader(), &seen, &held, &wrong);
@@ -1582,18 +1608,64 @@ fn a_run_says_which_formats_have_an_encoded_body_and_judges_them_apart() {
     assert_eq!(plain.means[0].f1.formats, 1);
 }
 
+/// The search is run on a format whose truth the scorer has no price for,
+/// as on any other: only the bits are not there, and the command says what
+/// has no price and ends well.
+#[tag(slow)]
+#[test]
+fn a_format_whose_truth_has_no_price_is_run_and_told() {
+    let scratch = Scratch::new();
+    let out = scratch.0.to_str().unwrap();
+    let only = ["--only", "checked_1_1b1"];
+    let (_, _, code) = battery(&[&["write", out][..], &only].concat());
+    assert_eq!(code, Some(0));
+    let run = ["run", out, "--seen", "1,5", "--budget", "3", "--jobs", "2"];
+    let (text, error, code) = battery(&[&run[..], &only].concat());
+    let document: Document = serde_json::from_str(&text).unwrap();
+    // Once, whatever the counts of files seen.
+    let [one] = &document.unpriced[..] else {
+        panic!("{:?}", document.unpriced);
+    };
+    assert_eq!(one.of, "checked_1_1b1");
+    assert!(one.why.contains("no rule for a relation: a checksum"));
+    let told = format!("no price: {}: {}\n", one.of, one.why);
+    assert_eq!((error, code), (told, Some(0)));
+    assert!(document.failures().is_empty());
+    let [of] = &document.formats[..] else {
+        panic!("one format");
+    };
+    assert_eq!(of.runs.len(), 2);
+    for run in &of.runs {
+        assert_eq!(run.truth.no_score.as_ref(), Some(&one.why));
+        assert_eq!((run.truth.saved_seen, run.truth.saved_held), (None, None));
+        // The truth reads its files and refuses the wrong ones, and the
+        // boundaries of the candidate are against its own.
+        assert_eq!(run.truth.held_read, of.held);
+        assert_eq!(run.truth.wrong_refused, of.wrong);
+        assert!(run.boundaries.recall.is_some());
+        assert!(run.candidate.saved_held.is_some());
+    }
+    for mean in &document.means {
+        assert_eq!(mean.told_apart.formats, 1);
+        assert_eq!(
+            (mean.saved_held.formats, mean.truth_saved_held.formats),
+            (0, 0)
+        );
+    }
+}
+
 #[tag(slow)]
 #[test]
 fn the_command_runs_one_small_format_and_gives_a_document_that_reads() {
     let scratch = Scratch::new();
     let out = scratch.0.to_str().unwrap();
-    let (_, error, code) = battery(&["write", out, "--only", "ranged_1_1c1"]);
+    let (_, error, code) = battery(&["write", out, "--only", "sized_1_131"]);
     assert_eq!((error.as_str(), code), ("", Some(0)));
     let run = [
         "run",
         out,
         "--only",
-        "ranged_1_1c1",
+        "sized_1_131",
         "--seen",
         "1,5",
         "--budget",
@@ -1603,7 +1675,7 @@ fn the_command_runs_one_small_format_and_gives_a_document_that_reads() {
     assert_eq!((error.as_str(), code), ("", Some(0)));
     let document: Document = serde_json::from_str(&text).unwrap();
     assert_eq!((document.budget, &document.seen[..]), (10, &[1, 5][..]));
-    assert_eq!(document.formats[0].format, "ranged_1_1c1");
+    assert_eq!(document.formats[0].format, "sized_1_131");
     assert_eq!(document.formats[0].runs.len(), 2);
     assert!(document.none.is_empty());
     // Nothing of the machine or of the time is in it.
@@ -1618,7 +1690,7 @@ fn the_command_runs_one_small_format_and_gives_a_document_that_reads() {
     // As a table, by the run or from the document.
     let (table, _, code) = battery(&[&run[..], &["--table"]].concat());
     assert_eq!(code, Some(0));
-    assert!(table.contains("| ranged_1_1c1 | 5 |"), "{table}");
+    assert!(table.contains("| sized_1_131 | 5 |"), "{table}");
     let mut child = Command::new(env!("CARGO_BIN_EXE_battery"));
     let child = child
         .arg("table")

@@ -19,28 +19,38 @@ fn files(format: &Format, count: usize) -> Vec<Made> {
 /// A leaf by its bytes, its field and what it is.
 type Told = (u64, u64, String, String);
 
-/// The leaves that the scorer puts a price on.
-fn priced(parser: &Parser, file: &[u8]) -> Vec<Told> {
-    let leaves = trame_score::leaves_parser(parser, file).unwrap();
+/// The leaves that the scorer puts a price on, or why the file is not
+/// possible under the description: none when it has no price for what the
+/// description says.
+fn priced(parser: &Parser, file: &[u8]) -> Option<Result<Vec<Told>, String>> {
     let told = |leaf: trame_score::Leaf| (leaf.start, leaf.end, leaf.path, leaf.what);
-    leaves.into_iter().map(told).collect()
+    match trame_score::leaves_parser(parser, file) {
+        Ok(leaves) => Some(Ok(leaves.into_iter().map(told).collect())),
+        Err(why) => Some(Err(why.impossible()?.to_string())),
+    }
 }
 
 /// The scorer walks the fields of a file too, to put a price on each: on
-/// the files of every format its leaves are those that the battery reads
-/// the fields from, so that the two speak of the same fields.
+/// the files of every format that it has a price for its leaves are those
+/// that the battery reads the fields from, so that the two speak of the
+/// same fields.
 #[tag(slow)]
 #[test]
 fn the_leaves_of_a_file_are_those_that_the_scorer_puts_a_price_on() {
-    let mut leaves = 0;
+    let (mut formats, mut leaves) = (0, 0);
     for entry in DEVELOPMENT {
         let format = entry.format().unwrap();
-        for file in files(&format, 8) {
+        let files = files(&format, 8);
+        if priced(format.reader(), &files[0].bytes).is_none() {
+            continue;
+        }
+        formats += 1;
+        for file in files {
             let told: Vec<Told> = (file.leaves.iter())
                 .map(|leaf| (leaf.start, leaf.end, leaf.path.clone(), leaf.what.clone()))
                 .collect();
             // The first that is another, and not all of them.
-            let priced = priced(format.reader(), &file.bytes);
+            let priced = priced(format.reader(), &file.bytes).unwrap().unwrap();
             let other = told
                 .iter()
                 .zip(&priced)
@@ -50,13 +60,14 @@ fn the_leaves_of_a_file_are_those_that_the_scorer_puts_a_price_on() {
             leaves += told.len();
         }
     }
-    assert!(leaves > 10_000, "{leaves} leaves");
+    assert!(formats >= 20, "{formats} formats");
+    assert!(leaves > 5_000, "{leaves} leaves");
 }
 
 /// What reads a file asks nothing of the scorer, and says of the files of
 /// each format, and of those that are almost of it, what the scorer says of
-/// them: whether they are possible under the truth. What was left out of a
-/// file is refused here and not there.
+/// them where it has a price: whether they are possible under the truth.
+/// What was left out of a file is refused here and not there.
 #[tag(slow)]
 #[test]
 fn the_files_that_are_read_are_those_that_the_scorer_finds_possible() {
@@ -70,13 +81,9 @@ fn the_files_that_are_read_are_those_that_the_scorer_finds_possible() {
             let found = found(format.reader(), file).err();
             let left_out = |why: &String| why.starts_with("left out: ");
             let ours = found.clone().filter(|why| !left_out(why));
-            let theirs = trame_score::leaves_parser(format.reader(), file).err();
-            assert_eq!(
-                ours.is_some(),
-                theirs.is_some(),
-                "{}: {ours:?}",
-                format.name
-            );
+            if let Some(theirs) = priced(format.reader(), file) {
+                assert_eq!(ours.is_some(), theirs.is_err(), "{}: {ours:?}", format.name);
+            }
             match found {
                 None => read += 1,
                 Some(_) => not += 1,

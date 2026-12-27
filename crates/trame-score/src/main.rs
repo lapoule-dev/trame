@@ -18,6 +18,11 @@
 //! description reads ([`trame_score::leaves`]): where each leaf is, its
 //! field, what it is and its bits, and no byte of the file. What is
 //! wrong with its arguments goes to standard error, and it ends with 2.
+//!
+//! A description that says something for which the scorer has no rule
+//! ([`trame_score::Unscored`]) has no score: what has none, and the field
+//! where it stands, go to standard error, nothing is printed, and it ends
+//! with 1.
 
 #![forbid(unsafe_code)]
 
@@ -30,7 +35,7 @@ use serde::Serialize;
 use trame_cli::corpus::args::given;
 use trame_cli::{Engine, Parser};
 use trame_score::set::Set;
-use trame_score::{Files, Leaf, Partial, Score};
+use trame_score::{Files, Leaf, Partial, Score, Unscored};
 
 const USAGE: &str =
     "usage: trame-score [-I DIRECTORY]... DESCRIPTION.ksy SEEN.tsv COUNT HELD.tsv STORE
@@ -72,9 +77,23 @@ struct Report {
     seconds: f64,
 }
 
-fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
+/// Why the command prints no score.
+enum Stop {
+    /// What is wrong with its arguments.
+    Arguments(String),
+    /// What the description says that the scorer has no rule for.
+    Unscored(Unscored),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Stop {
+        Stop::Arguments(why)
+    }
+}
+
+fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, Stop> {
     let [description, seen, count, held, store] = others else {
-        return Err(USAGE.into());
+        return Err(USAGE.to_string().into());
     };
     let count: usize = count.parse().map_err(|_| USAGE.to_string())?;
     let store = Path::new(store);
@@ -101,10 +120,11 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
             Some(parser.map_err(|error| format!("{}: {error}", description.display()))?)
         }
     };
-    let Partial { score, not_read } = match &parser {
+    let partial = match &parser {
         None => trame_score::score_where_read(&null, &files),
         Some(parser) => trame_score::score_parser(parser, &files),
     };
+    let Partial { score, not_read } = partial.map_err(Stop::Unscored)?;
     // The first file seen that is read, with what paid its bytes.
     let leaves = |file: usize| match &parser {
         None => trame_score::leaves(&null, seen_bytes[file]),
@@ -141,13 +161,17 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
 fn main() -> ExitCode {
     let report = match given(std::env::args().skip(1)) {
         Some((dirs, others)) => run(dirs, &others),
-        None => Err(USAGE.into()),
+        None => Err(USAGE.to_string().into()),
     };
     let report = match report {
         Ok(report) => report,
-        Err(why) => {
+        Err(Stop::Arguments(why)) => {
             eprintln!("{why}");
             return ExitCode::from(2);
+        }
+        Err(Stop::Unscored(why)) => {
+            eprintln!("{why}");
+            return ExitCode::FAILURE;
         }
     };
     let text = serde_json::to_string_pretty(&report).expect("numbers and texts");
