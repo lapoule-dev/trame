@@ -461,13 +461,15 @@ impl Fit {
         ranges.into_iter().flatten().map(within).sum()
     }
 
-    /// Whether a value, given as the bits that were read, is one of those
+    /// Whether a value, given as the word that a run keeps, is one of those
     /// counted: it is so in every file that a run reads, or what is counted
     /// is no code.
-    pub(crate) fn has(&self, bits: u64, left: u64, tail: Tail) -> bool {
-        let width = (self.high.abs_diff(self.low) + 1).ilog2();
-        let signed = self.low < 0 && bits >> (width - 1) & 1 == 1;
-        let value = i128::from(bits) - if signed { 1i128 << width } else { 0 };
+    pub(crate) fn has(&self, word: u64, left: u64, tail: Tail) -> bool {
+        // A number with a sign has it on every bit that is above its own.
+        let value = match self.low < 0 {
+            true => i128::from(word as i64),
+            false => i128::from(word),
+        };
         let mut ranges = self.ranges(left, tail).into_iter().flatten();
         ranges.any(|(first, last)| (first..=last).contains(&value))
     }
