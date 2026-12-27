@@ -629,7 +629,7 @@ fn what_other_fields_may_take_is_left_to_them() {
         ),
         // Elements until one of them says so: any number of them.
         (
-            format!("{sized}  - {{id: all, type: u1, repeat: until, repeat-until: _ > 99}}\n"),
+            format!("{sized}  - {{id: all, type: u1, repeat: until, repeat-until: _ > 9}}\n"),
             "",
         ),
         (
