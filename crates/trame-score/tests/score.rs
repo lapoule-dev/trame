@@ -420,12 +420,13 @@ fn the_bits_of_a_description_grow_with_a_field_and_not_with_a_name() {
 
 #[test]
 fn the_bits_of_the_null_are_counted_by_the_table() {
-    // One type: no parameter, no type parameter, one field, no instance.
-    // The field: bytes among eleven, an extent that is a size to the end
-    // with no terminator and no padding, seven things that it has not, and
-    // no layer.
-    let lists = 1.0 + 1.0 + 3.0 + 1.0;
-    let field = 11.0f64.log2() + (1.0 + 1.0 + 1.0 + 1.0 + 1.0) + 7.0 + 1.0;
+    // One type, which is said. It has no byte order, no bit order, no
+    // encoding, and a type that is not found is not bytes. No parameter,
+    // no type parameter, one field, no instance. The field: bytes among
+    // eleven, an extent that is a size to the end with no terminator and no
+    // padding, eight things that it has not, and no layer.
+    let lists = 1.0 + 4.0 + 1.0 + 1.0 + 3.0 + 1.0;
+    let field = 11.0f64.log2() + (1.0 + 1.0 + 1.0 + 1.0 + 1.0) + 8.0 + 1.0;
     close(description_bits(&null()), lists + field);
     let score = score(&null(), &seen(&[b"abc"])).unwrap();
     close(score.description_bits, lists + field);
