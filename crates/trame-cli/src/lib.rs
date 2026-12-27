@@ -650,6 +650,24 @@ impl Parser {
         &self.lowered
     }
 
+    /// The description that the parser was made of, with those it imports.
+    /// Nothing when the program carries it and it cannot be read.
+    ///
+    /// ```
+    /// use trame_cli::{Engine, Parser};
+    /// # use trame_core::model::Library;
+    /// # let source = "
+    /// # meta: {id: t}
+    /// # seq: [{id: size, type: u1}]
+    /// # ";
+    /// # let library = Library::alone(trame_ksy::import::import(source).unwrap());
+    /// let parser = Parser::new(&library, Engine::Reference).unwrap();
+    /// assert_eq!(parser.library(), Some(&library));
+    /// ```
+    pub fn library(&self) -> Option<&Library> {
+        self.described().ok()
+    }
+
     /// The parser of a library that was lowered with these values for the
     /// parameters of its first type, whose code is shared through `units`.
     /// The library is asked for nothing when nothing is computed with it.
