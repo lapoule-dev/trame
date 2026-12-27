@@ -102,11 +102,22 @@ impl Lowerer<'_> {
     /// Refuses the layers that a plan cannot say, by name.
     pub(super) fn layers(&mut self, scope: &Scope, attr: &Attr) {
         for codec in attr.layers.iter().flat_map(|layer| layer.codec.codecs()) {
-            match codec {
-                model::Codec::Json => self.refuse(scope, "enrich/layer that is json"),
-                model::Codec::Yaml => self.refuse(scope, "enrich/layer that is yaml"),
-                _ => {}
-            }
+            // Every codec is named: one that is no codec of bytes has nothing
+            // that undoes it here.
+            let syntax = match codec {
+                model::Codec::Json => "json",
+                model::Codec::Yaml => "yaml",
+                model::Codec::Base64(_)
+                | model::Codec::Hex
+                | model::Codec::Zlib
+                | model::Codec::Gzip
+                | model::Codec::Deflate
+                | model::Codec::Lz4
+                | model::Codec::Lz4Block
+                | model::Codec::Zstd
+                | model::Codec::Snappy => continue,
+            };
+            self.refuse(scope, format!("enrich/layer that is {syntax}"));
         }
         if attr.is_layered() && attr.extent.is_none() {
             self.refuse(scope, "enrich/layer with no size");
