@@ -72,6 +72,10 @@ fn work(data: Option<&Put>) -> u64 {
     WORK.1.saturating_add(WORK.0.saturating_mul(count))
 }
 
+/// How many times as many are looked at ahead: what rests on what follows is
+/// looked at again each time that there is more.
+const LOOKS: u64 = 10;
+
 /// How many bytes that are guessed are as much as one piece.
 const LONG: u64 = 1024;
 
@@ -478,7 +482,9 @@ struct Printer<'t, 'a, 'v> {
     deep: usize,
     /// How many numbers were written in a base other than ten.
     based: usize,
+    /// How many pieces may still be written, and be looked at ahead.
     work: u64,
+    looks: u64,
     /// The furthest that writing went before it could not go on: where, and
     /// the path of the value.
     stuck: Option<(usize, String)>,
@@ -499,6 +505,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             deep: 0,
             based: 0,
             work: work(data),
+            looks: work(data).saturating_mul(LOOKS),
             stuck: None,
         }
     }
@@ -641,7 +648,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         };
         let ahead = Ahead::new(self.types, &self.out, self.ended);
         let is = ahead.is_so(&wait);
-        self.work = self.work.saturating_sub(ahead.steps());
+        self.looks = self.looks.saturating_sub(ahead.steps());
         match is {
             Some(true) => Ok(()),
             Some(false) => self.against(wait.by),
@@ -667,7 +674,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             }
             is.is_none()
         });
-        self.work = self.work.saturating_sub(ahead.steps());
+        self.looks = self.looks.saturating_sub(ahead.steps());
         match wrong {
             None => Ok(()),
             Some(by) => self.against(by),
@@ -854,8 +861,8 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     /// Counts what is written, which nothing else may bound.
     fn work_on(&mut self, work: u64) -> Done {
         match self.work.checked_sub(work) {
-            Some(work) => self.work = work,
-            None => return Err(Fail::Never("there are too many ways to write it")),
+            Some(work) if self.looks > 0 => self.work = work,
+            _ => return Err(Fail::Never("there are too many ways to write it")),
         }
         Ok(())
     }

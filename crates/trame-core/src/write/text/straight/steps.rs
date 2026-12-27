@@ -12,6 +12,7 @@ use super::super::worth::{FORMS, Forms};
 use super::super::{LEVELS, Sort, TYPES};
 use super::ahead::{Ahead, Has};
 use super::choices::{Choice, Facts, LONGEST, Tried, starts_with};
+use super::costs::Cost;
 use super::own::{Own, Rest};
 use super::program::{Id, Inside, Often, Program, Scope, Start, What};
 use crate::model::{Constant, Meaning};
@@ -22,7 +23,9 @@ use crate::plan::ByteSet;
 const SHORT: (usize, usize) = (24, 64);
 
 /// How many choices are looked into, one inside the other, for what is
-/// written for a byte. A type may be in itself.
+/// written for a byte. This ends a type that is in itself: of others, no more
+/// than half as many are written at once, since each is two pieces deep where
+/// it is looked at ahead.
 const DEEP: usize = 64;
 
 /// Steps, by their number.
@@ -45,18 +48,21 @@ pub(super) struct Steps {
 #[derive(Clone)]
 pub(super) enum Step {
     Put(Box<[u8]>),
+    /// Something that has to hold of what follows, by its number.
     Rest(usize),
+    /// The same for what was written in a choice that is over.
+    Past(usize),
     /// The same steps, or the same bytes, as many times as a piece says.
     Times(Id, Result<Box<[u8]>, Block>),
     /// When the condition of a piece holds.
     If(Id, Block),
     /// The condition of a piece has to hold.
     Must(Id),
-    /// A type, with what is around who names it, with what it is handed by
-    /// a piece, or with nothing.
-    Same(Block),
+    /// The type of a piece, with what is around who names it, with what it is
+    /// handed, or with nothing.
+    Same(Id, Block),
     Handed(Id, Block),
-    Alone(Block),
+    Alone(Id, Block),
     Guess(Id, Block),
     Pick(usize),
     /// The same where nothing is taken, and one alternative is the best that
@@ -110,6 +116,8 @@ pub(super) struct Alternative {
     pub block: Block,
     /// Whether none of those before it is ever read where it stands.
     pub is_apart: bool,
+    /// What it costs to be gone into.
+    pub cost: Cost,
 }
 
 /// How the bytes of a text are written.
@@ -126,7 +134,7 @@ pub(super) struct Units {
     pub min: u64,
     /// The bytes that stay as they are.
     pub set: ByteSet,
-    pub of: [u8; 256],
+    pub of: [u16; 256],
     pub all: Vec<Unit>,
     /// What rests on what follows a run, and all of them.
     pub past_run: Option<Rest>,
@@ -156,6 +164,8 @@ struct Maker<'p, 'a> {
     circles: Vec<bool>,
     /// Whether what each type writes of a text is that text, once it is known.
     owns: Vec<Option<bool>>,
+    /// The steps of each piece that means a character.
+    chars: Vec<Option<Block>>,
 }
 
 impl Steps {
@@ -168,6 +178,7 @@ impl Steps {
             making: vec![false; count],
             circles: vec![false; count],
             owns: vec![None; count],
+            chars: vec![None; program.pieces.len()],
         };
         let start = match program.start {
             Start::Body(body) => maker.body(body),
@@ -315,7 +326,7 @@ impl Maker<'_, '_> {
 
     /// Leaves out what always holds of what this piece starts with.
     fn settle(&self, steps: &mut Vec<Step>, next: Id) {
-        if !matches!(steps.last(), Some(Step::Rest(_))) {
+        if !matches!(steps.last(), Some(Step::Rest(_) | Step::Past(_))) {
             return;
         }
         let (starts, is_none) = starts_with(self.program, next);
@@ -324,7 +335,8 @@ impl Maker<'_, '_> {
         }
         let ahead = self.ahead(&[]);
         let mut at = steps.len();
-        while let Some(Step::Rest(rest)) = at.checked_sub(1).map(|at| &steps[at]) {
+        while let Some(Step::Rest(rest) | Step::Past(rest)) = at.checked_sub(1).map(|at| &steps[at])
+        {
             at -= 1;
             let holds = |byte: &u8| ahead.after(self.made.rests[*rest].has, Some(*byte));
             let mut all = (0..=255).filter(|byte| starts.has(*byte));
@@ -344,7 +356,8 @@ impl Maker<'_, '_> {
             return;
         }
         let mut at = steps.len();
-        while let Some(Step::Rest(rest)) = at.checked_sub(1).map(|at| &steps[at]) {
+        while let Some(Step::Rest(rest) | Step::Past(rest)) = at.checked_sub(1).map(|at| &steps[at])
+        {
             at -= 1;
             let has = self.made.rests[*rest].has;
             if self.ahead(bytes).holds(has, &Scope::default(), 0) == Some(true) {
@@ -359,10 +372,12 @@ impl Maker<'_, '_> {
 
     /// Something that has to hold of what follows, unless it always does.
     fn rest(&mut self, has: Has, doubt: bool) -> Option<Step> {
-        if let Some(is) = self.ahead(&[]).after(has, None) {
-            return (!is).then_some(Step::Unsure);
+        let ahead = self.ahead(&[]);
+        match ahead.after(has, None) {
+            Some(true) => None,
+            None if !ahead.was_past() => Some(Step::Rest(self.number(has, doubt))),
+            _ => Some(Step::Unsure),
         }
-        Some(Step::Rest(self.number(has, doubt)))
     }
 
     fn number(&mut self, has: Has, doubt: bool) -> usize {
@@ -503,8 +518,8 @@ impl Maker<'_, '_> {
                     return self.made.blocks[block].clone();
                 }
                 steps.push(match call.is_same {
-                    true => Step::Same(block),
-                    false if is_alone => Step::Alone(block),
+                    true => Step::Same(id, block),
+                    false if is_alone => Step::Alone(id, block),
                     false => Step::Handed(id, block),
                 });
             }
@@ -536,6 +551,7 @@ impl Maker<'_, '_> {
                 piece: *piece,
                 block: self.block(steps),
                 is_apart: self.is_apart(choice, at),
+                cost: program.costs.alternative(*piece, &choice.all[..at]),
             }
         });
         let all: Vec<Alternative> = all.collect();
@@ -557,9 +573,14 @@ impl Maker<'_, '_> {
         };
         if pick.is_named {
             // Its values are looked for by their names.
-            let all = (0..pick.all.len()).collect();
+            let all: Vec<usize> = (0..pick.all.len()).collect();
             let taking = pick.all.len();
-            pick.lists.push(Tried { all, taking });
+            pick.lists.push(Tried {
+                costs: vec![Cost::ALL; all.len()],
+                all,
+                taking,
+                ..Tried::default()
+            });
             self.made.picks.push(pick);
             return vec![Step::Pick(self.made.picks.len() - 1)];
         }
@@ -597,7 +618,6 @@ impl Maker<'_, '_> {
     /// is the best whatever follows, and whether it is so whatever is before.
     fn idle(&mut self, choice: &Choice, all: &[Alternative]) -> Option<(Vec<Step>, bool)> {
         let mut best: Option<((bool, usize), Vec<Step>)> = None;
-        let mut count = 0;
         for (at, one) in all.iter().enumerate() {
             let mut steps = self.made.blocks[one.block].clone();
             let (bytes, rests) = match steps.split_first() {
@@ -606,7 +626,7 @@ impl Maker<'_, '_> {
             };
             let mut doubt = false;
             for step in rests {
-                let Step::Rest(rest) = step else {
+                let (Step::Rest(rest) | Step::Past(rest)) = step else {
                     return None;
                 };
                 doubt |= self.made.rests[*rest].doubt;
@@ -621,12 +641,18 @@ impl Maker<'_, '_> {
                 }
             }
             let rank = (doubt, bytes.len());
-            count += usize::from(!is_wrong);
             if !is_wrong && best.as_ref().is_none_or(|(best, _)| rank < *best) {
                 best = Some((rank, steps));
             }
         }
-        best.map(|((_, long), steps)| (steps, long == 0 || count == 1))
+        best.map(|((_, long), mut steps)| {
+            for step in &mut steps {
+                if let Step::Rest(rest) = step {
+                    *step = Step::Past(*rest);
+                }
+            }
+            (steps, long == 0 || all.len() == 1)
+        })
     }
 
     /// How a text is written, or a number once its digits are known.
@@ -670,12 +696,9 @@ impl Maker<'_, '_> {
                 (units.set, units.past_run) = (set, Some(rest));
             }
             let known = units.all.iter().position(|one| *one == unit);
-            units.of[usize::from(byte)] = known.unwrap_or(units.all.len()) as u8;
+            units.of[usize::from(byte)] = known.unwrap_or(units.all.len()) as u16;
             if known.is_none() {
                 units.all.push(unit);
-            }
-            if units.all.len() > 250 {
-                return Text::Unsure;
             }
         }
         Text::Units(units.into())
@@ -734,8 +757,13 @@ impl Maker<'_, '_> {
                 }
             }
             (_, Some(Meaning::Char)) => {
-                let block = self.often(id);
-                Unit::Char(self.block(block), before.clone())
+                // The same for each byte that a character may start with.
+                let block = self.chars[id].unwrap_or_else(|| {
+                    let steps = self.often(id);
+                    self.block(steps)
+                });
+                self.chars[id] = Some(block);
+                Unit::Char(block, before.clone())
             }
             _ => Unit::Unsure,
         }
