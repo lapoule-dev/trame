@@ -9,7 +9,8 @@ access to the program that reads them.
 
 It is built in the order a sceptic would ask for. First the engine that runs
 a structure, measured and checked. Then the judge that says what a structure
-is worth. Then the search. The first of the three works today.
+is worth. Then the search. The first works today; the other two have a first
+version, and [what it is worth is still to be shown](#what-a-structure-is-worth).
 
 | | |
 |---|---|
@@ -18,8 +19,9 @@ is worth. Then the search. The first of the three works today.
 | A native parser straight from a `.ksy` description | in progress: 191 of those 194 descriptions become plans the engine runs, and 332 of the 339: the others wait for values of their parameters; of the 320 specifications of Kaitai's test suite, 319 pass |
 | Known formats in the command, compiled ahead | **works**: 223 formats, no description to give, nothing to compile |
 | A demonstration: a selective reader of Parquet | **works, measured below** |
-| A judge that prices a structure in bits | planned |
-| Search: greedy assembly, tree search, evolution | planned |
+| A scorer that says what a structure is worth | **a first version works**, not calibrated |
+| A search, from sample files alone | **a first version works**: signatures, sizes, chains of records; no counted list yet |
+| Search by playouts, evolution | planned |
 
 The specification, every decision and what is still open are in
 [`BRIEF.md`](BRIEF.md).
@@ -312,9 +314,101 @@ Generated machine code is easy to get wrong and hard to notice. So:
   each use says why it is sound.
 - **No number without the command, seed and budget that reproduce it.**
 
+## What a structure is worth
+
+Everything after the engine rests on one judgement: of two structures, which is
+the better one? The scorer gives it by several criteria, side by side, and never
+adds them up. They answer two questions.
+
+**Does it shorten the files?** A structure is a program that makes each file
+again with the help of a message. The bits of that message are set against
+those of plain bytes, on the files seen and on files kept out. A structure that
+does not read a file to its last byte, or does not write the same bytes again,
+has no score at all: to read a file proves little, to fail on one refutes.
+
+**Can it be chance?** Where a byte could have 256 values and the structure lets
+one come, a file that obeys gives 8 bits of evidence, and so does the next one,
+and the next place in the same file. The more a structure is repeated, the more
+it weighs. What it costs to say is paid once:
+
+```text
+evidence = bits that the structure determines - bits that say the structure
+```
+
+### Where it stands
+
+| | |
+|---|---|
+| Message, description, bytes explained, files kept out | on `main`: `trame-score` |
+| Evidence, against uniform bytes and against the bytes that the files are made of | written and reviewed twice, the last corrections not yet; not merged ([#446](https://github.com/lapoule-dev/trame/pull/446)) |
+| A structure that the scorer has no rule for is refused by name, not scored low | the same |
+| A price for checksums, positions, `process`, layers | not written: 15 of the 50 generated formats have no score for it |
+| Calibration: each of 50 generated formats against structures close to it | the tool is written ([#444](https://github.com/lapoule-dev/trame/pull/444)), **the measure was never made** |
+
+Until that measure is made, a score says that a structure is no accident. It
+does not say that it is the right one.
+
+### A format that does not exist
+
+30 files of an invented format, recipes of magic potions, were given to the
+search, with 200 kept out
+([report](reports/2026-12-27-made-up-format.md)):
+
+| | Found | Bits saved on the files kept out |
+|---|---|---|
+| The true structure, but for its checksum | | 31.6 % |
+| Search by compression alone, on `main` | 2 bytes of 5 of the signature, and a chain of records that is not there | 4.8 % |
+| Search by evidence too, not merged | the signature, the size of the file | 5.7 % |
+| The same, on the format without its counted list | also the whole chain of steps, with its five kinds and its end | 32.7 %, but 5 files of 200 are not read |
+
+The search has no way yet to say "as many elements as this number", and nothing
+that comes after such a list is within its reach. That is the next thing to
+write.
+
+### What is proved
+
+> If the bytes of the files are drawn one by one from any fixed law, the
+> chance that some structure has an evidence of *k* bits or more is at most
+> 2<sup>-k</sup>, for any number of files and whatever was tried to find it.
+
+Here the evidence is the one against the bytes that the files are made of, with
+the cost of learning their law taken off. The lengths of a code that can be
+decoded add up like probabilities (Kraft), so the ratio between what the
+structure gives the files and what any law gives them has a mean of one at most;
+a quantity that is never negative and has that mean passes 2<sup>k</sup> with a
+chance of 2<sup>-k</sup> at most (Markov). 20 bits is one chance in a million.
+It says nothing of files that copy one another, nor of bytes that depend on
+their neighbours, as the letters of a language do.
+
+### What was tried already
+
+Each with its prediction written before the run, in
+[`research/`](research/README.md):
+
+| Question | Answer |
+|---|---|
+| Does a description that reads a file tell its format? | **No.** Each of 273 real files is accepted by descriptions of other formats, 28 of them at the median ([01](research/notebooks/01-acceptance.ipynb)) |
+| Do the statistics of neighbouring bytes find the fields? | **No.** F1 of 0.22 at the median, where a blind cut every 2 bytes has 0.36 ([02](research/notebooks/02-boundaries.ipynb)) |
+| Can a length, a count or an offset be believed from one file? | **Often.** 68 % of the true ones, when the price of a claim is learnt from other formats; 42 % when all claims cost the same ([08](research/notebooks/08-price-of-a-claim.ipynb)) |
+
+### The hypotheses
+
+A theorem is proved. A hypothesis is tried, and each of these can fail:
+
+| | Hypothesis | It is refuted if | State |
+|---|---|---|---|
+| **H1** | **Repetition tells what is true.** From 5 files to 20 to 200, the true structure leaves the wrong ones behind | wrong structures are as often ahead at 200 files as at 5 | tool written, not run |
+| **H2** | **The best score is the closest structure.** On 50 generated formats, the truth is ahead of structures one change away from it | it is not ahead on more than half of the formats, with the margin that a bootstrap over the formats gives | tool written, not run; one case against it: the format above without its list, where a wrong list of three values gives 101 bits more on the files seen |
+| **H3** | **Chance is what the files are made of.** Evidence against their own bytes puts the truth first more often than evidence against uniform bytes | it does so on no more formats | both written, not compared |
+| **H4** | **The witnesses are the sources, not the files.** 2000 packets from 336 captures are 336 witnesses; counted so, a claim said to hold in 95 % of new files does | new files obey less than was said | written in part |
+| **H5** | **How many files it takes can be told beforehand**: the bits that say a structure, over the bits that it determines in a file | the files that it takes are far from that number | not begun |
+| **H6** | **Formats have a distance**, which the codes of the scorer give from real files: a docx is nearer to an xlsx than to a UDP packet | the nearest formats are not those of the same family, known from elsewhere | not begun |
+| **H7** | **The score is enough of a guide**: a search that follows it finds formats that it has never seen | on the sealed formats it does no better than by compression alone | a first search, no measure on them |
+
 ## The bet
 
-The search is a research bet, written so that the code can refute it:
+Beyond a first search, evolution is a bet of its own, written so that the code
+can refute it:
 
 > Base engines (exact, statistical, pattern-based) produce typed blocks.
 > A population of whole-file structures recombines them. Each individual
