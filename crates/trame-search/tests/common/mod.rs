@@ -8,7 +8,7 @@ use std::num::NonZero;
 use trame_core::model::Library;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal, Proposed, proposals};
-use trame_search::views::{Sums, leaves};
+use trame_search::views::{Sums, fields};
 
 pub const ONE: NonZero<usize> = NonZero::<usize>::MIN;
 
@@ -81,7 +81,7 @@ pub fn slices(files: &[Vec<u8>]) -> Vec<&[u8]> {
 /// What the engines propose for a description on files.
 pub fn proposed(library: &Library, files: &[Vec<u8>]) -> Proposed {
     let files = slices(files);
-    let leaves = leaves(library, &files, ONE).unwrap();
+    let leaves = fields(library, &files, ONE).unwrap();
     proposals(library, &leaves, &Sums::of(&files), ONE)
 }
 

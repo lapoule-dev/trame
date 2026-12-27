@@ -226,9 +226,28 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
                 let _ = writeln!(lines, "{pad}{name}: {constant} {}", hex(bytes));
             }
             what => {
-                let _ = writeln!(lines, "{pad}{name}: {}{}", leaf(what), reach(attr));
+                let (leaf, reach) = (leaf(what), reach(attr));
+                let _ = writeln!(lines, "{pad}{name}: {leaf}{reach}{}", given(attr));
             }
         }
+    }
+}
+
+/// What a field has to be worth, in words: the size of its stream, less a
+/// constant or plus one, or an expression.
+fn given(attr: &Attr) -> String {
+    let equal = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref());
+    let size = crate::shape::size();
+    match equal {
+        Some(equal) if *equal == size => ", the size of its stream".into(),
+        Some(Expr::Binary(BinOp::Sub, all, less)) if **all == size => {
+            format!(", the size of its stream less {less}")
+        }
+        Some(Expr::Binary(BinOp::Add, all, more)) if **all == size => {
+            format!(", the size of its stream plus {more}")
+        }
+        Some(equal) => format!(", always {}", told(equal)),
+        None => String::new(),
     }
 }
 

@@ -9,7 +9,7 @@
 //! and it is known to have been seen.
 
 use trame_core::expr::{BinOp, Expr};
-use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, Type, What};
+use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, Type, Valid, What};
 use trame_core::prim::Prim;
 
 /// The name of the field of a record that says what the record is.
@@ -79,6 +79,24 @@ pub(crate) fn constant(bytes: &[u8]) -> Attr {
 /// A number.
 pub(crate) fn number(prim: Prim) -> Attr {
     Attr::new(What::Number(Number::Exact(prim)))
+}
+
+/// A field that has to be worth an expression: the run refuses a file
+/// where it is not.
+pub(crate) fn given(attr: Attr, equal: Expr) -> Attr {
+    let valid = Valid {
+        eq: Some(equal),
+        ..Valid::default()
+    };
+    Attr {
+        valid: Some(valid),
+        ..attr
+    }
+}
+
+/// `_io.size`: how many bytes the stream has.
+pub(crate) fn size() -> Expr {
+    Expr::Member(Box::new(Expr::Name("_io".into())), "size".into())
 }
 
 /// A field with a name.
@@ -273,6 +291,27 @@ pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Option<Libr
         }
         ty.types.push(self::ty(&new, parts));
     }
+    name(&mut library);
+    Some(library)
+}
+
+/// The description with these fields in the place of one: a number in
+/// the place of a leaf, in its sequence. The first keeps the
+/// condition of the field. One field in the place of one is the same
+/// field, which keeps its name: the expressions that name it name it
+/// still. They keep nothing else of it. The field is plain bytes, a number
+/// or bits: bytes that are read by a field are more than the leaf that
+/// their other values are.
+pub(crate) fn replace(library: &Library, place: &Place, mut fields: Vec<Attr>) -> Option<Library> {
+    let mut library = library.clone();
+    let ty = type_at_mut(&mut library, &place.types)?;
+    let attr = ty.seq.get(place.attr)?;
+    let leaf = matches!(attr.what, What::Bytes | What::Number(_) | What::Bits { .. });
+    let alone = fields.len() == 1;
+    let first = fields.first_mut().filter(|_| leaf)?;
+    first.cond = attr.cond.clone();
+    first.id = attr.id.clone().filter(|_| alone);
+    ty.seq.splice(place.attr..=place.attr, fields);
     name(&mut library);
     Some(library)
 }
@@ -495,6 +534,77 @@ mod tests {
                 attr: 0
             }
         ));
+    }
+
+    /// A description of these fields, named by their places.
+    fn of(seq: Vec<Attr>) -> Library {
+        let parts = Parts {
+            seq,
+            types: Vec::new(),
+        };
+        let mut library = Library::alone(ty("null", parts));
+        name(&mut library);
+        library
+    }
+
+    fn at(attr: usize) -> Place {
+        Place {
+            types: Vec::new(),
+            attr,
+        }
+    }
+
+    #[test]
+    fn fields_that_take_the_place_of_one_keep_its_condition_on_the_first() {
+        let one = || number(Prim::from_name("u1").unwrap());
+        let library = of(vec![when_room(bytes(2), 2), to_end()]);
+        let two = replace(&library, &at(0), vec![one(), one()]).unwrap();
+        let cond = Some(room(2));
+        assert_eq!(two, of(vec![Attr { cond, ..one() }, one(), to_end()]));
+        // No field there, and no field to put: nothing.
+        assert_eq!(replace(&library, &at(2), vec![one()]), None);
+        assert_eq!(replace(&library, &at(0), Vec::new()), None);
+        // Bytes that are read by a field are not one leaf: nothing.
+        let read_by = Attr {
+            what: What::Switch(Switch {
+                on: Expr::Name("f0".into()),
+                cases: vec![(None, What::Bytes)],
+            }),
+            ..bytes(2)
+        };
+        let switched = of(vec![bytes(1), read_by]);
+        assert_eq!(replace(&switched, &at(1), vec![one(), one()]), None);
+        assert!(replace(&switched, &at(0), vec![one()]).is_some());
+        // A number that has to be worth something.
+        let size = given(number(Prim::from_name("u2be").unwrap()), size());
+        let whole = replace(&library, &at(0), vec![size.clone()]).unwrap();
+        let valid = whole.roots[0].seq[0].valid.as_ref().unwrap();
+        assert_eq!(valid.eq, Some(parse("_io.size").unwrap()));
+        assert_eq!(whole.roots[0].seq[0].cond, Some(room(2)));
+        // One field in the place of one keeps its name, which a size
+        // names: two fields are others, named by their places.
+        let record = Chain {
+            tag: 1,
+            length: Prim::from_name("u2be").unwrap(),
+            counted: 2,
+            until: None,
+        };
+        let mut chain = Library::alone(ty("null", record.parts()));
+        name(&mut chain);
+        let length = Place {
+            types: vec!["t0".into()],
+            attr: 1,
+        };
+        let ids = |library: &Library| {
+            let seq = &library.roots[0].types[0].seq;
+            let ids = seq.iter().map(|attr| attr.id.clone().unwrap_or_default());
+            ids.collect::<Vec<String>>()
+        };
+        assert_eq!(ids(&chain), [TAG, LENGTH, "f2"]);
+        let whole = replace(&chain, &length, vec![size]).unwrap();
+        assert_eq!(ids(&whole), [TAG, LENGTH, "f2"]);
+        let two = replace(&chain, &length, vec![one(), one()]).unwrap();
+        assert_eq!(ids(&two), [TAG, "f1", "f2", "f3"]);
     }
 
     #[test]
