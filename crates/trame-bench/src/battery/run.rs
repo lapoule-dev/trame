@@ -266,6 +266,16 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
         all.len()
     ))?;
     let (held, wrong) = (files.held.bytes(), files.wrong.bytes());
+    // The truth reads the files of its format, by construction. Where it
+    // does not, what reads says why in its own words, as the scorer does
+    // of a construct that it has no rule for, and nothing is measured
+    // against a truth that is none.
+    let truth = parser(&files.truth).map_err(|why| why.to_string())?;
+    if let Some(why) = held.iter().find_map(|file| read(&truth, file).err()) {
+        return Err(format!(
+            "the truth does not read a file of its format: {why}"
+        ));
+    }
     let Searched {
         best,
         is_null,
@@ -273,7 +283,6 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
         verified,
         possible,
     } = search(seen_files, reach)?;
-    let truth = parser(&files.truth).map_err(|why| why.to_string())?;
     let candidate = parser(&best).map_err(|why| why.to_string())?;
     Ok(Run {
         seen,

@@ -678,6 +678,22 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     let of: Vec<&str> = partly.failed.iter().map(|one| one.of.as_str()).collect();
     assert_eq!(of, ["none/uniform", "none/keyed", "none/packed"]);
     assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
+    // A truth that does not read the files of its format is none: nothing
+    // is measured against it, and why it does not read them is told.
+    let other = DEVELOPMENT[4].format().unwrap();
+    let stored = trame_core::model::store::to_bytes(&other.truth);
+    let place = scratch.0.join("development/plain_1_101/truth.bin");
+    std::fs::write(place, stored).unwrap();
+    let unread = run::run(&scratch.0, battery, &asked(&[1, 5], 2, None)).unwrap();
+    assert!(unread.formats[0].runs.is_empty());
+    assert_eq!(unread.none, document.none);
+    let seen: Vec<usize> = unread.failed.iter().map(|one| one.seen).collect();
+    assert_eq!(seen, [1, 5]);
+    for one in &unread.failed {
+        assert_eq!(one.of, "plain_1_101");
+        let why = "the truth does not read a file of its format: file 0: ";
+        assert!(one.why.starts_with(why), "{}", one.why);
+    }
 }
 
 #[tag(slow)]
