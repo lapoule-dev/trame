@@ -341,7 +341,7 @@ The two lots are yet to be measured together, with the lot on texts. The
 tables of the README wait for that.
 
 **Faults that reading these lots showed, and that were there before them.**
-Each is for a pull request of its own:
+All five were settled on 2026-12-27, each with a test that failed before:
 
 - Compiled code takes an empty list for `repeat: until`, where the reference
   refuses it.
@@ -363,3 +363,67 @@ the number does not fit, two fields of one name, a parent across
 descriptions, the bound of 65536 structures, the start of streams when a file
 is laid out again. A closed window made longer is reached only by the tests
 of `trame-jit`.
+
+## Point 136. Texts written straight on (5.10, 13)
+
+Decisions of the maintainer (2026-12-26): writing JSON or YAML far behind the
+parsers made for them is not acceptable; what makes a format faster is
+general and names no format; writing has to be reliable, with no silent
+behaviour.
+
+What is done:
+
+- **Steps made once.** The printer follows a description piece by piece and
+  tries each way in turn, whatever the value is. A description is now made
+  into steps once: which alternatives take a value of each form or start
+  with each byte, what each byte settles of what is looked for ahead, which
+  texts are written as they are. A value then takes the step that its form
+  says. It holds for any description and names no syntax.
+- **Two ways, one answer.** The quick way writes a text only where the
+  printer writes the same bytes, and leaves the others to it. The tests hold
+  the two to the same bytes or the same refusal, with no tolerance:
+  248,040 values of 25,000 drawn descriptions, none that differs.
+  `Writer::trying_all()` is the printer alone, the reference.
+- **The printer tries what it left out.** An alternative that goes against
+  something said before its choice ended the whole choice: a value was
+  refused, or written in a longer way, though another alternative would have
+  done.
+- **A constant** is written whether it is given or not, in a text and in
+  binary; one that is given and differs is refused by its name.
+- **A syntax that nothing knows**, settings in sections, is in the tests and
+  in the bench: what holds for JSON is to hold for any syntax that is
+  described.
+
+Bounds, past which the printer takes over: 1000 types, 10,000 starts looked
+at, 500 steps for a look ahead, 64 pieces a byte. The count that the quick
+way keeps of what the printer would do is an estimate with a margin of two,
+and not a proof: no value was found that passes it.
+
+**The aim of speed is not reached.** For about 1 MB, on a busy machine
+(load 10), best of 60 samples of 20 ms, in milliseconds; to be measured
+again with the other lots of writing on a quiet one (`cargo bench -p
+trame-bench --bench writing`):
+
+| | Text alone, before | After | Beside it |
+|---|---|---|---|
+| JSON | 433 | 12.8 | serde_json 3.0 |
+| YAML | 4025 | 64.2 | saphyr 8.2 |
+| Lines | 24.9 | 9.2 | `join` 0.17, which checks nothing |
+| Settings | 537 | 19.5 | a loop made for it 2.3, which checks nothing |
+
+What is left is asked of every value and could be decided once from the
+description: whether the bytes that may follow a piece settle what it
+leaves waiting (209,536 times in the JSON, where the next byte nearly always
+tells), and which bytes an alternative that is left out could take. After
+that the steps themselves have to be compiled.
+
+Readings of the worker, to confirm: an unnamed constant that is given is
+refused as no such field; null counts as not given; the fields of a
+structure may be given in any order; a field that is not repeated takes the
+whole value that is given; the look ahead may cost ten times what the pieces
+do.
+
+Open: a field of a file that is no text, and that is a choice between a
+number in digits and a mark, is read as bytes where it is a mark, and the
+writer asks for its characters: what was read is refused for writing, in
+words.
