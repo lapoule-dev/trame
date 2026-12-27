@@ -17,7 +17,8 @@
 //! - [`figures`]: the figures that the scorer gives of a description;
 //! - [`run`]: the search run on a battery that was written, and measured;
 //! - [`near`]: descriptions that are one change away from a truth;
-//! - [`neighbours`]: the truths of a battery against these.
+//! - [`told`]: how the files of a format tell a description from its truth;
+//! - [`neighbours`]: the truths of a battery against their neighbours.
 //!
 //! No format of the battery is an existing one. The two syntaxes of text
 //! that the model knows as descriptions are the truth of the formats of
@@ -36,6 +37,7 @@ pub mod rng;
 pub mod run;
 pub mod say;
 pub mod table;
+pub mod told;
 pub mod values;
 pub mod ways;
 pub mod written;

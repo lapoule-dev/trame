@@ -301,7 +301,7 @@ pub const CLOCK: &str = "the search was stopped by the clock";
 /// clock stopped had found by then is not the same on another machine, or
 /// on this one another day: it is not measured, and is in no line and in
 /// no mean.
-fn in_time(found: Searched) -> Result<Searched, String> {
+pub(super) fn in_time(found: Searched) -> Result<Searched, String> {
     match found.stopped == TIME {
         true => Err(format!("{CLOCK} after {} seconds", TIME_LIMIT.as_secs())),
         false => Ok(found),
@@ -525,7 +525,7 @@ pub(super) struct Sets {
     pub truth: Library,
     pub seen: Set,
     pub held: Set,
-    wrong: Set,
+    pub wrong: Set,
 }
 
 pub(super) fn files_of(out: &Path, battery: Battery, format: &str) -> Result<Sets, String> {
