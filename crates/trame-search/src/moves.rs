@@ -30,6 +30,7 @@
 //! | constant | bytes of a fixed size as `contents`, or a number or bits that have to be worth a value |
 //! | one of | a number or bits that have to be one of some values |
 //! | within | a number or bits that have to be between two values |
+//! | rows | some bytes, then records of a fixed size to the end, each cut into constants and plain bytes |
 //!
 //! `whole`, `bits`, `sized` and `switch` depend on what is around the leaf,
 //! the stream that holds it and the fields read before it in its sequence.
@@ -158,9 +159,11 @@ pub mod cut;
 pub mod number;
 pub mod oneof;
 pub mod prefix;
+pub mod rows;
 pub mod sized;
 pub mod suffix;
 pub mod switch;
+mod template;
 pub mod whole;
 pub mod within;
 
@@ -231,6 +234,8 @@ moves! {
     OneOf => oneof,
     /// A number or bits that stay in a range.
     Within => within,
+    /// Records of a fixed size, to the end.
+    Rows => rows,
 }
 
 impl Serialize for Kind {
@@ -1157,7 +1162,7 @@ mod tests {
         let names: Vec<&str> = Kind::ALL.iter().map(|kind| kind.name()).collect();
         let expected = [
             "prefix", "suffix", "chain", "case", "cut", "number", "whole", "bits", "sized",
-            "switch", "constant", "oneof", "within",
+            "switch", "constant", "oneof", "within", "rows",
         ];
         assert_eq!(names, expected);
         // A kind is told by its name, and the kinds are in the order of
@@ -1173,14 +1178,19 @@ mod tests {
             let takes = MOVES.iter().filter(|(_, engine)| engine.takes(is));
             takes.map(|(kind, _)| kind.name()).collect()
         };
-        assert_eq!(takes(Is::Bytes), expected[..11]);
+        let of_values = ["oneof", "within"];
+        let of_bytes: Vec<&str> = expected
+            .into_iter()
+            .filter(|name| !of_values.contains(name))
+            .collect();
+        assert_eq!(takes(Is::Bytes), of_bytes);
         let number = Is::Number(Prim::from_name("u1").unwrap());
         let of_number = ["whole", "bits", "constant", "oneof", "within"];
         assert_eq!(takes(number), of_number);
         assert_eq!(takes(Is::Bits { taken: 0, width: 4 }), of_number);
         let parts = |(_, engine): &(Kind, &dyn Move)| engine.parts().get();
         let parts: Vec<usize> = MOVES.iter().map(parts).collect();
-        assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
     }
 
     /// An engine that counts a bound, whichever it lists.
@@ -1311,12 +1321,12 @@ mod tests {
         let names: std::collections::BTreeSet<&str> = bounds.iter().map(|one| one.name).collect();
         let counts: std::collections::BTreeSet<&str> =
             bounds.iter().map(|one| one.reached).collect();
-        assert_eq!((bounds.len(), names.len(), counts.len()), (12, 12, 12));
+        assert_eq!((bounds.len(), names.len(), counts.len()), (16, 16, 16));
         // The times a bound is reached are counted under its own name, and
         // added up.
         let mut reached = Reached::none(&bounds);
         assert!(bounds.iter().all(|one| reached.of(one.reached) == 0));
-        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 12);
+        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 16);
         reached.at(&VALUES);
         reached.at(&VALUES);
         reached.at(&DEPTH);
