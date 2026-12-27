@@ -158,7 +158,7 @@ use trame_core::model::{
 use trame_core::prim::Kind as NumberKind;
 
 use crate::Impossible;
-use crate::fit::{self, Fit, Hold};
+use crate::fit::{Fit, Hold, Sizes};
 use crate::next::lacking;
 
 /// Why a description has no score whatever the files: it says something
@@ -538,17 +538,19 @@ impl<'a> Said<'a> {
             return Ok(said);
         };
         // The types that a run may read: the first, and those it reaches.
-        let mut read = Deps::of(&tree).reachable(first);
+        let deps = Deps::of(&tree);
+        let sizes = Sizes::of(&tree, &deps);
+        let mut read = deps.reachable(first);
         if !read.contains(&first) {
             read.push(first);
         }
         for ty in read {
-            said.ty(&tree, ty)?;
+            said.ty(&tree, &sizes, ty)?;
         }
         Ok(said)
     }
 
-    fn ty(&mut self, tree: &Tree<'a>, index: usize) -> Result<(), Unscored> {
+    fn ty(&mut self, tree: &Tree<'a>, sizes: &Sizes, index: usize) -> Result<(), Unscored> {
         let ty: &'a Type = tree.nodes()[index].ty;
         let at = &tree.path(index);
         match &ty.endian {
@@ -588,7 +590,7 @@ impl<'a> Said<'a> {
                 attr,
             };
             self.field(tree, stated, &ty.seq[..place], &path)?;
-            if let Some(fit) = Fit::of(tree, index, place) {
+            if let Some(fit) = Fit::of(sizes, index, place) {
                 self.fits.insert(path.clone(), fit);
             }
             let layered = attr.process.is_some() || !attr.layers.is_empty();
@@ -596,8 +598,7 @@ impl<'a> Said<'a> {
                 self.own.insert(path.clone());
             }
             if attr.repeat == Some(Repeat::ToEnd) {
-                self.to_end
-                    .insert(path.clone(), fit::round(tree, index, attr));
+                self.to_end.insert(path.clone(), sizes.round(index, attr));
             }
         }
         for instance in &ty.instances {

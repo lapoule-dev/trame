@@ -647,3 +647,64 @@ seq:
     let found = leaves(&description, &file).expect("leaves");
     assert_eq!(free_of(&found, "t/n"), [13f64.log2()]);
 }
+
+/// What a type takes is worked out once, however often the type is used: a
+/// description of `m` fields a type, `n` types deep, has `m^n` fields.
+#[test]
+fn a_type_is_sized_once_however_often_it_is_used() {
+    let deep = 40;
+    let mut source = "meta: {id: t}
+seq:
+  - {id: n, type: u1}
+  - {id: body, size: n}
+  - {id: more, type: t0, if: n > 100}
+types:
+"
+    .to_string();
+    for at in 0..deep {
+        source.push_str(&format!("  t{at}:\n    seq:\n"));
+        for field in 0..10 {
+            source.push_str(&format!("      - {{id: f{field}, type: t{}}}\n", at + 1));
+        }
+    }
+    source.push_str(&format!(
+        "  t{deep}:\n    seq:\n      - {{id: v, type: u1}}\n"
+    ));
+    let score = scored(&library(&source), &[b"\x02ab".to_vec()]);
+    close(score.structure.determined_bits, 8.0 - 3f64.log2());
+}
+
+/// Types of a known size are known however deep they are, and those that
+/// hold each other take at least what they do without each other.
+#[test]
+fn a_type_takes_what_the_types_in_it_do() {
+    let nested = |inside: &str| {
+        let mut source = "meta: {id: t}
+seq:
+  - {id: n, type: u1}
+  - {id: body, size: n}
+  - {id: end, type: t0}
+types:
+"
+        .to_string();
+        for at in 0..30 {
+            source.push_str(&format!(
+                "  t{at}:\n    seq:\n      - {{id: v, type: t{}}}\n",
+                at + 1
+            ));
+        }
+        source.push_str(&format!("  t30:\n    seq:\n{inside}"));
+        library(&source)
+    };
+    // Two bytes after the body, whatever: its size is the only one.
+    let score = scored(
+        &nested("      - {id: v, type: u2le}\n"),
+        &[b"\x02abcd".to_vec()],
+    );
+    assert_eq!(score.structure.determined_bits, 8.0);
+    // Two bytes or more: the size is one of three.
+    let more = "      - {id: v, type: u2le}\n      - {id: next, type: t0, if: v == 0}\n";
+    let score = scored(&nested(more), &[b"\x02abcd".to_vec()]);
+    let determined = score.structure.determined_bits;
+    close(determined, 8.0 - 3f64.log2());
+}
