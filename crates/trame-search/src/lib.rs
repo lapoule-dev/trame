@@ -926,7 +926,7 @@ mod tests {
             let mut library = library.clone();
             if library != start {
                 library.roots[0].seq[0].valid = Some(Valid {
-                    min: Some(Expr::Int(0)),
+                    expr: Some(Expr::Bool(true)),
                     ..Valid::default()
                 });
             }
@@ -938,7 +938,7 @@ mod tests {
         let Failed::NoScore(NoScore::Unscored(why)) = why else {
             panic!("{why}");
         };
-        assert_eq!(why.construct, "`valid/min`");
+        assert_eq!(why.construct, "`valid/expr`");
         assert!(why.at.starts_with("null/"), "{why}");
     }
 

@@ -175,11 +175,29 @@ pub fn counted_bits(counts: &[u64; 256]) -> f64 {
 /// code alone would pay a field whose values are all new more than its
 /// bits, the more of them there are, and more than the same bytes of which
 /// nothing is said.
+///
+/// # A field of which only some values are allowed
+///
+/// When the description allows `count` values of the field and no other
+/// ([`Whole::among`]), the coder learns among these: `log2 count` takes the
+/// place of the width. The code that learns the values gives each value
+/// never seen `1 / count` of what they share, the plain code gives every
+/// value `log2 count` bits, and the code of the pieces, which knows nothing
+/// of the set, is left for the plain one. The values that may come are the
+/// `count` that are allowed, and they add up to one: nothing is given away
+/// that the description does not say, since a decoder that has the
+/// description has the set. A value that is not allowed never comes: the
+/// run refuses the file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Whole {
     seen: HashMap<u64, u64>,
     all: u64,
     width: u32,
+    /// The bits of a value when nothing is learned: the width, or the
+    /// logarithm of how many values are allowed.
+    fresh: f64,
+    /// Whether every value of the width is allowed.
+    every: bool,
     /// How many times each piece was seen at each place: 256 counts for
     /// each place, the lowest bits first.
     pieces: Vec<u64>,
@@ -194,9 +212,47 @@ impl Whole {
             seen: HashMap::new(),
             all: 0,
             width,
+            fresh: f64::from(width),
+            every: true,
             pieces: vec![0; 256 * Whole::places(width)],
             spent: [0.0; 3],
         }
+    }
+
+    /// One that has seen nothing, for a field of which the description
+    /// allows `count` values only: every one of them costs `log2 count`
+    /// bits. With as many values as the width has, it is [`Whole::new`].
+    pub fn among(width: u32, count: u128) -> Whole {
+        match Whole::every(width, count) {
+            true => Whole::new(width),
+            false => Whole {
+                fresh: Whole::among_bits(width, count),
+                every: false,
+                pieces: Vec::new(),
+                ..Whole::new(width)
+            },
+        }
+    }
+
+    /// Whether so many values are all those of a width.
+    fn every(width: u32, count: u128) -> bool {
+        1u128.checked_shl(width).is_none_or(|all| count >= all)
+    }
+
+    /// The bits of one value among `count` that are allowed of a width,
+    /// all as likely: `log2 count`, and the width when every value is
+    /// allowed.
+    pub fn among_bits(width: u32, count: u128) -> f64 {
+        match Whole::every(width, count) {
+            true => f64::from(width),
+            false => (count.max(1) as f64).log2(),
+        }
+    }
+
+    /// The bits of a value when nothing is learned: the width, or the
+    /// logarithm of how many values are allowed.
+    pub fn fresh(&self) -> f64 {
+        self.fresh
     }
 
     /// How many pieces of eight bits at most a value of this width has. A
@@ -226,19 +282,22 @@ impl Whole {
     /// What a value costs each of the three codes, now.
     fn costs(&self, value: u64) -> [f64; 3] {
         let all = self.all as f64;
-        let width = f64::from(self.width);
+        let fresh = self.fresh;
         let learning = match self.seen.get(&value) {
-            // A value never seen is one of `2^width`, once in `n + 1`.
-            None => (all + 1.0).log2() + width,
-            Some(seen) => (all + 1.0).log2() - (*seen as f64 + (-width).exp2()).log2(),
+            // A value never seen is one of those allowed, once in `n + 1`.
+            None => (all + 1.0).log2() + fresh,
+            Some(seen) => (all + 1.0).log2() - (*seen as f64 + (-fresh).exp2()).log2(),
         };
+        if !self.every {
+            return [learning, fresh, fresh];
+        }
         let piece = |place: usize| {
             let (at, bits) = self.piece(value, place);
             let half = f64::from(bits - 1).exp2();
             ((all + half) / (self.pieces[at] as f64 + 0.5)).log2()
         };
         let pieces = (0..Whole::places(self.width)).map(piece).sum();
-        [learning, width, pieces]
+        [learning, fresh, pieces]
     }
 
     /// What a value costs now.
@@ -253,7 +312,7 @@ impl Whole {
         for (spent, cost) in self.spent.iter_mut().zip(costs) {
             *spent += cost;
         }
-        for place in 0..Whole::places(self.width) {
+        for place in 0..self.pieces.len() / 256 {
             let (at, _) = self.piece(value, place);
             self.pieces[at] += 1;
         }
@@ -399,6 +458,36 @@ mod tests {
             .map(|value| whole.take(*value))
             .sum();
         assert!(cost <= 64.0 * 2000.0 + 3f64.log2() + 1e-6, "{cost}");
+    }
+
+    #[test]
+    fn a_coder_among_some_values_gives_them_all_there_is() {
+        // Three values are allowed of the 256 of a byte.
+        let allowed = [1u64, 2, 9];
+        let mut whole = Whole::among(8, 3);
+        assert_eq!((whole.fresh(), whole.cost(9)), (3f64.log2(), 3f64.log2()));
+        for value in [1, 1, 9, 1, 2, 1] {
+            // Before each value, those that may come add up to one.
+            let all: f64 = allowed
+                .iter()
+                .map(|value| (-whole.cost(*value)).exp2())
+                .sum();
+            assert!((all - 1.0).abs() < 1e-12, "{all}");
+            whole.take(value);
+        }
+        // Values that all come as often cost `log2 3` each, and the bits of
+        // the mean of the codes at most.
+        let mut whole = Whole::among(8, 3);
+        let cost: f64 = (0..300).map(|at| whole.take(allowed[at % 3])).sum();
+        assert!(cost <= 300.0 * 3f64.log2() + 3f64.log2() + 1e-9, "{cost}");
+        // One value allowed costs nothing, and as many as the width has are
+        // every value.
+        let mut one = Whole::among(16, 1);
+        assert_eq!((one.take(7), one.take(7), one.cost(7)), (0.0, 0.0, 0.0));
+        assert_eq!(Whole::among(8, 256), Whole::new(8));
+        assert_eq!(Whole::among(64, u128::MAX), Whole::new(64));
+        // A range of a wide type: its logarithm.
+        assert_eq!(Whole::among(64, 1 << 40).cost(5), 40.0);
     }
 
     #[test]

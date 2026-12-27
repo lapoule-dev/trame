@@ -107,6 +107,124 @@ fn the_files_that_a_description_reads_share_one_at_most() {
 }
 
 #[test]
+fn a_value_that_is_one_of_some_shares_one_with_the_others() {
+    const REST: &str = "{id: rest, size-eos: true}";
+    // From a bound to the end of the type, between two bounds, in a list,
+    // and named by an enum: the values allowed share one, alone and before
+    // a byte of which nothing is said.
+    let forms = [
+        "valid: {min: 250}",
+        "valid: {max: 2}",
+        "valid: {min: 3, max: 7}",
+        "valid: {any-of: [1, 2, 9]}",
+        "valid: {any-of: [1, 2, 9, 2, 300]}",
+        "valid: {min: -5, max: 300}",
+        "valid: {min: 7, max: 7}",
+    ];
+    for form in forms {
+        let field = format!("{{id: n, type: u1, {form}}}");
+        shared(&[&field, REST], [1.0, 1.0]);
+    }
+    // A signed number: its type is from -128 to 127.
+    shared(
+        &["{id: n, type: s1, valid: {min: -3, max: 300}}", REST],
+        [1.0, 1.0],
+    );
+    // Bits: three of the eight values of three bits, then five bits.
+    let bits = ["{id: n, type: b3, valid: {max: 2}}", "{id: m, type: b5}"];
+    shared(&bits, [1.0, 0.0]);
+    // Each number of a repeat is one of the values allowed.
+    let each = ["{id: n, type: u1, repeat: eos, valid: {any-of: [4, 5]}}"];
+    shared(&each, [1.0, 1.0]);
+    // The values that an enum names, and those of them that a list has.
+    let named = |form: &str| {
+        let source = format!(
+            "meta: {{id: t}}\nseq:\n  - {{id: n, type: u1, enum: kind, valid: {form}}}\n  \
+             - {REST}\nenums:\n  kind:\n    1: one\n    2: two\n    7: seven\n    300: far\n"
+        );
+        shares(&library(&source))
+    };
+    // Three of its values are those of a byte.
+    let shares = named("{in-enum: true}");
+    assert!(
+        shares.iter().all(|share| (share - 1.0).abs() < 1e-9),
+        "{shares:?}"
+    );
+}
+
+#[test]
+fn a_value_that_is_one_of_some_costs_the_logarithm_of_how_many() {
+    let files: [&[u8]; 4] = [b"\x01", b"\x02", b"\x09", b"\x01"];
+    let free = |form: &str| {
+        let field = format!("{{id: n, type: u1{form}}}");
+        let score = scored(&described(&[&field]), &files);
+        (score.structure.free_bits, score.structure.determined_bits)
+    };
+    assert_eq!(free(""), (32.0, 0.0));
+    // Three values of 256: `log2 3` bits each, and the rest is determined.
+    let three = 4.0 * 3f64.log2();
+    assert_eq!(free(", valid: {any-of: [1, 2, 9]}"), (three, 32.0 - three));
+    // Sixteen values: four bits each.
+    assert_eq!(free(", valid: {max: 15}"), (16.0, 16.0));
+    assert_eq!(free(", valid: {min: 1, max: 16}"), (16.0, 16.0));
+    // A bound outside the type changes nothing.
+    assert_eq!(free(", valid: {min: -4, max: 1000}"), (32.0, 0.0));
+    // The code that learns pays a value never seen `log2 K` and not its
+    // width: fewer bits than without the claim, and more than none.
+    let bits = |form: &str| {
+        let field = format!("{{id: n, type: u1{form}}}");
+        let score = scored(&described(&[&field]), &files);
+        score.data_bits - score.length_bits
+    };
+    let (claimed, plain) = (bits(", valid: {any-of: [1, 2, 9]}"), bits(""));
+    assert!(
+        claimed < plain - 12.0 && claimed > 3f64.log2(),
+        "{claimed} and {plain}"
+    );
+    // A wide type: a range of 2^20 values of 2^64.
+    let wide: [&[u8]; 1] = [b"\x00\x00\x00\x00\x00\x0f\xff\xff"];
+    let field = "{id: n, type: u8be, valid: {max: 0xfffff}}";
+    let score = scored(&described(&[field]), &wide);
+    assert_eq!(score.structure.free_bits, 20.0);
+    assert_eq!(score.data_bits - score.length_bits, 20.0);
+}
+
+#[test]
+fn a_value_that_is_not_allowed_makes_the_file_impossible() {
+    // A claim, a value that it allows and one that it does not.
+    let claims: [(&str, &[u8], &[u8]); 4] = [
+        ("{id: n, type: u1, valid: {max: 3}}", b"\x02", b"\x04"),
+        ("{id: n, type: u1, valid: {min: 5}}", b"\x09", b"\x04"),
+        (
+            "{id: n, type: u1, valid: {any-of: [1, 2, 9]}}",
+            b"\x02",
+            b"\x04",
+        ),
+        (
+            "{id: n, type: u1, repeat: eos, valid: {any-of: [1, 2, 9]}}",
+            b"\x02\x09",
+            b"\x02\x04",
+        ),
+    ];
+    for (claim, obeying, breaking) in claims {
+        let library = described(&[claim]);
+        let obeyed = [obeying, obeying];
+        let files = Files {
+            seen: &obeyed,
+            held: &[],
+        };
+        assert!(score(&library, &files).is_ok(), "{claim}");
+        let broken = [obeying, breaking];
+        let files = Files {
+            seen: &broken,
+            held: &[],
+        };
+        let why = score(&library, &files).expect_err(claim);
+        assert!(why.to_string().starts_with("file 1: "), "{claim}: {why}");
+    }
+}
+
+#[test]
 fn what_a_structure_of_a_size_leaves_is_eight_bits_a_byte() {
     let source = "meta: {id: t}\nseq:\n  - {id: body, type: sub, size: 2}\n\
                   types:\n  sub:\n    seq:\n      - {id: a, type: u1, valid: 7}\n";

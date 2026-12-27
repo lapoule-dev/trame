@@ -522,6 +522,7 @@ fn no_parser(library: &Library, why: Impossible) -> Partial {
     let nothing = Kinds {
         kinds: Vec::new(),
         fixed: Vec::new(),
+        among: Vec::new(),
     };
     Partial {
         score: Counts::new(0).score(&[], library, &nothing, Held::default()),
@@ -835,6 +836,9 @@ struct Kinds {
     kinds: Vec<Kind>,
     /// Whether the description fixes the value of each field.
     fixed: Vec<bool>,
+    /// How many values the description allows of each field, when it says
+    /// so of a number or of bits.
+    among: Vec<Option<u128>>,
 }
 
 impl Kinds {
@@ -895,8 +899,14 @@ fn kinds(lowered: &Lowered, pay: Vec<Pay>) -> Kinds {
         );
         is_leaf && *pay == Pay::Fixed
     };
+    // A number or bits that are one of some values.
+    let among = |(kind, pay): (&Kind, &Pay)| match (kind, pay) {
+        (Kind::Number(_) | Kind::Bits { .. }, Pay::Among(count)) => Some(*count),
+        _ => None,
+    };
     Kinds {
         fixed: kinds.iter().zip(&pay).map(fixed).collect(),
+        among: kinds.iter().zip(&pay).map(among).collect(),
         kinds,
     }
 }
@@ -1094,17 +1104,28 @@ impl Coding {
         }
         // Under the code of what the description allows: nothing for what
         // it fixes or gives, and the bits that are read for anything else.
+        // A number that is one of some values is one of them, all as
+        // likely.
+        let among = &self.kinds.among;
+        let made = |field: usize, width: u32| match among.get(field) {
+            Some(Some(count)) => code::Whole::among(width, *count),
+            _ => code::Whole::new(width),
+        };
+        let fresh = |field: usize, width: u32| match among.get(field) {
+            Some(Some(count)) => code::Whole::among_bits(width, *count),
+            _ => f64::from(width),
+        };
         let free = match &worth {
             Worth::Fixed => 0.0,
-            Worth::Whole(width, _) => f64::from(*width),
-            Worth::Wholes(_, width, values) => f64::from(*width) * values.len() as f64,
+            Worth::Whole(width, _) => fresh(field, *width),
+            Worth::Wholes(each, width, values) => fresh(*each, *width) * values.len() as f64,
             Worth::Bytes => 8.0 * bytes.len() as f64,
         };
         to.free_bits += free;
         let wholes = &mut self.wholes;
         let mut whole = |field: usize, width: u32, value: u64| {
             let coder = wholes.entry((field, width));
-            coder.or_insert_with(|| code::Whole::new(width)).take(value)
+            coder.or_insert_with(|| made(field, width)).take(value)
         };
         let bits = match worth {
             Worth::Fixed => 0.0,
@@ -1171,7 +1192,13 @@ mod tests {
             spans: found.iter().map(span).collect(),
             streams: Vec::new(),
         };
-        Coding::of(Kinds { kinds, fixed }).file(input, &parsed, &mut counts);
+        let among = vec![None; kinds.len()];
+        let kinds = Kinds {
+            kinds,
+            fixed,
+            among,
+        };
+        Coding::of(kinds).file(input, &parsed, &mut counts);
         counts
     }
 
