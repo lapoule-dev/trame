@@ -121,7 +121,6 @@ fn what_is_said_wrong_is_refused_with_its_line() {
         -layers: [] => 2: layers/not a list
         -layers: {codec: gzip} => 2: layers/not a list
         -layers: [gz] => 2: layers/codec
-        -layers: [json] => 2: layers/codec
         # No layer is one that is not written.
         -layers: [none] => 2: layers/codec
         -layers: [{switch-on: k}] => read

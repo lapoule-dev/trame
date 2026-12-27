@@ -21,6 +21,23 @@
 //! same bytes ([`Level::Exact`]): `{codec: base64, padding: false}`. A
 //! setting is one of the names of [`KNOBS`], and its value an expression.
 //!
+//! The last layer may be a syntax, one of the names of [`SYNTAXES`]: what
+//! comes out of the layers before it is a text, and the type of the field
+//! speaks of the tree that the text writes, which is kept as it is written
+//! ([`Level::Tree`]).
+//!
+//! ```yaml
+//! seq:
+//!   - id: document
+//!     size-eos: true
+//!     type: document
+//!     -layers: [gzip, json]
+//! types:
+//!   document:
+//!     instances:
+//!       name: {value: '_io["name"].as<str>'}
+//! ```
+//!
 //! The codec may be chosen by a value of the file, as a type is, and `none`
 //! is then no layer: the bytes are read as they stand.
 //!
@@ -55,6 +72,9 @@ pub const CODECS: [(&str, Codec); 10] = [
     ("hex", Codec::Hex),
 ];
 
+/// What each syntax is named: a layer that gives a tree, and no bytes.
+pub const SYNTAXES: [(&str, Codec); 2] = [("json", Codec::Json), ("yaml", Codec::Yaml)];
+
 /// No layer, as a case of a choice.
 const NONE: &str = "none";
 
@@ -79,6 +99,15 @@ pub(crate) fn codec(node: &Yaml, construct: &str) -> Res<Codec> {
     }
 }
 
+/// The codec of a layer: one of bytes, or a syntax.
+fn of_layer(node: &Yaml) -> Res<Codec> {
+    let syntax = |(name, _): &&(&str, Codec)| node.text() == Some(*name);
+    match SYNTAXES.iter().find(syntax) {
+        Some((_, codec)) => Ok(*codec),
+        None => codec(node, "layers/codec"),
+    }
+}
+
 /// What a thing that an encoder can be told is named.
 pub(crate) fn told(knob: Knob) -> &'static str {
     let named = KNOBS.iter().find(|(_, known)| *known == knob);
@@ -96,11 +125,11 @@ pub(crate) fn layers(key: &Yaml, node: &Yaml) -> Res<Vec<Layer>> {
 /// The codec of a layer, or what chooses it.
 fn coding(node: &Yaml) -> Res<Coding> {
     if !matches!(node, Yaml::Map(_)) {
-        return Ok(codec(node, "layers/codec")?.into());
+        return Ok(of_layer(node)?.into());
     }
     let case = |case: &Yaml| match case.text() {
         Some(NONE) => Ok(None),
-        _ => codec(case, "layers/codec").map(Some),
+        _ => of_layer(case).map(Some),
     };
     let choice = switch(node, "layers/switch-on", case, |_| &mut [])?;
     Ok(choice.into())
@@ -109,7 +138,13 @@ fn coding(node: &Yaml) -> Res<Coding> {
 /// One layer: its codec, or a mapping of what its encoder was told too.
 fn layer(node: &Yaml) -> Res<Layer> {
     if !matches!(node, Yaml::Map(_)) || node.get("switch-on").is_some() {
-        return Ok(Layer::new(coding(node)?, Level::Frozen));
+        let coded = coding(node)?;
+        // A syntax gives its tree, which is all that its text says.
+        let level = match coded {
+            Coding::Fixed(Codec::Json | Codec::Yaml) => Level::Tree,
+            _ => Level::Frozen,
+        };
+        return Ok(Layer::new(coded, level));
     }
     let (mut coded, mut settings) = (None, Vec::new());
     for (key, value) in mapping(node, "layers/not a mapping")? {
