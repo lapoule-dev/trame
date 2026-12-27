@@ -15,7 +15,7 @@ use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Type, What}
 
 use crate::always::Always;
 use crate::moves::hex;
-use crate::shape::has_room;
+use crate::shape::{a_name, binary, has_room, literal, structure_of};
 
 /// How deep types are told one inside the other.
 const DEEPEST: usize = 64;
@@ -66,7 +66,18 @@ fn edge<'a>(first: &'a Type, of: fn(&'a [Attr]) -> Option<&'a Attr>) -> Option<&
                 let id = path.first()?;
                 ty = ty.types.iter().find(|one| one.id == *id)?;
             }
-            _ => return None,
+            // A structure that is read many times, and what is neither a
+            // constant nor one structure, is at no end of the file.
+            What::User { .. }
+            | What::Bytes
+            | What::Str { .. }
+            | What::Number(_)
+            | What::Bits { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Switch(_)
+            | What::Opaque
+            | What::Text(_) => return None,
         }
     }
     None
@@ -103,31 +114,50 @@ impl Told<'_> {
 
 /// A value that a tag is compared with: in hexadecimal past nine.
 fn value(expr: &Expr) -> String {
-    match expr {
-        Expr::Int(value) if *value > 9 => format!("{value:#x}"),
-        expr => expr.to_string(),
+    match literal(expr) {
+        Some(value) if value > 9 => format!("{value:#x}"),
+        Some(_) | None => expr.to_string(),
     }
 }
 
 /// An expression as a search writes it, without the brackets that its
-/// writing for a program puts around every operation.
+/// writing for a program puts around every operation. An expression that
+/// a search does not write is told as a program reads it.
 pub(crate) fn told(expr: &Expr) -> String {
-    match expr {
-        Expr::Binary(BinOp::Eq, left, right) => format!("{} == {}", told(left), value(right)),
-        Expr::Binary(BinOp::Sub, left, right) if !matches!(**right, Expr::Binary(..)) => {
+    match binary(expr) {
+        Some((BinOp::Eq, left, right)) => format!("{} == {}", told(left), value(right)),
+        Some((BinOp::Sub, left, right)) if binary(right).is_none() => {
             format!("{} - {right}", told(left))
         }
         // What is left of a size, less a part that is worked out.
-        Expr::Binary(BinOp::Sub, left, right) => {
+        Some((BinOp::Sub, left, right)) => {
             format!("{} - ({})", told(left), told(right))
         }
         // So many times a field.
-        Expr::Binary(BinOp::Mul, left, right)
-            if matches!((&**left, &**right), (Expr::Int(_), Expr::Name(_))) =>
-        {
+        Some((BinOp::Mul, left, right)) if literal(left).is_some() && a_name(right).is_some() => {
             format!("{left} * {right}")
         }
-        expr => expr.to_string(),
+        Some((
+            BinOp::Mul
+            | BinOp::Add
+            | BinOp::Div
+            | BinOp::Rem
+            | BinOp::Shl
+            | BinOp::Shr
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or,
+            _,
+            _,
+        ))
+        | None => expr.to_string(),
     }
 }
 
@@ -169,13 +199,18 @@ fn leaf(what: &What) -> String {
         What::Bits { width, .. } => format!("{width} bits"),
         What::Str { .. } => "text".into(),
         What::Opaque => "bytes left unexplained".into(),
-        _ => "something else".into(),
+        // What a search does not write, and what takes more than a line.
+        What::User { .. } => "structure".into(),
+        What::Switch(_) => "by a value".into(),
+        What::Composite { .. } => "a composite".into(),
+        What::TypeParam(_) => "a type that the use gives".into(),
+        What::Text(_) => "text of a syntax".into(),
     }
 }
 
 /// The lines of what a field reads that is a type, under its own line.
 fn under(ty: &Type, what: &What, indent: usize, told: &Told, lines: &mut String) -> bool {
-    let What::User { path, .. } = what else {
+    let Some(path) = structure_of(what) else {
         return false;
     };
     let nested = path
@@ -222,7 +257,15 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
                         What::Bytes => {
                             let _ = writeln!(lines, "{pad}  {key}: bytes{}", told.of(attr));
                         }
-                        what => {
+                        what @ (What::Magic(_)
+                        | What::Str { .. }
+                        | What::Number(_)
+                        | What::Bits { .. }
+                        | What::Composite { .. }
+                        | What::TypeParam(_)
+                        | What::Switch(_)
+                        | What::Opaque
+                        | What::Text(_)) => {
                             let _ = writeln!(lines, "{pad}  {key}: {}", leaf(what));
                         }
                     }
@@ -235,7 +278,13 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
                 let constant = told.constant(attr);
                 let _ = writeln!(lines, "{pad}{name}: {constant} {}", hex(bytes));
             }
-            what => {
+            what @ (What::Str { .. }
+            | What::Number(_)
+            | What::Bits { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Opaque
+            | What::Text(_)) => {
                 let (leaf, reach) = (leaf(what), reach(attr));
                 let _ = writeln!(lines, "{pad}{name}: {leaf}{reach}{}", given(attr));
             }
@@ -246,18 +295,37 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
 /// What a field has to be worth, in words: the size of its stream, less a
 /// constant or plus one, or an expression.
 fn given(attr: &Attr) -> String {
-    let equal = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref());
+    let Some(equal) = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref()) else {
+        return String::new();
+    };
     let size = crate::shape::size();
-    match equal {
-        Some(equal) if *equal == size => ", the size of its stream".into(),
-        Some(Expr::Binary(BinOp::Sub, all, less)) if **all == size => {
-            format!(", the size of its stream less {less}")
-        }
-        Some(Expr::Binary(BinOp::Add, all, more)) if **all == size => {
-            format!(", the size of its stream plus {more}")
-        }
-        Some(equal) => format!(", always {}", told(equal)),
-        None => String::new(),
+    if *equal == size {
+        return ", the size of its stream".into();
+    }
+    match binary(equal).filter(|(_, all, _)| **all == size) {
+        Some((BinOp::Sub, _, less)) => format!(", the size of its stream less {less}"),
+        Some((BinOp::Add, _, more)) => format!(", the size of its stream plus {more}"),
+        Some((
+            BinOp::Mul
+            | BinOp::Div
+            | BinOp::Rem
+            | BinOp::Shl
+            | BinOp::Shr
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or,
+            _,
+            _,
+        ))
+        | None => format!(", always {}", told(equal)),
     }
 }
 
@@ -286,7 +354,7 @@ mod tests {
             types: vec![shape::ty("t3", inner)],
         };
         let mut library = Library::alone(shape::ty("null", parts));
-        shape::name(&mut library);
+        shape::name(&mut library).unwrap();
         let lines = |start: &str, end: &str| {
             let lines = [
                 &format!("f0: {start} 61 62"),
@@ -345,7 +413,7 @@ mod tests {
             types: vec![shape::ty("t2_7", inner)],
         };
         let mut library = Library::alone(shape::ty("null", parts));
-        shape::name(&mut library);
+        shape::name(&mut library).unwrap();
         let always = |path: &str, bytes: Option<&str>, starts: Option<&str>| Always {
             path: path.into(),
             views: 2,
@@ -402,5 +470,54 @@ mod tests {
         };
         assert_eq!(reach(&other), " [8], if ((_io.size - _io.pos) >= 7)");
         assert_eq!(reach(&bytes(8)), " [8]");
+    }
+
+    #[test]
+    fn each_thing_that_a_field_reads_has_its_words() {
+        use trame_core::hash::Hash;
+        use trame_core::model::Text;
+        use trame_core::prim::{Kind, Prim};
+        let one = Prim::from_name("u1").unwrap();
+        let read_by = What::Switch(Switch {
+            on: Expr::Int(0),
+            cases: Vec::new(),
+        });
+        let composite = What::Composite {
+            hash: Hash::of(b"composite"),
+            args: Vec::new(),
+            types: Vec::new(),
+        };
+        let text = What::Str {
+            encoding: None,
+            zero_ended: false,
+        };
+        let default = Number::Default {
+            kind: Kind::Unsigned,
+            bytes: 2,
+        };
+        let bits = What::Bits {
+            width: 3,
+            order: None,
+        };
+        let all = [
+            (What::Magic(b"ab".to_vec()), "constant 61 62"),
+            (What::Bytes, "bytes"),
+            (text, "text"),
+            (What::Number(Number::Exact(one)), "u1"),
+            (What::Number(default), "a number of 2 bytes"),
+            (bits, "3 bits"),
+            (shape::user("t"), "structure"),
+            (composite, "a composite"),
+            (What::TypeParam("t".into()), "a type that the use gives"),
+            (read_by, "by a value"),
+            (What::Opaque, "bytes left unexplained"),
+            (
+                What::Text(Text::Ahead(Box::new(What::Bytes))),
+                "text of a syntax",
+            ),
+        ];
+        for (what, words) in all {
+            assert_eq!(leaf(&what), words);
+        }
     }
 }

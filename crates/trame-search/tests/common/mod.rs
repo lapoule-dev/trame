@@ -82,7 +82,7 @@ pub fn slices(files: &[Vec<u8>]) -> Vec<&[u8]> {
 pub fn proposed(library: &Library, files: &[Vec<u8>]) -> Proposed {
     let files = slices(files);
     let leaves = fields(library, &files, ONE).unwrap();
-    proposals(library, &leaves, &Sums::of(&files), ONE)
+    proposals(library, &leaves, &Sums::of(&files), ONE).unwrap()
 }
 
 /// The moves of one kind that would gain bits in all, the best first.

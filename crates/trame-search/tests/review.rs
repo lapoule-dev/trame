@@ -1,12 +1,15 @@
 //! What a review of the moves found, each held here: a constant at the
-//! last byte of every file is a signature whichever move finds it.
+//! last byte of every file is a signature whichever move finds it; what a
+//! search has no rule for is an error, in the views and in the moves.
 
 mod common;
 
 use common::{ONE, Random, holds, proposed, record, slices};
-use trame_core::model::Library;
-use trame_search::moves::{Kind, Proposal};
-use trame_search::{Limits, Signed, outline_with, search, start};
+use trame_core::expr::Expr;
+use trame_core::model::{Instance, InstanceBody, Library};
+use trame_search::moves::{Kind, Proposal, proposals};
+use trame_search::views::{Sums, fields, leaves};
+use trame_search::{Limits, NoLeaves, NoRule, Signed, outline_with, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -112,4 +115,40 @@ fn a_search_does_not_count_the_risk_of_a_signature_found_after_the_records() {
     assert!(trailer.signed.end && !trailer.signed.start);
     let said = outline_with(&trailer.library, &[], trailer.signed);
     assert!(said.ends_with("\nf1: signature 45 4e 44 2e\n"), "{said}");
+}
+
+#[test]
+fn a_description_that_says_what_a_search_has_no_rule_for_has_no_views_and_no_moves() {
+    let seen = trailed(1, 48);
+    let files = slices(&seen);
+    let chain = the_move_on(&start(), &seen, UNTIL).expect("the records");
+    let found = fields(&chain.library, &files, ONE).unwrap();
+    let sums = Sums::of(&files);
+    let moves = proposals(&chain.library, &found, &sums, ONE).unwrap();
+    assert!(!moves.moves.is_empty());
+    // The same description, with a value that is worked out in the type
+    // of the records: an expression that no rule follows the names in.
+    let instance = Instance {
+        id: "twice".into(),
+        body: InstanceBody::Value {
+            value: Expr::Name("length".into()),
+            enum_name: None,
+            cond: None,
+            evidence: None,
+        },
+    };
+    let mut odd = chain.library.clone();
+    odd.roots[0].types[0].instances.push(instance);
+    let no_rule = NoRule {
+        what: "an instance",
+        at: "null::t0".into(),
+    };
+    // No view of it: a field that the value names could be taken for one
+    // that nothing names.
+    let no_leaves = Err(NoLeaves::NoRule(no_rule.clone()));
+    assert_eq!(fields(&odd, &files, ONE), no_leaves);
+    assert_eq!(leaves(&odd, &files, ONE), no_leaves);
+    // And no move, even with the views of the description without it:
+    // each change names the fields again, and would leave the value.
+    assert_eq!(proposals(&odd, &found, &sums, ONE).err(), Some(no_rule));
 }

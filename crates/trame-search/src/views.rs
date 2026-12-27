@@ -7,15 +7,17 @@
 use std::num::NonZero;
 use std::ops::ControlFlow;
 
+use std::fmt;
+
 use trame_cli::{Engine, Parser, batch};
 use trame_core::expr::Expr;
 use trame_core::lower::Reading;
-use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Switch, Type, What};
+use trame_core::model::{Attr, Extent, Library, Number, Repeat, Type, What};
 use trame_core::plan::Parsed;
 use trame_core::prim::{Kind, Order, Prim};
 use trame_score::code::counted_bits;
 
-use crate::shape::{Place, Reach, TAG, cases, has_room, reach, type_at};
+use crate::shape::{self, NoRule, Place, Reach, TAG, cases, has_room, reach, type_at};
 
 /// The bytes of a leaf at one place where it was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +306,38 @@ fn place_of<'a>(library: &'a Library, path: &str) -> Option<(&'a Type, Place)> {
     Some((ty, Place { types, attr }))
 }
 
+/// What the bytes of a field of the plan are read as, when it is as one of
+/// the three that a move looks at: plain bytes, a whole number without a
+/// sign, or bits whose first is the highest of their byte.
+fn read_as(reading: &Reading) -> Option<Is> {
+    match reading {
+        Reading::Bytes(_) => Some(Is::Bytes),
+        Reading::Number(prim) => (prim.kind() == Kind::Unsigned).then_some(Is::Number(*prim)),
+        Reading::Bits {
+            taken,
+            width,
+            order: Order::Big,
+        } => Some(Is::Bits {
+            taken: *taken,
+            width: *width,
+        }),
+        Reading::Bits {
+            order: Order::Little,
+            ..
+        }
+        | Reading::Structure
+        | Reading::Array
+        | Reading::Column { .. }
+        | Reading::Opaque
+        | Reading::Found
+        | Reading::Text { .. }
+        | Reading::Means(_)
+        | Reading::Same
+        | Reading::Worth(_)
+        | Reading::LeftOut(_) => None,
+    }
+}
+
 /// What a field is read as, when it is one that a move made: a whole
 /// number without a sign, or bits, read once, with no condition but that
 /// of room. A move may change it when nothing more is said of it: one that
@@ -317,34 +351,80 @@ fn made(attr: &Attr, reading: &Reading, given: bool) -> Option<Is> {
         && attr.layers.is_empty()
         && (given || attr.valid.is_none())
         && attr.extent.is_none();
-    match (&attr.what, reading) {
-        _ if !untouched => None,
-        (What::Number(Number::Exact(_)), Reading::Number(prim)) => {
-            (prim.kind() == Kind::Unsigned).then_some(Is::Number(*prim))
+    let is = read_as(reading).filter(|_| untouched)?;
+    let same = match &attr.what {
+        What::Number(Number::Exact(_)) => matches!(is, Is::Number(_)),
+        What::Bits { .. } => matches!(is, Is::Bits { .. }),
+        What::Number(Number::Default { .. })
+        | What::Magic(_)
+        | What::Bytes
+        | What::Str { .. }
+        | What::User { .. }
+        | What::Composite { .. }
+        | What::TypeParam(_)
+        | What::Switch(_)
+        | What::Opaque
+        | What::Text(_) => false,
+    };
+    same.then_some(is)
+}
+
+/// Why a description has no leaves on files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoLeaves {
+    /// The description gives no parser: why, in words.
+    NoParser(String),
+    /// A file is not read: which, among the files.
+    NotRead(usize),
+    /// The description says something that a search has no rule for.
+    NoRule(NoRule),
+}
+
+impl fmt::Display for NoLeaves {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoLeaves::NoParser(why) => write!(f, "no parser: {why}"),
+            NoLeaves::NotRead(file) => write!(f, "file {file} is not read"),
+            NoLeaves::NoRule(why) => write!(f, "{why}"),
         }
-        (
-            What::Bits { .. },
-            Reading::Bits {
-                taken,
-                width,
-                order: Order::Big,
-            },
-        ) => Some(Is::Bits {
-            taken: *taken,
-            width: *width,
-        }),
-        _ => None,
     }
+}
+
+impl std::error::Error for NoLeaves {}
+
+/// The names that the expressions of each type of a description are made
+/// of, by the type: `first::nested`.
+///
+/// What a search has no rule for is an error here, wherever the
+/// description says it, as it is when a move names the fields again: a
+/// copy is named, to find it.
+fn named(library: &Library) -> Result<Vec<(String, Vec<String>)>, NoRule> {
+    shape::name(&mut library.clone())?;
+    let mut all = Vec::new();
+    let first = library.roots.first();
+    let mut todo: Vec<(String, &Type)> = first.map(|ty| (ty.id.clone(), ty)).into_iter().collect();
+    while let Some((at, ty)) = todo.pop() {
+        for nested in &ty.types {
+            todo.push((format!("{at}::{}", nested.id), nested));
+        }
+        let names = shape::named_in(ty, &at)?;
+        all.push((at, names));
+    }
+    Ok(all)
 }
 
 /// The leaves of plain bytes of a description, with their views in these
 /// files. A file that the description does not read is an error: a
 /// candidate reads every file.
+///
+/// # Errors
+///
+/// As [`fields`].
 pub fn leaves<'f>(
     library: &Library,
     files: &[&'f [u8]],
     threads: NonZero<usize>,
-) -> Result<Vec<Leaf<'f>>, String> {
+) -> Result<Vec<Leaf<'f>>, NoLeaves> {
     let mut all = fields(library, files, threads)?;
     all.retain(|leaf| leaf.context.is == Is::Bytes);
     Ok(all)
@@ -353,12 +433,21 @@ pub fn leaves<'f>(
 /// The leaves of a description, with their views in these files: those of
 /// plain bytes, and the numbers and the bits that a move may change. A
 /// file that the description does not read is an error.
+///
+/// # Errors
+///
+/// When the description gives no parser, when it does not read one of the
+/// files, and when an expression of it, or what holds one, is something
+/// that a search has no rule for ([`NoRule`]): a field that such an
+/// expression names could be changed without the expression following.
 pub fn fields<'f>(
     library: &Library,
     files: &[&'f [u8]],
     threads: NonZero<usize>,
-) -> Result<Vec<Leaf<'f>>, String> {
-    let parser = Parser::new(library, Engine::Reference).map_err(|error| error.to_string())?;
+) -> Result<Vec<Leaf<'f>>, NoLeaves> {
+    let named = named(library).map_err(NoLeaves::NoRule)?;
+    let no_parser = |error: trame_cli::Error| NoLeaves::NoParser(error.to_string());
+    let parser = Parser::new(library, Engine::Reference).map_err(no_parser)?;
     let lowered = parser.lowered();
     let paths = &lowered.plan.fields;
     let mut leaves = Vec::new();
@@ -381,32 +470,33 @@ pub fn fields<'f>(
             continue;
         };
         let attr = &ty.seq[place.attr];
-        let holds = matches!(attr.what, What::User { .. } | What::Switch(_));
-        own_stream[field] = holds && matches!(attr.extent, Some(Extent::Sized { .. }));
-        let plain = match (&one.reading, reach(attr)) {
-            (Reading::Bytes(_), Some(reach)) => Some((Is::Bytes, reach)),
-            _ => None,
+        let holds =
+            shape::structure_of(&attr.what).is_some() || shape::switch_of(&attr.what).is_some();
+        let sized = match &attr.extent {
+            Some(Extent::Sized { .. }) => true,
+            Some(Extent::Terminated(_)) | None => false,
         };
+        own_stream[field] = holds && sized;
+        let bytes = read_as(&one.reading) == Some(Is::Bytes);
+        let plain = reach(attr).filter(|_| bytes);
+        let plain = plain.map(|reach| (Is::Bytes, reach));
         let size = |is: Is| match is {
             Is::Number(prim) => prim.size() as u64,
-            _ => 0,
+            Is::Bytes | Is::Bits { .. } => 0,
         };
         let made = made(attr, &one.reading, false).map(|is| (is, Reach::Fixed(size(is))));
         let Some((is, reach)) = plain.or(made) else {
             continue;
         };
-        let unsigned = |attr: &&Attr| match &attr.what {
-            What::Number(Number::Exact(prim)) => prim.kind() == Kind::Unsigned,
-            _ => false,
-        };
+        let unsigned = |attr: &&Attr| shape::unsigned(&attr.what).is_some();
         let is_tag = |attr: &&Attr| attr.id.as_deref() == Some(TAG);
         let tag = ty.seq[..place.attr].iter().filter(unsigned).find(is_tag);
         let tag = tag.filter(|_| is == Is::Bytes).and_then(|_| {
             let tag = format!("{}/{TAG}", path.rsplit_once('/')?.0);
             let field = paths.iter().position(|path| *path == tag)?;
-            match lowered.fields.get(field)?.reading {
-                Reading::Number(prim) => Some(Tag { field, prim }),
-                _ => None,
+            match read_as(&lowered.fields.get(field)?.reading)? {
+                Is::Number(prim) => Some(Tag { field, prim }),
+                Is::Bytes | Is::Bits { .. } => None,
             }
         });
         // The fields before it that a size or a case may depend on.
@@ -414,9 +504,13 @@ pub fn fields<'f>(
         let mut before = Vec::new();
         for (at, other) in ty.seq[..place.attr].iter().enumerate() {
             let small = matches!(self::reach(other), Some(Reach::Fixed(1 | 2)));
-            let is = |field: &usize| match &lowered.fields[*field].reading {
-                Reading::Bytes(_) if small && other.what == What::Bytes => Some(Is::Bytes),
-                reading => self::made(other, reading, true),
+            let is = |field: &usize| {
+                let reading = &lowered.fields[*field].reading;
+                let bytes = read_as(reading) == Some(Is::Bytes);
+                match bytes && small && other.what == What::Bytes {
+                    true => Some(Is::Bytes),
+                    false => self::made(other, reading, true),
+                }
             };
             let fields = fields_of(types, other);
             let read: Option<Vec<Is>> = fields.iter().map(is).collect();
@@ -440,21 +534,20 @@ pub fn fields<'f>(
         }
         let more_before = before.len() > MAX_BEFORE;
         let before = before.split_off(before.len().saturating_sub(MAX_BEFORE));
-        let on = match &attr.what {
-            What::Switch(Switch {
-                on: Expr::Name(on), ..
-            }) => before.iter().position(|(_, one)| one.name == *on),
-            _ => None,
-        };
-        let bits = |attr: &&Attr| matches!(attr.what, What::Bits { .. });
+        let on = shape::switch_of(&attr.what).and_then(|switch| shape::a_name(&switch.on));
+        let on = on.and_then(|on| before.iter().position(|(_, one)| one.name == on));
+        let bits = |attr: &&Attr| shape::is_bits(&attr.what);
         let row = match is {
             Is::Bits { .. } => {
                 let back = ty.seq[..place.attr].iter().rev().take_while(bits).count();
                 back + ty.seq[place.attr..].iter().take_while(bits).count()
             }
-            _ => 0,
+            Is::Bytes | Is::Number(_) => 0,
         };
-        let named = |id: &String| names(ty, id) || stops(library, &place, id);
+        // The names that the expressions of its sequence are made of.
+        let names = named.iter().find(|(at, _)| at == types);
+        let names = names.map_or(&[][..], |(_, names)| &names[..]);
+        let named = |id: &String| names.contains(id) || stops(library, &place, id);
         let named = attr.id.as_ref().is_some_and(named);
         leaf_of[field] = Some(leaves.len());
         leaves.push((
@@ -518,7 +611,7 @@ pub fn fields<'f>(
         },
     );
     if let Some(file) = unread {
-        return Err(format!("file {file} is not read"));
+        return Err(NoLeaves::NotRead(file));
     }
     // Bits are a field of the plan for each place that they may take in
     // their bytes: the leaf is the one that was read. Bits read at two
@@ -542,51 +635,21 @@ pub fn fields<'f>(
 /// until an expression that names `_.id`.
 fn stops(library: &Library, place: &Place, id: &str) -> bool {
     fn within(expr: &Expr, id: &str) -> bool {
-        let last = |of: &Expr| matches!(of, Expr::Name(last) if last == "_");
-        matches!(expr, Expr::Member(of, name) if name == id && last(of))
+        let last = |(of, name): (&Expr, &str)| name == id && shape::a_name(of) == Some("_");
+        shape::member(expr).is_some_and(last)
             || expr.parts().into_iter().any(|part| within(part, id))
     }
     let Some((this, above)) = place.types.split_last() else {
         return false;
     };
-    let reads = |attr: &&Attr| match &attr.what {
-        What::User { path, .. } => path.last() == Some(this),
-        _ => false,
+    let reads = |attr: &&Attr| {
+        shape::structure_of(&attr.what).is_some_and(|path| path.last() == Some(this))
     };
     let until = |attr: &Attr| match &attr.repeat {
         Some(Repeat::Until(until)) => within(until, id),
-        _ => false,
+        Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Many { .. }) | None => false,
     };
     type_at(library, above).is_some_and(|ty| ty.seq.iter().filter(reads).any(until))
-}
-
-/// Whether an expression of the sequence of a type names a field.
-fn names(ty: &Type, id: &str) -> bool {
-    fn within(expr: &Expr, id: &str) -> bool {
-        matches!(expr, Expr::Name(name) if name == id)
-            || expr.parts().into_iter().any(|part| within(part, id))
-    }
-    let named = |attr: &Attr| {
-        let size = match &attr.extent {
-            Some(Extent::Sized {
-                size: Size::Bytes(size),
-                ..
-            }) => Some(size),
-            _ => None,
-        };
-        let on = match &attr.what {
-            What::Switch(switch) => Some(&switch.on),
-            _ => None,
-        };
-        let repeat = match &attr.repeat {
-            Some(Repeat::Times(by) | Repeat::Until(by)) => Some(by),
-            _ => None,
-        };
-        let equal = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref());
-        let all = [size, on, repeat, equal, attr.cond.as_ref()];
-        all.into_iter().flatten().any(|expr| within(expr, id))
-    };
-    ty.seq.iter().any(named)
 }
 
 /// What is known of the fields of a plan, to find the views of the leaves.

@@ -91,7 +91,7 @@ fn what_real_files_all_start_with_is_found_as_their_signature() {
     let none = |claim: &trame_search::Claim| claim.kind != Kind::Signature;
     assert!(best.claims.iter().all(none), "{:?}", best.claims);
     let leaves = leaves(&best.library, &seen, threads).unwrap();
-    let proposed = proposals(&best.library, &leaves, &Sums::of(&seen), threads);
+    let proposed = proposals(&best.library, &leaves, &Sums::of(&seen), threads).unwrap();
     let signatures: Vec<&Proposal> = proposed
         .moves
         .iter()

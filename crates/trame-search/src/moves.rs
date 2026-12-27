@@ -88,7 +88,7 @@ use trame_score::description_bits;
 use crate::chain::chains;
 use crate::more::{bits, sized, switch, whole, whole_bits};
 use crate::outline::Signed;
-use crate::shape::{self, Parts, Reach};
+use crate::shape::{self, NoRule, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
 
 /// The longest constant that a move writes, and the longest run of bytes
@@ -683,12 +683,22 @@ enum Part {
 }
 
 /// The proposals of a part of the work on one leaf, in no order.
-fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Part) -> Proposed {
+///
+/// # Errors
+///
+/// When the description says something that a search has no rule for.
+fn of_leaf(
+    library: &Library,
+    described: f64,
+    leaf: &Leaf,
+    sums: &Sums,
+    part: Part,
+) -> Result<Proposed, NoRule> {
     let mut proposed = Proposed::default();
     let reached = &mut proposed.reached;
     if leaf.place.types.len() >= MAX_DEPTH {
         reached.depth += u64::from(matches!(part, Part::Others));
-        return proposed;
+        return Ok(proposed);
     }
     let mut seen = Seen::new(leaf, sums);
     seen.once = shape::once(library, &leaf.place);
@@ -728,7 +738,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 skip,
                 number,
             } => shape::with_switch(library, place, &on, value, skip, number),
-        };
+        }?;
         let grown = library
             .as_ref()
             .map(|library| description_bits(library) - described);
@@ -751,16 +761,21 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
             });
         }
     }
-    proposed
+    Ok(proposed)
 }
 
 /// Every move of every leaf of a candidate.
+///
+/// # Errors
+///
+/// When the description says something that a search has no rule for
+/// ([`NoRule`]): no move is proposed then, as one could be wrong.
 pub fn proposals(
     library: &Library,
     leaves: &[Leaf],
     sums: &Sums,
     threads: NonZero<usize>,
-) -> Proposed {
+) -> Result<Proposed, NoRule> {
     let described = description_bits(library);
     let mut work = Vec::new();
     for leaf in leaves.iter().filter(|leaf| !leaf.views.is_empty()) {
@@ -770,11 +785,19 @@ pub fn proposals(
         }
     }
     let mut all = Proposed::default();
+    let mut no_rule = None;
     batch::in_order(
         work.len(),
         threads,
         |one| of_leaf(library, described, work[one].0, sums, work[one].1),
         |_, of_leaf| {
+            let of_leaf = match of_leaf {
+                Ok(of_leaf) => of_leaf,
+                Err(why) => {
+                    no_rule = Some(why);
+                    return ControlFlow::Break(());
+                }
+            };
             all.moves.extend(of_leaf.moves);
             for (kind, count) in of_leaf.drafted {
                 *all.drafted.entry(kind).or_default() += count;
@@ -783,13 +806,16 @@ pub fn proposals(
             ControlFlow::Continue(())
         },
     );
+    if let Some(why) = no_rule {
+        return Err(why);
+    }
     // The same files give the same order: what gains as much is told apart
     // by its move, then by its words.
     all.moves.sort_by(|one, other| {
         let by_gain = other.estimate.total_cmp(&one.estimate);
         by_gain.then_with(|| (one.kind, &one.words).cmp(&(other.kind, &other.words)))
     });
-    all
+    Ok(all)
 }
 
 #[cfg(test)]
@@ -996,13 +1022,13 @@ mod tests {
         let library = Library::alone(Type::default());
         let mut leaf = body(&bytes);
         leaf.place.types = vec!["t1".to_string(); MAX_DEPTH];
-        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others);
+        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others).unwrap();
         assert_eq!((proposed.drafted.len(), proposed.reached.depth), (0, 1));
         // The shapes of chain of the same leaf do not count it again.
-        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Chains(0));
+        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Chains(0)).unwrap();
         assert_eq!((proposed.drafted.len(), proposed.reached.depth), (0, 0));
         leaf.place.types.pop();
-        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others);
+        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others).unwrap();
         assert!(!proposed.drafted.is_empty());
         assert_eq!(proposed.reached.depth, 0);
     }
