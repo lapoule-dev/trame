@@ -23,6 +23,10 @@ Decisions of the maintainer (2026-12-25), which say what complete is:
   are compared.
 - **Nothing is done in silence, and what is written can be relied on.**
 
+Decisions of the maintainer (2026-12-26): layers and composite operators have
+to work in writing, and JSON and YAML used as layers have to be read and
+written.
+
 The gate is that of step 5 (11.1): every file of the corpus written back byte
 for byte, whichever engine read it.
 

@@ -129,3 +129,27 @@ Readings to confirm:
   The commands read no variable (point 49);
 - a file of a directory given with `-I` is named in the output by
   its name alone, as `suite` does.
+
+## Point 135. A battery of generated formats (9, points 133 and 134)
+
+Decision of the maintainer (2026-12-26): the search is worked on with a
+battery of 50 generated formats.
+
+`trame-bench` draws them. For a family of structures, a level and a seed, a
+description of the model is drawn, the truth, and the files are written from
+it by trame's own writer. Each byte is labelled with its field and what it is
+for. What a search finds is measured against the truth: the boundaries and
+the fields it has, the bits it saves on files that it did not see, and
+whether it tells the format apart, which is reading the files kept out and
+refusing files made wrong on purpose. It is tried as well on files of no
+format, where nothing should be found.
+
+As built, to confirm:
+
+- there are two batteries: one of 50 formats that is worked on, and one of
+  20 that is sealed. The sealed one tells nothing of any of its formats, only
+  means over all of them, and is measured once, at the end;
+- a format is in the battery when its truth reads all the files written from
+  it; one drawn that does not is set aside and counted;
+- what a field is, what a boundary is and what has no value are in the
+  documentation of the measures.
