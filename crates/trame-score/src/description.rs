@@ -161,8 +161,13 @@ impl Told {
     }
 }
 
-/// The bits of a description: see the table of the module.
+/// The bits of a description: see the table of the module. A model that
+/// holds something deeper than any description that is read
+/// ([`crate::deep`]) is none, and has no end of bits.
 pub fn description_bits(library: &Library) -> f64 {
+    if crate::deep::within(library).is_err() {
+        return f64::INFINITY;
+    }
     let mut bits = 0.0;
     tell(library, &mut |told| bits += told.bits());
     bits

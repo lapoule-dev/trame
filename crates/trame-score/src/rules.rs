@@ -610,6 +610,8 @@ fn asks(attr: &Attr) -> bool {
 
 impl<'a> Said<'a> {
     pub(crate) fn of(library: &'a Library) -> Result<Said<'a>, Unscored> {
+        // First: what follows calls itself as deep as an expression goes.
+        crate::deep::within(library)?;
         let tree = Tree::new(library);
         let mut said = Said {
             places: HashMap::new(),
