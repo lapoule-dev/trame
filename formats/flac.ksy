@@ -66,6 +66,7 @@ types:
       - id: md5
         size: 16
         doc: Of the samples, decoded.
+        -relation: {checksum: unknown, field: _root.frames}
   application:
     seq:
       - id: id
