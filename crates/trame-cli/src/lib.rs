@@ -90,6 +90,7 @@ pub mod corpus;
 pub mod each;
 pub mod formats;
 pub mod given;
+pub mod leaves;
 mod marks;
 pub mod parquet;
 mod relations;
@@ -99,6 +100,7 @@ mod types;
 mod why;
 mod write;
 
+pub use leaves::Leaf;
 pub use relations::{Chosen, NotSo, Relations, Unheld};
 pub use scribe::Wrote;
 pub use told::Told;
