@@ -1,7 +1,8 @@
 //! The measure of a search on a battery that was written
 //! ([`super::written`]): for each format and each count of files seen, the
 //! best candidate of the search and the truth beside it, and on the files
-//! of no format whether the search finds nothing.
+//! of no format whether the search finds nothing: what its best candidate
+//! saves on files of the same sort that it did not see.
 //!
 //! The result is one document, which says nothing of the time or of the
 //! machine: the same battery and the same search give the same one. A table
@@ -27,7 +28,7 @@ use super::measure::{
 };
 use super::none;
 use super::table::Battery;
-use super::written::{FORMATS, root, store_of};
+use super::written::{FORMATS, none_manifest, root, store_of};
 
 /// What is asked of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,23 +119,48 @@ pub struct Of {
     pub runs: Vec<Run>,
 }
 
-/// One search on files of no format.
+/// One search on files of no format, or on those of the control: it sees
+/// the first files of a sort, and its best candidate is measured on the
+/// others of the sort, which it does not see.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OfNone {
     pub sort: String,
+    /// Whether the sort is the control: structure is expected in its
+    /// files, and what is found there is not false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub control: bool,
     pub seen: usize,
+    /// How many files of the sort the search did not see.
+    pub held: usize,
+    /// How many of those the best candidate reads.
+    pub held_read: usize,
     pub stopped: String,
     pub verified: u64,
     /// Whether the best candidate is the null description, as it should
-    /// be: there is nothing to find.
+    /// be where there is nothing to find.
     pub is_null: bool,
-    /// What it is when it is not: false structure.
+    /// What it is when it is not.
     pub outline: Option<String>,
     pub saved_seen: Option<f64>,
+    /// What the best candidate saves on the files that the search did not
+    /// see, as [`Measured::saved_held`]. Above nothing in a sort of no
+    /// format, it is false structure: something that the candidate says
+    /// of the files seen holds of files that are of no format.
+    pub saved_held: Option<f64>,
     /// Why the scorer gave no score of the best candidate, when it gave
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_score: Option<String>,
+}
+
+impl OfNone {
+    /// The false structure that the search found: what its best candidate
+    /// saves on the files that it did not see, when it saves something
+    /// and the sort is of no format. Nothing for the control.
+    pub fn false_structure(&self) -> Option<f64> {
+        self.saved_held
+            .filter(|saved| !self.control && *saved > 0.0)
+    }
 }
 
 /// A search that gave nothing to measure, and why: the search or the
@@ -366,7 +392,8 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
     })
 }
 
-/// One search on files of no format.
+/// One search on the first files of a sort of no format, or of the
+/// control, measured on the others.
 fn none_of(
     out: &Path,
     battery: Battery,
@@ -374,30 +401,29 @@ fn none_of(
     reach: &Reach,
     search: Search<'_>,
 ) -> Result<OfNone, String> {
-    let manifest = root(out, battery)
-        .join("none")
-        .join(format!("{}.tsv", sort.name()));
-    let set = Set::read(&manifest, Some(NONE_SEEN), &store_of(out, battery))?;
-    let seen = set.bytes();
-    let found = search(&seen, reach)?;
-    let files = Files {
-        seen: &seen,
-        held: &[],
-    };
-    let score = scored(&found.best, &files);
-    let no_score = score.as_ref().err().cloned();
-    let bits = score
-        .ok()
-        .map(|score| (score.data_bits + score.description_bits, score.null_bits));
+    let manifest = none_manifest(&root(out, battery), sort);
+    let set = Set::read(&manifest, None, &store_of(out, battery))?;
+    let all = set.bytes();
+    let (seen, held) = all.split_at_checked(NONE_SEEN).ok_or(format!(
+        "{} files are of the sort, and {NONE_SEEN} are seen",
+        all.len()
+    ))?;
+    let found = search(seen, reach)?;
+    let candidate = parser(&found.best).map_err(|why| why.to_string())?;
+    let measured = measured(&found.best, &candidate, seen, held, &[]);
     Ok(OfNone {
         sort: sort.name().into(),
-        seen: NONE_SEEN,
+        control: sort.is_control(),
+        seen: seen.len(),
+        held: held.len(),
+        held_read: measured.held_read,
         stopped: found.stopped.into(),
         verified: found.verified,
         is_null: found.is_null,
         outline: (!found.is_null).then(|| trame_search::outline(&found.best)),
-        saved_seen: bits.and_then(|(bits, null)| saved(bits, null)),
-        no_score,
+        saved_seen: measured.saved_seen,
+        saved_held: measured.saved_held,
+        no_score: measured.no_score,
     })
 }
 
@@ -487,7 +513,7 @@ pub fn run_with(
         let failed = |of: String, seen: usize, why: String| Done::Failed(Failed { of, seen, why });
         match work[at] {
             (_, Some(sort)) => {
-                let of = format!("none/{}", sort.name());
+                let of = format!("{}/{}", sort.place(), sort.name());
                 let done = none_of(out, battery, sort, &reach, search);
                 Ok(done.map_or_else(|why| failed(of, NONE_SEEN, why), Done::None))
             }
@@ -647,14 +673,24 @@ fn mean_cell(over: &Over, formats: usize) -> String {
 
 /// A share as so many in a hundred, or a dash for none.
 fn percent(share: Option<f64>) -> String {
+    in_a_hundred(share, 1)
+}
+
+/// The same with three digits after the point, for a share that is small:
+/// what is saved on files of no format.
+fn fine(share: Option<f64>) -> String {
+    in_a_hundred(share, 3)
+}
+
+fn in_a_hundred(share: Option<f64>, digits: usize) -> String {
     let Some(share) = share else {
         return "-".into();
     };
-    let text = format!("{:.1}", 100.0 * share);
+    let text = format!("{:.digits$}", 100.0 * share);
     // Nothing has no sign.
-    match text == "-0.0" {
-        true => "0.0".into(),
-        false => text,
+    match text.strip_prefix('-') {
+        Some(nothing) if nothing.bytes().all(|byte| byte == b'0' || byte == b'.') => nothing.into(),
+        _ => text,
     }
 }
 
@@ -766,22 +802,35 @@ impl Document {
             );
         }
         if !self.none.is_empty() {
-            let _ = writeln!(text, "\nFiles of no format:\n");
             let _ = writeln!(
                 text,
-                "| Sort | Seen | Best is null | Saved, seen | Stopped by | False structure | No score |"
+                "\nFiles of no format. A search sees the first files of a sort, and its best candidate is measured on the others of the sort, which it does not see. Structure that is found where there is none is a saving on those: \"False structure\" says how much, in a hundred of the bits of the null. A sort that is a control is not of no format: structure is expected there, and what is found is not counted as false.\n"
             );
-            let _ = writeln!(text, "|---|---|---|---|---|---|---|");
+            let _ = writeln!(
+                text,
+                "| Sort | Seen | Not seen | Read | Best is null | Saved, seen | Saved, not seen | False structure | Stopped by | Best candidate | No score |"
+            );
+            let _ = writeln!(text, "|---|---|---|---|---|---|---|---|---|---|---|");
         }
         for one in &self.none {
             let outline = one.outline.as_deref().unwrap_or("");
+            let structure = match (one.control, one.false_structure()) {
+                (true, _) => "control".to_string(),
+                (false, Some(saved)) => format!("saves {}", fine(Some(saved))),
+                (false, None) => "none".to_string(),
+            };
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} |",
                 one.sort,
                 one.seen,
+                one.held,
+                one.held_read,
+                one.held,
                 if one.is_null { "yes" } else { "no" },
-                percent(one.saved_seen),
+                fine(one.saved_seen),
+                fine(one.saved_held),
+                structure,
                 one.stopped,
                 cell(outline),
                 cell(one.no_score.as_deref().unwrap_or("")),
@@ -822,8 +871,9 @@ impl Document {
         for one in &self.none {
             if let Some(why) = &one.no_score {
                 let (sort, seen) = (&one.sort, one.seen);
+                let place = if one.control { "control" } else { "none" };
                 all.push(format!(
-                    "none/{sort}, {seen} seen: the best candidate has no score: {why}"
+                    "{place}/{sort}, {seen} seen: the best candidate has no score: {why}"
                 ));
             }
         }

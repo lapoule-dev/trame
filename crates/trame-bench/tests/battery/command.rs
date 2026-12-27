@@ -199,10 +199,14 @@ fn the_files_of_no_format_are_written_with_their_manifests() {
     let root = scratch.0.join("battery");
     assert_eq!(
         written::none_files(&root, Battery::Development),
-        Ok(none::FILES)
+        Ok((none::FILES, none::CONTROL))
     );
+    // The control is not among the files of no format.
+    assert!(root.join("none/packed.tsv").exists());
+    assert!(root.join("control/containers.tsv").exists());
+    assert!(!root.join("none/containers.tsv").exists());
     for sort in none::Sort::ALL {
-        let manifest = root.join("none").join(format!("{}.tsv", sort.name()));
+        let manifest = written::none_manifest(&root, sort);
         let set = Set::read(&manifest, None, &root.join("store")).unwrap();
         assert_eq!(set.files, none::files(Battery::Development.seed(), sort));
         assert_eq!(set.names[1], format!("{}/001", sort.name()));
@@ -252,6 +256,7 @@ fn a_format_with_a_fault_is_set_aside_by_name_and_nothing_of_it_is_written() {
     assert_eq!(written.set_aside, aside);
     assert_eq!(written.formats.len(), 1);
     assert_eq!(written.none, none::FILES);
+    assert_eq!(written.control, none::CONTROL);
     let aside = fs::read_to_string(scratch.0.join("development/set-aside.tsv")).unwrap();
     assert_eq!(
         aside,

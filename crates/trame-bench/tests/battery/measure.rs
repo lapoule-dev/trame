@@ -12,6 +12,7 @@ use trame_bench::battery::measure::{
     Boundaries, Reach, Searched, TIME_LIMIT, best_of, each, limits, saved, searched, share,
     told_apart,
 };
+use trame_bench::battery::none;
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
     self, Against, Asked, Document, Failed, Measured, Of, OfNone, Over, Run, bodies, mean, means,
@@ -562,33 +563,74 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
 
 #[test]
 fn the_table_says_what_was_found_in_the_files_of_no_format() {
-    let of_none = |sort: &str, saved: f64, outline: Option<&str>| OfNone {
+    let of_none = |sort: &str, saved: (f64, f64), outline: Option<&str>| OfNone {
         sort: sort.into(),
+        control: sort == "containers",
         seen: 20,
+        held: 313,
+        held_read: 313,
         stopped: "nothing left".into(),
         verified: 4,
         is_null: outline.is_none(),
         outline: outline.map(str::to_string),
-        saved_seen: Some(saved),
+        saved_seen: Some(saved.0),
+        saved_held: Some(saved.1),
         no_score: None,
     };
     let found = "f0: u1\nf1: bytes [to the end]\n";
     let document = Document {
         none: vec![
-            of_none("uniform", -0.0002, None),
-            of_none("packed", 0.0111, Some(found)),
+            of_none("uniform", (-0.0002, -0.000002), None),
+            of_none("keyed", (0.0111, -0.004), Some(found)),
+            of_none("packed", (0.0111, 0.00025), Some(found)),
+            of_none("containers", (0.0111, 0.0321), Some(found)),
         ],
         ..document()
     };
     let text = serde_json::to_string(&document).unwrap();
     assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    // False structure is a saving on the files that the search did not
+    // see, in a sort that is of no format.
+    let structure: Vec<Option<f64>> = (document.none.iter())
+        .map(OfNone::false_structure)
+        .collect();
+    assert_eq!(structure, [None, None, Some(0.00025), None]);
     let table = document.table();
-    assert!(table.contains("Files of no format:"));
+    assert!(table.contains("Files of no format."));
+    let columns = [
+        "Not seen",
+        "Read",
+        "Best is null",
+        "Saved, seen",
+        "Saved, not seen",
+        "False structure",
+    ];
+    let of_sort = |sort: &str| cells_of(&table, "Sort", &[sort, "20"], &columns);
     // A share that is nothing at what is shown has no sign.
-    let nothing = "| uniform | 20 | yes | 0.0 | nothing left |  |  |";
-    assert!(table.contains(nothing), "{table}");
-    let structure = "| packed | 20 | no | 1.1 | nothing left | f0: u1; f1: bytes [to the end] |  |";
-    assert!(table.contains(structure), "{table}");
+    assert_eq!(
+        of_sort("uniform"),
+        ["313", "313/313", "yes", "-0.020", "0.000", "none"]
+    );
+    // A candidate that is not the null and saves nothing on the files not
+    // seen found nothing that holds: what it saved on the files seen is
+    // not structure.
+    assert_eq!(
+        of_sort("keyed"),
+        ["313", "313/313", "no", "1.110", "-0.400", "none"]
+    );
+    // One that saves there found false structure, and how much is said.
+    assert_eq!(
+        of_sort("packed"),
+        ["313", "313/313", "no", "1.110", "0.025", "saves 0.025"]
+    );
+    // In the control structure is expected, and is not counted as false.
+    assert_eq!(
+        of_sort("containers"),
+        ["313", "313/313", "no", "1.110", "3.210", "control"]
+    );
+    let outline = cell_of(&table, "Sort", &["packed", "20"], "Best candidate");
+    assert_eq!(outline, "f0: u1; f1: bytes [to the end]");
+    assert!(table.contains("is not counted as false"), "{table}");
     assert!(document.failures().is_empty());
 }
 
@@ -612,12 +654,16 @@ fn unmeasured() -> Document {
     };
     document.none = vec![OfNone {
         sort: "keyed".into(),
+        control: false,
         seen: 20,
+        held: 313,
+        held_read: 313,
         stopped: "budget".into(),
         verified: 9,
         is_null: false,
         outline: Some("f0: u1\n".into()),
         saved_seen: None,
+        saved_held: None,
         no_score: Some("no rule: a third".into()),
     }];
     document.failed = vec![Failed {
@@ -659,7 +705,17 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
         cell_of(&table, "Format", &run, "No score"),
         "the candidate: no rule: another"
     );
-    assert!(table.contains("| keyed | 20 | no | - | budget | f0: u1 | no rule: a third |"));
+    let keyed = ["keyed", "20"];
+    let columns = [
+        "Saved, seen",
+        "Saved, not seen",
+        "False structure",
+        "No score",
+    ];
+    assert_eq!(
+        cells_of(&table, "Sort", &keyed, &columns),
+        ["-", "-", "none", "no rule: a third"]
+    );
     assert!(table.contains("Searches that gave nothing to measure:"));
     assert!(
         table.contains("| b_2_2 | 5 | no rule: a fourth |"),
@@ -1057,13 +1113,25 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     }
     // The files of no format: one search for each sort.
     let sorts: Vec<&str> = document.none.iter().map(|one| one.sort.as_str()).collect();
-    assert_eq!(sorts, ["uniform", "keyed", "packed"]);
-    for one in &document.none {
+    assert_eq!(sorts, ["uniform", "keyed", "packed", "containers"]);
+    for (one, sort) in document.none.iter().zip(none::Sort::ALL) {
+        // The search sees the first files of the sort, and its best
+        // candidate is measured on all the others.
         assert_eq!(one.seen, run::NONE_SEEN);
+        assert_eq!(one.held, sort.count() - run::NONE_SEEN);
         assert_eq!(one.is_null, one.outline.is_none());
+        assert_eq!(one.control, sort.is_control());
+        assert!(one.saved_held.is_some() && one.held_read <= one.held);
+        // The null reads every file and saves nothing on any.
+        if one.is_null {
+            assert_eq!((one.held_read, one.saved_held), (one.held, Some(0.0)));
+        }
     }
-    // In even bytes there is nothing to find.
+    // In even bytes there is nothing to find, and nothing is found: no
+    // false structure. Only the last sort is the control.
     assert!(document.none[0].is_null, "{:?}", document.none[0].outline);
+    assert_eq!(document.none[0].false_structure(), None);
+    assert_eq!(document.none[3].false_structure(), None);
     assert_eq!(document.means.len(), 2);
     // The same again, with another number of searches at the same time.
     let again = run::run(&scratch.0, battery, &asked(&[1, 5], 1, None)).unwrap();
@@ -1111,7 +1179,13 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     let partly = partly.unwrap();
     assert!(partly.none.is_empty());
     let of: Vec<&str> = partly.failed.iter().map(|one| one.of.as_str()).collect();
-    assert_eq!(of, ["none/uniform", "none/keyed", "none/packed"]);
+    let sorts = [
+        "none/uniform",
+        "none/keyed",
+        "none/packed",
+        "control/containers",
+    ];
+    assert_eq!(of, sorts);
     assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
     // A truth that does not read the files of its format is none: nothing
     // is measured against it, and why it does not read them is told.

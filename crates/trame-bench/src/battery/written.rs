@@ -15,6 +15,7 @@
 //!   <format>/wrong.tsv   the manifest of the files that are almost of it
 //!   <format>/labels.tsv  what is known of each byte of each file
 //!   none/<sort>.tsv      the manifests of the files of no format
+//!   control/<sort>.tsv   the manifest of the control: text in containers
 //! ```
 //!
 //! The same call writes the same bytes: nothing of the time, of the
@@ -139,6 +140,8 @@ pub struct Written {
     pub set_aside: Vec<(String, String)>,
     /// How many files of no format were written.
     pub none: usize,
+    /// How many files of the control: text in its containers.
+    pub control: usize,
 }
 
 /// The notes of a format, in lines.
@@ -309,23 +312,31 @@ pub fn one(
 /// The first line of the list of the formats written.
 pub const FORMATS: &str = "format\tfamily\tlevel\tseed\twriter\tseen\theld\twrong";
 
-/// Writes the files of no format of a battery in its store, with their
-/// manifests, and gives how many they are.
-pub fn none_files(root: &Path, battery: Battery) -> Result<usize, String> {
-    let mut count = 0;
+/// Where the manifest of a sort of files of no format, or of the control,
+/// is in a battery that was written.
+pub fn none_manifest(root: &Path, sort: none::Sort) -> PathBuf {
+    root.join(sort.place()).join(format!("{}.tsv", sort.name()))
+}
+
+/// Writes the files of no format of a battery in its store, and those of
+/// the control, with their manifests, and gives how many each are.
+pub fn none_files(root: &Path, battery: Battery) -> Result<(usize, usize), String> {
+    let (mut none, mut control) = (0, 0);
     for sort in none::Sort::ALL {
         let files = none::files(battery.seed(), sort);
-        let kind = format!("none/{}", sort.name());
+        let kind = format!("{}/{}", sort.place(), sort.name());
         let lines = files.iter().enumerate().map(|(index, file)| {
             let path = format!("{}/{index:03}", sort.name());
             (line(&kind, battery.seed(), path, file), &file[..])
         });
         let text = stored(&root.join("store"), lines.collect())?;
-        let manifest = root.join("none").join(format!("{}.tsv", sort.name()));
-        put(&manifest, text.as_bytes())?;
-        count += files.len();
+        put(&none_manifest(root, sort), text.as_bytes())?;
+        match sort.is_control() {
+            true => control += files.len(),
+            false => none += files.len(),
+        }
     }
-    Ok(count)
+    Ok((none, control))
 }
 
 /// Writes a battery under a directory: all of it, or one format alone when
@@ -391,7 +402,7 @@ pub fn write_entries(
     }
     put(&root.join("set-aside.tsv"), aside.as_bytes())?;
     if only.is_none() {
-        written.none = none_files(&root, battery)?;
+        (written.none, written.control) = none_files(&root, battery)?;
     }
     Ok(written)
 }
@@ -427,6 +438,11 @@ impl Written {
         );
         let _ = writeln!(text, "Wrong files: {wrong}");
         let _ = writeln!(text, "Files of no format: {}", self.none);
+        let _ = writeln!(
+            text,
+            "Files of the control, text in its containers: {}",
+            self.control
+        );
         for (name, why) in &self.set_aside {
             let _ = writeln!(text, "Set aside: {name}: {why}");
         }
