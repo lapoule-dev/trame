@@ -381,11 +381,14 @@ fn a_type_inside_another_is_changed_where_it_is() {
 
 #[test]
 fn a_long_truth_has_no_more_of_a_kind_than_the_limit() {
-    let fields = 4 * MOST;
+    // Eight boundaries that are moved for each that is kept: at even steps,
+    // all of them would be moved the same way.
+    let fields = 4 * MOST + 1;
     let seq = (0..fields)
         .map(|index| num(&format!("n{index}"), "u2le"))
         .collect();
-    let (made, more) = neighbours(&Library::alone(ty("t", seq)), &Seen::new());
+    let truth = Library::alone(ty("t", seq));
+    let (made, more) = neighbours(&truth, &Seen::new());
     let of = |change: Change| made.iter().filter(move |one| one.change == change);
     for change in [
         Change::Joined,
@@ -396,10 +399,25 @@ fn a_long_truth_has_no_more_of_a_kind_than_the_limit() {
     ] {
         assert_eq!(of(change).count(), MOST, "{change:?}");
     }
-    // At even steps, over all of it.
-    let at: Vec<String> = of(Change::Order).map(|one| one.at.clone()).collect();
-    let even = |place: usize| format!("t/n{}", 4 * place);
-    assert_eq!(at, (0..MOST).map(even).collect::<Vec<_>>());
+    // Drawn over all of it, in its order, none twice, and the same each
+    // time.
+    let place = |one: &Neighbour| one.at["t/n".len()..].parse::<usize>().unwrap();
+    let at: Vec<usize> = of(Change::Order).map(place).collect();
+    assert!(at.windows(2).all(|two| two[0] < two[1]), "{at:?}");
+    assert!(
+        at[0] < fields / 4 && at[MOST - 1] >= 3 * fields / 4,
+        "{at:?}"
+    );
+    assert_eq!(neighbours(&truth, &Seen::new()), (made.clone(), more));
+    // A boundary is moved both ways, and not at the same places as another
+    // change is made.
+    let longer = |one: &&Neighbour| {
+        let first = &one.library.roots[0].seq[place(one)];
+        first.extent == sized(bytes("n", "3"), "3").extent
+    };
+    let further = of(Change::Moved).filter(longer).count();
+    assert!(further > 0 && further < MOST, "{further} of {MOST}");
+    assert_ne!(at, of(Change::Joined).map(place).collect::<Vec<_>>());
     // Of two in a row one is joined, two are moved, and the first is
     // widened; each is cut, turned to the other order and halved.
     assert_eq!(made.len() + more, 4 * (fields - 1) + 3 * fields);
