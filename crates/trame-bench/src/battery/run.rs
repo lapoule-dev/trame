@@ -9,10 +9,12 @@
 //! for people is made from the document and from nothing else
 //! ([`Document::table`]).
 
+use std::any::Any;
 use std::fmt::Write as _;
 use std::fs;
 use std::num::NonZero;
 use std::ops::ControlFlow;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -170,8 +172,8 @@ impl OfNone {
 }
 
 /// A search that gave nothing to measure, and why: the search or the
-/// scorer under it failed, or the clock stopped it. The other runs are
-/// done all the same.
+/// scorer under it failed or panicked, or the clock stopped it. The other
+/// runs are done all the same.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failed {
     /// The format, or `none/` and the sort of files of no format, or
@@ -188,6 +190,18 @@ pub const FAILED: &str = "the search failed";
 /// A search that failed, with its words.
 fn failed(why: String) -> String {
     format!("{FAILED}: {why}")
+}
+
+/// What is said first of a search that panicked, or whose measure did.
+pub const PANICKED: &str = "the search or its measure panicked";
+
+/// The words of a panic.
+fn words(panic: &(dyn Any + Send)) -> String {
+    let words = panic
+        .downcast_ref::<&str>()
+        .map(|words| (*words).to_string());
+    let words = words.or_else(|| panic.downcast_ref::<String>().cloned());
+    words.unwrap_or_else(|| "with no words".into())
 }
 
 /// What is said first of a search that the clock stopped.
@@ -566,24 +580,24 @@ pub fn run_with(
     // A search that fails is told with why, and the others are run all the
     // same: only what cannot be read of the battery stops a run.
     let one = |at: usize| -> Result<Done, String> {
-        let failed = |of: String, seen: usize, why: String| Done::Failed(Failed { of, seen, why });
-        match work[at] {
-            (_, Some(sort)) => {
-                let of = format!("{}/{}", sort.place(), sort.name());
-                let done = none_of(out, battery, sort, &reach, search);
-                Ok(done.map_or_else(|why| failed(of, NONE_SEEN, why), Done::None))
-            }
-            (format, None) => {
-                let name = &formats[format].0;
-                let files = files_of(out, battery, name).map_err(unread)?;
-                let seen = count_of(at);
-                let run = run_of(&files, seen, &reach, search);
-                Ok(run.map_or_else(
-                    |why| failed(name.clone(), seen, why),
-                    |run| Done::Run(format, run),
-                ))
-            }
-        }
+        let (of, seen) = match work[at] {
+            (_, Some(sort)) => (format!("{}/{}", sort.place(), sort.name()), NONE_SEEN),
+            (format, None) => (formats[format].0.clone(), count_of(at)),
+        };
+        let piece = || -> Result<Result<Done, String>, String> {
+            Ok(match work[at] {
+                (_, Some(sort)) => none_of(out, battery, sort, &reach, search).map(Done::None),
+                (format, None) => {
+                    let files = files_of(out, battery, &of).map_err(unread)?;
+                    run_of(&files, seen, &reach, search).map(|run| Done::Run(format, run))
+                }
+            })
+        };
+        // A panic is of this search and of its measure only: it is told
+        // with its words, and the others are run.
+        let done = catch_unwind(AssertUnwindSafe(piece));
+        let done = done.unwrap_or_else(|panic| Ok(Err(format!("{PANICKED}: {}", words(&*panic)))));
+        Ok(done?.unwrap_or_else(|why| Done::Failed(Failed { of, seen, why })))
     };
     let (mut none, mut failed, mut unread) = (Vec::new(), Vec::new(), None);
     batch::in_order(work.len(), asked.jobs, one, |_, done| {

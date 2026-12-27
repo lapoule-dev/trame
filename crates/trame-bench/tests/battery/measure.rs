@@ -22,6 +22,7 @@ use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
 use trame_bench::battery::written;
 use trame_cli::Parser;
 use trame_core::model::{Attr, Library, What};
+use trame_score::set::Set;
 use trame_testing::tag;
 
 use crate::command::{Scratch, battery};
@@ -1371,6 +1372,43 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     // No run of the search as it is was stopped by the clock.
     let by_time = |run: &&Run| run.stopped == TIME;
     assert_eq!(document.formats[0].runs.iter().filter(by_time).count(), 0);
+    // A search that panics is told with its words, and the others are
+    // measured: on one search at a time as on several.
+    let root = written::root(&scratch.0, battery);
+    let manifest = written::none_manifest(&root, none::Sort::Keyed);
+    let set = Set::read(&manifest, None, &written::store_of(&scratch.0, battery)).unwrap();
+    let keyed = set.bytes()[0];
+    let panics = |seen: &[&[u8]], reach: &Reach| match seen.len() {
+        5 => panic!("a thing that no search should do"),
+        20 if seen[0] == keyed => panic!("{} files and a {}", seen.len(), "fault"),
+        _ => searched(seen, reach),
+    };
+    for jobs in [1, 2] {
+        let partly = run::run_with(&scratch.0, battery, &asked(&[1, 5], jobs, None), &panics);
+        let partly = partly.unwrap();
+        let told: Vec<(&str, usize, &str)> = (partly.failed.iter())
+            .map(|one| (one.of.as_str(), one.seen, one.why.as_str()))
+            .collect();
+        let panicked = [
+            (
+                "plain_1_101",
+                5,
+                "the search or its measure panicked: a thing that no search should do",
+            ),
+            (
+                "none/keyed",
+                20,
+                "the search or its measure panicked: 20 files and a fault",
+            ),
+        ];
+        assert_eq!(told, panicked);
+        assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
+        let others: Vec<&OfNone> = (document.none.iter())
+            .filter(|one| one.sort != "keyed")
+            .collect();
+        assert_eq!(partly.none.iter().collect::<Vec<_>>(), others);
+        assert_eq!(partly.failures().len(), 2);
+    }
     // A truth that does not read the files of its format is none: nothing
     // is measured against it, and why it does not read them is told.
     let other = DEVELOPMENT[4].format().unwrap();
