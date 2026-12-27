@@ -1,13 +1,14 @@
 //! What no rule may break, held on descriptions drawn at random from every
 //! construct that has one: the files of one length that a description reads
-//! share one at most, and bytes with no structure give it no evidence.
+//! share one at most, bytes with no structure give it no evidence, and the
+//! count of descriptions is that of a prefix code.
 //!
 //! The constants are those at which a number turns: nothing, one, the
 //! greatest and the least of each width, and those whose products and sums
 //! do not hold in 64 bits. The files are read by the engine alone, without
 //! the writer: what is counted must hold for all that a run reads.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 
 use trame_core::model::{Attr, Library, Repeat, Text, What};
@@ -15,6 +16,7 @@ use trame_core::plan::ByteSet;
 use trame_testing::drawn::{Choices, drawn};
 
 use super::*;
+use crate::description::{Told, told};
 
 /// The numbers at which something turns.
 const TURNS: &[i128] = &[
@@ -435,4 +437,261 @@ fn bytes_with_no_structure_give_no_evidence() {
     });
     let [read, determined] = seen.get();
     assert!(read > 500 && determined > 100, "{read} {determined}");
+}
+
+/// Whether two descriptions are told apart by a decoder: what is told of
+/// one and of the other is the same up to a first thing, which is one of
+/// the same alternatives for both. Two that are told the same are not.
+#[track_caller]
+fn apart(one: &[Told], other: &[Told]) -> bool {
+    let first = one.iter().zip(other).position(|(one, other)| one != other);
+    let Some(first) = first else {
+        assert_eq!(one.len(), other.len(), "one ends before the other");
+        return false;
+    };
+    let alternatives = |told: &Told| match told {
+        Told::One { of, .. } => (0, *of, 0),
+        Told::Some { which, of } => (1, *of, which.len()),
+        Told::Whole(_) => (2, 0, 0),
+        Told::Bits { width, .. } => (3, *width as usize, 0),
+    };
+    let (one, other) = (&one[first], &other[first]);
+    assert_eq!(alternatives(one), alternatives(other), "{one:?} {other:?}");
+    true
+}
+
+/// Each thing told is one of its alternatives.
+#[track_caller]
+fn is_one_of_its_alternatives(told: &Told) {
+    let is = match told {
+        Told::One { which, of } => which < of,
+        Told::Some { which, of } => {
+            which.is_sorted_by(|one, next| one < next) && which.last().is_none_or(|one| one < of)
+        }
+        Told::Whole(_) => true,
+        Told::Bits { value, width } => *width == 64 || value >> width == 0,
+    };
+    assert!(is, "{told:?}");
+}
+
+/// What may be said in one way or another of a description of a few types:
+/// each number is one thing that is said, and two descriptions that have
+/// all but one the same say one thing differently.
+type Ways = [usize; 24];
+
+fn ways(c: &mut Choices) -> Ways {
+    std::array::from_fn(|_| c.below(60))
+}
+
+/// Descriptions of which one names, nests or orders what the other does
+/// otherwise.
+fn told_so(ways: &Ways) -> String {
+    let pick = |at: usize, of: &[&'static str]| of[ways[at] % of.len()];
+    let names = |at: usize| {
+        let all = ["n", "size", "pos", "first", "last", "length", "m"];
+        let one = ways[at] % all.len();
+        (
+            all[one],
+            all[(one + 1 + ways[at + 1] % (all.len() - 1)) % all.len()],
+        )
+    };
+    let orders = |at: usize| {
+        let endian = pick(at, &["", ", endian: le", ", endian: be"]);
+        let bits = pick(at + 1, &["", ", bit-endian: le", ", bit-endian: be"]);
+        format!("{endian}{bits}")
+    };
+    let (n, m) = names(0);
+    let (x, y) = names(2);
+    let numbers = &["u1", "u2", "b4", "b12", "s2", "u2le"];
+    let known = [
+        n.to_string(),
+        m.to_string(),
+        "_io.size".into(),
+        "_io.pos".into(),
+        format!("s.{x}"),
+        format!("s.{y}"),
+        "s.in.v".into(),
+        "arr.first".into(),
+        "arr.last".into(),
+        "arr.size".into(),
+        "e0::a.to_i".into(),
+        "e1::b.to_i".into(),
+        "s.in.up".into(),
+        "twice".into(),
+    ];
+    let known = &known[ways[4] % known.len()];
+    let valid = [
+        "{in-enum: true}, enum: e0".into(),
+        "{in-enum: true}, enum: e1".into(),
+        "{eq: _io.size}".into(),
+        "{eq: _io.pos}".into(),
+        "{eq: 'e0::a'}".into(),
+        "{eq: 'e1::a'}".into(),
+        format!("{{eq: {n}}}"),
+        format!("{{eq: {m}}}"),
+        "{max: 2}".into(),
+    ];
+    let valid: &String = &valid[ways[5] % valid.len()];
+    // What the innermost type reads, wherever it stands.
+    let up = [
+        format!("_root.{n}"),
+        format!("_root.{m}"),
+        format!("_parent.{x}"),
+        format!("_parent.{y}"),
+        "v".into(),
+    ];
+    let up = &up[ways[6] % up.len()];
+    let inner = format!(
+        "{{seq: [{{id: v, type: {}}}], instances: {{up: {{value: '{up}'}}}}}}",
+        pick(7, numbers)
+    );
+    let place = ways[8] % 3;
+    let at = |here: usize, text: &str| match place == here {
+        true => text.to_string(),
+        false => String::new(),
+    };
+    let chosen = match ways[9] % 4 {
+        0 => format!(
+            ", endian: {{switch-on: '{}', cases: {{{}: le, _: be}}}}",
+            pick(10, &["n0", "_io.size"]),
+            ways[11] % 3
+        ),
+        1 => ", endian: be".into(),
+        _ => ", endian: le".into(),
+    };
+    format!(
+        "meta: {{id: t{chosen}{}, encoding: {}}}
+enums:
+  e0: {{{}: a, 1: b}}
+  e1: {{{}: a, 2: b}}
+seq:
+  - {{id: n0, type: u1}}
+  - {{id: {n}, type: u1}}
+  - {{id: {m}, type: {}}}
+  - {{id: s, type: sub}}
+  - {{id: arr, type: u1, repeat: expr, repeat-expr: 2}}
+  - {{id: q, type: u1, valid: {valid}}}
+  - {{id: opt, type: str, size: 1, if: '{known} > {}'}}
+  - {{id: rest, size-eos: true}}
+instances:
+  twice: {{value: '{n} * 2'}}
+types:
+  sub:
+    meta: {{encoding: UTF-8{}}}
+    seq:
+      - {{id: {x}, type: {}}}
+      - {{id: {y}, type: {}}}
+      - {{id: in, type: {}}}
+    types: {{{}}}
+  out:
+    meta: {{encoding: UTF-8{}}}
+    types: {{{}}}
+{}",
+        pick(12, &["", ", bit-endian: le", ", bit-endian: be"]),
+        pick(13, &["ASCII", "UTF-8"]),
+        pick(14, &["0", "3"]),
+        pick(15, &["0", "3"]),
+        pick(16, numbers),
+        pick(17, &["0", "1", "2"]),
+        orders(18),
+        pick(20, numbers),
+        pick(21, numbers),
+        match place {
+            1 => "out::inner",
+            _ => "inner",
+        },
+        at(0, &format!("inner: {inner}")),
+        orders(22),
+        at(1, &format!("inner: {inner}")),
+        at(2, &format!("  inner: {inner}\n")),
+    )
+}
+
+/// The count of descriptions is that of a prefix code: whatever two
+/// descriptions say, a decoder tells one from the other by what it was
+/// told, or they read the same.
+#[test]
+fn descriptions_that_are_told_the_same_read_the_same() {
+    // Files of small numbers, so that some of what is said of them holds.
+    let files: Vec<Vec<u8>> = (0..400u64)
+        .map(|at| {
+            let bytes = random(at, 8 + at as usize % 10);
+            bytes.into_iter().map(|byte| byte % 4).collect()
+        })
+        .collect();
+    let counted = Cell::new([0usize; 4]);
+    let last: RefCell<Vec<Vec<Told>>> = RefCell::default();
+    drawn(3000, 60, |c| {
+        let one = ways(c);
+        let mut other = one;
+        for _ in 0..1 + c.below(2) {
+            other[c.below(one.len())] = c.below(60);
+        }
+        let texts = [told_so(&one), told_so(&other)];
+        if texts[0] == texts[1] {
+            return;
+        }
+        let libraries = texts.each_ref();
+        let libraries = libraries.map(|text| trame_testing::lowering::library(text));
+        let parsers = libraries.each_ref().map(parser);
+        let [Ok(first), Ok(second)] = &parsers else {
+            return;
+        };
+        let codes = libraries.each_ref().map(told);
+        for (code, library) in codes.iter().zip(&libraries) {
+            code.iter().for_each(is_one_of_its_alternatives);
+            // One that was drawn before says other things.
+            last.borrow().iter().for_each(|one| {
+                apart(one, code);
+            });
+            assert!(description_bits(library) > 0.0);
+        }
+        let [pairs, same, read, _] = counted.get();
+        if apart(&codes[0], &codes[1]) {
+            counted.set([pairs + 1, same, read, 0]);
+        } else {
+            let free = |library: &Library, parser: &Parser| -> Vec<Option<f64>> {
+                let mut counting = Counting::new(library, parser).expect("rules");
+                files.iter().map(|file| counting.free(file)).collect()
+            };
+            let one = free(&libraries[0], first);
+            assert_eq!(
+                one,
+                free(&libraries[1], second),
+                "{}\n{}",
+                texts[0],
+                texts[1]
+            );
+            let read = read + one.iter().flatten().count();
+            counted.set([pairs + 1, same + 1, read, 0]);
+        }
+        last.borrow_mut().truncate(8);
+        last.borrow_mut().insert(0, codes[0].clone());
+    });
+    let [pairs, same, read, _] = counted.get();
+    println!("{pairs} pairs, {same} told the same, {read} files read by both");
+    assert!(
+        pairs > 1000 && same > 100 && read > 1000,
+        "{pairs} {same} {read}"
+    );
+}
+
+/// The same for descriptions of any construct that has a rule.
+#[test]
+fn descriptions_drawn_at_random_are_told_apart() {
+    let last: RefCell<Vec<Vec<Told>>> = RefCell::default();
+    let pairs = Cell::new(0);
+    drawn(1000, 120, |c| {
+        let text = description(c);
+        let library = library(c, &text);
+        let code = told(&library);
+        code.iter().for_each(is_one_of_its_alternatives);
+        let mut last = last.borrow_mut();
+        for one in last.iter() {
+            pairs.set(pairs.get() + usize::from(apart(one, &code)));
+        }
+        last.truncate(10);
+        last.insert(0, code);
+    });
+    assert!(pairs.get() > 5000, "{}", pairs.get());
 }

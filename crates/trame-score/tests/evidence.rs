@@ -303,15 +303,16 @@ fn what_two_statements_share_is_in_neither() {
     // Each says that its number is one of four: six bits a view.
     assert_eq!((a.view_bits, b.view_bits), (6.0, 6.0));
     // Without one, the other still pays the values: each states the six
-    // things of its `valid` and no value.
-    close(a.stated_bits, 6.0);
-    close(b.stated_bits, 6.0);
+    // things of its `valid`, and that the enum is the one that the other
+    // names and not a new one, and no value.
+    close(a.stated_bits, 7.0);
+    close(b.stated_bits, 7.0);
     // The values are in the description of both, and in that of one alone.
     let values = description_bits(&one) - description_bits(&neither) - 6.0;
     assert!(values > 10.0, "{values}");
     close(
         description_bits(&both) - description_bits(&neither),
-        12.0 + values,
+        13.0 + values,
     );
     // Alone, a `valid` states them.
     let alone = scored(&one, &files);

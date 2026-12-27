@@ -2,8 +2,8 @@
 //! that changes what a description reads pays for its alternatives.
 
 use trame_core::expr::Expr;
-use trame_core::model::{Attr, Enum, Library, Valid, What};
-use trame_core::prim::Order;
+use trame_core::model::{Attr, Endian, Enum, Library, Number, Type, Valid, What};
+use trame_core::prim::{Kind, Order, Prim};
 use trame_score::{description_bits, null};
 use trame_testing::lowering::library;
 use trame_testing::model::{literal, named, number, ty};
@@ -18,6 +18,11 @@ fn of(fields: Vec<Attr>) -> Library {
 fn ways(without: &Library, with: impl Iterator<Item = Library>) -> f64 {
     let base = description_bits(without);
     with.map(|one| (base - description_bits(&one)).exp2()).sum()
+}
+
+#[track_caller]
+fn close(one: f64, other: f64) {
+    assert!((one - other).abs() < 1e-9, "{one} and {other}");
 }
 
 /// A number with a `valid`.
@@ -90,45 +95,138 @@ fn each_way_of_saying_one_thing_pays_for_the_others() {
     assert!(all <= 1.0, "{all}");
 }
 
+/// The byte order, the bit order and the encoding of a type change how the
+/// fields that give none are read, and are paid then: what nothing takes
+/// changes nothing.
 #[test]
-fn what_a_type_says_of_all_its_fields_is_paid() {
-    // The byte order, the bit order and the encoding of a type change how
-    // its fields are read, and whether a type that is not found is bytes
-    // changes what is read.
-    let plain = of(vec![checked(Valid {
-        eq: Some(Expr::Int(0x1234)),
-        ..Valid::default()
-    })]);
-    let with = |change: fn(&mut Library)| {
-        let mut changed = plain.clone();
-        change(&mut changed);
-        changed
+fn what_a_type_says_of_all_its_fields_is_paid_when_a_field_takes_it() {
+    let text = |encoding: Option<&str>| What::Str {
+        encoding: encoding.map(String::from),
+        zero_ended: false,
     };
-    let orders = [Order::Little, Order::Big].map(|order| {
-        let mut changed = plain.clone();
-        changed.roots[0].endian = Some(trame_core::model::Endian::Fixed(order));
-        changed
+    let bits = |order| What::Bits { width: 12, order };
+    let short = What::Number(Number::Default {
+        kind: Kind::Unsigned,
+        bytes: 2,
     });
-    assert!(ways(&plain, orders.into_iter()) <= 1.0);
-    let bit_orders = [Order::Little, Order::Big].map(|order| {
-        let mut changed = plain.clone();
-        changed.roots[0].bit_endian = Some(order);
-        changed
-    });
-    assert!(ways(&plain, bit_orders.into_iter()) <= 1.0);
-    let encoded = with(|library| library.roots[0].encoding = Some("UTF-8".into()));
-    assert_eq!(
-        description_bits(&encoded),
-        description_bits(&plain) + 5.0 + 40.0
-    );
+    let with = |what: What, change: &dyn Fn(&mut Type)| {
+        let mut library = of(vec![named("n", what)]);
+        change(&mut library.roots[0]);
+        description_bits(&library)
+    };
+    let orders = [Order::Little, Order::Big];
+    for order in orders {
+        let said = |ty: &mut Type| {
+            ty.endian = Some(Endian::Fixed(order));
+            ty.bit_endian = Some(order);
+            ty.encoding = Some("UTF-8".into());
+        };
+        // Fields that say it themselves: nothing more is told of the type.
+        for what in [
+            number("u2le"),
+            number("u1"),
+            bits(Some(order)),
+            text(Some("UTF-8")),
+        ] {
+            assert_eq!(with(what.clone(), &said), with(what, &|_| {}));
+        }
+        // One of three, the other order and one that a value chooses with
+        // it: a number of a kind among three and of two bytes, where one
+        // of the language is one among all.
+        let of_two = with(number("u2le"), &said) - (Prim::ALL.len() as f64).log2();
+        close(
+            with(short.clone(), &said),
+            of_two + 3f64.log2() + 3.0 + 3f64.log2(),
+        );
+        // One of two, which a field that gives none takes: big, when no
+        // type says one.
+        close(with(bits(None), &said), with(bits(Some(order)), &said));
+        close(with(bits(None), &|_| {}), with(bits(None), &said));
+    }
+    // An encoding: that there is one, its length and its letters.
+    let encoded = with(text(None), &|ty| ty.encoding = Some("UTF-8".into()));
+    close(encoded, with(text(None), &|_| {}) + 5.0 + 40.0);
     // How many types count is paid. Two types, less one: three bits. The
-    // first: what it says of its fields, its four lists, and a field that
-    // is a type among two, with no argument and ten things that it has
-    // not. The second: what it says of its fields and four empty lists.
+    // first: its four lists, and a field that is a type among two, with no
+    // argument and ten things that it has not. The second: four empty
+    // lists.
     let source = "meta: {id: t}\nseq:\n  - {id: a, type: sub}\ntypes:\n  sub:\n    seq: []\n";
-    let first = 4.0 + 6.0 + (11f64.log2() + 1.0 + 1.0 + 10.0);
-    let by_the_table = 3.0 + first + (4.0 + 4.0);
-    assert!((description_bits(&library(source)) - by_the_table).abs() < 1e-9);
+    let first = 6.0 + (11f64.log2() + 1.0 + 1.0 + 10.0);
+    close(description_bits(&library(source)), 3.0 + first + 4.0);
+}
+
+/// Descriptions that read other files, and that a count that leaves out what
+/// a use finds gives the same bits: which enum a `valid` names, what a type
+/// takes from the types around it, and what a name after a dot is of.
+#[test]
+fn what_a_use_finds_is_told() {
+    let enums = |values: [i128; 2], name: &str| {
+        library(&format!(
+            "meta: {{id: t}}\nseq:\n  - {{id: a, type: u1, enum: one, valid: {{in-enum: true}}}}\n  - {{id: b, type: u1, enum: {name}, valid: {{in-enum: true}}}}\nenums: {{one: {{{}: x}}, two: {{{}: x}}}}\n",
+            values[0], values[1]
+        ))
+    };
+    // The enum of the second is that of the first, or a new one: a bit, and
+    // then its values.
+    let same = description_bits(&enums([1, 2], "one"));
+    close(description_bits(&enums([1, 2], "two")), same + 3.0 + 4.0);
+    // Another value of one digit more: two bits.
+    close(
+        description_bits(&enums([1, 5], "two")),
+        description_bits(&enums([1, 2], "two")) + 2.0,
+    );
+    // Whatever takes a byte order says which one it ends up with: the same
+    // type in one that says an order, and in another.
+    let nested = |order: &str, inside: &str| {
+        let ty = "sub: {seq: [{id: n, type: u2}]}";
+        let (above, around) = match inside {
+            "" => (format!("  {ty}"), String::new()),
+            _ => (String::new(), format!(", types: {{{ty}}}")),
+        };
+        library(&format!(
+            "meta: {{id: t, endian: le}}\nseq:\n  - {{id: a, type: {inside}sub}}\n  - {{id: b, type: u2}}\ntypes:\n  out: {{meta: {{endian: {order}}}{around}}}\n{above}\n"
+        ))
+    };
+    let [below, le, be] = [("be", ""), ("le", "out::"), ("be", "out::")]
+        .map(|(order, inside)| description_bits(&nested(order, inside)));
+    // Each of the three pays it: where the type stands costs nothing.
+    assert!(below == le && le == be, "{below} {le} {be}");
+    // A field that has the name of something that every stream has is told
+    // apart from it: the language gives the name, and which field has it
+    // too.
+    let sized = |field: &str, name: &str| {
+        library(&format!(
+            "meta: {{id: t}}\nseq:\n  - {{id: {field}, type: u1}}\n  - {{id: n, type: u1, valid: {{eq: _io.{name}}}}}\n"
+        ))
+    };
+    let plain = description_bits(&sized("a", "size"));
+    // How many fields have it, less one, and which one of two.
+    close(description_bits(&sized("size", "size")), plain + 1.0 + 1.0);
+    close(description_bits(&sized("pos", "size")), plain);
+}
+
+/// Every enum of many that a `valid` may name: they share one, beside the
+/// field that names none.
+#[test]
+fn the_enums_that_a_field_may_name_share_one() {
+    let count = 200;
+    let named_by = |last: &str| {
+        let mut source = String::from("meta: {id: t}\nseq:\n");
+        for at in 0..count {
+            source.push_str(&format!(
+                "  - {{id: f{at}, type: u1, enum: e{at}, valid: {{in-enum: true}}}}\n"
+            ));
+        }
+        source.push_str(&format!("  - {{id: last, type: u1{last}}}\nenums:\n"));
+        for at in 0..count {
+            source.push_str(&format!("  e{at}: {{{at}: x}}\n"));
+        }
+        library(&source)
+    };
+    let without = named_by("");
+    let each = (0..count).map(|at| named_by(&format!(", enum: e{at}, valid: {{in-enum: true}}")));
+    let all = ways(&without, each);
+    assert!(all <= 1.0 && all > 0.01, "{all}");
 }
 
 #[test]
@@ -184,7 +282,6 @@ fn the_values_of_an_enum_are_paid_once_something_names_them() {
 
 #[test]
 fn a_name_that_is_no_field_pays_its_letters() {
-    let close = |one: f64, other: f64| assert!((one - other).abs() < 1e-9, "{one} and {other}");
     let named_by = |member: &str| {
         let source = format!(
             "meta: {{id: t}}\nseq:\n  - {{id: a, size: 2}}\n  - {{id: n, type: u1, valid: {{eq: a.{member}}}}}\n"
