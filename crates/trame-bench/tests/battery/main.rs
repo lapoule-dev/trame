@@ -5,4 +5,5 @@ mod command;
 mod formats;
 mod labels;
 mod measure;
+mod sealed;
 mod wrong;
