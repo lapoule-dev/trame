@@ -496,3 +496,20 @@ types:
     });
     assert!(read.get() > 10, "{}", read.get());
 }
+
+#[test]
+fn a_length_with_a_sign_is_one_of_those_that_fit_below_nothing_too() {
+    let description = library(
+        "meta: {id: t}
+seq:
+  - {id: n, type: s2be}
+  - {id: body, size: n + 10}
+  - {id: rest, size-eos: true}
+",
+    );
+    // Seven bytes, as three below ten: twelve are left, so thirteen sizes
+    // fit, from nothing to all.
+    let file = [&(-3i16).to_be_bytes()[..], b"sevenby", b"tes.."].concat();
+    let found = leaves(&description, &file).expect("leaves");
+    assert_eq!(free_of(&found, "t/n"), [13f64.log2()]);
+}
