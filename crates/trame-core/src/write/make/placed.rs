@@ -170,7 +170,7 @@ impl<'a> Maker<'_, 'a> {
             });
         }
         let path = self.here.clone().unwrap_or_default();
-        let mut made = self.laid_out(end);
+        let mut made = self.laid_out(end)?;
         made.bytes.drain(..from);
         made.fields.end -= from;
         // What is in no stream of its own is counted from its start.
