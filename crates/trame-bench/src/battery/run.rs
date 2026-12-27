@@ -1,0 +1,546 @@
+//! The measure of a search on a battery that was written
+//! ([`super::written`]): for each format and each count of files seen, the
+//! best candidate of the search and the truth beside it, and on the files
+//! of no format whether the search finds nothing.
+//!
+//! The result is one document, which says nothing of the time or of the
+//! machine: the same battery and the same search give the same one. A table
+//! for people is made from the document and from nothing else
+//! ([`Document::table`]).
+
+use std::fmt::Write as _;
+use std::fs;
+use std::num::NonZero;
+use std::ops::ControlFlow;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use trame_cli::{Parser, batch};
+use trame_core::model::{self, Library};
+use trame_score::Files;
+use trame_score::set::Set;
+
+use super::format::{parser, read, refuses};
+use super::labels::parts;
+use super::measure::{Boundaries, Reach, Searched, TIME_LIMIT, each, saved, searched};
+use super::none;
+use super::table::Battery;
+use super::written::{FORMATS, root, store_of};
+
+/// What is asked of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// How many files a search sees: one search for each.
+    pub seen: Vec<usize>,
+    /// The most candidates that a search verifies.
+    pub budget: usize,
+    /// How many searches run at the same time.
+    pub jobs: NonZero<usize>,
+    /// One format alone, and then no file of no format.
+    pub only: Option<String>,
+}
+
+/// How many files of no format a search sees.
+pub const NONE_SEEN: usize = 20;
+
+/// What a description does on the files of a format.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    /// How many of the held files it reads.
+    pub held_read: usize,
+    /// The share of the bits of the null that it saves on the files seen,
+    /// its own bits counted, and on the held files that it reads.
+    pub saved_seen: Option<f64>,
+    pub saved_held: Option<f64>,
+    /// How many of the wrong files it refuses.
+    pub wrong_refused: usize,
+}
+
+/// The fields of the best candidate against those of the truth, on the
+/// held files that the candidate reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Against {
+    pub precision: f64,
+    pub recall: f64,
+    pub f1: f64,
+    /// The share of the fields of the truth that the candidate has with
+    /// both their ends.
+    pub exact: f64,
+    pub counts: Boundaries,
+}
+
+/// One search on files of a format, and what its best candidate does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub seen: usize,
+    /// What stopped the search: `nothing left`, `budget`, or `time` when
+    /// it reached the limit that is stated for a search that would not end.
+    pub stopped: String,
+    pub verified: u64,
+    pub possible: u64,
+    /// Whether the best candidate is the null description.
+    pub is_null: bool,
+    pub outline: String,
+    pub candidate: Measured,
+    pub boundaries: Against,
+    pub truth: Measured,
+}
+
+/// A format, and the searches on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Of {
+    pub format: String,
+    pub family: String,
+    pub level: u8,
+    pub held: usize,
+    pub wrong: usize,
+    pub runs: Vec<Run>,
+}
+
+/// One search on files of no format.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OfNone {
+    pub sort: String,
+    pub seen: usize,
+    pub stopped: String,
+    pub verified: u64,
+    /// Whether the best candidate is the null description, as it should
+    /// be: there is nothing to find.
+    pub is_null: bool,
+    /// What it is when it is not: false structure.
+    pub outline: Option<String>,
+    pub saved_seen: Option<f64>,
+}
+
+/// The means of the runs of a family at a count of files seen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mean {
+    pub family: String,
+    pub seen: usize,
+    pub formats: usize,
+    /// The shares of the held files read and of the wrong files refused.
+    pub held_read: f64,
+    pub wrong_refused: f64,
+    pub saved_seen: f64,
+    /// Over the formats of which a held file is read.
+    pub saved_held: Option<f64>,
+    pub truth_saved_seen: f64,
+    pub truth_saved_held: f64,
+    pub precision: f64,
+    pub recall: f64,
+    pub f1: f64,
+    pub exact: f64,
+}
+
+/// What a run gives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    pub battery: String,
+    /// There, and true, when the sealed battery was opened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed_opened: bool,
+    pub budget: usize,
+    /// The most moves of one candidate that a search verifies.
+    pub each: usize,
+    /// The limit of a search that would not end. One that reached it says
+    /// so: it is `stopped` by `time`.
+    pub time_limit_seconds: u64,
+    pub seen: Vec<usize>,
+    pub formats: Vec<Of>,
+    pub none: Vec<OfNone>,
+    pub means: Vec<Mean>,
+}
+
+/// What a description does on files seen, held and wrong.
+fn measured(
+    library: &Library,
+    with: &Parser,
+    seen: &[&[u8]],
+    held: &[&[u8]],
+    wrong: &[&[u8]],
+) -> Measured {
+    let files = Files { seen, held };
+    let one = NonZero::<usize>::MIN;
+    let score = trame_score::score_on(library, &files, one).ok();
+    let seen_bits = score
+        .as_ref()
+        .map(|score| (score.data_bits + score.description_bits, score.null_bits));
+    let held_bits = score
+        .as_ref()
+        .map(|score| (score.held.bits, score.held.null_bits));
+    Measured {
+        held_read: score.as_ref().map_or(0, |score| score.held.possible),
+        saved_seen: seen_bits.and_then(|(bits, null)| saved(bits, null)),
+        saved_held: held_bits.and_then(|(bits, null)| saved(bits, null)),
+        wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
+    }
+}
+
+/// The fields of a candidate against those of the truth, on the held files
+/// that the candidate reads.
+fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
+    let mut counts = Boundaries::default();
+    for file in held {
+        let (Ok(found), Ok(real)) = (read(candidate, file), read(truth, file)) else {
+            continue;
+        };
+        counts.add(&parts(file.len(), &real), &parts(file.len(), &found));
+    }
+    Against {
+        precision: counts.precision(),
+        recall: counts.recall(),
+        f1: counts.f1(),
+        exact: counts.exact_share(),
+        counts,
+    }
+}
+
+/// The files of a format that was written.
+struct Sets {
+    truth: Library,
+    seen: Set,
+    held: Set,
+    wrong: Set,
+}
+
+fn files_of(out: &Path, battery: Battery, format: &str) -> Result<Sets, String> {
+    let (here, store) = (root(out, battery).join(format), store_of(out, battery));
+    let truth = here.join("truth.bin");
+    let bytes = fs::read(&truth).map_err(|error| format!("{}: {error}", truth.display()))?;
+    let truth = model::store::parse(&bytes).map_err(|error| format!("{format}: {error}"))?;
+    let set = |name: &str| Set::read(&here.join(name), None, &store);
+    Ok(Sets {
+        truth,
+        seen: set("seen.tsv")?,
+        held: set("held.tsv")?,
+        wrong: set("wrong.tsv")?,
+    })
+}
+
+/// One search on the first files seen of a format, measured.
+fn run_of(files: &Sets, seen: usize, reach: &Reach) -> Result<Run, String> {
+    let all = files.seen.bytes();
+    let seen_files = all.get(..seen).ok_or(format!(
+        "{} files are seen, and {seen} are asked for",
+        all.len()
+    ))?;
+    let (held, wrong) = (files.held.bytes(), files.wrong.bytes());
+    let Searched {
+        best,
+        is_null,
+        stopped,
+        verified,
+        possible,
+    } = searched(seen_files, reach)?;
+    let truth = parser(&files.truth).map_err(|why| why.to_string())?;
+    let candidate = parser(&best).map_err(|why| why.to_string())?;
+    Ok(Run {
+        seen,
+        stopped: stopped.into(),
+        verified,
+        possible,
+        is_null,
+        outline: trame_search::outline(&best),
+        candidate: measured(&best, &candidate, seen_files, &held, &wrong),
+        boundaries: against(&truth, &candidate, &held),
+        truth: measured(&files.truth, &truth, seen_files, &held, &wrong),
+    })
+}
+
+/// One search on files of no format.
+fn none_of(
+    out: &Path,
+    battery: Battery,
+    sort: none::Sort,
+    reach: &Reach,
+) -> Result<OfNone, String> {
+    let manifest = root(out, battery)
+        .join("none")
+        .join(format!("{}.tsv", sort.name()));
+    let set = Set::read(&manifest, Some(NONE_SEEN), &store_of(out, battery))?;
+    let seen = set.bytes();
+    let found = searched(&seen, reach)?;
+    let files = Files {
+        seen: &seen,
+        held: &[],
+    };
+    let score = trame_score::score_on(&found.best, &files, NonZero::<usize>::MIN).ok();
+    let bits = score.map(|score| (score.data_bits + score.description_bits, score.null_bits));
+    Ok(OfNone {
+        sort: sort.name().into(),
+        seen: NONE_SEEN,
+        stopped: found.stopped.into(),
+        verified: found.verified,
+        is_null: found.is_null,
+        outline: (!found.is_null).then(|| trame_search::outline(&found.best)),
+        saved_seen: bits.and_then(|(bits, null)| saved(bits, null)),
+    })
+}
+
+/// The formats that were written, as their list names them: name, family
+/// and level.
+pub fn formats(out: &Path, battery: Battery) -> Result<Vec<(String, String, u8)>, String> {
+    let list = root(out, battery).join("formats.tsv");
+    let text = fs::read_to_string(&list).map_err(|error| format!("{}: {error}", list.display()))?;
+    let mut lines = text.lines();
+    if lines.next() != Some(FORMATS) {
+        return Err(format!("{}: not a list of formats", list.display()));
+    }
+    let one = |line: &str| {
+        let mut cells = line.split('\t');
+        let (name, family, level) = (cells.next()?, cells.next()?, cells.next()?);
+        Some((name.to_string(), family.to_string(), level.parse().ok()?))
+    };
+    let formats: Option<Vec<_>> = lines.map(one).collect();
+    formats.ok_or(format!("{}: not a list of formats", list.display()))
+}
+
+/// What one piece of work of a run gives.
+enum Done {
+    Run(usize, Run),
+    None(OfNone),
+}
+
+/// Runs the search on a battery that was written under `out`, and measures
+/// it.
+pub fn run(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, String> {
+    let mut formats = formats(out, battery)?;
+    if let Some(only) = &asked.only {
+        formats.retain(|(name, ..)| name == only);
+        if formats.is_empty() {
+            return Err(format!("{only}: no such format was written"));
+        }
+    }
+    // Each search has one thread, and as many run together as are asked.
+    let reach = Reach {
+        budget: asked.budget,
+        threads: NonZero::<usize>::MIN,
+    };
+    let mut of: Vec<Of> = Vec::new();
+    for (name, family, level) in &formats {
+        let files = files_of(out, battery, name)?;
+        of.push(Of {
+            format: name.clone(),
+            family: family.clone(),
+            level: *level,
+            held: files.held.files.len(),
+            wrong: files.wrong.files.len(),
+            runs: Vec::new(),
+        });
+    }
+    let mut work: Vec<(usize, Option<none::Sort>)> = Vec::new();
+    for format in 0..formats.len() {
+        work.extend(asked.seen.iter().map(|_| (format, None)));
+    }
+    if asked.only.is_none() {
+        work.extend(none::Sort::ALL.into_iter().map(|sort| (0, Some(sort))));
+    }
+    let count_of = |at: usize| asked.seen[at % asked.seen.len().max(1)];
+    let one = |at: usize| -> Result<Done, String> {
+        match work[at] {
+            (_, Some(sort)) => Ok(Done::None(none_of(out, battery, sort, &reach)?)),
+            (format, None) => {
+                let name = &formats[format].0;
+                let files = files_of(out, battery, name)?;
+                let run = run_of(&files, count_of(at), &reach);
+                Ok(Done::Run(
+                    format,
+                    run.map_err(|why| format!("{name}: {why}"))?,
+                ))
+            }
+        }
+    };
+    let (mut none, mut failed) = (Vec::new(), None);
+    batch::in_order(work.len(), asked.jobs, one, |_, done| {
+        match done {
+            Ok(Done::Run(format, run)) => of[format].runs.push(run),
+            Ok(Done::None(one)) => none.push(one),
+            Err(why) => {
+                failed = Some(why);
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    if let Some(why) = failed {
+        return Err(why);
+    }
+    Ok(Document {
+        battery: battery.name().into(),
+        sealed_opened: battery == Battery::Sealed,
+        budget: asked.budget,
+        each: each(),
+        time_limit_seconds: TIME_LIMIT.as_secs(),
+        seen: asked.seen.clone(),
+        means: means(&of),
+        formats: of,
+        none,
+    })
+}
+
+/// The mean of some numbers: none of no number.
+pub fn mean(all: &[f64]) -> Option<f64> {
+    (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
+}
+
+/// The means of the runs by family and by count of files seen, the
+/// families in the order of the formats.
+pub fn means(formats: &[Of]) -> Vec<Mean> {
+    let mut families: Vec<&str> = Vec::new();
+    for of in formats {
+        if !families.contains(&of.family.as_str()) {
+            families.push(&of.family);
+        }
+    }
+    let mut counts: Vec<usize> = formats
+        .iter()
+        .flat_map(|of| of.runs.iter().map(|run| run.seen))
+        .collect();
+    counts.sort_unstable();
+    counts.dedup();
+    let mut means = Vec::new();
+    for family in families {
+        for seen in &counts {
+            let runs: Vec<(&Of, &Run)> = formats
+                .iter()
+                .filter(|of| of.family == family)
+                .flat_map(|of| of.runs.iter().map(move |run| (of, run)))
+                .filter(|(_, run)| run.seen == *seen)
+                .collect();
+            if runs.is_empty() {
+                continue;
+            }
+            let share = |part: usize, of: usize| match of {
+                0 => 1.0,
+                of => part as f64 / of as f64,
+            };
+            let over = |value: &dyn Fn(&Of, &Run) -> Option<f64>| -> Vec<f64> {
+                runs.iter().filter_map(|(of, run)| value(of, run)).collect()
+            };
+            let of_all =
+                |value: &dyn Fn(&Of, &Run) -> Option<f64>| mean(&over(value)).unwrap_or(0.0);
+            means.push(Mean {
+                family: family.into(),
+                seen: *seen,
+                formats: runs.len(),
+                held_read: of_all(&|of, run| Some(share(run.candidate.held_read, of.held))),
+                wrong_refused: of_all(&|of, run| {
+                    Some(share(run.candidate.wrong_refused, of.wrong))
+                }),
+                saved_seen: of_all(&|_, run| run.candidate.saved_seen),
+                saved_held: mean(&over(&|_, run| {
+                    run.candidate
+                        .saved_held
+                        .filter(|_| run.candidate.held_read > 0)
+                })),
+                truth_saved_seen: of_all(&|_, run| run.truth.saved_seen),
+                truth_saved_held: of_all(&|_, run| run.truth.saved_held),
+                precision: of_all(&|_, run| Some(run.boundaries.precision)),
+                recall: of_all(&|_, run| Some(run.boundaries.recall)),
+                f1: of_all(&|_, run| Some(run.boundaries.f1)),
+                exact: of_all(&|_, run| Some(run.boundaries.exact)),
+            });
+        }
+    }
+    means
+}
+
+/// A share as so many in a hundred, or a dash for none.
+fn percent(share: Option<f64>) -> String {
+    share.map_or_else(|| "-".into(), |share| format!("{:.1}", 100.0 * share))
+}
+
+impl Document {
+    /// The document as a table for people: a line for each format and
+    /// count of files seen, the means by family, and the files of no
+    /// format.
+    pub fn table(&self) -> String {
+        let mut text = String::new();
+        if self.sealed_opened {
+            let _ = writeln!(text, "The sealed battery was opened.\n");
+        }
+        let _ = writeln!(
+            text,
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. The boundaries are counted on the held files that the candidate reads.\n",
+            self.battery, self.budget, self.each, self.time_limit_seconds
+        );
+        let head = "Seen | Held read | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact | Wrong refused";
+        let rule = "---|---|---|---|---|---|---|---|---|---|---";
+        let _ = writeln!(
+            text,
+            "| Format | {head} | Truth refuses | Best is null | Stopped by |"
+        );
+        let _ = writeln!(text, "|---|{rule}|---|---|---|");
+        for of in &self.formats {
+            for run in &of.runs {
+                let (found, truth, edges) = (&run.candidate, &run.truth, &run.boundaries);
+                let _ = writeln!(
+                    text,
+                    "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {}/{} | {} | {} |",
+                    of.format,
+                    run.seen,
+                    found.held_read,
+                    of.held,
+                    percent(found.saved_seen),
+                    percent(found.saved_held.filter(|_| found.held_read > 0)),
+                    percent(truth.saved_seen),
+                    percent(truth.saved_held),
+                    percent(Some(edges.precision)),
+                    percent(Some(edges.recall)),
+                    percent(Some(edges.f1)),
+                    percent(Some(edges.exact)),
+                    found.wrong_refused,
+                    of.wrong,
+                    truth.wrong_refused,
+                    of.wrong,
+                    if run.is_null { "yes" } else { "no" },
+                    run.stopped,
+                );
+            }
+        }
+        let _ = writeln!(text, "\nMeans by family:\n");
+        let _ = writeln!(text, "| Family | Formats | {head} |");
+        let _ = writeln!(text, "|---|---|{rule}|");
+        for mean in &self.means {
+            let _ = writeln!(
+                text,
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                mean.family,
+                mean.formats,
+                mean.seen,
+                percent(Some(mean.held_read)),
+                percent(Some(mean.saved_seen)),
+                percent(mean.saved_held),
+                percent(Some(mean.truth_saved_seen)),
+                percent(Some(mean.truth_saved_held)),
+                percent(Some(mean.precision)),
+                percent(Some(mean.recall)),
+                percent(Some(mean.f1)),
+                percent(Some(mean.exact)),
+                percent(Some(mean.wrong_refused)),
+            );
+        }
+        if !self.none.is_empty() {
+            let _ = writeln!(text, "\nFiles of no format:\n");
+            let _ = writeln!(
+                text,
+                "| Sort | Seen | Best is null | Saved, seen | Stopped by | False structure |"
+            );
+            let _ = writeln!(text, "|---|---|---|---|---|---|");
+        }
+        for one in &self.none {
+            let outline = one.outline.as_deref().unwrap_or("");
+            let _ = writeln!(
+                text,
+                "| {} | {} | {} | {} | {} | {} |",
+                one.sort,
+                one.seen,
+                if one.is_null { "yes" } else { "no" },
+                percent(one.saved_seen),
+                one.stopped,
+                outline.trim_end().replace('\n', "; ").replace('|', "\\|"),
+            );
+        }
+        text
+    }
+}

@@ -4,6 +4,9 @@
 //! ```sh
 //! battery list [--battery development|sealed] [--only NAME] [--files N]
 //! battery write OUT [--battery development|sealed] [--only NAME]
+//! battery run OUT [--battery development|sealed] [--only NAME]
+//!     [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
+//! battery table < DOCUMENT
 //! ```
 //!
 //! `list` prints the table of the formats. With `--files N` it draws the
@@ -16,20 +19,38 @@
 //! byte and its wrong files, and the files of no format. The same call
 //! writes the same bytes.
 //!
-//! The sealed battery is drawn and written only when it is asked for by
-//! name, and a line of the output then says that it was opened.
+//! `run` reads a battery that was written under `OUT`, runs the search on
+//! the first files seen of each format, for each count that is asked, and
+//! measures its best candidate with the truth beside it: the held files
+//! read, the bits saved of the null description, the boundaries against
+//! those of the truth, the wrong files refused; then, on the files of no
+//! format, whether the search finds nothing. It prints one JSON document,
+//! or with `--table` the same as a table for people. `table` makes that
+//! table from a document on its standard input. Neither says anything of
+//! the time or of the machine.
+//!
+//! The sealed battery is drawn, written and measured only when it is asked
+//! for by name, and the output then says that it was opened.
 
 #![forbid(unsafe_code)]
 
+use std::io::Read;
+use std::num::NonZero;
 use std::path::Path;
 use std::process::ExitCode;
 
+use trame_bench::battery::run::{self, Document};
 use trame_bench::battery::table::{Battery, Entry};
 use trame_bench::battery::written;
 use trame_cli::batch;
 
 const USAGE: &str = "usage: battery list [--battery development|sealed] [--only NAME] [--files N]
-       battery write OUT [--battery development|sealed] [--only NAME]";
+       battery write OUT [--battery development|sealed] [--only NAME]
+       battery run OUT [--battery development|sealed] [--only NAME] [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
+       battery table < DOCUMENT";
+
+/// How many files a search sees when nothing says it.
+const SEEN: [usize; 4] = [1, 5, 20, 200];
 
 /// What a command line asks for.
 #[derive(Debug, Default)]
@@ -39,6 +60,10 @@ struct Asked {
     battery: Option<Battery>,
     only: Option<String>,
     files: usize,
+    seen: Option<Vec<usize>>,
+    budget: Option<usize>,
+    jobs: Option<NonZero<usize>>,
+    table: bool,
 }
 
 fn asked(args: &[String]) -> Result<Asked, String> {
@@ -62,6 +87,24 @@ fn asked(args: &[String]) -> Result<Asked, String> {
                 let count = count.parse();
                 asked.files = count.map_err(|_| "--files: not a number".to_string())?;
             }
+            "--seen" => {
+                let counts = value("--seen")?;
+                let counts: Result<Vec<usize>, _> = counts.split(',').map(str::parse).collect();
+                let counts = counts.map_err(|_| "--seen: not counts between commas".to_string())?;
+                if counts.is_empty() || counts.contains(&0) {
+                    return Err("--seen: a search sees a file at least".into());
+                }
+                asked.seen = Some(counts);
+            }
+            "--budget" => {
+                let budget = value("--budget")?.parse();
+                asked.budget = Some(budget.map_err(|_| "--budget: not a number".to_string())?);
+            }
+            "--jobs" => {
+                let jobs = value("--jobs")?.parse();
+                asked.jobs = Some(jobs.map_err(|_| "--jobs: not a number above zero".to_string())?);
+            }
+            "--table" => asked.table = true,
             option if option.starts_with("--") => return Err(format!("{option}: no such option")),
             _ => plain.push(arg.clone()),
         }
@@ -132,6 +175,11 @@ fn list(battery: Battery, only: Option<&str>, files: usize) -> String {
     lines.join("\n") + "\n"
 }
 
+fn json(document: &Document) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
+    Ok(text + "\n")
+}
+
 fn run(args: &[String]) -> Result<String, String> {
     let asked = asked(args)?;
     let battery = asked.battery.unwrap_or(Battery::Development);
@@ -141,6 +189,29 @@ fn run(args: &[String]) -> Result<String, String> {
         ("write", Some(out)) => {
             let written = written::write(Path::new(out), battery, only, batch::cores())?;
             Ok(written.told(battery))
+        }
+        ("run", Some(out)) => {
+            let how = run::Asked {
+                seen: asked.seen.unwrap_or_else(|| SEEN.to_vec()),
+                budget: asked
+                    .budget
+                    .unwrap_or(trame_search::Limits::default().budget),
+                jobs: asked.jobs.unwrap_or_else(batch::cores),
+                only: asked.only.clone(),
+            };
+            let document = run::run(Path::new(out), battery, &how)?;
+            match asked.table {
+                true => Ok(document.table()),
+                false => json(&document),
+            }
+        }
+        ("table", None) => {
+            let mut text = String::new();
+            let read = std::io::stdin().read_to_string(&mut text);
+            read.map_err(|error| format!("standard input: {error}"))?;
+            let document: Document =
+                serde_json::from_str(&text).map_err(|error| format!("not a document: {error}"))?;
+            Ok(document.table())
         }
         _ => Err(USAGE.to_string()),
     }

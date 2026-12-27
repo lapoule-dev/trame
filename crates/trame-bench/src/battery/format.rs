@@ -189,6 +189,36 @@ pub fn described(
     Ok((truth, written))
 }
 
+/// What paid the bytes of a file under a description, when it reads the
+/// file to its last byte and the file is written again to the same bytes,
+/// with all that the description reads at a position. The scorer holds a
+/// file to be possible when something at a position could not be read and
+/// was left out: here that file is not read.
+pub fn read(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
+    let leaves = trame_score::leaves_parser(parser, file);
+    let leaves = leaves.map_err(|why| why.to_string())?;
+    let parsed = parser.fields(file).map_err(|why| why.to_string())?;
+    let left_out = parsed.map(|parsed| parser.left_out(&parsed));
+    match left_out.unwrap_or_default().first() {
+        Some(left_out) => Err(format!("left out: {left_out}")),
+        None => Ok(leaves),
+    }
+}
+
+/// Whether a description refuses a file: it does not read it ([`read`]),
+/// or something that it states of it does not hold, as a checksum.
+pub fn refuses(parser: &Parser, file: &[u8]) -> bool {
+    if read(parser, file).is_err() {
+        return true;
+    }
+    match parser.fields(file) {
+        Ok(Some(parsed)) => parser
+            .unheld(file, &parsed)
+            .map_or(true, |unheld| !unheld.is_empty()),
+        _ => true,
+    }
+}
+
 /// A parser that the reference engine runs, or why the description gives
 /// none.
 pub fn parser(library: &Library) -> Result<Parser, Bound> {
@@ -324,21 +354,10 @@ impl Format {
         self.drawn(index, 0)
     }
 
-    /// What paid the bytes of a file under the truth, when the truth reads
-    /// it to its last byte and it is written again to the same bytes, with
-    /// all that it reads at a position. The scorer holds a file to be
-    /// possible when something at a position could not be read and was
-    /// left out: here that file is not one of the format.
+    /// What paid the bytes of a file under the truth ([`read`]): a file of
+    /// which it is an error is not one of the format.
     pub fn leaves(&self, file: &[u8]) -> Result<Vec<Leaf>, Fault> {
-        let leaves = trame_score::leaves_parser(&self.reader, file);
-        let leaves = leaves.map_err(|why| Fault::NotPossible(why.to_string()))?;
-        let parsed = self.reader.fields(file);
-        let parsed = parsed.map_err(|why| Fault::NotPossible(why.to_string()))?;
-        let left_out = parsed.map(|parsed| self.reader.left_out(&parsed));
-        match left_out.unwrap_or_default().first() {
-            Some(left_out) => Err(Fault::NotPossible(format!("left out: {left_out}"))),
-            None => Ok(leaves),
-        }
+        read(&self.reader, file).map_err(Fault::NotPossible)
     }
 
     /// The first files of the format, each with what paid its bytes, drawn
