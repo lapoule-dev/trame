@@ -40,6 +40,7 @@ use std::collections::BTreeMap;
 
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
+use trame_score::fit::{Fit, Tail};
 
 use crate::moves::{Bound, Change, Draft, Kind, MAX_CUT, Move, Reached, Seen};
 use crate::outline::Signed;
@@ -230,6 +231,33 @@ fn after(seen: &Seen, from: usize, chain: &Chain, walks: &Walks) -> f64 {
     bits + before.bits() + bodies.bits() + rests.bits()
 }
 
+/// What a chain determines of the bytes that its views read, in bits: each
+/// length is one of the values for which its body fits in what is left of
+/// the view. When the records go to the end, it leaves nothing after it, or
+/// as much as a record without a body takes ([`trame_score::fit`]).
+///
+/// It is summed over every record of every view: a repetition inside a file
+/// counts at each place where it is. A view is the whole stream that its
+/// records are read in, or goes to the end of it.
+fn determines(seen: &Seen, chain: &Chain, walks: &Walks) -> f64 {
+    let width = 8 * chain.length.size() as u32;
+    let sizes = (1, -i128::from(chain.counted));
+    let Some(fit) = Fit::sizes(width, false, sizes, 1) else {
+        return 0.0;
+    };
+    let tail = match chain.until {
+        Some(_) => Tail::Any,
+        None => Tail::Rounds((chain.tag + chain.length.size()) as u64),
+    };
+    let views = seen.leaf.views.iter().zip(&walks.records);
+    let of_view = |(view, records): (&View, &Vec<Record>)| {
+        let left = |record: &Record| (view.bytes.len() - record.body.0) as u64;
+        let bits = |record: &Record| f64::from(width) - fit.free_bits(left(record), tail);
+        read(records, chain).iter().map(bits).sum::<f64>()
+    };
+    views.map(of_view).sum()
+}
+
 /// The surprise of the walks of a chain, in bits: the sum, over the views,
 /// of `-log2` of the chance that a walk over bytes that have no such
 /// structure ends as the walk of the view does.
@@ -327,7 +355,7 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                     words: words(from, &chain),
                     change: Change::Parts(parts(from, &chain)),
                     after: after(seen, from, &chain, &walks),
-                    determines: 0.0,
+                    determines: determines(seen, &chain, &walks),
                     claims: Some(Kind::Chain),
                     signed: Signed::default(),
                     shown: Some(surprise(seen, &chain, &walks)),
@@ -363,6 +391,7 @@ mod tests {
             tag: None,
             cases: 0,
             context: crate::views::Context::default(),
+            determined: 0.0,
             views: files.iter().enumerate().map(view).collect(),
         }
     }

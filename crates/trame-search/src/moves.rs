@@ -360,9 +360,16 @@ pub(crate) struct Draft {
     /// The bits that the bytes of the leaf would take, under the code that
     /// learns.
     pub after: f64,
-    /// The bits of the bytes of the leaf, over all its views, that the
-    /// description would determine: those that it would give of each view
-    /// without the message. It determines nothing of a leaf as it is.
+    /// The bits, over all the views, that the description would determine
+    /// of the leaf and of the fields before it that the change speaks of,
+    /// and that it does not determine of the fields before it as they are.
+    /// What it determines of the leaf already ([`Leaf::determined`]) is
+    /// taken off apart.
+    ///
+    /// What the change does to the other numbers of the sequence is not
+    /// counted: a number that sizes something before the leaf has a few
+    /// values fewer that fit when the fields after it take more bytes at
+    /// least. The scorer counts it, and the estimate is a little less.
     pub determines: f64,
     /// The kind of its claim, when it claims of every file something that
     /// a file never seen may not have.
@@ -721,7 +728,7 @@ fn of_leaf(
             kind,
             words: format!("{}: {}", leaf.path, draft.words),
             adds: Gains {
-                structure: draft.determines - grown,
+                structure: draft.determines - leaf.determined - grown,
                 compression: before - draft.after - grown,
             },
             library,
@@ -817,6 +824,8 @@ pub(crate) mod testing {
             is: Is::Number(Prim::from_name("u1").unwrap()),
             room: false,
             bytes: 1,
+            between: 0,
+            determined: 0.0,
             at: values.iter().map(|value| Some((*value, 0))).collect(),
         }
     }
@@ -848,6 +857,7 @@ pub(crate) mod testing {
                 ],
                 ..Context::default()
             },
+            determined: 0.0,
             views: [0, 1].map(view).into(),
         }
     }
@@ -882,6 +892,7 @@ mod tests {
             tag: None,
             cases: 0,
             context: Context::default(),
+            determined: 0.0,
             views: views.iter().map(view).collect(),
         }
     }

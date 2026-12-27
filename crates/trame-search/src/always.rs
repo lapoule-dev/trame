@@ -104,6 +104,7 @@ mod tests {
             tag: None,
             cases: 0,
             context: crate::views::Context::default(),
+            determined: 0.0,
             views: files.iter().enumerate().map(view).collect(),
         }
     }

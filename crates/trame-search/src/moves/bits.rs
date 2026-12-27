@@ -141,6 +141,7 @@ mod tests {
                 row: MAX_BITS_ROW - 1,
                 ..Context::default()
             },
+            determined: 0.0,
             views: views.collect(),
         };
         let mut reached = Reached::default();

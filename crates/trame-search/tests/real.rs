@@ -69,24 +69,24 @@ fn what_real_files_all_start_with_is_found_as_their_signature() {
         return;
     };
     // The first twenty files of a set of one format, and a search that
-    // verifies two candidates.
+    // verifies the three best moves of the start for each code.
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/jpeg.tsv");
     let set = Set::read(&manifest, Some(20), &place).unwrap();
     let seen = set.bytes();
     let threads = NonZero::new(2).unwrap();
     let limits = Limits {
-        budget: 2,
+        budget: 6,
         threads,
         ..Limits::default()
     };
     let found = search(&seen, &[], &limits).unwrap();
-    // From the start, the first move that is verified is the one that adds
-    // most to the structure: a prefix that is a signature, which the twenty
-    // files show.
-    let first = &found.nodes[1];
+    // From the start, one of the moves that are verified for the structure
+    // is a prefix that is a signature, which the twenty files show.
+    let prefix = found.nodes.iter().find(|one| one.kind == "prefix");
+    let first = prefix.expect("what the files start with");
     assert_eq!(
-        (first.kind, first.verified_for, first.parent),
-        ("prefix", Some(Code::Structure), Some(0))
+        (first.verified_for, first.parent),
+        (Some(Code::Structure), Some(0))
     );
     let [signature] = &first.claims[..] else {
         panic!("{:?}", first.claims);

@@ -16,10 +16,12 @@ use trame_search::{Code, Found, Gains, Limits, Node, predicted_read, search, val
 /// of a last tag, then six bytes that are the same in every file, then
 /// bytes of any value.
 ///
-/// The records save many bits by what the coder learns, and claim once. The
-/// four bytes are a signature: they add few bits and risk nothing. The six
-/// bytes are not at an end of the file: they add more bits than the four,
-/// under both codes, and are a claim that a file never seen may break.
+/// The records save many bits by what the coder learns, determine a part of
+/// each of their lengths, and claim once. The four bytes are a signature:
+/// they add few bits and risk nothing. The six bytes are not at an end of
+/// the file: they add more bits than the four, under both codes, and are a
+/// claim that a file never seen may break. The two values of the bodies are
+/// too great to be lengths there.
 fn files(count: usize) -> Vec<Vec<u8>> {
     let mut random = Random::new(101);
     let file = |random: &mut Random| {
@@ -27,7 +29,7 @@ fn files(count: usize) -> Vec<Vec<u8>> {
         for _ in 0..16 + random.below(8) {
             let len = 90 + random.below(60);
             match random.below(2) {
-                0 => file.extend(record(0xa0, &random.among(&[0, 1], len))),
+                0 => file.extend(record(0xa0, &random.among(&[0xf0, 0xf1], len))),
                 _ => file.extend(record(0xa1, &random.bytes(len))),
             }
         }
@@ -205,19 +207,24 @@ fn a_claim_is_verified_though_as_many_moves_as_are_verified_gain_more() {
 fn each_code_has_its_turn_when_one_move_of_each_candidate_is_verified() {
     let seen = files(48);
     // One move of each candidate is verified, and four in all: the first
-    // for the structure, the next for the compression, and so on.
+    // for the structure, the next for the compression, and so on. The first
+    // determines a part of each length. On what is found then, the six bytes
+    // apart are worth more under the second code than the claim that they
+    // are always the same, which risks all that is saved.
     let found = searched(&seen, 4, 1, 1);
     let said = |node: &Node| (node.verified_for, node.parent, node.words.clone());
     let said: Vec<_> = found.nodes[1..].iter().map(said).collect();
     let (structure, compression) = (Some(Code::Structure), Some(Code::Compression));
     let bodies = BODIES.to_string();
-    let records = "null/f1: records of a tag of one byte, a length u2be and length - 2 bytes, \
-                   until the tag 0xee";
     let expected = [
-        (structure, Some(0), SIGNATURE.to_string()),
-        (compression, Some(1), records.to_string()),
-        (structure, Some(2), INSIDE.to_string()),
-        (compression, Some(3), bodies),
+        (structure, Some(0), RECORDS.to_string()),
+        (compression, Some(1), bodies),
+        (structure, Some(2), SIGNATURE.to_string()),
+        (
+            compression,
+            Some(3),
+            "null/f2: its first 6 bytes apart".into(),
+        ),
     ];
     assert_eq!(said, expected);
     assert_eq!(found.kept[0].id, 4);
@@ -256,14 +263,18 @@ fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
         assert_eq!(ledger.verified, budget as u64);
         assert_eq!(ledger.verified, ledger.possible + ledger.impossible);
         assert_eq!(ledger.verified, ledger.verified_for.values().sum::<u64>());
-        // What is proposed is a move: none is refused by the shapes, and
-        // those that are withheld are not among them.
+        // What is proposed is a move: those that are withheld are not among
+        // them, nor those that the shapes refuse, which are to cut bits out
+        // of a tag or of a length that a chain names.
         let by_move =
             |of: fn(&trame_search::Tried) -> u64| -> u64 { ledger.by_move.values().map(of).sum() };
         assert_eq!(by_move(|tried| tried.proposed), ledger.proposed);
         assert_eq!(by_move(|tried| tried.verified), ledger.verified);
         assert_eq!(by_move(|tried| tried.withheld), ledger.withheld);
-        assert_eq!((by_move(|tried| tried.refused), ledger.refused), (0, 0));
+        assert_eq!(by_move(|tried| tried.refused), ledger.refused);
+        assert_eq!(ledger.refused > 0, ledger.expanded > 1);
+        let of_bits = ledger.by_move.get("bits").map_or(0, |tried| tried.refused);
+        assert_eq!(of_bits, ledger.refused);
         assert_eq!(ledger.not_expanded, 0);
         assert!(ledger.why_not_expanded.is_empty());
         // Each candidate that is kept has its leaves: what the files show

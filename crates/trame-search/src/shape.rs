@@ -749,6 +749,41 @@ pub(crate) fn with_case(library: &Library, place: &Place, value: u64) -> Shaped 
     shaped(library, changed)
 }
 
+/// How many bytes a field takes at least in the stream of its sequence, as
+/// the scorer counts them to know what is left for a part that a number
+/// sizes ([`trame_score::fit`]): fixed bytes, a constant and a number their
+/// length, and nothing what may be absent, what is repeated, and bytes of
+/// any other size. Bits share the bytes of those before them.
+pub(crate) fn least(attr: &Attr) -> u64 {
+    if attr.cond.is_some() || attr.repeat.is_some() {
+        return 0;
+    }
+    match (&attr.extent, &attr.what) {
+        (
+            Some(Extent::Sized {
+                size: Size::Bytes(size),
+                ..
+            }),
+            _,
+        ) => literal(size).map_or(0, |size| u64::try_from(size).unwrap_or(0)),
+        (Some(Extent::Sized { .. } | Extent::Terminated(_)), _) => 0,
+        (None, What::Number(number)) => number.size() as u64,
+        (None, What::Magic(bytes)) => bytes.len() as u64,
+        (
+            None,
+            What::Bytes
+            | What::Str { .. }
+            | What::Bits { .. }
+            | What::User { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Switch(_)
+            | What::Opaque
+            | What::Text(_),
+        ) => 0,
+    }
+}
+
 /// How many cases the `switch-on` of a field has, that of no case aside.
 pub(crate) fn cases(attr: &Attr) -> usize {
     let keyed =
@@ -934,6 +969,11 @@ fn named_in(ty: &Type, at: &str) -> Result<Vec<String>, NoRule> {
         }
     }
     Ok(names)
+}
+
+/// Whether an expression names a field of its sequence.
+pub(crate) fn names(expr: &Expr, id: &str) -> bool {
+    a_name(expr) == Some(id) || expr.parts().into_iter().any(|part| names(part, id))
 }
 
 /// Whether an expression names the field of a place: one of its sequence,

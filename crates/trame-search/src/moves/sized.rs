@@ -14,12 +14,13 @@
 //! it made, whatever they are.
 
 use trame_core::expr::{BinOp, Expr};
+use trame_score::fit::{Fit, Tail, Takes};
 
 use crate::moves::before::{firsts, numbers};
 use crate::moves::{Bound, Change, Draft, Kind, Move, Reached, Seen};
 use crate::outline::Signed;
-use crate::shape;
-use crate::views::{Is, View};
+use crate::shape::{self, Reach};
+use crate::views::{Before, Is, View};
 
 /// What a number may be multiplied by to be a size.
 pub const TIMES: [u64; 4] = [1, 2, 4, 8];
@@ -46,6 +47,44 @@ impl Move for Engine {
     fn drafts(&self, seen: &Seen, _part: usize, reached: &mut Reached) -> Vec<Draft> {
         sized(seen, reached)
     }
+}
+
+/// What the description would determine more of the numbers before the
+/// leaf, in bits, all views together.
+///
+/// The number that sizes the part is, in each view, one of the values for
+/// which the part fits in what is left of the stream after it, with what
+/// the fields around the part take at least ([`trame_score::fit`]). Nothing
+/// more of a number that sizes something else already: the first thing that
+/// it sizes is what tells its values.
+///
+/// A number that sizes the leaf itself sizes nothing more once the leaf is
+/// two: what is left of the leaf is as many bytes as two numbers say. What
+/// was determined of it is lost.
+fn determines(seen: &Seen, before: &Before, (times, less): (u64, u64)) -> f64 {
+    let context = &seen.leaf.context;
+    let sizes_the_leaf = |one: &&Before| match &seen.leaf.reach {
+        Reach::Worked(size) => shape::names(size, &one.name),
+        Reach::ToEnd | Reach::Fixed(_) => false,
+    };
+    let sizing = context.before.iter().filter(sizes_the_leaf);
+    let lost: f64 = sizing.map(|one| one.determined).sum();
+    let width = before.is.width(before.bytes);
+    let sizes = (i128::from(times), -i128::from(less));
+    let sized = before.determined > 0.0 && !sizes_the_leaf(&before);
+    let Some(fit) = Fit::sizes(width, false, sizes, 1).filter(|_| !sized) else {
+        return -lost;
+    };
+    let least = |least: u64| Takes {
+        least,
+        ..Takes::UNKNOWN
+    };
+    let fit = fit.around(least(before.between), least(context.after));
+    let ends = before.at.iter().flatten().map(|at| at.1 + before.bytes);
+    let streams = context.streams.iter().map(|(start, len)| start + len);
+    let left = ends.zip(streams).map(|(from, to)| to.saturating_sub(from));
+    let bits = left.map(|left| f64::from(width) - fit.free_bits(left as u64, Tail::Any));
+    bits.sum::<f64>() - lost
 }
 
 /// The first `a * N + b` bytes of the leaf, as a leaf of their own: the
@@ -120,7 +159,7 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                         number: number.change(),
                     },
                     after: counts.bits() + seen.bits_without(&counts) + number.more,
-                    determines: 0.0,
+                    determines: determines(seen, before, (times, less)),
                     claims: Some(Kind::Sized),
                     signed: Signed::default(),
                     shown: None,

@@ -4,16 +4,17 @@
 //! comes what is around it: the stream that holds each view, where its
 //! sequence starts, and what the fields read before it are worth there.
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::num::NonZero;
 use std::ops::ControlFlow;
-
-use std::fmt;
 
 use trame_cli::{Engine, Parser, batch};
 use trame_core::lower::Reading;
 use trame_core::model::{Attr, Extent, Library, Number, Type, What};
 use trame_core::plan::Parsed;
 use trame_core::prim::{Kind, Order, Prim};
+use trame_score::Score;
 use trame_score::code::counted_bits;
 
 use crate::shape::{self, NoRule, Place, Reach, TAG, cases, has_room, reach, type_at};
@@ -213,6 +214,12 @@ pub struct Before {
     pub room: bool,
     /// How many bytes it is read from.
     pub bytes: usize,
+    /// How many bytes the fields between it and the leaf take at least.
+    pub between: u64,
+    /// The bits that the description determines of it already
+    /// ([`determined`]): more than none when it sizes something, or has to
+    /// be worth something.
+    pub determined: f64,
     /// For each view of the leaf, what it is worth there, its bytes read
     /// the first highest, and where it starts in the file. Nothing where it
     /// was not read, or not from the file.
@@ -238,6 +245,10 @@ pub struct Leaf<'f> {
     pub cases: usize,
     /// What it is, and what is around it.
     pub context: Context,
+    /// The bits of its views that the description determines already
+    /// ([`determined`]): more than none for a number that says how far
+    /// something after it goes.
+    pub determined: f64,
     /// In the order of the files, and of the walk in each.
     pub views: Vec<View<'f>>,
 }
@@ -257,6 +268,8 @@ pub struct Context {
     /// The fields read before it in its sequence that a size or a case may
     /// depend on, the nearest [`MAX_BEFORE`] at most, in their order.
     pub before: Vec<Before>,
+    /// How many bytes the fields after it in its sequence take at least.
+    pub after: u64,
     /// Whether it has more such fields before it than [`MAX_BEFORE`].
     pub more_before: bool,
     /// For each view, the stream that holds it: where the stream starts in
@@ -288,6 +301,39 @@ impl Leaf<'_> {
             .iter()
             .map(|view| self.context.is.value(view.bytes));
         values.collect()
+    }
+}
+
+/// What a description determines of each of its fields in the files seen,
+/// in bits, by the path of the field: those of which it determines
+/// something.
+pub type Determined = BTreeMap<String, f64>;
+
+/// What a description determines of its fields, by its score on the files.
+pub fn determined(score: &Score) -> Determined {
+    let mut all = Determined::new();
+    for field in &score.fields {
+        if field.determined_bits > 0.0 {
+            // Bits are a field of the plan for each place that they may
+            // take in their bytes.
+            *all.entry(field.path.clone()).or_default() += field.determined_bits;
+        }
+    }
+    all
+}
+
+/// Tells the leaves of a description what it determines of them, and of the
+/// fields before them. Until it is told, a leaf is taken as one of which
+/// nothing is determined: that is so of plain bytes, and of a number that
+/// sizes nothing.
+pub fn tell(leaves: &mut [Leaf], determined: &Determined) {
+    for leaf in leaves {
+        let types = leaf.path.rsplit_once('/').map_or("", |(types, _)| types);
+        for before in &mut leaf.context.before {
+            let path = format!("{types}/{}", before.name);
+            before.determined = determined.get(&path).copied().unwrap_or(0.0);
+        }
+        leaf.determined = determined.get(&leaf.path).copied().unwrap_or(0.0);
     }
 }
 
@@ -505,6 +551,8 @@ pub fn fields<'f>(
                         is,
                         room: other.cond.is_some(),
                         bytes: 0,
+                        between: ty.seq[at + 1..place.attr].iter().map(shape::least).sum(),
+                        determined: 0.0,
                         at: Vec::new(),
                     },
                 ));
@@ -521,6 +569,7 @@ pub fn fields<'f>(
             Is::Bytes | Is::Number(_) => place.attr + 1,
         };
         let row = back + ty.seq[after..].iter().take_while(bits).count();
+        let after = ty.seq[place.attr + 1..].iter().map(shape::least).sum();
         leaf_of[field] = Some(leaves.len());
         leaves.push((
             Leaf {
@@ -534,9 +583,11 @@ pub fn fields<'f>(
                     is,
                     on,
                     row,
+                    after,
                     more_before,
                     ..Context::default()
                 },
+                determined: 0.0,
                 views: Vec::new(),
             },
             before,

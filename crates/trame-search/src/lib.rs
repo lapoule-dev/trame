@@ -125,6 +125,7 @@ pub use always::Always;
 pub use moves::{Kind, Proposal, Proposed, Reached};
 pub use outline::{Signed, outline, outline_with};
 pub use shape::{NoRule, Place, Reach};
+use views::Determined;
 pub use views::NoLeaves;
 pub use worth::{Code, Gains, estimated_value, value};
 
@@ -343,6 +344,10 @@ pub struct Node {
     /// The ends of the file where it claims a signature.
     #[serde(skip)]
     pub signed: Signed,
+    /// What it determines of its fields: a move that says more of a field
+    /// adds what it determines more.
+    #[serde(skip)]
+    determined: Determined,
     /// Whether it gains more under one of the two codes than the candidate
     /// it was made from.
     #[serde(skip)]
@@ -643,23 +648,26 @@ impl From<NoRule> for Failed {
     }
 }
 
-/// The leaves of a candidate that is taken to be expanded. Nothing when it
-/// has none on these files, which the ledger counts, with the reason: the
-/// description gives no parser, or a file is not read.
+/// The leaves of a candidate that is taken to be expanded, told what it
+/// determines of them. Nothing when it has none on these files, which the
+/// ledger counts, with the reason: the description gives no parser, or a
+/// file is not read.
 ///
 /// # Errors
 ///
 /// When the candidate says something that the search has no rule for.
 fn to_expand<'f>(
     library: &Library,
+    determined: &Determined,
     seen: &[&'f [u8]],
     threads: NonZero<usize>,
     ledger: &mut Ledger,
 ) -> Result<Option<Vec<views::Leaf<'f>>>, NoRule> {
-    let leaves = found(
+    let mut leaves = found(
         views::fields(library, seen, threads),
         &mut ledger.why_not_expanded,
     )?;
+    views::tell(leaves.as_deref_mut().unwrap_or_default(), determined);
     ledger.not_expanded += u64::from(leaves.is_none());
     Ok(leaves)
 }
@@ -762,6 +770,7 @@ fn search_by(
         estimated_value_bits: 0.0,
         gains: Gains::of(&null),
         value_bits: value(predicted, Gains::of(&null)),
+        determined: views::determined(&null),
         score: slim(&null),
         order: 0,
         expanded: false,
@@ -789,7 +798,8 @@ fn search_by(
         nodes[next].expanded = true;
         ledger.expanded += 1;
         let library = nodes[next].library.clone();
-        let Some(leaves) = to_expand(&library, seen, threads, &mut ledger)? else {
+        let determined = &nodes[next].determined;
+        let Some(leaves) = to_expand(&library, determined, seen, threads, &mut ledger)? else {
             continue;
         };
         let proposed = moves::proposals(&library, &leaves, &sums, threads)?;
@@ -850,6 +860,7 @@ fn search_by(
                         verified_for: Some(code),
                         estimated: proposal.adds,
                         estimated_value_bits: estimated,
+                        determined: views::determined(&score),
                         score: slim(&score),
                         order: ledger.verified as usize,
                         expanded: false,
@@ -953,6 +964,7 @@ mod tests {
             estimated: Gains::default(),
             estimated_value_bits: 0.0,
             score: json!({"description_bits": 10.0 * id as f64}),
+            determined: Determined::new(),
             order: id,
             expanded: false,
             claims: Vec::new(),
@@ -1333,7 +1345,7 @@ mod tests {
         // It stops when it takes the candidate to expand it, and counts
         // it nowhere.
         let mut ledger = Ledger::default();
-        let leaves = to_expand(&start, &seen, one, &mut ledger);
+        let leaves = to_expand(&start, &Determined::new(), &seen, one, &mut ledger);
         assert_eq!(leaves.err(), Some(no_rule.clone()));
         assert_eq!(ledger.not_expanded, 0);
         assert_eq!(
@@ -1377,7 +1389,13 @@ mod tests {
         // A candidate that does not read the files has no leaves to
         // expand: it is counted with the reason, and is no error.
         let mut ledger = Ledger::default();
-        let leaves = to_expand(&start, &seen, limits.threads, &mut ledger);
+        let leaves = to_expand(
+            &start,
+            &Determined::new(),
+            &seen,
+            limits.threads,
+            &mut ledger,
+        );
         assert_eq!(leaves.map(|leaves| leaves.is_none()), Ok(true));
         assert_eq!(ledger.not_expanded, 1);
         assert_eq!(ledger.why_not_expanded, BTreeMap::from([("not read", 1)]));
@@ -1388,12 +1406,24 @@ mod tests {
             on: trame_core::expr::Expr::Name("nowhere".into()),
             cases: vec![(None, trame_core::model::What::Bytes)],
         });
-        let leaves = to_expand(&unknown, &seen, limits.threads, &mut ledger);
+        let leaves = to_expand(
+            &unknown,
+            &Determined::new(),
+            &seen,
+            limits.threads,
+            &mut ledger,
+        );
         assert_eq!(leaves.map(|leaves| leaves.is_none()), Ok(true));
         let why = BTreeMap::from([("no parser", 1), ("not read", 1)]);
         assert_eq!((ledger.not_expanded, &ledger.why_not_expanded), (2, &why));
         // One that reads them has its leaves.
-        let leaves = to_expand(&self::start(), &seen, limits.threads, &mut ledger);
+        let leaves = to_expand(
+            &self::start(),
+            &Determined::new(),
+            &seen,
+            limits.threads,
+            &mut ledger,
+        );
         let leaves = leaves.unwrap().expect("leaves");
         assert_eq!((leaves.len(), ledger.not_expanded), (1, 2));
         assert_eq!(ledger.why_not_expanded, why);
