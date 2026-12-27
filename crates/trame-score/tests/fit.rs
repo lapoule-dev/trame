@@ -2,8 +2,6 @@
 //! what is left of its stream: what a chain of records determines, record
 //! by record.
 
-use std::cell::Cell;
-
 use trame_cli::{Engine, Parser};
 use trame_core::model::Library;
 use trame_score::fit::{Fit, Tail, Takes};
@@ -596,11 +594,79 @@ seq:
     assert!(Fit::sizes(0, false, (1, 0), 1).is_none());
 }
 
+/// How many bytes the fields around what a number sizes take is counted by
+/// what they may take, and no less: a value that is left out would be read
+/// all the same.
 #[test]
-fn bytes_drawn_at_random_have_no_evidence_as_a_chain() {
-    // A length of one byte: some of these files are chains by chance, the
-    // shorter the more often, and what is determined of them is far below
-    // what the description costs.
+fn what_other_fields_may_take_is_left_to_them() {
+    let sized = "  - {id: n, type: u1}\n  - {id: body, size: n}\n";
+    let rest = "  - {id: rest, size-eos: true}\n";
+    let sub = "types:\n  sub:\n    seq:\n      - {id: x, type: u1}\n";
+    let cases = [
+        // One that is there for some files only: at least nothing.
+        (
+            format!("{sized}  - {{id: x, type: u1, if: n > 1}}\n{rest}"),
+            "",
+        ),
+        (format!("{sized}  - {{id: x, type: u1, if: n > 1}}\n"), ""),
+        // Bits that share a byte: at least nothing, each.
+        (
+            format!("{sized}  - {{id: a, type: b4}}\n  - {{id: b, type: b4}}\n{rest}"),
+            "",
+        ),
+        (
+            format!("{sized}  - {{id: a, type: b4}}\n  - {{id: b, type: b4}}\n"),
+            "",
+        ),
+        // A structure whose size is told by what it reads.
+        (
+            format!("{sized}  - {{id: s, type: sub}}\n"),
+            "      - {id: y, type: u1, if: x > 9}\n",
+        ),
+        (
+            format!("{sized}  - {{id: s, type: sub}}\n"),
+            "      - {id: y, type: b4}\n      - {id: z, type: b4}\n",
+        ),
+        // Elements until one of them says so: any number of them.
+        (
+            format!("{sized}  - {{id: all, type: u1, repeat: until, repeat-until: _ > 99}}\n"),
+            "",
+        ),
+        (
+            format!("{sized}  - {{id: all, type: sub, repeat: eos}}\n"),
+            "",
+        ),
+        // As many as a field says, and so many.
+        (
+            format!("{sized}  - {{id: all, type: u1, repeat: expr, repeat-expr: n}}\n"),
+            "",
+        ),
+        (
+            format!("{sized}  - {{id: all, type: u1, repeat: expr, repeat-expr: 1}}\n"),
+            "",
+        ),
+    ];
+    for (fields, more) in cases {
+        let types = match more.is_empty() && !fields.contains("sub") {
+            true => "",
+            false => sub,
+        };
+        let library = library(&format!("meta: {{id: t}}\nseq:\n{fields}{types}{more}"));
+        for share in shares(&library, 256, 2)
+            .into_iter()
+            .chain(shares(&library, 12, 4))
+        {
+            assert!(share <= 1.0 + 1e-9, "{fields}: {share}");
+        }
+    }
+}
+
+/// Files with no structure, of a hundred bytes and more, as chains of
+/// records: some are chains by chance, and each length gives what it is
+/// worth among those that fit, counted here apart, and not a bit more.
+/// Chosen among all the files, those are no evidence.
+#[test]
+fn files_with_no_structure_that_are_chains_by_chance_have_what_chance_gives() {
     let description = library(
         "meta: {id: t}
 seq:
@@ -612,23 +678,65 @@ types:
       - {id: body, size: len}
 ",
     );
-    let read = Cell::new(0);
-    drawn(400, 32, |choices| {
-        let file: Vec<u8> = (0..1 + choices.below(3))
-            .map(|_| choices.below(256) as u8)
-            .collect();
-        // A length that fits by chance, to have some that are read.
-        let file = [vec![choices.below(8) as u8], file].concat();
-        let files = Files {
-            seen: &[&file],
-            held: &[],
-        };
-        if let Ok(score) = score(&description, &files) {
-            read.set(read.get() + 1);
-            assert!(score.structure.evidence_bits < 0.0, "{file:?}");
+    let parser = Parser::new(&description, Engine::Reference).expect("a parser");
+    // A step of a generator of 64 bits, whose top byte is taken.
+    let mut state = 7u64;
+    let mut random = || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 56) as u8
+    };
+    let files: Vec<Vec<u8>> = (0..40_000)
+        .map(|at| (0..100 + at % 200).map(|_| random()).collect())
+        .collect();
+    let slices: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+    let free = free_bits_parser(&parser, &slices).expect("a rule for everything");
+    // What the lengths of a chain determine: none that is more than what is
+    // left, and any other, since a record may take one byte.
+    let lengths = |file: &[u8]| {
+        let (mut at, mut determined) = (0, 0.0);
+        while at < file.len() {
+            let left = file.len() - at - 1;
+            determined += 8.0 - (left.min(255) as f64 + 1.0).log2();
+            at += 1 + usize::from(file[at]);
         }
-    });
-    assert!(read.get() > 10, "{}", read.get());
+        (at == file.len()).then_some(determined)
+    };
+    let mut read = Vec::new();
+    for (free, file) in free.iter().zip(&files) {
+        let determined = lengths(file);
+        assert_eq!(free.is_some(), determined.is_some());
+        if let (Some(free), Some(determined)) = (free, determined) {
+            close(8.0 * file.len() as f64 - free, determined);
+            read.push(determined);
+        }
+    }
+    // One in about 129 falls on the end.
+    assert!((200..450).contains(&read.len()), "{}", read.len());
+    // The bound: `2^determined` over all the files, nothing for one that is
+    // not read, is one at most in the mean.
+    let mean = read.iter().map(|determined| determined.exp2()).sum::<f64>() / files.len() as f64;
+    assert!(mean < 1.0, "{mean}");
+    // Those that are read, chosen among all, are no evidence.
+    let files = Files {
+        seen: &slices,
+        held: &[],
+    };
+    let score = score_where_read(&description, &files)
+        .expect("a score")
+        .score;
+    assert_eq!(score.files as usize, read.len());
+    assert!(
+        score.structure.determined_bits > 500.0,
+        "{}",
+        score.structure.determined_bits
+    );
+    assert!(
+        score.structure.evidence_bits < 0.0,
+        "{}",
+        score.structure.evidence_bits
+    );
 }
 
 #[test]
