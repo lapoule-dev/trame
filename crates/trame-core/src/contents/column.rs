@@ -1,7 +1,7 @@
 //! Numbers of one type that follow one another in the file.
 
 use super::{Kind, Node};
-use crate::prim::{Number, Prim};
+use crate::prim::{self, Number, Prim};
 
 /// The elements of a list that are numbers, as they are in the file: one
 /// after the other, of one type. They take no room but there.
@@ -44,6 +44,26 @@ impl<'c> Column<'c> {
     /// of two bytes with a sign, whatever the order of the bytes.
     pub fn numbers<T: Number>(self) -> Option<Vec<T>> {
         T::all(self.prim, self.bytes)
+    }
+
+    /// All of them when they are whole and 64 bits with a sign hold each.
+    pub(crate) fn wholes(self) -> Option<Vec<i64>> {
+        if self.prim.kind() == prim::Kind::Float {
+            return None;
+        }
+        let mut words = Vec::with_capacity(self.len());
+        self.prim
+            .read_column(self.bytes, self.prim.size(), 0, &mut words)?;
+        let all: Vec<i64> = words.into_iter().map(|word| word as i64).collect();
+        // One without a sign that is past them has the highest bit.
+        let is_past = self.prim.kind() == prim::Kind::Unsigned && all.iter().any(|one| *one < 0);
+        (!is_past).then_some(all)
+    }
+
+    /// All of them when they are floats.
+    pub(crate) fn floats(self) -> Option<Vec<f64>> {
+        let singles = |all: Vec<f32>| all.into_iter().map(f64::from).collect();
+        self.numbers().or_else(|| self.numbers().map(singles))
     }
 
     /// The number at a place, as any other value.

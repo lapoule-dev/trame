@@ -47,14 +47,14 @@ impl<'f> Original<'f> {
                         let named = (0..items.len()).map(|past| (next + past) % items.len());
                         let is_it = |step: &usize| items[*step].0 == field.name;
                         if let Some(step) = named.into_iter().find(is_it) {
-                            found(held[step], index);
+                            held.get(step).into_iter().for_each(|kid| found(kid, index));
                             next = step + 1;
                         }
                     }
                 }
                 Some(Put::List(items)) if spans.len() == items.len() => {
                     for (kid, index) in held.iter().zip(spans) {
-                        found(*kid, index);
+                        found(kid, index);
                     }
                 }
                 // Numbers that are one field.
@@ -65,7 +65,7 @@ impl<'f> Original<'f> {
                     let long = (all.end - all.start) / items.len() as u64;
                     for (index, kid) in held.iter().enumerate() {
                         let start = all.start + index as u64 * long;
-                        values[*kid as usize] = Some(start..start + long);
+                        values[kid as usize] = Some(start..start + long);
                     }
                 }
                 _ => {}

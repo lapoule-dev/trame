@@ -1,6 +1,8 @@
 //! The bytes of one field, from its value.
 
-use super::Put;
+use std::borrow::Cow;
+
+use super::{List, Put};
 use crate::contents::kept;
 use crate::encoding::Charset;
 use crate::lower::{Cut, Field, Lowered, Reading};
@@ -203,27 +205,53 @@ fn number(lowered: &Lowered, field: &Field, prim: Prim, value: &Put) -> Result<V
 /// The bytes of numbers that follow one another, at once. Nothing when one of
 /// them is told in another way than as a number, in digits of ten for a whole
 /// one, or does not fit: each by itself then says.
-pub(super) fn column<'p>(prim: Prim, values: impl Iterator<Item = &'p Put>) -> Option<Vec<u8>> {
+///
+/// Numbers that are kept as this type has them are those bytes.
+pub(super) fn column(prim: Prim, values: &List) -> Option<Cow<'_, [u8]>> {
     let mut bytes = Vec::new();
-    let written = match prim.kind() {
-        Kind::Float => {
+    let is_float = prim.kind() == Kind::Float;
+    if let Some((column, is_in_digits)) = values.numbers() {
+        let written = match (column.floats(), is_float) {
+            (Some(all), true) => {
+                // A value says that one is no number, and not which of these.
+                let is_same = column.prim() == prim && !all.iter().any(|one| one.is_nan());
+                if is_same {
+                    return Some(Cow::Borrowed(column.bytes()));
+                }
+                prim.write_floats(&all, &mut bytes)
+            }
+            (None, false) if column.prim() == prim => {
+                return Some(Cow::Borrowed(column.bytes()));
+            }
+            (None, false) => prim.write_wholes(&column.wholes()?, &mut bytes),
+            // In digits, one is the float next to it.
+            (None, true) if is_in_digits => {
+                let all = column.wholes()?.into_iter();
+                prim.write_floats(&all.map(|one| one as f64).collect::<Vec<_>>(), &mut bytes)
+            }
+            _ => return None,
+        };
+        return written.ok().map(|()| Cow::Owned(bytes));
+    }
+    let written = match is_float {
+        true => {
             let float = |value: &Put| match value {
                 Put::Float(number) => Some(*number),
                 value => value.written()?.parse().ok(),
             };
-            let all: Vec<f64> = values.map(float).collect::<Option<_>>()?;
+            let all: Vec<f64> = values.iter().map(float).collect::<Option<_>>()?;
             prim.write_floats(&all, &mut bytes)
         }
-        _ => {
+        false => {
             let whole = |value: &Put| match value {
                 Put::Int(number) => i64::try_from(*number).ok(),
                 value => value.written()?.parse().ok(),
             };
-            let all: Vec<i64> = values.map(whole).collect::<Option<_>>()?;
+            let all: Vec<i64> = values.iter().map(whole).collect::<Option<_>>()?;
             prim.write_wholes(&all, &mut bytes)
         }
     };
-    written.ok().map(|()| bytes)
+    written.ok().map(|()| Cow::Owned(bytes))
 }
 
 fn does_not_fit(number: i128, prim: Prim) -> String {

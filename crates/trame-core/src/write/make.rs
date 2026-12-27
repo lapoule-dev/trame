@@ -11,6 +11,7 @@
 //! it is, and a number that is not given is zero until what it says of the
 //! file, a size, a number of elements or a position, says otherwise.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -18,9 +19,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::beside::{Original, gaps, gathered};
-use super::given::{DEEPEST, Given};
+use super::given::{DEEPEST, Given, Together};
 use super::text::{self, Frame, Of, Types};
-use super::{Dropped, Gap, Left, Put, Refused, Rest, Run, Undo, Unsaid, Writer, leaf};
+use super::{Dropped, Gap, Left, List, Put, Refused, Rest, Run, Undo, Unsaid, Writer, leaf};
 use crate::computed::{At, FIRST, Known, Slot, Source, Values, most_work};
 use crate::expr::{Expr, Value};
 use crate::hash::Hash;
@@ -67,6 +68,7 @@ pub(super) struct Made {
     pub given: Vec<Option<At>>,
     /// The values that were given and that the description works out.
     pub computed: HashSet<At>,
+    pub together: Together,
     pub unsaid: Option<Unsaid>,
     pub dropped: Vec<Dropped>,
     /// What no value says, when it is looked for in another file.
@@ -1016,8 +1018,8 @@ impl<'m, 'a> Maker<'m, 'a> {
                     return self.at(holder, name, "the description has no such field");
                 }
                 _ => {
-                    let at = self.values.source().held(at)[index];
-                    self.computed.insert(at);
+                    let at = self.values.source().held(at).get(index);
+                    self.computed.extend(at);
                 }
             }
         }
@@ -1170,21 +1172,21 @@ impl<'m, 'a> Maker<'m, 'a> {
         if let Repeat::Times(times) = repeat {
             self.asks(cursor, deep, |values| _ = values.said(slot, times))?;
         }
-        let items: Vec<At> = match value.map(|at| (at, self.values.source().get(at))) {
-            Some((at, Some(Put::List(_)))) => self.values.source().held(at).to_vec(),
+        let count = match value.map(|at| self.values.source().get(at)) {
+            Some(Some(Put::List(items))) => items.len(),
             Some(_) => return self.no(holder, slot, "a list is asked for"),
             None => match repeat {
                 Repeat::Times(times) if self.number(slot, times) != Some(0) => {
                     return self.no(holder, slot, "it is not given");
                 }
                 // Its elements may say a number together.
-                Repeat::Until(_) if matches!(attr.what, What::User { .. }) => vec![At::MAX],
+                Repeat::Until(_) if matches!(attr.what, What::User { .. }) => 1,
                 Repeat::Until(_) => return self.no(holder, slot, "it is not given"),
-                _ => Vec::new(),
+                _ => 0,
             },
         };
         // What ends it is asked of an element.
-        if let (Repeat::Until(end), true) = (repeat, items.is_empty()) {
+        if let (Repeat::Until(end), 0) = (repeat, count) {
             let why = format!("it has one element at least, for which {end} holds");
             return self.no(holder, slot, why);
         }
@@ -1212,14 +1214,20 @@ impl<'m, 'a> Maker<'m, 'a> {
                     ..node
                 },
             );
-            self.numbers(each, &items, cursor, node)?;
+            if let Some(list) = value {
+                self.numbers(each, list, cursor, node)?;
+            }
             self.nodes[node].end = cursor.at;
             return Ok(());
         }
         let node = self.add(holder, node);
-        if value.is_none() && !items.is_empty() {
+        if value.is_none() && count > 0 {
             self.lists.push(node);
         }
+        let items: Vec<At> = match value {
+            Some(list) => self.values.source().held(list).iter().collect(),
+            None => vec![At::MAX; count],
+        };
         for (index, at) in items.into_iter().enumerate() {
             let at = Some(at).filter(|at| self.values.source().get(*at).is_some());
             self.one(slot.element(index), at, node, cursor, deep)?;
@@ -1241,23 +1249,26 @@ impl<'m, 'a> Maker<'m, 'a> {
     fn numbers(
         &mut self,
         each: u32,
-        items: &[At],
+        list: At,
         cursor: &mut Cursor,
         node: usize,
     ) -> Result<(), Refused> {
         let of = &self.writer.lowered.fields[each as usize];
-        if let Some(bytes) = self.column(&of.reading, items) {
+        let Some(Put::List(items)) = self.values.source().get(list) else {
+            return self.at(node, "", "a list is asked for");
+        };
+        if let Some(bytes) = self.column(&of.reading, list, items) {
             self.put(cursor.window, cursor.at, &bytes, None, node)?;
             cursor.at += bytes.len();
             return Ok(());
         }
-        for (index, at) in items.iter().enumerate() {
-            let given = self.values.source().get(*at).unwrap_or(&Put::Null);
+        for (index, given) in items.iter().enumerate() {
+            let at = self.values.source().held(list).get(index);
             let bytes = match leaf::fresh(self.writer.lowered, of, given, None) {
                 Ok(bytes) => bytes,
                 Err(why) => return self.at(node, &format!("[{index}]"), why),
             };
-            let bytes = self.spelled(Some(*at), bytes, false);
+            let bytes = self.spelled(at, bytes, false);
             self.put(cursor.window, cursor.at, &bytes, None, node)?;
             cursor.at += bytes.len();
         }
@@ -1266,19 +1277,16 @@ impl<'m, 'a> Maker<'m, 'a> {
 
     /// The bytes of all the elements of a column at once, when none of them is
     /// to be looked at by itself.
-    fn column(&self, each: &Reading, items: &[At]) -> Option<Vec<u8>> {
+    fn column<'l>(&self, each: &Reading, list: At, items: &'l List) -> Option<Cow<'l, [u8]>> {
         let Reading::Number(prim) = each else {
             return None;
         };
-        let is_spelled = |at: &At| {
-            let left = self.beside.get(at);
-            left.is_some_and(|left| left.spelled.is_some())
-        };
-        if self.original.is_some() || !self.beside.is_empty() && items.iter().any(is_spelled) {
+        let held = self.values.source().held(list);
+        let is_spelled = |(at, left): (&At, &&Left)| left.spelled.is_some() && held.has(*at);
+        if self.original.is_some() || self.beside.iter().any(is_spelled) {
             return None;
         }
-        let given = |at: &At| self.values.source().get(*at).unwrap_or(&Put::Null);
-        leaf::column(*prim, items.iter().map(given))
+        leaf::column(*prim, items)
     }
 
     /// Writes a field that is not repeated, or an element.
@@ -1952,6 +1960,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             texts: self.whole.iter().map(|node| places[*node]).collect(),
             given,
             computed: self.computed,
+            together: self.values.source().together().clone(),
             unsaid,
             dropped: self.dropped,
             found,

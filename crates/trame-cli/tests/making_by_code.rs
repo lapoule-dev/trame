@@ -56,7 +56,12 @@ fn code_is_compiled_once_that_pays() {
         "{meta: {id: t}, seq: [{id: a, type: u1, repeat: eos}]}",
         Engine::Tiered,
     );
-    let file = |count: usize| Put::Map(vec![("a".into(), Put::List(vec![Put::Int(7); count]))]);
+    let file = |count: usize| {
+        Put::Map(vec![(
+            "a".into(),
+            Put::List(vec![Put::Int(7); count].into()),
+        )])
+    };
     for (count, by_code) in [(3, 0), (3, 0), (200_000, 1), (3, 2)] {
         assert_eq!(parser.make(&file(count)).unwrap().bytes, vec![7; count]);
         assert_eq!(parser.wrote().by_code, by_code);
