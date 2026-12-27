@@ -132,7 +132,7 @@ for reading. Phase 1 is not over: nothing under a layer is written.
 | Parquet and Thrift described | The structures of Thrift are; the rest is written by hand | point 125 |
 | The cache of compiled code, shared over a network; CLIF exchanged | Between the processes of one disk | 5.8, points 9, 13 and 14 |
 | Many files over many machines | Many files over the cores of one | 8.4, point 109 |
-| Invented formats in the corpus | None | 9 |
+| Invented formats | A battery of 50, drawn with their truth (point 135); none in the corpus | 9 |
 | All that is computed, in the plan and compiled | A computed instance made of fields of its own structure is; the others, and the type that a choice takes, are worked out by an interpreter once the plan has run | 5.8, 5.11 |
 | The report that ends M0, with its recommendation | Not written | 5.4 |
 

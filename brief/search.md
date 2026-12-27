@@ -329,3 +329,18 @@ Not done:
 - `cargo-mutants` was not run on the two crates: they are not the engines.
 
 Checked: 37 breaks by hand. One is not seen, the first of the list above.
+
+## Point 134. What the search is asked next (8, points 130 and 135)
+
+Decisions of the maintainer (2026-12-26):
+
+- on 200 JPEG files that are correct, the prediction should be perfect;
+- the same is tried on some 2000 IP packets that are all very different, and
+  what it takes to discover their format is done, by generic algorithms;
+- it would be better that the first bytes of JPEG, `ff d8`, be recognised. It
+  is not compulsory, as a discovery can make mistakes: a test tells;
+- the search advances on a battery of 50 generated formats (point 135) and
+  on the whole of what trame can describe.
+
+Reading, to confirm: no move, no bound and no price names a format or is
+chosen for one, and no rule is chosen by looking at the files kept out.

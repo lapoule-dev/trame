@@ -241,3 +241,58 @@ Checked: 30 breaks by hand, each seen by a test that is named in the pull
 request. Not broken: that the result does not depend on the number of
 threads, and the comparison of what the writer made with the file, which
 have a test each.
+
+## Point 132. What the score has to weigh (6, 6.2, 6.3, point 129)
+
+Decisions of the maintainer (2026-12-26):
+
+- the scorer covers every expression. One that it does not handle makes the
+  scorer fail, and makes the search fail too;
+- precision counts, and not only compression: when one structure is found in
+  2000 packets and all 2000 agree with it, it cannot be ignored. The metric
+  and the scorer are to take more account of structures that are repeated
+  from file to file.
+
+Decisions of the maintainer (2026-12-27):
+
+- the more files a construction is repeated in, the truer it is, and the
+  scorer has to count this;
+- so it is inside one file: when a structure is repeated there, its weight is
+  greater. If every JSON file has commas and texts between quotes, that
+  weighs more. A structure that cannot be the work of chance is scored high;
+- JSON is an example: the principle is generic.
+
+Readings, to confirm:
+
+- "expression" is every expression and every construct of the model, and to
+  fail is an error that names the construct and the field, given by the
+  command, and not a crash;
+- a construct weighs what it determines, in bits, at every place where it is
+  read, in a file and from file to file, less what it costs to say. A code
+  that learns does not give this: once it has learned that four bytes are
+  always the same, the next file pays almost nothing for them with or without
+  the construct. It is counted under a second code, of what the description
+  allows, which learns nothing;
+- this is one more criterion, kept apart from the size of the message, and
+  the two are never made one number by the scorer.
+
+## Point 133. Calibrating the scorer, and a distance between formats (6.5, 9, point 132)
+
+Decisions of the maintainer (2026-12-27):
+
+- once every structure has its price, a way has to be found to calibrate the
+  scorer;
+- the way: everything is scored by how much it is repeated, then many strange
+  formats are generated, or existing ones are taken, and it is checked that
+  the greatest score found is that of the format the closest to the one the
+  files were made with;
+- a distance between file formats is needed for that, which can perhaps be
+  computed with the code of the scorer. A docx and an xlsx are expected to be
+  closer to each other than a docx and a UDP packet;
+- such a distance is better computed with files of the formats at hand.
+
+Reading, to confirm: when the distance is computed by the scorer, it cannot
+be the only judge of the scorer, or the scorer would be measured with itself.
+What judges a calibration comes from outside too: the boundaries and the
+types of the truth (point 135), and whether each of two descriptions reads
+the files of the other.

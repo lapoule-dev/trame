@@ -89,3 +89,15 @@ gives no other date.
 | The scorer and the first search are written in Rust, not in Python (2026-12-26) | points 129, 130 |
 | The first search is tried on sets of 1, 20 and 200 JPEG files, the Kaitai descriptions ignored while searching, and its result is shown (2026-12-26) | point 130 |
 | What is shown holds the score of the Kaitai description of JPEG, as the baseline (2026-12-26) | point 130 |
+| The files of the JPEG sets are correct JPEG files, and on 200 of them the prediction should be perfect (2026-12-26) | points 131, 134 |
+| The same is tried on some 2000 IP packets, all very different, and what it takes to discover their format is done by generic algorithms (2026-12-26) | point 134 |
+| A test tells whether the first bytes of JPEG are recognised: better so, but not compulsory (2026-12-26) | point 134 |
+| The search advances on a battery of 50 generated formats and on the whole of what trame can describe (2026-12-26) | points 134, 135 |
+| Layers and composite operators work in writing (2026-12-26) | 5.10 |
+| JSON and YAML used as layers are read and written (2026-12-26) | 5.10 |
+| The scorer covers every expression: one it does not handle makes the scorer fail, and the search (2026-12-26) | point 132 |
+| Precision counts, and not only compression: a structure that 2000 packets agree on cannot be ignored (2026-12-26) | point 132 |
+| The more a construction is repeated, from file to file or inside a file, the more it weighs; what cannot be the work of chance is scored high (2026-12-27) | point 132 |
+| That principle is generic: JSON is an example of it (2026-12-27) | point 132 |
+| The scorer is calibrated once every structure has its price: on many formats, the greatest score found is that of the closest to the true one (2026-12-27) | point 133 |
+| A distance between file formats is built, better computed with files of the formats at hand (2026-12-27) | point 133 |
