@@ -53,7 +53,7 @@
 //! - anywhere else, only the first bound holds.
 //!
 //! How many bytes a field takes at least and at most is read from the
-//! description ([`takes`]): a number its width, fixed bytes their length,
+//! description: a number its width, fixed bytes their length,
 //! bytes of a size that is a constant that size, a type the sum of its
 //! fields, a field under `if` nothing at least. What is not known is
 //! nothing at least and anything at most.
@@ -91,16 +91,13 @@
 //! the size of the file. It is the function that a score calls.
 
 use trame_core::expr::{BinOp, Expr, UnOp};
+use trame_core::model::deps::Deps;
 use trame_core::model::tree::Tree;
 use trame_core::model::{Attr, Extent, Number, Repeat, Size, What};
 use trame_core::prim::Kind as NumberKind;
 
 use crate::code::Whole;
 use crate::rules::Allowed;
-
-/// How many types deep the bytes that a field takes are looked for: a type
-/// that holds itself has no size that is known.
-const MAX_NESTED: usize = 16;
 
 /// How many bytes something takes: at least, and at most when that is
 /// known.
@@ -160,60 +157,101 @@ impl Takes {
     }
 }
 
-/// The bytes that the fields of a sequence take together.
-fn all(tree: &Tree, ty: usize, seq: &[Attr], depth: usize) -> Takes {
-    let each = seq.iter().map(|attr| takes(tree, ty, attr, depth));
-    each.fold(Takes::NOTHING, Takes::then)
+/// How many times the types that hold each other are gone through at most:
+/// what one takes at least is then told from what those that it holds do.
+const ROUNDS: usize = 64;
+
+/// How many bytes each type of a library takes.
+pub(crate) struct Sizes<'t, 'a> {
+    tree: &'t Tree<'a>,
+    /// What each type takes, by its place in the tree.
+    types: Vec<Takes>,
 }
 
-/// The bytes that one element of a field takes: the field without its
-/// repeat and its `if`.
-fn element(tree: &Tree, ty: usize, attr: &Attr, depth: usize) -> Takes {
-    match &attr.extent {
-        Some(Extent::Sized {
-            size: Size::Bytes(Expr::Int(size)),
-            ..
-        }) => return u64::try_from(*size).map_or(Takes::UNKNOWN, Takes::exactly),
-        Some(Extent::Sized { .. } | Extent::Terminated(_)) => return Takes::UNKNOWN,
-        None => {}
-    }
-    match &attr.what {
-        What::Number(number) => Takes::exactly(number.size() as u64),
-        What::Magic(bytes) => Takes::exactly(bytes.len() as u64),
-        // Bits share the bytes of those before them.
-        What::Bits { width, .. } => Takes {
-            least: 0,
-            most: Some(u64::from(*width).div_ceil(8)),
-        },
-        What::User { path, .. } if depth < MAX_NESTED => match tree.find_type(ty, path) {
-            Some(found) => all(tree, found, &tree.nodes()[found].ty.seq, depth + 1),
-            None => Takes::UNKNOWN,
-        },
-        _ => Takes::UNKNOWN,
-    }
-}
-
-/// How many bytes a field of a type takes in the stream of its sequence.
-pub(crate) fn takes(tree: &Tree, ty: usize, attr: &Attr, depth: usize) -> Takes {
-    let one = element(tree, ty, attr, depth);
-    let many = match &attr.repeat {
-        None => one,
-        Some(Repeat::Times(Expr::Int(count))) => {
-            u64::try_from(*count).map_or(Takes::UNKNOWN, |count| one.times(count))
+impl<'t, 'a> Sizes<'t, 'a> {
+    /// Each type is gone through once, after all those that it holds. Types
+    /// that hold each other are gone through together, from nothing known of
+    /// them, until that tells nothing more, and [`ROUNDS`] times at most:
+    /// what is told each time is so.
+    pub(crate) fn of(tree: &'t Tree<'a>, deps: &Deps) -> Sizes<'t, 'a> {
+        let types = vec![Takes::UNKNOWN; tree.nodes().len()];
+        let mut sizes = Sizes { tree, types };
+        for component in deps.components() {
+            let rounds = match component.len() {
+                1 => 1,
+                _ => ROUNDS,
+            };
+            for _ in 0..rounds {
+                let seq = |ty: usize| sizes.all(ty, &tree.nodes()[ty].ty.seq);
+                let taken: Vec<Takes> = component.iter().map(|&ty| seq(ty)).collect();
+                let mut told = false;
+                for (&ty, takes) in component.iter().zip(taken) {
+                    told |= sizes.types[ty] != takes;
+                    sizes.types[ty] = takes;
+                }
+                if !told {
+                    break;
+                }
+            }
         }
-        Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Until(_) | Repeat::Many { .. }) => {
-            Takes::UNKNOWN
-        }
-    };
-    match attr.cond {
-        Some(_) => many.or_nothing(),
-        None => many,
+        sizes
     }
-}
 
-/// How many bytes one element of a field that is repeated takes at least.
-pub(crate) fn round(tree: &Tree, ty: usize, attr: &Attr) -> u64 {
-    element(tree, ty, attr, 0).least
+    /// The bytes that some fields of the sequence of a type take together.
+    fn all(&self, ty: usize, seq: &[Attr]) -> Takes {
+        let each = seq.iter().map(|attr| self.takes(ty, attr));
+        each.fold(Takes::NOTHING, Takes::then)
+    }
+
+    /// The bytes that one element of a field takes: the field without its
+    /// repeat and its `if`.
+    fn element(&self, ty: usize, attr: &Attr) -> Takes {
+        match &attr.extent {
+            Some(Extent::Sized {
+                size: Size::Bytes(Expr::Int(size)),
+                ..
+            }) => return u64::try_from(*size).map_or(Takes::UNKNOWN, Takes::exactly),
+            Some(Extent::Sized { .. } | Extent::Terminated(_)) => return Takes::UNKNOWN,
+            None => {}
+        }
+        match &attr.what {
+            What::Number(number) => Takes::exactly(number.size() as u64),
+            What::Magic(bytes) => Takes::exactly(bytes.len() as u64),
+            // Bits share the bytes of those before them.
+            What::Bits { width, .. } => Takes {
+                least: 0,
+                most: Some(u64::from(*width).div_ceil(8)),
+            },
+            What::User { path, .. } => {
+                let found = self.tree.find_type(ty, path);
+                found.map_or(Takes::UNKNOWN, |found| self.types[found])
+            }
+            _ => Takes::UNKNOWN,
+        }
+    }
+
+    /// How many bytes a field of a type takes in the stream of its sequence.
+    fn takes(&self, ty: usize, attr: &Attr) -> Takes {
+        let one = self.element(ty, attr);
+        let many = match &attr.repeat {
+            None => one,
+            Some(Repeat::Times(Expr::Int(count))) => {
+                u64::try_from(*count).map_or(Takes::UNKNOWN, |count| one.times(count))
+            }
+            Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Until(_) | Repeat::Many { .. }) => {
+                Takes::UNKNOWN
+            }
+        };
+        match attr.cond {
+            Some(_) => many.or_nothing(),
+            None => many,
+        }
+    }
+
+    /// How many bytes one element of a field that is repeated takes at least.
+    pub(crate) fn round(&self, ty: usize, attr: &Attr) -> u64 {
+        self.element(ty, attr).least
+    }
 }
 
 /// An expression as a number times a constant plus a constant, when it is
@@ -393,8 +431,8 @@ impl Fit {
 
     /// What the field at `place` of the sequence of a type sizes, when it
     /// is a whole number that sizes something.
-    pub(crate) fn of(tree: &Tree, ty: usize, place: usize) -> Option<Fit> {
-        let seq = &tree.nodes()[ty].ty.seq;
+    pub(crate) fn of(sizes: &Sizes, ty: usize, place: usize) -> Option<Fit> {
+        let seq = &sizes.tree.nodes()[ty].ty.seq;
         let attr = seq.get(place)?;
         let name = attr.id.as_ref()?;
         if attr.repeat.is_some() {
@@ -430,7 +468,7 @@ impl Fit {
                     None,
                 ) => sized(size, name, (low, high)).map(|by| (by, 1, true, false)),
                 (_, Some(Repeat::Times(count))) => sized(count, name, (low, high)).and_then(|by| {
-                    let one = element(tree, ty, after, 0);
+                    let one = sizes.element(ty, after);
                     (one.least > 0).then_some((by, one.least, one.is_exact(), true))
                 }),
                 _ => None,
@@ -447,8 +485,8 @@ impl Fit {
                 unit,
                 exact,
                 counts,
-                between: all(tree, ty, &seq[place + 1..at], 0),
-                after: all(tree, ty, &seq[at + 1..], 0),
+                between: sizes.all(ty, &seq[place + 1..at]),
+                after: sizes.all(ty, &seq[at + 1..]),
                 low,
                 high,
                 allowed: None,
