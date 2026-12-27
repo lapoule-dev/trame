@@ -377,6 +377,9 @@ pub struct Made {
     /// Whether its bytes are those that its values make, and no others were
     /// put in them.
     is_whole: bool,
+    /// How many bytes that no value says could still be made when its values
+    /// had made it: what is put in it after them adds no more.
+    room: usize,
 }
 
 /// Bytes that no value says.
@@ -821,7 +824,7 @@ impl<'a> Writer<'a> {
         let Some(rest) = rest else {
             return Ok(made);
         };
-        let file = rest.put_in(made.written.bytes);
+        let file = rest.put_in(made.written.bytes, made.room);
         made.written.bytes = file.map_err(Unmade::early)?;
         if rest.other.is_some() {
             made.unsaid = None;
@@ -904,6 +907,7 @@ impl<'a> Writer<'a> {
                 unheld: Vec::new(),
                 is_text: true,
                 is_whole: true,
+                room: make::ROOM,
             });
         }
         let code = self.code.filter(|_| !as_is);
@@ -955,6 +959,7 @@ impl<'a> Writer<'a> {
             },
             is_text: false,
             is_whole: true,
+            room: made.room,
         })
     }
 

@@ -3,7 +3,7 @@
 
 use trame_cli::{Edit, Engine, Making, Parser, given};
 use trame_core::hash::Hash;
-use trame_core::write::Writer;
+use trame_core::write::{Rest, Writer};
 use trame_testing::engines::parsers;
 use trame_testing::lowering::library;
 use trame_testing::tables::{bytes, table};
@@ -177,8 +177,10 @@ fn the_length_given_for_a_file_neither_cuts_it_nor_goes_past_the_bound() {
         ## its length, and no piece for what goes.
         2 => _rest.size: 2 is given, and the values make 3 bytes: which of them go is not said
         0 => _rest.size: 0 is given, and the values make 3 bytes: which of them go is not said
-        268435460 => _rest.size: 268435460 is given, and the values make 3 bytes: it is 268435459 at most
-        1152921504606846976 => _rest.size: 1152921504606846976 is given, and the values make 3 bytes: it is 268435459 at most
+        ## No value says two of the three: they are of the same count as what
+        ## is added.
+        268435458 => _rest.size: 268435458 is given, and the values make 3 bytes: it is 268435457 at most
+        1152921504606846976 => _rest.size: 1152921504606846976 is given, and the values make 3 bytes: it is 268435457 at most
         ## A piece says which bytes go, and the file is as long as that makes it.
         2, bytes: [{at: 2, over: 1, bytes: ''}] => 0102
         1, bytes: [{at: 1, over: 2, bytes: ''}] => 01
@@ -220,7 +222,7 @@ fn a_length_that_a_file_cannot_have_is_left_out_when_that_is_asked() {
         3 => 010203
         5 => 0102030000
         2 => 010203 | _rest: its bytes, with its size: 2 is given, and the values make 3 bytes: which of them go is not said
-        1152921504606846976 => 010203 | _rest: its bytes, with its size: 1152921504606846976 is given, and the values make 3 bytes: it is 268435459 at most
+        1152921504606846976 => 010203 | _rest: its bytes, with its size: 1152921504606846976 is given, and the values make 3 bytes: it is 268435457 at most
         1, bytes: [{at: 1, over: 2, bytes: ''}] => 01
         2, bytes: [{at: 1, over: 2, bytes: ''}] => 010203 | _rest: its bytes, with its size: 2 is given, and the values make 1 byte with _rest.bytes
         ## Without them the file is not as long as is said either: that goes too.
@@ -341,6 +343,97 @@ fn what_fills_a_size_is_counted_before_it_is_made() {
         .replace("FAR", &(1u64 << 60).to_string())
         .replace("OF", &hex_of(Hash::of(&[1])));
     gives(&lines);
+}
+
+/// The bytes that no value says are one count for a file: those that a size
+/// and a position leave, the padding, those that are given beside the values,
+/// in the file and in what is decoded, are of the same one as those that are
+/// added up to the length that is given for it. A byte is in it once, whatever
+/// it stands in, and is not when a value says it, before or after. Each line
+/// has the file, then how many there are, which are told by what is refused:
+/// as many more are not made to see it.
+#[test]
+fn the_bytes_that_no_value_says_are_counted_once() {
+    let lines = "
+        seq: [{id: a, size: 2}], instances: {FAR} => {a: '0102'} => 0102 0
+        ## What a position leaves, and what is said there later.
+        seq: [{id: a, type: u1}], instances: {x: {pos: 4, type: u1}, y: {pos: 2, type: u1}, z: {pos: 1, size: 4}, FAR} => {a: 1, x: 2} => 0100000002 3
+        => {a: 1, x: 2, y: 3} => 0100030002 2
+        => {a: 1, x: 2, z: '00000002'} => 0100000002 0
+        ## A byte that two values say is not in it, nor one that has a bit that a
+        ## value says.
+        seq: [{id: a, size: 4}], instances: {x: {pos: 0, size: 4}, y: {pos: 2, size: 4}, FAR} => {a: '01020304', x: '01020304'} => 01020304 0
+        => {a: '01020304', y: '03040506'} => 010203040506 0
+        seq: [{id: a, type: b3}], instances: {x: {pos: 3, type: b3}, y: {pos: 3, type: u1}, FAR} => {a: 1, x: 1} => 20000020 2
+        => {a: 1, x: 1, y: 32} => 20000020 2
+        ## What a size leaves, alone and in another, and what is said there once
+        ## that is over.
+        seq: [{id: a, type: e, size: 4}], instances: {x: {io: a._io, pos: 2, type: u1}, FAR}, E => {a: {v: 1}} => 01000000 3
+        => {a: {v: 1}, x: 2} => 01000200 2
+        seq: [{id: a, type: o, size: 4}], instances: {x: {io: a.b._io, pos: 1, type: u1}, FAR}, types: {o: {seq: [{id: b, type: i, size: 3}]}, i: {seq: [{id: v, type: u1}]}} => {a: {b: {v: 1}}} => 01000000 3
+        => {a: {b: {v: 1}}, x: 2} => 01020000 2
+        ## One that stands where others say its bytes, and two in one place.
+        seq: [{id: a, size: 4}], instances: {x: {pos: 0, size: 4, type: e}, FAR}, E => {a: '01020304', x: {v: 1}} => 01020304 0
+        seq: [{id: a, type: u1}], instances: {x: {pos: 1, size: 4, type: e}, y: {pos: 1, size: 4, type: e}, z: {io: x._io, pos: 2, type: u1}, w: {io: y._io, pos: 2, type: u1}, FAR}, E => {a: 1, x: {v: 2}, y: {v: 2}} => 0102000000 3
+        => {a: 1, x: {v: 2}, y: {v: 2}, z: 3, w: 3} => 0102000300 2
+        ## Padding.
+        seq: [{id: a, size: 4, pad-right: 0}], instances: {FAR} => {a: '01'} => 01000000 3
+        seq: [{id: a, type: e, size: 4, pad-right: 0x20}], instances: {FAR}, E => {a: {v: 1}} => 01202020 3
+        ## In what is decoded.
+        seq: [{id: a, type: o, size: 4, process: xor(1)}], instances: {FAR}, types: {o: {seq: [{id: v, type: u1}], instances: {x: {pos: 3, type: u1}}}} => {a: {v: 1, x: 2}} => 00010103 2
+        ## What is given beside the values.
+        seq: [{id: a, type: e, size: 4}], instances: {FAR}, E => {a: {v: 1, _rest: {after: '020304'}}} => 01020304 3
+        ";
+    let lines = lines
+        .replace("E =>", "types: {e: {seq: [{id: v, type: u1}]}} =>")
+        .replace("FAR", &format!("far: {{pos: {FAR}, type: u1}}"));
+    table(&lines, |cells| {
+        let [part, text] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        by_each(part, |parser| unsaid(parser, text))
+    });
+}
+
+/// Further than any machine has bytes for.
+const FAR: usize = 1 << 60;
+
+/// The file that values make, and how many of its bytes no value says: what
+/// is refused tells it twice, of a length given for the file and of a value
+/// that would stand far after it.
+fn unsaid(parser: &Parser, text: &str) -> String {
+    let given = given::values(text).unwrap();
+    let make = |rest: Option<&Rest>| {
+        let how = Making {
+            rest,
+            adjust: false,
+        };
+        parser.make_with(&given.values, &how)
+    };
+    let file = make(given.rest.as_ref()).unwrap().bytes;
+    let left = given.rest.as_ref().map(|rest| rest.left.clone());
+    let longer = Rest {
+        long: Some(FAR),
+        encoded: Vec::new(),
+        left: left.unwrap_or_default(),
+        other: Some((Hash::of(&file), Vec::new())),
+    };
+    let why = make(Some(&longer)).unwrap_err().to_string();
+    let most = why
+        .split("it is ")
+        .last()
+        .and_then(|most| most.split(' ').next());
+    let most: usize = most.unwrap().parse().expect(&why);
+    let by_length = file.len() + (1 << 28) - most;
+
+    let why = given_back(parser, &text.replacen('{', "{far: 1, ", 1));
+    let all = why
+        .strip_prefix("far: ")
+        .and_then(|all| all.split(' ').next());
+    let all: usize = all.expect(&why).parse().expect(&why);
+    assert_eq!(all - (FAR - file.len()), by_length, "{text}: {why}");
+    let hex = file.iter().map(|byte| format!("{byte:02x}"));
+    format!("{} {by_length}", hex.collect::<String>())
 }
 
 /// A position and a size are numbers that a value gives, up to the greatest

@@ -70,8 +70,10 @@ struct State<'p> {
     /// The bytes of values that are told in hexadecimal, and that are short.
     /// None is moved.
     told: Vec<Box<[u8]>>,
-    /// How long the window that is written was when the code was let into it.
+    /// How long the window that is written was when the code was let into it,
+    /// and where it was let in.
     long: usize,
+    from: usize,
     /// The names of the last structure of each type, by the places of their
     /// fields: those of the next are most often the same.
     shapes: Vec<Vec<u32>>,
@@ -138,6 +140,7 @@ impl<'p> Running<'p> {
                 noted: Vec::with_capacity(NOTES),
                 told: Vec::new(),
                 long: 0,
+                from: 0,
                 shapes: vec![Vec::new(); program.writing.rules.len()],
                 refused: None,
                 ended: None,
@@ -533,7 +536,7 @@ impl State<'_> {
         self.context.long = page.long.map_or(-1, |long| long as i64);
         let base = page.base;
         let long = page.bytes.len() - base;
-        self.long = long;
+        (self.long, self.from) = (long, at);
         let mut limit = 0;
         if page.is_open && at <= long {
             let near = long.min(at + LOOKED_AT);
@@ -580,6 +583,9 @@ impl State<'_> {
             host.stand(self.context.window as usize, at);
             self.context.stands = -1;
         }
+        // It writes where the window has bytes only up to one that is said.
+        host.is_said(at.min(self.long).saturating_sub(self.from));
+        self.from = at;
         let page = host.page(self.context.window as usize);
         if at > self.long && at <= self.context.limit as usize {
             // SAFETY: there is room for them, as `resume` saw to it, and the
