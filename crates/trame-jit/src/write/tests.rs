@@ -241,6 +241,37 @@ fn what_the_window_has_is_not_written_over() {
     }
 }
 
+/// Bytes that no value said and that code writes come off the count of
+/// those, as they do where the reference writes them: what is made has as
+/// many left to be made, whoever wrote it. In the bytes that a position left,
+/// in some of them that go up to one that is said, and in a window.
+#[test]
+fn what_code_writes_where_nothing_was_said_is_counted_as_the_reference_does() {
+    let both = Both::new(
+        "{meta: {id: t, endian: be}, seq: [{id: a, type: u1}], \
+         instances: {x: {pos: 20, type: u1}, y: {pos: 4, type: e}, z: {pos: 14, type: e}, \
+         w: {pos: 30, size: 12, type: i}}, \
+         types: {e: {seq: [{id: v, type: u4}, {id: w, type: u2}]}, \
+         i: {seq: [{id: v, type: u1}], instances: {p: {pos: 8, type: u1}, q: {pos: 1, type: e}}}}}",
+    );
+    let e = || map(&[("v", Put::Int(1)), ("w", Put::Int(2))]);
+    let i = map(&[("v", Put::Int(3)), ("p", Put::Int(4)), ("q", e())]);
+    let all = [
+        ("a", Put::Int(5)),
+        ("x", Put::Int(6)),
+        ("y", e()),
+        ("z", e()),
+        ("w", i),
+    ];
+    for count in 1..=all.len() {
+        both.made(&map(&all[..count]), None).unwrap();
+    }
+    // The code left none of their fields to the reference.
+    let asked = both.asked();
+    let left = |name: &str| asked.iter().any(|(asked, _)| asked.ends_with(name));
+    assert!(!left("e.v") && !left("e.w"), "{asked:?}");
+}
+
 /// Code counts places in a signed word, and adds to them: a structure that
 /// stands past what that holds is left to the reference, which refuses in its
 /// words what would end past the last place of a file.
