@@ -1,7 +1,8 @@
-//! What no rule may break, held on descriptions drawn at random from every
-//! construct that has one: the files of one length that a description reads
-//! share one at most, bytes with no structure give it no evidence, and the
-//! count of descriptions is that of a prefix code.
+//! What no rule may break, held on descriptions drawn at random: the files
+//! of one length that a description reads share one at most, bytes with no
+//! structure give it no evidence, and the count of descriptions is that of
+//! a prefix code. What is drawn leaves constructs out, and seldom brings two
+//! rare ones together: [`crate::pairs`] walks all of them, two by two.
 //!
 //! The constants are those at which a number turns: nothing, one, the
 //! greatest and the least of each width, and those whose products and sums
@@ -290,7 +291,7 @@ fn library(c: &mut Choices, text: &str) -> Library {
 }
 
 /// What counts the free bits of the files that an engine reads whole.
-struct Counting<'p> {
+pub(crate) struct Counting<'p> {
     reader: Reader<'p>,
     coding: Coding,
     fields: usize,
@@ -301,7 +302,7 @@ struct Counting<'p> {
 
 impl<'p> Counting<'p> {
     /// None for a description that says something with no rule.
-    fn new(library: &Library, parser: &'p Parser) -> Option<Counting<'p>> {
+    pub(crate) fn new(library: &Library, parser: &'p Parser) -> Option<Counting<'p>> {
         let ruled = rules::rules(library, parser.lowered()).ok()?;
         Some(Counting {
             reader: Reader::new(parser, &ruled),
@@ -309,6 +310,11 @@ impl<'p> Counting<'p> {
             fields: parser.lowered().fields.len(),
             gave_up: false,
         })
+    }
+
+    /// Whether the description is run byte by byte.
+    pub(crate) fn asks(&self) -> bool {
+        self.reader.machine.is_some()
     }
 
     /// The free bits of a file: none when it is not read whole.
@@ -359,7 +365,7 @@ impl<'p> Counting<'p> {
 
     /// What files of one length share under each code, and how many of them
     /// are read.
-    fn share(&mut self, files: impl Iterator<Item = Vec<u8>>) -> ([f64; 2], usize) {
+    pub(crate) fn share(&mut self, files: impl Iterator<Item = Vec<u8>>) -> ([f64; 2], usize) {
         let each = files.filter_map(|file| self.structure(&file));
         each.fold(([0.0; 2], 0), |([one, other], read), each| {
             let free = [each.free_bits, each.background.free_bits];
@@ -371,7 +377,7 @@ impl<'p> Counting<'p> {
 
 /// Files of eight bytes and a few more, whose first eight are a number at
 /// which something turns, in one order or the other.
-fn wide(rest: &'static [u8]) -> impl Iterator<Item = Vec<u8>> {
+pub(crate) fn wide(rest: &'static [u8]) -> impl Iterator<Item = Vec<u8>> {
     let mut words: Vec<[u8; 8]> = Vec::new();
     for turn in TURNS {
         for near in -1..=1 {

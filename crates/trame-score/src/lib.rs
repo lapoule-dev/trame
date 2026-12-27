@@ -174,6 +174,8 @@ pub mod fit;
 #[cfg(test)]
 mod guard;
 mod next;
+#[cfg(test)]
+mod pairs;
 pub mod rules;
 pub mod set;
 
