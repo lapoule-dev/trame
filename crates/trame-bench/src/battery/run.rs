@@ -22,7 +22,7 @@ use trame_score::set::Set;
 
 use super::format::{parser, read, refuses};
 use super::labels::parts;
-use super::measure::{Boundaries, Reach, Searched, TIME_LIMIT, each, saved, searched};
+use super::measure::{Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched};
 use super::none;
 use super::table::Battery;
 use super::written::{FORMATS, root, store_of};
@@ -56,6 +56,10 @@ pub struct Measured {
     pub saved_held: Option<f64>,
     /// How many of the wrong files it refuses.
     pub wrong_refused: usize,
+    /// Why the scorer gave no score, when it gave none: its own words.
+    /// There are then no bits, and nothing stands in their place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_score: Option<String>,
 }
 
 /// The fields of the best candidate against those of the truth, on the
@@ -113,6 +117,20 @@ pub struct OfNone {
     /// What it is when it is not: false structure.
     pub outline: Option<String>,
     pub saved_seen: Option<f64>,
+    /// Why the scorer gave no score of the best candidate, when it gave
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_score: Option<String>,
+}
+
+/// A search that gave nothing to measure, and why: the search or the
+/// scorer under it failed. The other runs are done all the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Failed {
+    /// The format, or `none/` and the sort of files of no format.
+    pub of: String,
+    pub seen: usize,
+    pub why: String,
 }
 
 /// The means of the runs of a family at a count of files seen.
@@ -124,12 +142,13 @@ pub struct Mean {
     /// The shares of the held files read and of the wrong files refused.
     pub held_read: f64,
     pub wrong_refused: f64,
-    pub saved_seen: f64,
+    /// The bits are over the formats that have a score.
+    pub saved_seen: Option<f64>,
     /// Over the formats of which a held file is read, as the boundaries
     /// are.
     pub saved_held: Option<f64>,
-    pub truth_saved_seen: f64,
-    pub truth_saved_held: f64,
+    pub truth_saved_seen: Option<f64>,
+    pub truth_saved_held: Option<f64>,
     pub precision: Option<f64>,
     pub recall: Option<f64>,
     pub f1: Option<f64>,
@@ -153,6 +172,9 @@ pub struct Document {
     pub formats: Vec<Of>,
     pub none: Vec<OfNone>,
     pub means: Vec<Mean>,
+    /// The searches that gave nothing to measure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<Failed>,
 }
 
 /// What a description does on files seen, held and wrong. A held file is
@@ -168,9 +190,9 @@ pub fn measured(
     // The bits are those of the held files that it reads and of no other.
     let is_read = |file: &&[u8]| !refuses(with, file);
     let held: Vec<&[u8]> = held.iter().copied().filter(is_read).collect();
-    let files = Files { seen, held: &held };
-    let one = NonZero::<usize>::MIN;
-    let score = trame_score::score_on(library, &files, one).ok();
+    let score = scored(library, &Files { seen, held: &held });
+    let no_score = score.as_ref().err().cloned();
+    let score = score.ok();
     let seen_bits = score
         .as_ref()
         .map(|score| (score.data_bits + score.description_bits, score.null_bits));
@@ -182,6 +204,7 @@ pub fn measured(
         saved_seen: seen_bits.and_then(|(bits, null)| saved(bits, null)),
         saved_held: held_bits.and_then(|(bits, null)| saved(bits, null)),
         wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
+        no_score,
     }
 }
 
@@ -231,8 +254,12 @@ fn files_of(out: &Path, battery: Battery, format: &str) -> Result<Sets, String> 
     })
 }
 
+/// What searches a description of files seen: [`searched`], but in a test
+/// of what a run does when a search fails.
+pub type Search<'a> = &'a (dyn Fn(&[&[u8]], &Reach) -> Result<Searched, String> + Sync);
+
 /// One search on the first files seen of a format, measured.
-fn run_of(files: &Sets, seen: usize, reach: &Reach) -> Result<Run, String> {
+fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Result<Run, String> {
     let all = files.seen.bytes();
     let seen_files = all.get(..seen).ok_or(format!(
         "{} files are seen, and {seen} are asked for",
@@ -245,7 +272,7 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach) -> Result<Run, String> {
         stopped,
         verified,
         possible,
-    } = searched(seen_files, reach)?;
+    } = search(seen_files, reach)?;
     let truth = parser(&files.truth).map_err(|why| why.to_string())?;
     let candidate = parser(&best).map_err(|why| why.to_string())?;
     Ok(Run {
@@ -267,19 +294,23 @@ fn none_of(
     battery: Battery,
     sort: none::Sort,
     reach: &Reach,
+    search: Search<'_>,
 ) -> Result<OfNone, String> {
     let manifest = root(out, battery)
         .join("none")
         .join(format!("{}.tsv", sort.name()));
     let set = Set::read(&manifest, Some(NONE_SEEN), &store_of(out, battery))?;
     let seen = set.bytes();
-    let found = searched(&seen, reach)?;
+    let found = search(&seen, reach)?;
     let files = Files {
         seen: &seen,
         held: &[],
     };
-    let score = trame_score::score_on(&found.best, &files, NonZero::<usize>::MIN).ok();
-    let bits = score.map(|score| (score.data_bits + score.description_bits, score.null_bits));
+    let score = scored(&found.best, &files);
+    let no_score = score.as_ref().err().cloned();
+    let bits = score
+        .ok()
+        .map(|score| (score.data_bits + score.description_bits, score.null_bits));
     Ok(OfNone {
         sort: sort.name().into(),
         seen: NONE_SEEN,
@@ -288,6 +319,7 @@ fn none_of(
         is_null: found.is_null,
         outline: (!found.is_null).then(|| trame_search::outline(&found.best)),
         saved_seen: bits.and_then(|(bits, null)| saved(bits, null)),
+        no_score,
     })
 }
 
@@ -313,11 +345,22 @@ pub fn formats(out: &Path, battery: Battery) -> Result<Vec<(String, String, u8)>
 enum Done {
     Run(usize, Run),
     None(OfNone),
+    Failed(Failed),
 }
 
 /// Runs the search on a battery that was written under `out`, and measures
 /// it.
 pub fn run(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, String> {
+    run_with(out, battery, asked, &searched)
+}
+
+/// [`run`], with what searches.
+pub fn run_with(
+    out: &Path,
+    battery: Battery,
+    asked: &Asked,
+    search: Search<'_>,
+) -> Result<Document, String> {
     let mut formats = formats(out, battery)?;
     if let Some(only) = &asked.only {
         formats.retain(|(name, ..)| name == only);
@@ -333,6 +376,12 @@ pub fn run(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, Stri
     let mut of: Vec<Of> = Vec::new();
     for (name, family, level) in &formats {
         let files = files_of(out, battery, name)?;
+        let (seen, most) = (files.seen.files.len(), asked.seen.iter().max());
+        if let Some(most) = most.filter(|most| **most > seen) {
+            return Err(format!(
+                "{name}: {seen} files are seen, and {most} are asked for"
+            ));
+        }
         of.push(Of {
             format: name.clone(),
             family: family.clone(),
@@ -350,33 +399,42 @@ pub fn run(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, Stri
         work.extend(none::Sort::ALL.into_iter().map(|sort| (0, Some(sort))));
     }
     let count_of = |at: usize| asked.seen[at % asked.seen.len().max(1)];
+    // A search that fails is told with why, and the others are run all the
+    // same: only what cannot be read of the battery stops a run.
     let one = |at: usize| -> Result<Done, String> {
+        let failed = |of: String, seen: usize, why: String| Done::Failed(Failed { of, seen, why });
         match work[at] {
-            (_, Some(sort)) => Ok(Done::None(none_of(out, battery, sort, &reach)?)),
+            (_, Some(sort)) => {
+                let of = format!("none/{}", sort.name());
+                let done = none_of(out, battery, sort, &reach, search);
+                Ok(done.map_or_else(|why| failed(of, NONE_SEEN, why), Done::None))
+            }
             (format, None) => {
                 let name = &formats[format].0;
                 let files = files_of(out, battery, name)?;
-                let run = run_of(&files, count_of(at), &reach);
-                Ok(Done::Run(
-                    format,
-                    run.map_err(|why| format!("{name}: {why}"))?,
+                let seen = count_of(at);
+                let run = run_of(&files, seen, &reach, search);
+                Ok(run.map_or_else(
+                    |why| failed(name.clone(), seen, why),
+                    |run| Done::Run(format, run),
                 ))
             }
         }
     };
-    let (mut none, mut failed) = (Vec::new(), None);
+    let (mut none, mut failed, mut unread) = (Vec::new(), Vec::new(), None);
     batch::in_order(work.len(), asked.jobs, one, |_, done| {
         match done {
             Ok(Done::Run(format, run)) => of[format].runs.push(run),
             Ok(Done::None(one)) => none.push(one),
+            Ok(Done::Failed(one)) => failed.push(one),
             Err(why) => {
-                failed = Some(why);
+                unread = Some(why);
                 return ControlFlow::Break(());
             }
         }
         ControlFlow::Continue(())
     });
-    if let Some(why) = failed {
+    if let Some(why) = unread {
         return Err(why);
     }
     Ok(Document {
@@ -389,6 +447,7 @@ pub fn run(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, Stri
         means: means(&of),
         formats: of,
         none,
+        failed,
     })
 }
 
@@ -433,6 +492,7 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
             };
             let of_all =
                 |value: &dyn Fn(&Of, &Run) -> Option<f64>| mean(&over(value)).unwrap_or(0.0);
+            let scored = |value: &dyn Fn(&Of, &Run) -> Option<f64>| mean(&over(value));
             means.push(Mean {
                 family: family.into(),
                 seen: *seen,
@@ -441,10 +501,10 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 wrong_refused: of_all(&|of, run| {
                     Some(share(run.candidate.wrong_refused, of.wrong))
                 }),
-                saved_seen: of_all(&|_, run| run.candidate.saved_seen),
+                saved_seen: scored(&|_, run| run.candidate.saved_seen),
                 saved_held: mean(&over(&|_, run| run.candidate.saved_held)),
-                truth_saved_seen: of_all(&|_, run| run.truth.saved_seen),
-                truth_saved_held: of_all(&|_, run| run.truth.saved_held),
+                truth_saved_seen: scored(&|_, run| run.truth.saved_seen),
+                truth_saved_held: scored(&|_, run| run.truth.saved_held),
                 precision: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.precision))),
                 recall: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.recall))),
                 f1: mean(&over(&|_, run| Some(run.boundaries.as_ref()?.f1))),
@@ -486,16 +546,20 @@ impl Document {
         let rule = "---|---|---|---|---|---|---|---|---|---|---";
         let _ = writeln!(
             text,
-            "| Format | {head} | Truth refuses | Best is null | Stopped by |"
+            "| Format | {head} | Truth refuses | Best is null | Stopped by | No score |"
         );
-        let _ = writeln!(text, "|---|{rule}|---|---|---|");
+        let _ = writeln!(text, "|---|{rule}|---|---|---|---|");
         for of in &self.formats {
             for run in &of.runs {
                 let (found, truth) = (&run.candidate, &run.truth);
                 let edges = run.boundaries.as_ref();
+                let unscored = [("the truth", truth), ("the candidate", found)];
+                let unscored: Vec<String> = (unscored.iter())
+                    .filter_map(|(whose, one)| Some(format!("{whose}: {}", one.no_score.as_ref()?)))
+                    .collect();
                 let _ = writeln!(
                     text,
-                    "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {}/{} | {} | {} |",
+                    "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {}/{} | {} | {} | {} |",
                     of.format,
                     run.seen,
                     found.held_read,
@@ -514,6 +578,7 @@ impl Document {
                     of.wrong,
                     if run.is_null { "yes" } else { "no" },
                     run.stopped,
+                    cell(&unscored.join("; ")),
                 );
             }
         }
@@ -528,10 +593,10 @@ impl Document {
                 mean.formats,
                 mean.seen,
                 percent(Some(mean.held_read)),
-                percent(Some(mean.saved_seen)),
+                percent(mean.saved_seen),
                 percent(mean.saved_held),
-                percent(Some(mean.truth_saved_seen)),
-                percent(Some(mean.truth_saved_held)),
+                percent(mean.truth_saved_seen),
+                percent(mean.truth_saved_held),
                 percent(mean.precision),
                 percent(mean.recall),
                 percent(mean.f1),
@@ -543,23 +608,73 @@ impl Document {
             let _ = writeln!(text, "\nFiles of no format:\n");
             let _ = writeln!(
                 text,
-                "| Sort | Seen | Best is null | Saved, seen | Stopped by | False structure |"
+                "| Sort | Seen | Best is null | Saved, seen | Stopped by | False structure | No score |"
             );
-            let _ = writeln!(text, "|---|---|---|---|---|---|");
+            let _ = writeln!(text, "|---|---|---|---|---|---|---|");
         }
         for one in &self.none {
             let outline = one.outline.as_deref().unwrap_or("");
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 one.sort,
                 one.seen,
                 if one.is_null { "yes" } else { "no" },
                 percent(one.saved_seen),
                 one.stopped,
-                outline.trim_end().replace('\n', "; ").replace('|', "\\|"),
+                cell(outline),
+                cell(one.no_score.as_deref().unwrap_or("")),
             );
+        }
+        if !self.failed.is_empty() {
+            let _ = writeln!(text, "\nSearches that gave nothing to measure:\n");
+            let _ = writeln!(text, "| Of | Seen | Why |");
+            let _ = writeln!(text, "|---|---|---|");
+        }
+        for one in &self.failed {
+            let _ = writeln!(text, "| {} | {} | {} |", one.of, one.seen, cell(&one.why));
         }
         text
     }
+
+    /// What has no measure, each with why: a search that failed, a truth
+    /// or a best candidate that the scorer gave no score. A run that has
+    /// any has not measured the battery whole.
+    pub fn failures(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        for of in &self.formats {
+            for run in &of.runs {
+                let unscored = [
+                    ("the truth", &run.truth),
+                    ("the best candidate", &run.candidate),
+                ];
+                for (whose, one) in unscored {
+                    if let Some(why) = &one.no_score {
+                        let (format, seen) = (&of.format, run.seen);
+                        all.push(format!(
+                            "{format}, {seen} seen: {whose} has no score: {why}"
+                        ));
+                    }
+                }
+            }
+        }
+        for one in &self.none {
+            if let Some(why) = &one.no_score {
+                let (sort, seen) = (&one.sort, one.seen);
+                all.push(format!(
+                    "none/{sort}, {seen} seen: the best candidate has no score: {why}"
+                ));
+            }
+        }
+        for one in &self.failed {
+            let (of, seen, why) = (&one.of, one.seen, &one.why);
+            all.push(format!("{of}, {seen} seen: the search failed: {why}"));
+        }
+        all
+    }
+}
+
+/// A text on one line of a table.
+fn cell(text: &str) -> String {
+    text.trim_end().replace('\n', "; ").replace('|', "\\|")
 }

@@ -11,7 +11,7 @@ use trame_bench::battery::labels::Part;
 use trame_bench::battery::measure::{Boundaries, Reach, TIME_LIMIT, each, saved, searched};
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
-    self, Against, Asked, Document, Measured, Of, OfNone, Run, mean, means,
+    self, Against, Asked, Document, Failed, Measured, Of, OfNone, Run, mean, means,
 };
 use trame_bench::battery::table::{Battery, DEVELOPMENT};
 use trame_bench::battery::written;
@@ -171,6 +171,7 @@ fn measured(held_read: usize, saved: f64) -> Measured {
         saved_seen: Some(saved),
         saved_held: (held_read > 0).then_some(saved / 2.0),
         wrong_refused: 10,
+        no_score: None,
     }
 }
 
@@ -236,6 +237,7 @@ fn document() -> Document {
         means: means(&formats),
         formats,
         none: Vec::new(),
+        failed: Vec::new(),
     }
 }
 
@@ -251,17 +253,15 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
     assert_eq!(told, [("b", 1, 2), ("b", 5, 2), ("a", 1, 1), ("a", 5, 1)]);
     let first = &document.means[0];
     assert_eq!(first.held_read, 0.25);
-    assert!(close(first.saved_seen, 0.3));
+    assert!(close(first.saved_seen.unwrap(), 0.3));
     // Only the format of which a held file is read saves bits on them.
     assert_eq!(first.saved_held, Some(0.2));
     // And only that one has fields against those of the truth.
     assert_eq!((first.f1, first.recall), (Some(0.5), Some(0.5)));
     assert_eq!((first.precision, first.exact), (Some(1.0), Some(0.25)));
     assert_eq!(first.wrong_refused, 0.25);
-    assert_eq!(
-        (first.truth_saved_seen, first.truth_saved_held),
-        (0.5, 0.25)
-    );
+    assert_eq!(first.truth_saved_seen, Some(0.5));
+    assert_eq!(first.truth_saved_held, Some(0.25));
     assert_eq!(document.means[1].held_read, 0.5);
     // A family of which no format reads a held file has no bits saved there.
     let none = means(&[of("c_1_1", "c", vec![a_run(1, 0, 0.2, 0.0)])]);
@@ -282,11 +282,11 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
         .iter()
         .filter(|line| line.starts_with("| b_") || line.starts_with("| a_"));
     assert_eq!(of_format.count(), 6);
-    let run = "| b_1_1 | 5 | 100/100 | 40.0 | 20.0 | 50.0 | 25.0 | 100.0 | 100.0 | 100.0 | 50.0 | 10/40 | 40/40 | yes | nothing left |";
+    let run = "| b_1_1 | 5 | 100/100 | 40.0 | 20.0 | 50.0 | 25.0 | 100.0 | 100.0 | 100.0 | 50.0 | 10/40 | 40/40 | yes | nothing left |  |";
     assert!(lines.contains(&run), "{table}");
     // No held file read: no bits saved on them and no boundaries, and
     // neither is a nought.
-    let none = "| b_1_1 | 1 | 0/100 | 20.0 | - | 50.0 | 25.0 | - | - | - | - | 10/40 | 40/40 | no | nothing left |";
+    let none = "| b_1_1 | 1 | 0/100 | 20.0 | - | 50.0 | 25.0 | - | - | - | - | 10/40 | 40/40 | no | nothing left |  |";
     assert!(lines.contains(&none), "{table}");
     let mean =
         "| b | 2 | 1 | 25.0 | 30.0 | 20.0 | 50.0 | 25.0 | 100.0 | 50.0 | 50.0 | 25.0 | 25.0 |";
@@ -306,6 +306,7 @@ fn the_table_says_what_was_found_in_the_files_of_no_format() {
         is_null: outline.is_none(),
         outline: outline.map(str::to_string),
         saved_seen: Some(saved),
+        no_score: None,
     };
     let found = "f0: u1\nf1: bytes [to the end]\n";
     let document = Document {
@@ -320,10 +321,130 @@ fn the_table_says_what_was_found_in_the_files_of_no_format() {
     let table = document.table();
     assert!(table.contains("Files of no format:"));
     // A share that is nothing at what is shown has no sign.
-    let nothing = "| uniform | 20 | yes | 0.0 | nothing left |  |";
+    let nothing = "| uniform | 20 | yes | 0.0 | nothing left |  |  |";
     assert!(table.contains(nothing), "{table}");
-    let structure = "| packed | 20 | no | 1.1 | nothing left | f0: u1; f1: bytes [to the end] |";
+    let structure = "| packed | 20 | no | 1.1 | nothing left | f0: u1; f1: bytes [to the end] |  |";
     assert!(table.contains(structure), "{table}");
+    assert!(document.failures().is_empty());
+}
+
+/// A document in which the scorer gave no score of a truth and of a
+/// candidate, and a search failed.
+fn unmeasured() -> Document {
+    let mut document = document();
+    let run = &mut document.formats[0].runs[1];
+    run.truth = Measured {
+        saved_seen: None,
+        saved_held: None,
+        no_score: Some("no rule: a thing | of b_1_1/field".into()),
+        ..run.truth.clone()
+    };
+    let run = &mut document.formats[1].runs[0];
+    run.candidate = Measured {
+        saved_seen: None,
+        saved_held: None,
+        no_score: Some("no rule: another".into()),
+        ..run.candidate.clone()
+    };
+    document.none = vec![OfNone {
+        sort: "keyed".into(),
+        seen: 20,
+        stopped: "budget".into(),
+        verified: 9,
+        is_null: false,
+        outline: Some("f0: u1\n".into()),
+        saved_seen: None,
+        no_score: Some("no rule: a third".into()),
+    }];
+    document.failed = vec![Failed {
+        of: "b_2_2".into(),
+        seen: 5,
+        why: "no rule: a fourth".into(),
+    }];
+    document.formats[2].runs.pop();
+    document.means = means(&document.formats);
+    document
+}
+
+#[test]
+fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
+    let document = unmeasured();
+    let text = serde_json::to_string(&document).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    assert_eq!(
+        document.failures(),
+        [
+            "b_1_1, 5 seen: the truth has no score: no rule: a thing | of b_1_1/field",
+            "a_1_1, 1 seen: the best candidate has no score: no rule: another",
+            "none/keyed, 20 seen: the best candidate has no score: no rule: a third",
+            "b_2_2, 5 seen: the search failed: no rule: a fourth",
+        ]
+    );
+    let table = document.table();
+    // The line of the format says so, and has no bits of the truth.
+    let truth = "| b_1_1 | 5 | 100/100 | 40.0 | 20.0 | - | - | 100.0 | 100.0 | 100.0 | 50.0 | 10/40 | 40/40 | yes | nothing left | the truth: no rule: a thing \\| of b_1_1/field |";
+    assert!(table.contains(truth), "{table}");
+    let candidate = "| a_1_1 | 1 | 50/100 | - | - | 50.0 | 25.0 | 100.0 | 50.0 | 50.0 | 25.0 | 10/40 | 40/40 | no | nothing left | the candidate: no rule: another |";
+    assert!(table.contains(candidate), "{table}");
+    assert!(table.contains("| keyed | 20 | no | - | budget | f0: u1 | no rule: a third |"));
+    assert!(table.contains("Searches that gave nothing to measure:"));
+    assert!(
+        table.contains("| b_2_2 | 5 | no rule: a fourth |"),
+        "{table}"
+    );
+    // The means are over what has a score: of the family b with 5 files
+    // seen, one format, and no bits of its truth.
+    let mean = (document.means.iter()).find(|mean| mean.family == "b" && mean.seen == 5);
+    let mean = mean.unwrap();
+    assert_eq!((mean.formats, mean.saved_seen), (1, Some(0.4)));
+    assert_eq!((mean.truth_saved_seen, mean.truth_saved_held), (None, None));
+    let mean = "| b | 1 | 5 | 100.0 | 40.0 | 20.0 | - | - | 100.0 | 100.0 | 100.0 | 50.0 | 25.0 |";
+    assert!(table.contains(mean), "{table}");
+    // A document in which everything has a measure has no such thing.
+    let whole = self::document();
+    assert!(whole.failures().is_empty());
+    let text = serde_json::to_string(&whole).unwrap();
+    assert!(
+        !text.contains("no_score") && !text.contains("failed"),
+        "{text}"
+    );
+}
+
+/// What `battery table` makes of a document: what it prints, what it says
+/// apart, and how it ends.
+fn table_of(document: &str) -> (String, String, Option<i32>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_battery"));
+    let child = child.arg("table").stdin(Stdio::piped());
+    let child = child.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = child.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(document.as_bytes()).unwrap();
+    drop(input);
+    let made = child.wait_with_output().unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (text(&made.stdout), text(&made.stderr), made.status.code())
+}
+
+#[test]
+fn the_command_fails_when_something_has_no_measure_and_prints_the_rest() {
+    let document = unmeasured();
+    let text = serde_json::to_string(&document).unwrap();
+    let (table, told, code) = table_of(&text);
+    // The table is whole, each thing without a measure is named apart,
+    // and the command fails without the lines of a wrong use.
+    assert_eq!(table, document.table());
+    assert_eq!(code, Some(1));
+    let lines: Vec<&str> = told.lines().collect();
+    assert_eq!(lines.len(), 4, "{told}");
+    assert_eq!(
+        lines[3],
+        "not measured: b_2_2, 5 seen: the search failed: no rule: a fourth"
+    );
+    assert!(lines.iter().all(|line| line.starts_with("not measured: ")));
+    // Where everything has a measure it ends well and says nothing.
+    let whole = self::document();
+    let (table, told, code) = table_of(&serde_json::to_string(&whole).unwrap());
+    assert_eq!((table, told.as_str(), code), (whole.table(), "", Some(0)));
 }
 
 #[test]
@@ -356,6 +477,18 @@ fn a_description_is_measured_on_the_held_files_that_it_does_not_refuse() {
     let none = run::measured(&format.truth, format.reader(), &seen, &wrong, &wrong);
     assert_eq!((none.held_read, none.saved_held), (0, None));
     assert_eq!(none.saved_seen, truth.saved_seen);
+    assert_eq!((truth.no_score, none.no_score), (None, None));
+    // A description that does not read the files seen has no score, and
+    // says why in the words of the scorer: no bits stand in its place.
+    let other = DEVELOPMENT[0].format().unwrap();
+    let unscored = run::measured(&other.truth, other.reader(), &seen, &held, &wrong);
+    let why = unscored.no_score.as_deref().unwrap();
+    assert!(why.starts_with("file 0: "), "{why}");
+    assert_eq!((unscored.saved_seen, unscored.saved_held), (None, None));
+    assert_eq!(
+        (unscored.held_read, unscored.wrong_refused),
+        (0, wrong.len())
+    );
     // The null reads every file, refuses none and saves nothing.
     let null = trame_score::null();
     let reader = parser(&null).unwrap();
@@ -515,6 +648,36 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     let nothing = Scratch::new();
     let unwritten = run::run(&nothing.0, battery, &asked(&[1], 2, None));
     assert!(unwritten.unwrap_err().contains("formats.tsv"));
+    // A search that fails is told with why, and the others are run and
+    // measured all the same.
+    let fails = |seen: &[&[u8]], reach: &Reach| match seen.len() {
+        5 => Err("no rule: a thing".to_string()),
+        _ => searched(seen, reach),
+    };
+    let partly = run::run_with(&scratch.0, battery, &asked(&[1, 5], 2, None), &fails);
+    let partly = partly.unwrap();
+    let failed = Failed {
+        of: "plain_1_101".into(),
+        seen: 5,
+        why: "no rule: a thing".into(),
+    };
+    assert_eq!(partly.failed, [failed]);
+    assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
+    assert_eq!(partly.none, document.none);
+    let told = "plain_1_101, 5 seen: the search failed: no rule: a thing";
+    assert_eq!(partly.failures(), [told]);
+    assert!(document.failed.is_empty() && document.failures().is_empty());
+    // On the files of no format too.
+    let fails = |seen: &[&[u8]], reach: &Reach| match seen.len() {
+        20 => Err("no rule: another".to_string()),
+        _ => searched(seen, reach),
+    };
+    let partly = run::run_with(&scratch.0, battery, &asked(&[1], 1, None), &fails);
+    let partly = partly.unwrap();
+    assert!(partly.none.is_empty());
+    let of: Vec<&str> = partly.failed.iter().map(|one| one.of.as_str()).collect();
+    assert_eq!(of, ["none/uniform", "none/keyed", "none/packed"]);
+    assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
 }
 
 #[tag(slow)]

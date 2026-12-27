@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use trame_core::model::Library;
+use trame_score::{Files, Score};
 use trame_search::{Limits, Stopped};
 
 use super::labels::Part;
@@ -125,6 +126,16 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// takes when nothing is said.
 pub fn each() -> usize {
     Limits::default().each
+}
+
+/// The score of a description on files seen and held, or why the scorer
+/// gives none, in its own words: a file that the description does not
+/// read, a construct that it has no rule for. Nothing else in the battery
+/// calls the scorer, and nothing is put in the place of a score that it
+/// does not give.
+pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, String> {
+    let one = NonZero::<usize>::MIN;
+    trame_score::score_on(library, files, one).map_err(|why| why.to_string())
 }
 
 /// What a search found on files seen.
