@@ -110,10 +110,11 @@
 //! evidence is then the opposite of the statement.
 //!
 //! The bits determined by the constructions add up to those of the
-//! description, when no two say the same thing. The statements do not add
-//! up to its bits: a description also pays to cut the bytes into fields,
-//! which determines nothing. The evidence of the whole is so that of its
-//! constructions, less the bits that say none of them.
+//! description, less those of the numbers that size what follows them
+//! ([`fit`](crate::fit)), when no two say the same thing. The statements do
+//! not add up to its bits: a description also pays to cut the bytes into
+//! fields. The evidence of the whole is so that of its constructions, more
+//! what the sizes determine, less the bits that say none of them.
 
 use serde::Serialize;
 use trame_core::expr::Expr;
