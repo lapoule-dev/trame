@@ -68,6 +68,7 @@ use crate::model::{
 mod about;
 mod fits;
 mod growing;
+mod joined;
 mod layers;
 mod loose;
 mod names;

@@ -37,6 +37,7 @@ use crate::plan::{Parsed, Span, Stream};
 use crate::prim::Order;
 
 pub mod code;
+mod joined;
 mod layers;
 mod placed;
 mod unplaced;
@@ -1098,7 +1099,9 @@ impl<'m, 'a> Maker<'m, 'a> {
         // Its position is among bytes that other fields say, and in no stream
         // of the file.
         if attr.joined.is_some() {
-            return self.no(later.holder, slot, "what it joins is not written yet");
+            // The elements say them, and what is given of it follows.
+            self.follows_from_what_it_joins(later.at);
+            return Ok(());
         }
         if is_unplaced(&of.instances[index].body) {
             return self.at_the_end(later.by, deep, |values| {

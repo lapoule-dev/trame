@@ -133,14 +133,14 @@
 | what is read | what is asked | what is done |
 |---|---|---|
 | the bytes of three parts, joined; the bytes of three parts, joined, under zlib | written again | same bytes |
-| the bytes of three parts, joined; the bytes of three parts, joined, under zlib | values and rest | refused: all: what it joins is not written yet |
-| the bytes of three parts, joined; the bytes of three parts, joined, under zlib | values alone | refused: all: what it joins is not written yet |
-| the bytes of three parts, joined | all.x=8 | refused: all.x: its bytes are made by what cannot be undone |
-| the bytes of three parts, joined | all.s=warp and wefts | refused: all.s: its bytes are made by what cannot be undone |
-| the bytes of three parts, joined | all.s=weft | refused: all.s: its bytes are made by what cannot be undone |
-| the bytes of three parts, joined | parts[0].data=0961 | as asked, changed too: parts[0].len |
-| the bytes of three parts, joined, under zlib | all.x=8 | refused: all: its bytes are made by what cannot be undone |
-| the bytes of three parts, joined, under zlib | all.s=weft | refused: all: its bytes are made by what cannot be undone |
+| the bytes of three parts, joined; the bytes of three parts, joined, under zlib | values and rest | same bytes, nothing kept |
+| the bytes of three parts, joined; the bytes of three parts, joined, under zlib | values alone | same values, same bytes |
+| the bytes of three parts, joined | all.x=8 | as asked, changed too: parts[0].data |
+| the bytes of three parts, joined | all.s=warp and wefts | as asked, changed too: parts[2].len, parts[2].data |
+| the bytes of three parts, joined | all.s=weft | as asked [6] |
+| the bytes of three parts, joined | parts[0].data=0961 | as asked, changed too: parts[0].len, all.x, all.s |
+| the bytes of three parts, joined, under zlib | all.x=8 | as asked, changed too: parts[0].data, parts[2].data |
+| the bytes of three parts, joined, under zlib | all.s=weft | as asked [7] |
 
 ## Words
 
@@ -149,3 +149,5 @@
 3. refused: pages[1].values: the value that chooses the codec of its layer is no case of it
 4. refused: chunks[1].crc: 4238922739 is given, and 3797034273 follows from the rest
 5. refused: with these values the file would not be what the description says: at byte 11, in body, after body/map: found what must not be there
+6. as asked, changed too: parts[0].data, parts[2].len, parts[2].data
+7. as asked, changed too: parts[1].data, parts[2].len, parts[2].data

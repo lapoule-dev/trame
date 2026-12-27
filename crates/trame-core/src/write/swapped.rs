@@ -13,6 +13,7 @@ use super::given::Given;
 use super::make::{self, Here, join};
 use super::same::Same;
 use super::spliced::{Moved, Splice};
+use super::views::Compared;
 use super::{
     Change, Dropped, Edit, File, Free, Left, Other, Put, Refused, Step, Unmade, Unsaid, Writer,
     Written, given_unheld, layout, steps, sums,
@@ -108,10 +109,12 @@ impl Came {
         written: &mut Written,
         found: &Parsed,
     ) -> Result<(), usize> {
-        if self.is_empty() {
+        if self.is_empty() && written.views.fields.is_empty() {
             return Ok(());
         }
-        let (spans, to) = self.filled(writer, &written.fields, found)?;
+        let (spans, to, new) =
+            self.filled(writer, (&written.fields, &written.views.fields), found)?;
+        let others = writer.others_in_views(written, found, &to);
         written.fields.spans = spans;
         let stays = |field: &mut usize| {
             let new = to[*field];
@@ -123,18 +126,26 @@ impl Came {
         written.unheld.retain_mut(|one| stays(&mut one.field));
         written.not_so.retain_mut(|one| stays(&mut one.field));
         written.recoded.retain_mut(|one| stays(&mut one.field));
+        written.views.fields.retain_mut(stays);
+        written.views.fields.extend(new);
+        written.views.fields.sort_unstable();
+        written.followed.extend(others);
+        written.followed.sort_unstable();
+        written.followed.dedup();
         Ok(())
     }
 
     /// The fields that a file has to have, with those that only a run finds,
     /// and the new place of each: nothing for one that the plan works out no
-    /// more.
+    /// more. What an instance joins is as it was found, when nothing was
+    /// changed in it: `views`, to which those that came with the elements
+    /// that they join are to be added.
     fn filled(
         &self,
         writer: &Writer<'_>,
-        fields: &Parsed,
+        (fields, views): (&Parsed, &[usize]),
         found: &Parsed,
-    ) -> Result<(Vec<Span>, Vec<Option<usize>>), usize> {
+    ) -> Result<Filled, usize> {
         let (all, others) = (&fields.spans, &found.spans);
         let is_worked = |span: &Span| {
             matches!(
@@ -153,10 +164,8 @@ impl Came {
                 || plan.fields[one] == plan.fields[other] && of[one].reading == of[other].reading
         };
         // The same place in the same stream.
-        let moved = |address: u64| {
-            let stream = layout::stream_of(found, address);
-            layout::start_of(fields, stream) + address - layout::start_of(found, stream)
-        };
+        let [was, is] = [fields, found].map(|parsed| Compared::new(parsed, &HashSet::new()));
+        let moved = |address: u64| was.address(is.place(address)).unwrap_or(address);
         let copied = |span: &Span| match writer.is_number(span) {
             true => *span,
             false => Span {
@@ -170,12 +179,26 @@ impl Came {
         // Where what is around ends, in both.
         let mut around = vec![(all.len(), others.len())];
         let mut at = 0;
+        // Those that came join what came with them.
+        let is_new = |other: &Span| !self.is_empty() && writer.made_for(found, other).is_some();
+        let mut new = Vec::new();
         while let Some((end, other_end)) = around.last().copied() {
             let one = all[..end].get(at);
             let other = others[..other_end].get(spans.len());
             match (one, other) {
                 (None, None) => {
                     around.pop();
+                }
+                (Some(one), Some(other))
+                    if is_one(one.field, other.field) && views.binary_search(&at).is_ok() =>
+                {
+                    let next = spans.len();
+                    // What it holds has another place when it holds others.
+                    let is_kept = |nth: usize| nth == 0 || one.inside == other.inside;
+                    let all = 0..=one.inside as usize;
+                    to.extend(all.map(|nth| is_kept(nth).then_some(next + nth)));
+                    spans.extend(&others[next..=next + other.inside as usize]);
+                    at = to.len();
                 }
                 (Some(one), Some(other)) if is_one(one.field, other.field) => {
                     let Span { inside, field, .. } = *other;
@@ -194,6 +217,11 @@ impl Came {
                     at += 1;
                 }
                 (_, Some(other)) if is_worked(other) => spans.push(copied(other)),
+                (_, Some(other)) if is_new(other) => {
+                    let next = spans.len();
+                    new.push(next);
+                    spans.extend(&others[next..=next + other.inside as usize]);
+                }
                 (Some(one), _) if is_worked(one) => {
                     to.push(None);
                     at += 1;
@@ -201,9 +229,13 @@ impl Came {
                 _ => return Err(at),
             }
         }
-        Ok((spans, to))
+        Ok((spans, to, new))
     }
 }
+
+/// The fields of a file, the new place of each that it had, and the
+/// instances that came with what they join.
+type Filled = (Vec<Span>, Vec<Option<usize>>, Vec<usize>);
 
 fn other(way: &[Way], is: &Put, root: Item<'_>) -> Vec<Other> {
     let mut path = String::new();
@@ -494,6 +526,12 @@ impl Writer<'_> {
                 }
             };
             was = was.moved(&moved);
+            // What it is in was found where it is: nothing before it moved.
+            let holder = swap.holder.and_then(|holder| {
+                let mut moves = now.moves.iter();
+                moves.try_fold(holder, |field, moved| moved.to(field))
+            });
+            was.swapped.extend(holder);
             now.file = Some(next);
             now.moves.push(moved);
         }
@@ -514,20 +552,24 @@ impl Writer<'_> {
         }
         let edits = std::mem::take(&mut now.edits);
         let kept = |field: usize| now.given.contains(&field);
+        let mut swapped = was.swapped.clone();
         let settled = self.settled((bytes, fields), edits, true, was, (&kept, &now.free));
         let (settled, moves) = settled?;
         for moved in &moves {
             now.free.moved(moved);
             moved.fields(&mut now.texts);
+            swapped = swapped.iter().filter_map(|one| moved.to(*one)).collect();
         }
         let mut written = settled.written(|| (bytes.to_vec(), fields.clone()));
         now.moves.extend(moves);
         let to = |field: usize| (now.moves.iter()).try_fold(field, |field, moved| moved.to(field));
         let known = changes.iter().filter_map(|one| to(one.field));
-        let known: BTreeSet<usize> = known.chain(written.followed.iter().copied()).collect();
+        let mut known: BTreeSet<usize> = known.chain(written.followed.iter().copied()).collect();
         let lists = now.lists.keys().filter_map(|list| to(*list));
         let others = known.iter().copied().chain(lists).collect();
         let others = self.others((input, parsed), to, &others, &written);
+        // Those that an instance joins follow from what came in it.
+        known.extend(self.joined_for(&written, &swapped));
         let is_shared = |field: &usize| {
             let (fields, spans) = (&written.fields, &written.fields.spans);
             let is = |other: &usize| layout::share(fields, &spans[*field], &spans[*other]);
@@ -605,20 +647,24 @@ impl Writer<'_> {
             let now = &written.fields.spans[new];
             let now = written.fields.bytes(&written.bytes, now);
             let was = parsed.bytes(input, span);
-            let is_same = match *self.reading(span) {
-                Reading::Bits {
-                    taken,
-                    width,
-                    order,
-                } => {
-                    let bits = |bytes: Option<&[u8]>| bits(bytes?, taken, width, order).ok();
-                    bits(was) == bits(now)
-                }
-                _ => was == now,
-            };
-            (!is_same).then_some(new)
+            (!self.is_alike(span, was, now)).then_some(new)
         };
         (0..parsed.spans.len()).filter_map(is_other).collect()
+    }
+
+    /// Whether a field that was read is worth the same with other bytes.
+    pub(super) fn is_alike(&self, span: &Span, was: Option<&[u8]>, now: Option<&[u8]>) -> bool {
+        match *self.reading(span) {
+            Reading::Bits {
+                taken,
+                width,
+                order,
+            } => {
+                let bits = |bytes: Option<&[u8]>| bits(bytes?, taken, width, order).ok();
+                bits(was) == bits(now)
+            }
+            _ => was == now,
+        }
     }
 
     /// The way to what came by one of the swaps, once all is done.
@@ -1046,15 +1092,16 @@ impl Writer<'_> {
                 continue;
             }
             if gone.contains(&field) {
+                // What it joins goes with it, and stands nowhere else.
+                if self.made_for(parsed, span).is_some() {
+                    continue;
+                }
                 let (mut from, mut to) = (span.start, span.end);
                 while layout::stream_of(parsed, from) != stream {
                     let Some(read) = layout::stream_of(parsed, from).checked_sub(1) else {
                         break;
                     };
                     let read = &parsed.streams[read];
-                    if read.is_made() {
-                        break;
-                    }
                     (from, to) = (read.read.start, read.read.end);
                 }
                 let is_out = from < place.start || to > place.end;
@@ -1098,7 +1145,7 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn reading(&self, span: &Span) -> &Reading {
+    pub(super) fn reading(&self, span: &Span) -> &Reading {
         &self.lowered.fields[span.field as usize].reading
     }
 

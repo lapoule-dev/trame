@@ -1016,10 +1016,11 @@ impl<'a> Walk<'_, 'a> {
                 true => Some(span.start..span.end),
                 false => taken(spans, at, said.decoding),
             };
-            // Of what is decoded from nothing, nothing is said.
-            if let Some(taken) = taken
-                && !self.is_there(taken, said, from)
-            {
+            // Of what is decoded from nothing, only the evaluator says.
+            let Some(taken) = taken else {
+                return false;
+            };
+            if !self.is_there(taken, said, from) {
                 return false;
             }
         }

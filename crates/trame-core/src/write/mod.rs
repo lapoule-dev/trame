@@ -64,6 +64,7 @@ use trame_codec::{Codec, Settings};
 
 mod beside;
 mod given;
+mod joined;
 mod kept;
 mod layers;
 mod layout;
@@ -77,6 +78,7 @@ mod spliced;
 mod sums;
 mod swapped;
 mod text;
+mod views;
 pub mod writing;
 
 pub use given::DEEPEST;
@@ -92,6 +94,7 @@ use spliced::Moved;
 use sums::Stays;
 pub use sums::Unheld;
 pub use swapped::{Came, Comes, Edited, Spot, Swap};
+use views::{Compared, Views};
 
 /// How many times what follows from a change is worked out at most: each
 /// time, something that the time before moved asks for another number.
@@ -218,6 +221,9 @@ pub struct Written {
     /// The layers that are not encoded as the file had them, beyond what
     /// changed under them: nothing that is known gives its bytes back.
     pub recoded: Vec<Recoded>,
+    /// The instances that join bytes of elements and in which nothing was
+    /// changed: a run says what they are, from what these elements hold now.
+    views: Views,
 }
 
 /// A number that was taken where others would do as well.
@@ -577,6 +583,7 @@ struct Settled {
     chosen: Vec<Chosen>,
     unheld: Vec<Unheld>,
     not_so: Vec<NotSo>,
+    views: Views,
 }
 
 impl Settled {
@@ -591,6 +598,7 @@ impl Settled {
             unheld: self.unheld,
             not_so: self.not_so,
             recoded: Vec::new(),
+            views: self.views,
         }
     }
 }
@@ -646,6 +654,8 @@ struct Was {
     not_held: Option<Vec<(Unheld, Worked)>>,
     /// Whether others came or went since.
     is_other: bool,
+    /// The fields in which others came or went.
+    swapped: Vec<usize>,
 }
 
 impl Was {
@@ -664,6 +674,9 @@ impl Was {
             stays: self.stays.moved(moved),
             not_held,
             is_other: true,
+            swapped: (self.swapped.into_iter())
+                .filter_map(|field| moved.to(field))
+                .collect(),
         }
     }
 
@@ -843,6 +856,7 @@ impl<'a> Writer<'a> {
             stays: Stays::before(&not_held),
             not_held: Some(not_held),
             is_other: false,
+            swapped: Vec::new(),
         })
     }
 
@@ -883,6 +897,10 @@ impl<'a> Writer<'a> {
             let Some((field, undo)) = key else {
                 continue;
             };
+            // No bytes decode to what an instance joins.
+            if joined::is_joined(&undo) {
+                continue;
+            }
             let (from, at) = layout::read_from(parsed, index);
             let read = &layout::bytes_of(input, parsed, from)[at];
             let bytes = &parsed.streams[index].bytes;
@@ -942,6 +960,7 @@ impl<'a> Writer<'a> {
                     followed: Vec::new(),
                     chosen: Vec::new(),
                     recoded: Vec::new(),
+                    views: Views::default(),
                 },
                 unsaid: None,
                 dropped: Vec::new(),
@@ -968,6 +987,7 @@ impl<'a> Writer<'a> {
             stays,
             not_held: None,
             is_other: false,
+            swapped: Vec::new(),
         };
         let free = Free {
             fields: made.free,
@@ -1179,9 +1199,11 @@ impl<'a> Writer<'a> {
             // The first look is at what is changed: nothing may have to be.
             if now.is_some() || (edits.is_empty() && self.is_encoded(input, parsed, &keys)?) {
                 rounds += 1;
+                let views = self.views(parsed, &edits, &was.swapped);
                 let is_asked = |one: &&Rule| {
                     let is_known = || was.wrong.contains(&(one.of, one.said));
-                    !one.is_only_told && (one.must || !must) && !is_known()
+                    let is_free = one.is_only_told || views.say(parsed, one.of);
+                    !is_free && (one.must || !must) && !is_known()
                 };
                 let is_right = !seen.wrong().iter().any(|one| is_asked(&one));
                 if !is_right {
@@ -1201,6 +1223,8 @@ impl<'a> Writer<'a> {
                 related = moved?;
                 if is_same && related.is_none() {
                     let mut told = self.told((input, parsed), &edits, &seen, was, must);
+                    let file = (input, parsed);
+                    joined::tell(&keys, file, seen.file, &edits, &mut told.followed);
                     let said = self.said(free, &seen, &mut told.chosen, must);
                     // So does what is settled, with what is told of it.
                     let known = whole(&seen);
@@ -1264,7 +1288,9 @@ impl<'a> Writer<'a> {
             None => seen.not_held().1,
             Some(not_held) => not_held.clone(),
         };
-        let not_so = seen.wrong().iter().filter_map(|rule| {
+        let views = self.views(parsed, edits, &was.swapped);
+        let is_read = |rule: &&Rule| !views.say(parsed, rule.of);
+        let not_so = seen.wrong().iter().filter(is_read).filter_map(|rule| {
             Some(NotSo {
                 field: rule.field().filter(|_| !rule.said.is_truth())?,
                 of: rule.said,
@@ -1278,6 +1304,7 @@ impl<'a> Writer<'a> {
             chosen,
             unheld: unheld.into_iter().map(|(unheld, _)| unheld).collect(),
             not_so: not_so.collect(),
+            views,
         }
     }
 
@@ -1286,19 +1313,14 @@ impl<'a> Writer<'a> {
     /// the one after the last.
     ///
     /// A number that the description works out may be another, and so may
-    /// bytes that are made.
+    /// what an instance joins when nothing was changed in it.
     pub fn differs(&self, written: &Written, found: &Parsed) -> Option<usize> {
-        let fields = &written.fields;
-        let place = |parsed: &Parsed, address: u64| {
-            let stream = layout::stream_of(parsed, address);
-            (stream, address - layout::start_of(parsed, stream))
-        };
-        let made = |stream: usize| {
-            stream
-                .checked_sub(1)
-                .is_some_and(|one| fields.streams[one].is_made())
-        };
-        let same = |one: &Span, other: &Span| {
+        let (fields, views) = (&written.fields, &written.views);
+        let written = Compared::new(fields, &views.made);
+        let read = Compared::new(found, &self.made_in(found, &views.fields));
+        // The last two streams of joined bytes that were found to be the same.
+        let mut alike = None;
+        let mut same = |one: &Span, other: &Span| {
             let reading = self.lowered.fields.get(one.field as usize);
             let reading = reading.map(|field| &field.reading);
             if one.field != other.field
@@ -1306,33 +1328,39 @@ impl<'a> Writer<'a> {
             {
                 return one.field == other.field;
             }
-            let (start, end) = (place(fields, one.start), place(fields, one.end));
-            let (from, to) = (place(found, other.start), place(found, other.end));
-            match made(start.0) {
-                true => start.0 == from.0,
-                false => start == from && (end == to || one.inside != 0),
+            let is_end = || written.place(one.end) == read.place(other.end);
+            if written.place(one.start) != read.place(other.start) || one.inside == 0 && !is_end() {
+                return false;
+            }
+            match (written.joined(one), read.joined(other)) {
+                (None, None) => true,
+                (Some((one, _)), Some((other, _))) if alike == Some((one, other)) => true,
+                (Some((one, bytes)), Some((other, others))) => {
+                    alike = Some((one, other));
+                    bytes == others
+                }
+                _ => false,
             }
         };
         // What holds others differs when one of these does: that one is
         // told.
         let holds = |one: &Span, other: &Span| {
-            let end = |parsed, span: &Span| place(parsed, span.end);
-            one.inside == other.inside
-                && (made(place(fields, one.start).0) || end(fields, one) == end(found, other))
+            one.inside == other.inside && written.place(one.end) == read.place(other.end)
         };
-        let pairs = || fields.spans.iter().zip(&found.spans);
-        let first = pairs().position(|(one, other)| !same(one, other));
+        let pairs = || {
+            let pairs = fields.spans.iter().zip(&found.spans).enumerate();
+            pairs.filter(|(field, _)| views.around(fields, *field).is_none())
+        };
+        let first = pairs().find(|(_, (one, other))| !same(one, other));
         let first = first.or_else(|| {
-            pairs().position(|(one, other)| !holds(one, other) && !self.is_number(one))
+            pairs().find(|(_, (one, other))| !holds(one, other) && !self.is_number(one))
         });
-        if first.is_some() {
-            return first;
+        if let Some((field, _)) = first {
+            return Some(field);
         }
-        let mut streams = fields.streams.iter().zip(&found.streams);
         let all = fields.spans.len() == found.spans.len()
-            && fields.streams.len() == found.streams.len()
             && fields.end == found.end
-            && streams.all(|(one, other)| one.is_made() || one.bytes == other.bytes);
+            && written.decoded().eq(read.decoded());
         (!all).then(|| fields.spans.len().min(found.spans.len()))
     }
 
@@ -1714,6 +1742,10 @@ impl<'a> Writer<'a> {
                 Some(Source {
                     field: *field,
                     encode: Box::new(encode),
+                    parts: match undo {
+                        Undo::Joined(parts) => Some(parts),
+                        _ => None,
+                    },
                 })
             })
             .collect();
@@ -1765,6 +1797,10 @@ impl<'a> Writer<'a> {
         for one in seen.decoded().iter().filter(|one| !one.read.array) {
             let (index, read) = (one.index, &one.read);
             let attr = read.attr();
+            if attr.joined.is_some() {
+                self.join(parsed, seen, (index, read), &mut keys);
+                seen.asked(Of::Read((index, None)));
+            }
             let stream = layout::stream_of(parsed, parsed.spans[index].start);
             // The stream of each of what decodes it: a `process` first, then
             // each layer.
@@ -1913,6 +1949,10 @@ enum Undo {
     Layer(layers::Coded),
     /// A layer of which that cannot be worked out, and why.
     NoLayer(layers::Uncoded),
+    /// Made of the bytes of fields, which it is cut over again.
+    Joined(joined::Parts),
+    /// Made of bytes that it is not cut over again, and why.
+    NotJoined(String),
 }
 
 impl Undo {
@@ -1981,6 +2021,13 @@ impl Undo {
             Undo::NoLayer(no) if new.is_none() && !no.is_wrong => return Ok(None),
             Undo::NoLayer(no) => {
                 let why = no.why.clone();
+                return Err(Refused::Value { field, why });
+            }
+            // It is decoded from no bytes of its own.
+            Undo::Joined(_) => return Ok(None),
+            Undo::NotJoined(_) if new.is_none() => return Ok(None),
+            Undo::NotJoined(why) => {
+                let why = why.clone();
                 return Err(Refused::Value { field, why });
             }
         }))

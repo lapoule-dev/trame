@@ -290,7 +290,7 @@ impl<'a> Values<'a, Spans<'a>> {
     /// Where the bytes of a field stand that its size counts.
     pub(crate) fn counted(&self, index: usize, read: &Read<'a>) -> Option<Range<u64>> {
         let at = index as At + 1;
-        match read.array {
+        match read.array || super::streams::is_only_joined(read.held.attr) {
             true => Some(self.source().range(at)),
             false => super::streams::taken_from(self.source(), at, read.held.attr),
         }
