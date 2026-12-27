@@ -144,11 +144,10 @@ fn told_alike(
     };
     let mut events = Vec::new();
     let told = pass.tell(lowered, parsed, input, &mut |event| events.push(event));
-    let made = match known {
-        Some(known) => {
-            let described = (library, &Arc::new(known));
-            contents::with_computed(described, lowered, parsed, input).map(|filled| filled.contents)
-        }
+    let known = known.map(Arc::new);
+    let made = match &known {
+        Some(known) => contents::with_computed((library, known), lowered, parsed, input)
+            .map(|filled| filled.contents),
         None => contents::contents(lowered, parsed, input),
     };
     let Ok(made) = made else {

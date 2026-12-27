@@ -135,11 +135,31 @@ enum Speaks {
 }
 
 /// The name of the structure of a syntax in the library that speaks of it.
-fn structure(syntax: Codec) -> String {
+fn structure(syntax: Codec) -> &'static str {
     match syntax {
-        Codec::Yaml => " yaml".into(),
-        _ => " json".into(),
+        Codec::Yaml => " yaml",
+        _ => " json",
     }
+}
+
+/// The codecs that are syntaxes.
+const SYNTAXES: [Codec; 2] = [Codec::Json, Codec::Yaml];
+
+/// Whether what a type reads is the text that a layer says is of a syntax:
+/// the type is the structure of that syntax, or speaks of all that the text
+/// writes. The library is the one that [`spoken`] gives.
+pub(crate) fn is_of_a_text(ty: &Type) -> bool {
+    let first = ty.seq.first().and_then(|first| first.id.as_deref());
+    first == Some(TEXT) || SYNTAXES.map(structure).contains(&ty.id.as_str())
+}
+
+/// Whether a field of a plan, by its name there (`type/field`), is one that
+/// such a type reads: of the structure of a syntax, or what holds it.
+pub(crate) fn is_in_a_text(field: &str) -> bool {
+    field.rsplit_once('/').is_some_and(|(of, name)| {
+        let root = of.split_once("::").map_or(of, |(root, _)| root);
+        name == TEXT || SYNTAXES.map(structure).contains(&root)
+    })
 }
 
 /// Whether a codec gives a tree.
@@ -806,7 +826,7 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
             };
             let to = spoken.tree.find_type(by, path);
             if to.is_some_and(|to| spoken.is_the_tree(to)) {
-                (*path, *args) = (vec![structure(syntax)], Vec::new());
+                (*path, *args) = (vec![structure(syntax).into()], Vec::new());
             }
         }
         let Some(speaks) = spoken.speaks[by].filter(|_| !spoken.is_the_tree(by)) else {
@@ -826,7 +846,7 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
         match speaks {
             Speaks::Whole(syntax) => {
                 let text = What::User {
-                    path: vec![structure(syntax)],
+                    path: vec![structure(syntax).into()],
                     args: Vec::new(),
                 };
                 ty.seq = vec![Attr {
@@ -900,12 +920,12 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
         library.imports.push(Vec::new());
     };
     for syntax in syntaxes {
-        let mut read = match syntax.as_str() {
+        let mut read = match syntax {
             " yaml" => known::yaml(),
             _ => known::json(),
         };
         let mut root = read.roots.swap_remove(0);
-        root.id = syntax;
+        root.id = syntax.into();
         add(root);
     }
     if !answered.is_empty() {

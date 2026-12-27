@@ -286,7 +286,7 @@ impl std::error::Error for Unwritten {}
 /// instances of the first description of `library`, whose lowering `lowered`
 /// is and of which `known` is what is known.
 pub fn with_computed<'a>(
-    (library, known): (&'a Library, &Arc<Known>),
+    (library, known): (&'a Library, &'a Arc<Known>),
     lowered: &'a Lowered,
     parsed: &'a Parsed,
     input: &'a [u8],
@@ -310,7 +310,7 @@ pub fn with_computed<'a>(
 /// gone. What holding them takes, in bytes, and what is computed take `steps`
 /// at most, and what they took is no more there: see [`crate::json::found`].
 pub(crate) fn within<'a>(
-    computed: Option<(&'a Library, &Arc<Known>)>,
+    computed: Option<(&'a Library, &'a Arc<Known>)>,
     lowered: &'a Lowered,
     parsed: &'a Parsed,
     input: &'a [u8],
@@ -367,7 +367,7 @@ pub(crate) struct NotYet {
 /// what it computes may name that: each field on the way takes a step. A
 /// function is called for the field `called_for`, when it is known.
 pub(crate) fn one_within<'a>(
-    computed: Option<(&'a Library, &Arc<Known>)>,
+    computed: Option<(&'a Library, &'a Arc<Known>)>,
     lowered: &'a Lowered,
     (run, at, called_for): (Recorded<'a>, At, Option<u32>),
     input: &'a [u8],
@@ -388,7 +388,7 @@ pub(crate) fn one_within<'a>(
 }
 
 fn part<'a>(
-    computed: Option<(&'a Library, &Arc<Known>)>,
+    computed: Option<(&'a Library, &'a Arc<Known>)>,
     lowered: &'a Lowered,
     part: Part<'a>,
     input: &'a [u8],
@@ -1210,12 +1210,13 @@ impl<'a> Computing<'a> {
     /// What takes so many steps at most, and for each value what writing it
     /// as JSON takes.
     fn of(
-        (library, known): (&'a Library, &Arc<Known>),
+        (library, known): (&'a Library, &'a Arc<Known>),
         lowered: &'a Lowered,
         part: Part<'a>,
         input: &'a [u8],
         steps: u64,
     ) -> Computing<'a> {
+        let library = known.library(library);
         let (run, known) = (part.run(), Arc::clone(known));
         let spans = Spans::of(lowered, run, input, Arc::clone(&known), part.goes_on());
         Computing {

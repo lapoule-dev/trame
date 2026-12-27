@@ -57,7 +57,7 @@ use crate::computed::{
 use crate::contents::Item;
 use crate::expr::{Expr, Value};
 use crate::hash::Hash;
-use crate::lower::{Cut, Lowered, Reading};
+use crate::lower::{Cut, Lowered, Reading, trees};
 use crate::model::{Extent, Library, Process, Repeat, Size};
 use crate::plan::{Arg, Functions, Parsed, Span};
 use trame_codec::{Codec, Settings};
@@ -461,6 +461,10 @@ impl Unmade {
     }
 }
 
+/// Why a field whose bytes are read by a syntax is not written, nor anything
+/// that is said of the tree that they write.
+const UNDER_A_SYNTAX: &str = "a value under a syntax is not written yet";
+
 /// A file of so many bytes, of which no field is said.
 fn no_fields(end: usize) -> Parsed {
     Parsed {
@@ -718,7 +722,7 @@ impl<'a> Writer<'a> {
         Writer {
             library,
             lowered,
-            is_text: kept.is_text(library),
+            is_text: kept.is_text(kept.known.library(library)),
             known: Arc::clone(&kept.known),
             kept,
             functions: Functions::new(),
@@ -735,6 +739,12 @@ impl<'a> Writer<'a> {
             by_evaluator: true,
             ..self
         }
+    }
+
+    /// The library as the fields of the file are read from it
+    /// ([`Known::library`]).
+    fn library(&self) -> &Library {
+        self.known.library(self.library)
     }
 
     /// Whether the files are texts, and nothing else.
@@ -756,6 +766,28 @@ impl<'a> Writer<'a> {
     pub fn with_functions(self, functions: &Functions) -> Writer<'a> {
         let functions = functions.clone();
         Writer { functions, ..self }
+    }
+
+    /// Refuses to write a file that holds a text read by a syntax that a layer
+    /// says ([`Codec::Json`](crate::model::Codec::Json)), by the first field
+    /// that is one. What stands there and what is said of its tree is not
+    /// written yet, and neither is what is around it: nothing would say
+    /// whether it is still what it was.
+    pub fn writes(&self, parsed: &Parsed) -> Result<(), Box<Unmade>> {
+        let names = &self.lowered.plan.fields;
+        let is = |span: &Span| {
+            let name = names.get(span.field as usize);
+            name.is_some_and(|name| trees::is_in_a_text(name))
+        };
+        let Some(inside) = parsed.spans.iter().position(is) else {
+            return Ok(());
+        };
+        // It is held by the last one that is open there.
+        let holds = |field: &usize| parsed.spans[*field].inside as usize >= inside - field;
+        let field = (0..inside).rev().find(holds).unwrap_or(inside);
+        let why = UNDER_A_SYNTAX.into();
+        let (refused, fields) = (Refused::Value { field, why }, parsed.clone());
+        Err(Box::new(Unmade { refused, fields }))
     }
 
     /// The file with these changes, and with what follows from them.
@@ -785,8 +817,10 @@ impl<'a> Writer<'a> {
     }
 
     /// What this says of a file as it is and is not so: it is no business of
-    /// a change. A file of which that cannot all be worked out is refused.
+    /// a change. A file of which that cannot all be worked out is refused, and
+    /// so is one that is not written yet ([`Writer::writes`]).
     fn was(&self, input: &[u8], parsed: &Parsed) -> Result<Was, Box<Unmade>> {
+        self.writes(parsed)?;
         let seen = self.seen((input, parsed), Looked::ALL);
         let wrong = seen.wrong().iter().map(|one| (one.of, one.said));
         let wrong = wrong.collect();
@@ -891,7 +925,7 @@ impl<'a> Writer<'a> {
             // What goes with the values goes with them once they are printed.
             let printed = rest.map(|_| text::printed(data));
             let data = printed.as_ref().unwrap_or(data);
-            let bytes = text::write(self.library, data).map_err(Unmade::early)?;
+            let bytes = text::write(self.library(), data).map_err(Unmade::early)?;
             return Ok(Made {
                 written: Written {
                     unheld: Vec::new(),
@@ -915,7 +949,7 @@ impl<'a> Writer<'a> {
         let kept = |field: usize| made.given[field].is_some();
         let stays = match rest {
             _ if as_is => Stays::All,
-            Some(rest) if self.library.has_relations() => {
+            Some(rest) if self.library().has_relations() => {
                 let unheld = given_unheld(data, &rest.left, &made.given);
                 self.known((&made.bytes, &made.fields), &unheld)
             }

@@ -11,7 +11,7 @@ use super::Contents;
 use super::walk::{NotYet, Unwritten, computes_within, one_within, worth_alone};
 use crate::computed::{Known, STEPS_IN_ONE};
 use crate::expr::Value;
-use crate::lower::{Lowered, Reading, trees};
+use crate::lower::{Lowered, Reading};
 use crate::model::{Constant, Library, Meaning};
 use crate::plan::nodes::Sort;
 use crate::plan::{MAX_DEPTH, RUN_STEP, SoFar, Trees, Unhanded};
@@ -43,15 +43,7 @@ pub struct Shown {
 impl Shown {
     /// `lowered` is the lowering of the first description of the library,
     /// with these values for its parameters.
-    ///
-    /// Where the library speaks of the trees of syntaxes, what is computed is
-    /// computed with it as the lowering wrote it ([`trees::spoken`]): the
-    /// fields of the plan are those of that writing.
     pub fn new(library: Arc<Library>, lowered: Arc<Lowered>, given: Vec<Value>) -> Shown {
-        let library = match trees::spoken(&library) {
-            Some(spoken) => Arc::new(spoken),
-            None => library,
-        };
         Shown {
             lowered,
             library,
@@ -62,12 +54,6 @@ impl Shown {
 
     /// What is known of what the description computes, when it computes
     /// something: found out the first time that it is asked for.
-    /// The library that the data is computed with: the one that was given,
-    /// or what the lowering wrote of it where it speaks of trees.
-    pub fn library(&self) -> &Library {
-        &self.library
-    }
-
     pub fn known(&self) -> Option<&Arc<Known>> {
         let known = || {
             let known = Known::of(&self.library, &self.lowered)?;

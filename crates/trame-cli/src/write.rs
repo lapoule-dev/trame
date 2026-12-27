@@ -225,6 +225,8 @@ impl Parser {
         let parsed = parsed.ok_or(NotWritten::NoMatch)?;
         let library = self.described()?;
         let writer = self.writer(library);
+        // Before a path is looked for: what is said of a tree is at none.
+        writer.writes(&parsed).map_err(|why| self.unmade(&why))?;
         let mut changes: Vec<Change> = Vec::with_capacity(edits.len());
         let mut swaps: Vec<Swap> = Vec::new();
         for edit in edits {

@@ -10,7 +10,7 @@ use super::about::{About, MayAsk, Works};
 use super::quick::Numbers;
 use super::{Evaluated, Handle, NONE, NOTHING, Place, Source, Values, When, invalid, unsupported};
 use crate::expr::{self, Env, EvalError, Expr, Value};
-use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one};
+use crate::lower::{Lowered, Reading, asked_anew, bytes_for, kept_so_far, names_one, trees};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Enum, Extent, Instance, InstanceBody, Library, Number, Process, Repeat, Size, Switch,
@@ -23,6 +23,10 @@ use crate::typing::{self, Typing};
 /// read.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
+    /// The library as its fields are read from it, where that is not the one
+    /// that was given: all that is known here is of this one
+    /// ([`Known::library`]).
+    read: Option<Arc<Library>>,
     /// Those of each type, as [`Tree`] lists the types: by their places among
     /// the instances that it has.
     computed: Vec<Box<[usize]>>,
@@ -61,20 +65,41 @@ pub struct Known {
     about: Arc<About>,
 }
 
+/// What the lowering wrote of a library before it was read, when it did.
+fn as_read(library: &Library) -> Option<Arc<Library>> {
+    trees::spoken(library).map(Arc::new)
+}
+
 impl Known {
     /// What is known of a library, `lowered` being what reads its files.
     /// Nothing when none of its types has a computed instance.
     pub fn of(library: &Library, lowered: &Lowered) -> Option<Known> {
+        let read = as_read(library);
+        let library = read.as_deref().unwrap_or(library);
         let tree = Tree::new(library);
         let known = Known::named_in(library, &tree, &lowered.unread);
         let computes = known.computed.iter().any(|computed| !computed.is_empty());
-        computes.then(|| known.held(&tree, lowered))
+        let known = computes.then(|| known.held(&tree, lowered))?;
+        Some(Known { read, ..known })
     }
 
     /// The same, whatever its types compute.
     pub fn whole(library: &Library, lowered: &Lowered) -> Known {
+        let read = as_read(library);
+        let library = read.as_deref().unwrap_or(library);
         let tree = Tree::new(library);
-        Known::named_in(library, &tree, &lowered.unread).held(&tree, lowered)
+        let known = Known::named_in(library, &tree, &lowered.unread).held(&tree, lowered);
+        Known { read, ..known }
+    }
+
+    /// The library that all of this is of, and that every value is worked out
+    /// with ([`Values::new`]): the one that it was made for, `given` here, or
+    /// what the lowering wrote of it where it speaks of the trees of syntaxes
+    /// ([`trees::spoken`]). The fields of the plan are of that one, and so are
+    /// the numbers of the types and the places of the instances: nothing goes
+    /// from them to the types of another.
+    pub fn library<'k>(&'k self, given: &'k Library) -> &'k Library {
+        self.read.as_deref().unwrap_or(given)
     }
 
     fn held(self, tree: &Tree<'_>, lowered: &Lowered) -> Known {
