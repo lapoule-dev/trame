@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{Change, Draft, Kind, MAX_RECORDS, Reached, STOPS, Seen};
+use crate::moves::{Change, Draft, Kind, MAX_RECORDS, RECORDS, Reached, STOPPED, STOPS, Seen};
 use crate::outline::Signed;
 use crate::shape::{self, Chain, Parts, Reach};
 use crate::views::{Counts, View};
@@ -110,7 +110,7 @@ fn walks(views: &[View], from: usize, chain: &Chain, reached: &mut Reached) -> O
     };
     for (index, view) in views.iter().enumerate() {
         let Some((records, lands)) = walk(view.bytes, from, chain) else {
-            reached.records += 1;
+            reached.at(&RECORDS);
             return None;
         };
         all.lands &= lands;
@@ -272,6 +272,9 @@ pub(crate) fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Dra
             let mut stops: Vec<(u64, usize)> =
                 walks.met.iter().map(|(tag, at)| (*tag, *at)).collect();
             stops.sort_by_key(|(tag, at)| (std::cmp::Reverse(*at), *tag));
+            if stops.len() > STOPS {
+                reached.at(&STOPPED);
+            }
             let stops = stops.into_iter().take(STOPS).map(|(tag, _)| Some(tag));
             for until in walks.lands.then_some(None).into_iter().chain(stops) {
                 chain.until = until;
@@ -342,6 +345,39 @@ mod tests {
         let seen = Seen::new(&leaf, &sums);
         let walks = walks(&leaf.views, from, chain, &mut Reached::default()).expect("walks");
         surprise(&seen, chain, &walks)
+    }
+
+    /// A file of one record of each of these tags, of a tag of one byte, a
+    /// length of one byte and as many bytes, each one byte longer than
+    /// the one before.
+    fn of_tags(tags: std::ops::RangeInclusive<u8>, first: u8) -> Vec<u8> {
+        let record = |(at, tag): (usize, u8)| {
+            let len = first + at as u8;
+            [vec![tag, len], vec![0xff; usize::from(len)]].concat()
+        };
+        tags.enumerate().flat_map(record).collect()
+    }
+
+    #[test]
+    fn it_is_counted_when_the_walks_meet_more_tags_than_are_tried_as_the_last() {
+        let stops = |tags: std::ops::RangeInclusive<u8>| {
+            let files = [of_tags(tags.clone(), 3), of_tags(tags, 5)];
+            let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+            let leaf = leaf(&files);
+            let sums = Sums::of(&files);
+            let mut reached = Reached::default();
+            let drafts = chains(&Seen::new(&leaf, &sums), 0, &mut reached);
+            let shape = "records of a tag of one byte, a length u1 and length bytes, until ";
+            let until = |draft: &Draft| draft.words.strip_prefix(shape).map(str::to_string);
+            let until: Vec<String> = drafts.iter().filter_map(until).collect();
+            let first = until.contains(&"the tag 0x21".to_string());
+            (until.len(), first, reached.of("stops"))
+        };
+        // As many tags as are tried: each is a last one, the first too.
+        assert_eq!(stops(0x21..=0x26), (STOPS, true, 0));
+        // One tag more: the six that are met latest are tried, and it is
+        // counted that one was not, the first.
+        assert_eq!(stops(0x21..=0x27), (STOPS, false, 1));
     }
 
     #[track_caller]

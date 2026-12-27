@@ -437,7 +437,7 @@ fn a_constant_is_no_longer_than_its_bound() {
         file.splice(0..0, shared.iter().copied());
     }
     let proposed = proposed(&start(), &files);
-    assert_eq!(proposed.reached.constant, 1);
+    assert_eq!(proposed.reached.of("constant"), 1);
     let prefix = proposed.moves.iter().find(|one| one.kind == Kind::Prefix);
     let words = &prefix.expect("a prefix").words;
     assert!(
@@ -451,7 +451,11 @@ fn a_view_of_more_records_than_the_bound_is_of_no_chain() {
     // Each byte is a record: a length of nothing, and nothing.
     let files = vec![vec![0; 70_000], vec![0; 70_001]];
     let proposed = proposed(&start(), &files);
-    assert!(proposed.reached.records >= 1, "{:?}", proposed.reached);
+    assert!(
+        proposed.reached.of("records") >= 1,
+        "{:?}",
+        proposed.reached
+    );
     let endless = "null/f0: records of a length u1 and length bytes, to the end";
     assert!(proposed.moves.iter().all(|one| one.words != endless));
 }

@@ -240,3 +240,64 @@ fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
     }
     assert_eq!(said["by_move"]["cut"]["refused"].as_u64(), Some(0));
 }
+
+#[test]
+fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached() {
+    let found = searched(&files(48), 3, 6, 1);
+    let said = serde_json::json!(found.bounds);
+    let names = |of: &serde_json::Value| -> Vec<String> {
+        let mut names: Vec<String> = of.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        names
+    };
+    // The bounds, each by its name, with those of the search itself.
+    let bounds = [
+        ("budget", 3),
+        ("cases_at_once", 16),
+        ("each", 6),
+        ("front_not_kept", 0),
+        ("max_before", 16),
+        ("max_bits_row", 8),
+        ("max_cases", 64),
+        ("max_constant", 1024),
+        ("max_cut", 8),
+        ("max_depth", 8),
+        ("max_records", 65536),
+        ("seconds", 1200),
+        ("sized_at_once", 4),
+        ("stops", 6),
+        ("switches_at_once", 3),
+    ];
+    let mut expected: Vec<String> = bounds.iter().map(|(name, _)| name.to_string()).collect();
+    expected.push("reached".into());
+    expected.sort();
+    assert_eq!(names(&said), expected);
+    for (name, most) in bounds {
+        assert_eq!(said[name].as_u64(), Some(most), "{name}");
+    }
+    // How many times each was reached: the count of each is there, those
+    // that were never reached too.
+    let counts = [
+        "before", "bits", "cases", "constant", "cut", "depth", "records", "sized", "stops",
+        "switched", "values",
+    ];
+    assert_eq!(names(&said["reached"]), counts);
+    for count in counts {
+        let times = said["reached"][count].as_u64();
+        assert_eq!(times, Some(found.bounds.reached.of(count)), "{count}");
+    }
+    assert_eq!(found.bounds.reached.of("constant"), 0);
+    assert!(found.bounds.reached.of("cut") >= 1);
+    assert_eq!(found.bounds.reached.of("no such count"), 0);
+    // Files that start with more bytes that are the same than a constant
+    // may have: the bound is reached, and its count says so.
+    let mut random = Random::new(107);
+    let long = |random: &mut Random| [vec![0x55; 1100], random.bytes(24)].concat();
+    let long: Vec<Vec<u8>> = (0..4).map(|_| long(&mut random)).collect();
+    let found = searched(&long, 1, 6, 1);
+    let said = serde_json::json!(found.bounds);
+    assert!(found.bounds.reached.of("constant") >= 1);
+    let times = said["reached"]["constant"].as_u64();
+    assert_eq!(times, Some(found.bounds.reached.of("constant")));
+    assert_eq!(names(&said["reached"]), counts);
+}

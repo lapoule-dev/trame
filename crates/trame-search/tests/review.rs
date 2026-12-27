@@ -206,7 +206,7 @@ fn a_byte_next_to_a_row_of_bits_is_cut_while_the_row_is_within_its_bound() {
         let proposed = proposed(&library, &seen);
         let byte = format!("null/f{}: 4 bits and 4 bits", before.len());
         let cuts = proposed.moves.iter().filter(|one| one.words == byte);
-        (cuts.count(), proposed.reached.bits)
+        (cuts.count(), proposed.reached.of("bits"))
     };
     // Six fields of bits before it: with its two, a row of eight.
     assert_eq!(cut(&[2, 2, 1, 1, 1, 1], &[]), (1, 0));
@@ -267,7 +267,7 @@ fn the_body_of_a_record_is_read_by_its_tag_as_a_case_and_not_as_a_switch() {
     // It is not counted as proposed either, and takes the place of no
     // other field.
     assert_eq!(on_body.drafted.get(&Kind::Switch), Some(&1));
-    assert_eq!(on_body.reached.switched, 0);
+    assert_eq!(on_body.reached.of("switched"), 0);
     // Bytes of a fixed size after a tag are the body of no record: no
     // case reads them by the tag, and `switch` does.
     let number = Attr::new(What::Number(Number::Exact(Prim::from_name("u1").unwrap())));
@@ -329,7 +329,7 @@ fn it_is_told_when_more_values_hold_bytes_than_are_tried() {
         let chain = the_move_on(&start(), &seen, TO_END).expect("the records");
         let proposed = proposed(&chain.library, &seen);
         let cases = proposed.moves.iter().filter(|one| one.kind == Kind::Case);
-        (cases.count(), proposed.reached.values)
+        (cases.count(), proposed.reached.of("values"))
     };
     // Sixteen tags: a case for each. Twenty: sixteen cases, those that
     // hold the most bytes, and it is told once, for the body.
@@ -347,7 +347,7 @@ fn it_is_told_when_more_values_hold_bytes_than_are_tried() {
         let library = a_byte_among_bits(&[], &[]);
         let proposed = proposed(&library, &seen);
         let switches = proposed.moves.iter().filter(|one| one.kind == Kind::Switch);
-        (switches.count(), proposed.reached.values)
+        (switches.count(), proposed.reached.of("values"))
     };
     assert_eq!(by_first(16), (1, 0));
     assert_eq!(by_first(20), (1, 1));

@@ -401,21 +401,16 @@ pub struct Kept {
 }
 
 /// The bounds of a search, and how many times each was reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Bounds {
     /// The most candidates verified, and of one candidate.
     pub budget: usize,
     pub each: usize,
     pub seconds: u64,
-    pub max_constant: usize,
-    pub max_records: usize,
-    pub max_cases: usize,
-    pub cases_at_once: usize,
-    pub max_depth: usize,
-    pub max_bits_row: usize,
-    pub sized_at_once: usize,
-    pub switches_at_once: usize,
-    pub max_before: usize,
+    /// The bounds of the moves, each by its name ([`moves::bounds`]).
+    #[serde(flatten)]
+    pub moves: BTreeMap<&'static str, usize>,
+    /// How many times each was reached, by the name of its count.
     pub reached: Reached,
     /// The candidates of the front that are not kept, when more than
     /// [`KEPT_MOST`] would be.
@@ -658,7 +653,8 @@ fn search_from(
     }];
     let null_sum = nodes[0].sum;
     let mut ledger = Ledger::default();
-    let mut reached = Reached::default();
+    let bounds = moves::bounds();
+    let mut reached = Reached::none(&bounds);
     let spent = |ledger: &Ledger| match () {
         () if ledger.verified as usize >= limits.budget => Some(Stopped::Budget),
         () if begun.elapsed() >= limits.time => Some(Stopped::Time),
@@ -794,15 +790,10 @@ fn search_from(
             budget: limits.budget,
             each: limits.each,
             seconds: limits.time.as_secs(),
-            max_constant: moves::MAX_CONSTANT,
-            max_records: moves::MAX_RECORDS,
-            max_cases: moves::MAX_CASES,
-            cases_at_once: moves::CASES_AT_ONCE,
-            max_depth: moves::MAX_DEPTH,
-            max_bits_row: more::MAX_BITS_ROW,
-            sized_at_once: more::SIZED_AT_ONCE,
-            switches_at_once: more::SWITCHES_AT_ONCE,
-            max_before: views::MAX_BEFORE,
+            moves: bounds
+                .iter()
+                .map(|bound| (bound.name, bound.most))
+                .collect(),
             reached,
             front_not_kept,
         },

@@ -91,75 +91,141 @@ use crate::outline::Signed;
 use crate::shape::{self, NoRule, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
 
+/// A bound of the moves: what a search does not exceed, by the name that
+/// it is told under, and the name of the count of the times that it was
+/// reached ([`Reached`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub name: &'static str,
+    pub most: usize,
+    pub reached: &'static str,
+}
+
 /// The longest constant that a move writes, and the longest run of bytes
 /// that is told as always the same. A longer run that every view starts or
-/// ends with is cut there ([`Reached::constant`]).
+/// ends with is cut there: [`Reached`] counts, as `constant`, the
+/// constants cut there, and the runs that the views of a leaf of a
+/// candidate kept all show, when they are told.
 pub const MAX_CONSTANT: usize = 1024;
 
 /// The most records that a chain is walked for in one view. A view that has
-/// more is of no chain ([`Reached::records`]).
+/// more is of no chain: [`Reached`] counts, as `records`, the shapes of
+/// chain given up there.
 pub const MAX_RECORDS: usize = 1 << 16;
 
-/// The most cases that a `switch-on` gets ([`Reached::cases`]).
+/// The most cases that a `switch-on` gets: [`Reached`] counts, as `cases`,
+/// the leaves that got no case more, having as many.
 pub const MAX_CASES: usize = 64;
 
-/// How deep a type that a move changes may be nested in the first type
-/// ([`Reached::depth`]).
+/// How deep a type that a move changes may be nested in the first type:
+/// [`Reached`] counts, as `depth`, the leaves that no move was proposed
+/// for, being as deep.
 pub const MAX_DEPTH: usize = 8;
 
-/// The most bytes that a cut takes off the start of a leaf, and that a
-/// chain leaves before its first record.
+/// The most bytes that a cut takes off the start of a leaf, that a chain
+/// leaves before its first record, and that are left out of a leaf read by
+/// the value of a field. [`Reached`] counts, as `cut`, the leaves that a
+/// cut could be made further in: those are the leaves where a chain that
+/// starts further in was not looked for either.
 pub const MAX_CUT: usize = 8;
 
-/// How many tag values are tried as the last of a chain.
+/// How many tag values are tried as the last of a chain: those that the
+/// walks meet latest. [`Reached`] counts, as `stops`, the shapes of chain
+/// from one offset whose walks all meet more tags.
 pub const STOPS: usize = 6;
 
-/// How many tag values of a leaf are proposed as a case at one time.
+/// How many values of a field are tried at one time for the bytes of a
+/// leaf: a case is proposed for those that hold the most bytes, and a
+/// field that a leaf may be read by is tried with those and no others.
+/// [`Reached`] counts, as `values`, the times that more values held bytes.
 pub const CASES_AT_ONCE: usize = 16;
 
-/// How many times a bound was reached, while proposing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Reached {
-    /// Constants cut at [`MAX_CONSTANT`] bytes, and runs that the views of
-    /// a leaf of a candidate kept all show, when they are told.
-    pub constant: u64,
-    /// Shapes of chain given up after [`MAX_RECORDS`] records in a view.
-    pub records: u64,
-    /// Leaves that got no case more, having [`MAX_CASES`].
-    pub cases: u64,
-    /// Times that more values of a field held the bytes of a leaf than the
-    /// [`CASES_AT_ONCE`] that were tried: a case is proposed for those
-    /// that hold the most bytes, and a field that a leaf may be read by is
-    /// tried with those and no others.
-    pub values: u64,
-    /// Leaves that no move was proposed for, being [`MAX_DEPTH`] deep.
-    pub depth: u64,
-    /// Fields that were not cut in two fields of bits, as the row would
-    /// have more than [`crate::more::MAX_BITS_ROW`].
-    pub bits: u64,
-    /// Leaves that more sizes of a first part held for than the
-    /// [`crate::more::SIZED_AT_ONCE`] that were proposed.
-    pub sized: u64,
-    /// Leaves that more fields could be read by than the
-    /// [`crate::more::SWITCHES_AT_ONCE`] that were proposed.
-    pub switched: u64,
-    /// Leaves with more fields before them than the
-    /// [`crate::views::MAX_BEFORE`] that a size or a case was looked for
-    /// in.
-    pub before: u64,
+pub(crate) const CONSTANT: Bound = Bound {
+    name: "max_constant",
+    most: MAX_CONSTANT,
+    reached: "constant",
+};
+
+pub(crate) const RECORDS: Bound = Bound {
+    name: "max_records",
+    most: MAX_RECORDS,
+    reached: "records",
+};
+
+pub(crate) const CASES: Bound = Bound {
+    name: "max_cases",
+    most: MAX_CASES,
+    reached: "cases",
+};
+
+pub(crate) const VALUES: Bound = Bound {
+    name: "cases_at_once",
+    most: CASES_AT_ONCE,
+    reached: "values",
+};
+
+pub(crate) const CUT: Bound = Bound {
+    name: "max_cut",
+    most: MAX_CUT,
+    reached: "cut",
+};
+
+pub(crate) const STOPPED: Bound = Bound {
+    name: "stops",
+    most: STOPS,
+    reached: "stops",
+};
+
+pub(crate) const DEPTH: Bound = Bound {
+    name: "max_depth",
+    most: MAX_DEPTH,
+    reached: "depth",
+};
+
+/// The fields before a leaf that are looked at
+/// ([`crate::views::MAX_BEFORE`]): [`Reached`] counts, as `before`, the
+/// leaves with more fields before them than a size or a case was looked
+/// for in.
+pub(crate) const BEFORE: Bound = Bound {
+    name: "max_before",
+    most: crate::views::MAX_BEFORE,
+    reached: "before",
+};
+
+/// The bounds of the moves.
+pub fn bounds() -> Vec<Bound> {
+    use crate::more::{ROW, SIZED, SWITCHED};
+    vec![
+        CONSTANT, RECORDS, STOPPED, CASES, VALUES, CUT, DEPTH, ROW, SIZED, SWITCHED, BEFORE,
+    ]
 }
 
+/// How many times each bound was reached, while proposing: by the name of
+/// its count ([`Bound::reached`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Reached(BTreeMap<&'static str, u64>);
+
 impl Reached {
+    /// No bound reached: the count of each is there, at nothing.
+    pub fn none(bounds: &[Bound]) -> Reached {
+        Reached(bounds.iter().map(|bound| (bound.reached, 0)).collect())
+    }
+
+    /// How many times the bound of this count was reached.
+    pub fn of(&self, reached: &str) -> u64 {
+        self.0.get(reached).copied().unwrap_or(0)
+    }
+
+    /// A bound is reached once more.
+    pub(crate) fn at(&mut self, bound: &Bound) {
+        *self.0.entry(bound.reached).or_default() += 1;
+    }
+
     pub(crate) fn add(&mut self, other: &Reached) {
-        self.constant += other.constant;
-        self.records += other.records;
-        self.cases += other.cases;
-        self.values += other.values;
-        self.depth += other.depth;
-        self.bits += other.bits;
-        self.sized += other.sized;
-        self.switched += other.switched;
-        self.before += other.before;
+        for (reached, count) in &other.0 {
+            *self.0.entry(reached).or_default() += count;
+        }
     }
 }
 
@@ -463,7 +529,7 @@ pub(crate) fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut
     let least = |so_far: usize, view: &View| so_far.min(same(first.bytes, view.bytes));
     let shared = leaf.views.iter().fold(first.bytes.len(), least);
     if shared > MAX_CONSTANT {
-        reached.constant += 1;
+        reached.at(&CONSTANT);
     }
     shared.min(MAX_CONSTANT)
 }
@@ -543,14 +609,18 @@ pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
 /// The first bytes of the leaf, as a leaf of their own. In a leaf whose
 /// size the description does not fix, they are there when there is room
 /// for them: the views all have as many, and nothing says that a leaf is
-/// never shorter.
-pub(crate) fn cut(seen: &Seen) -> Vec<Draft> {
+/// never shorter. [`MAX_CUT`] bytes at most.
+pub(crate) fn cut(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let shortest = leaf.views.iter().map(|view| view.bytes.len()).min();
     let longest = leaf.views.iter().map(|view| view.bytes.len()).max();
     // Something is left after the cut, in one view at least.
-    let most = shortest.unwrap_or(0).min(MAX_CUT);
-    let most = most.min(longest.unwrap_or(0).saturating_sub(1));
+    let room = shortest.unwrap_or(0);
+    let room = room.min(longest.unwrap_or(0).saturating_sub(1));
+    if room > MAX_CUT {
+        reached.at(&CUT);
+    }
+    let most = room.min(MAX_CUT);
     let fixed = matches!(leaf.reach, Reach::Fixed(_));
     let draft = |first: usize| {
         let firsts = seen.counts(|bytes| &bytes[..first]);
@@ -629,7 +699,7 @@ pub(crate) fn is_body(leaf: &Leaf) -> bool {
 /// tag value, on the body of a record that has a tag, and the bytes of one
 /// value of the field that the leaf is read by, on a leaf that a move made
 /// so ([`crate::more`]). One draft for each value, those that hold the most
-/// bytes first, [`CASES_AT_ONCE`] at most ([`Reached::values`]).
+/// bytes first, [`CASES_AT_ONCE`] at most.
 pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let body = is_body(leaf);
@@ -643,7 +713,7 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         return Vec::new();
     }
     if leaf.cases >= MAX_CASES {
-        reached.cases += 1;
+        reached.at(&CASES);
         return Vec::new();
     }
     let mut held = BTreeMap::<u64, (usize, Counts)>::new();
@@ -673,7 +743,9 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         signed: Signed::default(),
         shown: None,
     };
-    reached.values += u64::from(values.len() > CASES_AT_ONCE);
+    if values.len() > CASES_AT_ONCE {
+        reached.at(&VALUES);
+    }
     values.iter().take(CASES_AT_ONCE).map(draft).collect()
 }
 
@@ -721,7 +793,9 @@ fn of_leaf(
     let mut proposed = Proposed::default();
     let reached = &mut proposed.reached;
     if leaf.place.types.len() >= MAX_DEPTH {
-        reached.depth += u64::from(matches!(part, Part::Others));
+        if matches!(part, Part::Others) {
+            reached.at(&DEPTH);
+        }
         return Ok(proposed);
     }
     let mut seen = Seen::new(leaf, sums);
@@ -736,11 +810,13 @@ fn of_leaf(
                 drafts.extend(prefix(&seen, reached));
                 drafts.extend(suffix(&seen, reached));
                 drafts.extend(case(&seen, reached));
-                drafts.extend(cut(&seen));
+                drafts.extend(cut(&seen, reached));
                 drafts.extend(number(&seen));
                 drafts.extend(sized(&seen, reached));
                 drafts.extend(switch(&seen, reached));
-                reached.before += u64::from(leaf.context.more_before);
+                if leaf.context.more_before {
+                    reached.at(&BEFORE);
+                }
             }
             drafts.extend(whole(&seen));
             drafts.extend(bits(&seen, reached));
@@ -993,12 +1069,12 @@ mod tests {
         // It is read by its tag.
         leaf.context.on = Some(0);
         leaf.cases = MAX_CASES - 1;
-        assert_eq!((cases(&leaf, &mut reached), reached.cases), (1, 0));
+        assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (1, 0));
         leaf.cases = MAX_CASES;
-        assert_eq!((cases(&leaf, &mut reached), reached.cases), (0, 1));
+        assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (0, 1));
         // The same for a leaf that is read by another field.
         leaf.context.on = Some(1);
-        assert_eq!((cases(&leaf, &mut reached), reached.cases), (0, 2));
+        assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (0, 2));
     }
 
     #[test]
@@ -1046,6 +1122,50 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_that_could_be_made_further_in_than_the_bound_is_counted() {
+        let sums = Sums::of(&[]);
+        let cuts = |bytes: &[u8]| {
+            let mut leaf = body(bytes);
+            leaf.reach = Reach::ToEnd;
+            let mut reached = Reached::default();
+            let drafts = cut(&Seen::new(&leaf, &sums), &mut reached);
+            (drafts.len(), reached.of("cut"))
+        };
+        // One byte is left after the last cut: no cut is left out.
+        assert_eq!(cuts(&[0; 4]), (3, 0));
+        assert_eq!(cuts(&[0; MAX_CUT + 1]), (MAX_CUT, 0));
+        // One cut more could be made.
+        assert_eq!(cuts(&[0; MAX_CUT + 2]), (MAX_CUT, 1));
+        assert_eq!(cuts(&[0; 300]), (MAX_CUT, 1));
+    }
+
+    #[test]
+    fn each_bound_has_a_name_and_a_count_of_its_own() {
+        let bounds = bounds();
+        let names: std::collections::BTreeSet<&str> = bounds.iter().map(|one| one.name).collect();
+        let counts: std::collections::BTreeSet<&str> =
+            bounds.iter().map(|one| one.reached).collect();
+        assert_eq!((bounds.len(), names.len(), counts.len()), (11, 11, 11));
+        // The times a bound is reached are counted under its own name, and
+        // added up.
+        let mut reached = Reached::none(&bounds);
+        assert!(bounds.iter().all(|one| reached.of(one.reached) == 0));
+        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 11);
+        reached.at(&CASES);
+        reached.at(&CASES);
+        reached.at(&DEPTH);
+        let mut all = Reached::default();
+        all.at(&DEPTH);
+        all.add(&reached);
+        all.add(&reached);
+        assert_eq!(
+            (all.of("cases"), all.of("depth"), all.of("values")),
+            (4, 3, 0)
+        );
+        assert_eq!(reached.of("cases"), 2);
+    }
+
+    #[test]
     fn a_leaf_as_deep_as_the_bound_is_left_as_it_is() {
         let bytes = *b"abcabc";
         let sums = Sums::of(&[&bytes[..]]);
@@ -1053,13 +1173,19 @@ mod tests {
         let mut leaf = body(&bytes);
         leaf.place.types = vec!["t1".to_string(); MAX_DEPTH];
         let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others).unwrap();
-        assert_eq!((proposed.drafted.len(), proposed.reached.depth), (0, 1));
+        assert_eq!(
+            (proposed.drafted.len(), proposed.reached.of("depth")),
+            (0, 1)
+        );
         // The shapes of chain of the same leaf do not count it again.
         let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Chains(0)).unwrap();
-        assert_eq!((proposed.drafted.len(), proposed.reached.depth), (0, 0));
+        assert_eq!(
+            (proposed.drafted.len(), proposed.reached.of("depth")),
+            (0, 0)
+        );
         leaf.place.types.pop();
         let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others).unwrap();
-        assert_eq!(proposed.reached.depth, 0);
+        assert_eq!(proposed.reached.of("depth"), 0);
         // Its moves are drafted. The description has no such place: the
         // shapes refuse each, which is counted apart, and none is a move
         // that is proposed.

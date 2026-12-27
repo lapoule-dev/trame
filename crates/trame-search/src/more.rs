@@ -46,25 +46,48 @@ use trame_core::expr::{BinOp, Expr};
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Reached, Seen, is_body};
+use crate::moves::{
+    Bound, CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Reached, Seen, VALUES, is_body,
+};
 use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::{Before, Counts, Is, View};
 
 /// The most fields of bits in a row: a field is not cut where the row
-/// that its two fields would be in has more ([`Reached::bits`]).
+/// that its two fields would be in has more. [`Reached`] counts, as
+/// `bits`, the fields that were not cut for that.
 pub const MAX_BITS_ROW: usize = 8;
+
+pub(crate) const ROW: Bound = Bound {
+    name: "max_bits_row",
+    most: MAX_BITS_ROW,
+    reached: "bits",
+};
 
 /// What a number may be multiplied by to be a size.
 pub const TIMES: [u64; 4] = [1, 2, 4, 8];
 
 /// How many sizes of a part of one leaf are proposed at one time: those
-/// that cost least ([`Reached::sized`]).
+/// that cost least. [`Reached`] counts, as `sized`, the leaves that more
+/// sizes held for.
 pub const SIZED_AT_ONCE: usize = 4;
 
+pub(crate) const SIZED: Bound = Bound {
+    name: "sized_at_once",
+    most: SIZED_AT_ONCE,
+    reached: "sized",
+};
+
 /// How many fields a leaf is proposed to be read by at one time: those
-/// that gain most ([`Reached::switched`]).
+/// that gain most. [`Reached`] counts, as `switched`, the leaves that
+/// more fields could be read by.
 pub const SWITCHES_AT_ONCE: usize = 3;
+
+pub(crate) const SWITCHED: Bound = Bound {
+    name: "switches_at_once",
+    most: SWITCHES_AT_ONCE,
+    reached: "switched",
+};
 
 /// What numbers cost the coder of numbers of the scorer, one after the
 /// other, when each is read from so many bits.
@@ -187,7 +210,7 @@ pub(crate) fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         Is::Bytes | Is::Number(_) => 2,
     };
     if leaf.context.row + more > MAX_BITS_ROW {
-        reached.bits += 1;
+        reached.at(&ROW);
         return Vec::new();
     }
     let values: Option<Vec<u64>> = leaf.views.iter().map(|view| is.value(view.bytes)).collect();
@@ -388,7 +411,7 @@ pub(crate) fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             .then_with(|| one.words.cmp(&other.words))
     });
     if drafts.len() > SIZED_AT_ONCE {
-        reached.sized += 1;
+        reached.at(&SIZED);
         drafts.truncate(SIZED_AT_ONCE);
     }
     drafts
@@ -400,7 +423,7 @@ pub(crate) fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
 /// out when that costs less. The tag of a record is not one of them for
 /// the body of the record: that is a case ([`crate::moves::case`]). A
 /// field is tried with the [`CASES_AT_ONCE`] of its values that hold the
-/// most bytes, and no others ([`Reached::values`]).
+/// most bytes, and no others.
 pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let plain = leaf.context.is == Is::Bytes && leaf.cases == 0 && !leaf.room;
@@ -459,7 +482,9 @@ pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         }
         for number in numbers(before, false) {
             let values: BTreeSet<u64> = number.values.iter().copied().collect();
-            reached.values += u64::from(values.len() > CASES_AT_ONCE);
+            if values.len() > CASES_AT_ONCE {
+                reached.at(&VALUES);
+            }
             if let Some((after, value)) = cost(&number, 0) {
                 fields.push((after, value, number));
             }
@@ -471,7 +496,7 @@ pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             .then_with(|| one.2.before.attr.cmp(&other.2.before.attr))
     });
     if fields.len() > SWITCHES_AT_ONCE {
-        reached.switched += 1;
+        reached.at(&SWITCHED);
         fields.truncate(SWITCHES_AT_ONCE);
     }
     let draft = |(after, value, number): (f64, u64, Number)| {
@@ -555,9 +580,9 @@ mod tests {
             words.collect::<Vec<String>>()
         };
         assert_eq!(cut(&leaf, &mut reached).len(), 1);
-        assert_eq!(reached.bits, 0);
+        assert_eq!(reached.of("bits"), 0);
         leaf.context.row = MAX_BITS_ROW;
         assert_eq!(cut(&leaf, &mut reached), [""; 0]);
-        assert_eq!(reached.bits, 1);
+        assert_eq!(reached.of("bits"), 1);
     }
 }
