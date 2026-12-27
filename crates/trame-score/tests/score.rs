@@ -342,11 +342,19 @@ seq:
     let parser = Parser::new(&nested, Engine::Reference).unwrap();
     let free = free_bits_parser(&parser, &files[..2]).unwrap();
     assert_eq!(free, [Some(3.0), None]);
-    let Err(NoScore::Impossible(why)) = free_bits_parser(&parser, &files) else {
-        panic!("the engine reads it");
+    let why = free_bits_parser(&parser, &files).expect_err("too deep");
+    assert!(why.gave_up());
+    let NoScore::Impossible(why) = why else {
+        panic!("{why}");
     };
     assert_eq!(why.file, Some(2));
     assert!(matches!(why.why, Why::GaveUp(_)), "{why}");
+    assert!(why.gave_up());
+    // One that is not read is not one that the engine gave up on.
+    let seen = &files[1..2];
+    let files = Files { seen, held: &[] };
+    let why = trame_score::score(&nested, &files).expect_err("not read");
+    assert!(!why.gave_up(), "{why}");
 }
 
 #[tag(drawn)]

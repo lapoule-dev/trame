@@ -25,7 +25,8 @@
 //! A description that says something for which the scorer has no rule
 //! ([`trame_score::Unscored`]) has no score: what has none, and the field
 //! where it stands, go to standard error, nothing is printed, and it ends
-//! with 1.
+//! with 1. It ends with 3, and as much, when the scorer finds itself wrong
+//! about something that the description says ([`trame_score::Lack::Fault`]).
 
 #![forbid(unsafe_code)]
 
@@ -38,7 +39,7 @@ use serde::Serialize;
 use trame_cli::corpus::args::given;
 use trame_cli::{Engine, Parser};
 use trame_score::set::Set;
-use trame_score::{Files, Leaf, Partial, Score, Unscored};
+use trame_score::{Files, Lack, Leaf, Partial, Score, Unscored};
 
 const USAGE: &str =
     "usage: trame-score [-I DIRECTORY]... DESCRIPTION.ksy SEEN.tsv COUNT HELD.tsv STORE
@@ -59,6 +60,9 @@ struct NotRead {
     /// Where it comes from.
     name: Option<String>,
     why: String,
+    /// Whether the engine gave up on it: it may be one that the
+    /// description reads.
+    gave_up: bool,
 }
 
 /// What the command prints.
@@ -141,6 +145,7 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, Stop> {
     let not_read = not_read.into_iter().map(|one| NotRead {
         file: one.file,
         name: one.file.and_then(|file| seen.names.get(file).cloned()),
+        gave_up: one.gave_up(),
         why: one.why.to_string(),
     });
     Ok(Report {
@@ -174,7 +179,10 @@ fn main() -> ExitCode {
         }
         Err(Stop::Unscored(why)) => {
             eprintln!("{why}");
-            return ExitCode::FAILURE;
+            return match why.lack {
+                Lack::Rule => ExitCode::FAILURE,
+                Lack::Fault => ExitCode::from(3),
+            };
         }
     };
     let text = serde_json::to_string_pretty(&report).expect("numbers and texts");

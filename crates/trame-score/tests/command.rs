@@ -148,6 +148,7 @@ fn a_description_is_scored_where_it_reads_and_the_other_files_are_named() {
     );
     let why = not_read[0]["why"].as_str().unwrap();
     assert!(why.starts_with("not read: at byte 0, in magic: "), "{why}");
+    assert_eq!(not_read[0]["gave_up"], false);
     // Nothing of what the file holds is printed.
     assert!(!why.contains("6f 74") && !why.contains("found"), "{why}");
 }

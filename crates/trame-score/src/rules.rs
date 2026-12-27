@@ -181,12 +181,34 @@ pub struct Unscored {
     /// Where it stands: the type and the field, `first::nested/name`, or
     /// the type alone.
     pub at: String,
+    /// Whether no rule is written for it, or one is and is wrong.
+    pub lack: Lack,
+}
+
+/// Why something stops the scorer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lack {
+    /// The description says it, and nothing is written for it: what is to
+    /// be expected of a scorer that is not finished, whatever the files.
+    Rule,
+    /// The scorer is wrong about it: what it counts for the description is
+    /// not what a run does. It is a fault to report, and depends on the
+    /// files.
+    Fault,
 }
 
 impl fmt::Display for Unscored {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Unscored { construct, at } = self;
-        write!(f, "the scorer has no rule for {construct}, in {at}")
+        let Unscored {
+            construct,
+            at,
+            lack,
+        } = self;
+        match lack {
+            Lack::Rule => write!(f, "the scorer has no rule for {construct}, in {at}"),
+            Lack::Fault => write!(f, "an error of the scorer: {construct}, in {at}"),
+        }
     }
 }
 
@@ -235,11 +257,22 @@ impl NoScore {
         }
     }
 
-    /// What the scorer has no rule for, when that is why there is no score.
+    /// What the scorer has no rule for, or is wrong about ([`Lack`]), when
+    /// that is why there is no score.
     pub fn unscored(&self) -> Option<&Unscored> {
         match self {
             NoScore::Unscored(why) => Some(why),
             NoScore::Impossible(_) => None,
+        }
+    }
+
+    /// Whether the engine, or the run that tells which bytes may come, gave
+    /// up on a file ([`Why::GaveUp`](crate::Why::GaveUp)): the description
+    /// may be possible, and what it says of the file is not known.
+    pub fn gave_up(&self) -> bool {
+        match self {
+            NoScore::Unscored(_) => false,
+            NoScore::Impossible(why) => why.gave_up(),
         }
     }
 }
@@ -248,6 +281,15 @@ pub(crate) fn no(construct: impl Into<String>, at: &str) -> Unscored {
     Unscored {
         construct: construct.into(),
         at: at.to_string(),
+        lack: Lack::Rule,
+    }
+}
+
+/// An error of the scorer.
+pub(crate) fn wrong(construct: impl Into<String>, at: &str) -> Unscored {
+    Unscored {
+        lack: Lack::Fault,
+        ..no(construct, at)
     }
 }
 

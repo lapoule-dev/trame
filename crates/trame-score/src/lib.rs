@@ -196,7 +196,7 @@ use evidence::{Place, Support};
 use fit::{Fit, Hold, Tail};
 use next::{Asks, Key, Machine, Unasked};
 use rules::{Allowed, Pay, Ruled};
-pub use rules::{NoScore, Unscored, ruled};
+pub use rules::{Lack, NoScore, Unscored, ruled};
 
 /// The files a description is scored on.
 #[derive(Clone, Copy, Debug)]
@@ -378,6 +378,15 @@ pub struct Impossible {
     /// when the description gives no parser.
     pub file: Option<usize>,
     pub why: Why,
+}
+
+impl Impossible {
+    /// Whether the engine, or the run that tells which bytes may come, gave
+    /// up on the file ([`Why::GaveUp`]): what the description says of it is
+    /// not known, and it is not one that is not read.
+    pub fn gave_up(&self) -> bool {
+        matches!(self.why, Why::GaveUp(_))
+    }
 }
 
 /// Why a file has no message, or a description no parser.
@@ -686,8 +695,8 @@ struct Uncounted(usize);
 impl Uncounted {
     fn of(self, lowered: &Lowered) -> Unscored {
         let path = lowered.plan.fields.get(self.0);
-        rules::no(
-            "a value that a run took and that is not among those counted (an error of the scorer)",
+        rules::wrong(
+            "a value that a run took and that is not among those counted",
             path.map_or("", String::as_str),
         )
     }
@@ -723,8 +732,7 @@ impl<'p> Reader<'p> {
         };
         let wrong = |what: &str| {
             let first = self.parser.lowered().plan.fields.first();
-            let what = format!("{what} (an error of the scorer)");
-            Fault::Scorer(rules::no(what, first.map_or("", String::as_str)))
+            Fault::Scorer(rules::wrong(what, first.map_or("", String::as_str)))
         };
         let asks = machine.ask(input).map_err(|why| match why {
             Unasked::TooLong => {
@@ -2147,11 +2155,15 @@ mod tests {
                 .expect("read");
             let mut counts = Counts::new(parser.lowered().fields.len());
             let coded = Coding::new(parser.lowered(), ruled).file(b"\x05abc", &read, &mut counts);
-            coded.map_err(|field| field.of(parser.lowered()).to_string())
+            coded.map_err(|field| {
+                let why = field.of(parser.lowered());
+                assert_eq!(why.lack, Lack::Fault);
+                why.to_string()
+            })
         };
         let wrong = Err(
-            "the scorer has no rule for a value that a run took and that is not \
-            among those counted (an error of the scorer), in t/n"
+            "an error of the scorer: a value that a run took and that is not \
+            among those counted, in t/n"
                 .to_string(),
         );
         // Three bytes are left, and it would say that five follow it.
@@ -2180,10 +2192,8 @@ mod tests {
         let Err(Fault::Scorer(why)) = reader.asked(b"AXx\0", parsed()) else {
             panic!("another file");
         };
-        assert_eq!(
-            why.construct,
-            "a file that the engine reads and that is refused byte by byte (an error of the scorer)"
-        );
+        let construct = "a file that the engine reads and that is refused byte by byte";
+        assert_eq!((why.construct.as_str(), why.lack), (construct, Lack::Fault));
         assert!(matches!(Fault::Scorer(why).of(3), NoScore::Unscored(_)));
     }
 
