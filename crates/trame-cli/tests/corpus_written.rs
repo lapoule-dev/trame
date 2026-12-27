@@ -15,16 +15,72 @@ use trame_testing::descriptions::{self, description};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::tag;
 
+/// What was done of the files that were drawn: how many were read, and how
+/// many times one was written with other values, with others in the place of
+/// some, whole from its values, and by code.
+#[derive(Clone, Copy, Debug, Default)]
+struct Done {
+    files: usize,
+    written: usize,
+    swapped: usize,
+    whole: usize,
+    by_code: usize,
+}
+
 #[tag(drawn)]
 #[test]
 fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
-    let (all, whole) = (Cell::new([0; 3]), Cell::new(0));
-    let by_code = Cell::new(0);
-    drawn(1500, 900, |choices| {
+    let done = is_what_was_asked(1500, &|_| true, |choices| {
         let input = descriptions::file(choices, 60);
         let seed = choices.below(1 << 20) as u64;
         let source = description(choices);
-        let Ok(library) = import(&source).map(Library::alone) else {
+        let library = import(&source).ok().map(Library::alone);
+        (input, source, library, seed)
+    });
+    // Enough of them were read, and written.
+    assert!(done.files > 200 && done.written > 400, "{done:?}");
+    assert!(done.swapped > 60, "{done:?}");
+    assert!(done.whole * 100 >= done.files * 95, "{done:?}");
+    assert!(done.by_code > 150, "{done:?}");
+}
+
+/// The same with fields under layers, and instances that join the bytes of
+/// elements, before the others, and with structures that are composites.
+#[tag(drawn)]
+#[test]
+fn a_file_with_layers_is_written_as_was_asked_and_nothing_else() {
+    let (with, composed) = (Cell::new(0), Cell::new(0));
+    // An element that nothing ends but the end of the file is given an end
+    // when it is put there again, a byte that nobody asked for: this is not
+    // of layers, and these descriptions are not held to it.
+    let is_swapped = |source: &str| !source.contains("eos-error: false");
+    let done = is_what_was_asked(1000, &is_swapped, |choices| {
+        let drawn = descriptions::layered(choices, 60);
+        let seed = choices.below(1 << 20) as u64;
+        with.set(with.get() + usize::from(drawn.source.contains("-layers: ")));
+        composed.set(composed.get() + usize::from(drawn.composites > 0));
+        (drawn.input, drawn.source, drawn.library, seed)
+    });
+    assert!(with.get() > 450, "{}", with.get());
+    assert!(composed.get() > 100, "{}", composed.get());
+    assert!(done.files > 200 && done.written > 800, "{done:?}");
+    assert!(done.swapped > 100, "{done:?}");
+    assert!(done.whole * 100 >= done.files * 95, "{done:?}");
+    assert!(done.by_code > 200, "{done:?}");
+}
+
+/// Draws files, each with a description that reads it or not and a seed for
+/// what is changed in it, and holds what is written of each: with others in
+/// the place of some of its elements when the description `is_swapped`.
+fn is_what_was_asked(
+    cases: u32,
+    is_swapped: &dyn Fn(&str) -> bool,
+    draw: impl Fn(&mut Choices) -> (Vec<u8>, String, Option<Library>, u64),
+) -> Done {
+    let all = Cell::new(Done::default());
+    drawn(cases, 900, |choices| {
+        let (input, source, library, seed) = draw(choices);
+        let Some(library) = library else {
             return;
         };
         let Ok(parser) = Parser::new(&library, Engine::Reference) else {
@@ -32,7 +88,9 @@ fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
         };
         let (mut tally, mut swaps) = (Tally::default(), Tally::default());
         file(&parser, "drawn", &input, seed, 6, &mut tally);
-        swapped::file(&parser, "drawn", &input, seed, 6, &mut swaps);
+        if is_swapped(&source) {
+            swapped::file(&parser, "drawn", &input, seed, 6, &mut swaps);
+        }
         tally.wrong.append(&mut swaps.wrong);
         assert!(
             tally.wrong.is_empty(),
@@ -48,26 +106,23 @@ fn a_file_that_is_written_is_what_was_asked_and_nothing_else() {
         let other = compiled.as_ref().unwrap_or(&parser);
         made::file([&parser, other], "drawn", &input, &mut again);
         assert_eq!(again.other, [""; 0], "{input:?}\n{source}");
+        let mut done = all.get();
         if compiled.is_some() {
             assert_eq!(again.gave_up.len(), 0, "{:?}\n{source}", again.gave_up);
-            by_code.set(by_code.get() + again.made.iter().map(|[_, code]| code).sum::<usize>());
+            done.by_code += again.made.iter().map(|[_, code]| code).sum::<usize>();
         }
         let not = &again.not_whole;
         assert!(
             !not.contains_key(made::OTHER),
             "{not:?}\n{input:?}\n{source}"
         );
-        whole.set(whole.get() + again.whole);
-        let [files, written, swapped] = all.get();
-        let written = written + tally.written;
-        all.set([files + tally.files, written, swapped + swaps.written]);
+        done.files += tally.files;
+        done.written += tally.written;
+        done.swapped += swaps.written;
+        done.whole += again.whole;
+        all.set(done);
     });
-    // Enough of them were read, and written.
-    let [files, written, swapped] = all.get();
-    assert!(files > 200 && written > 400, "{files} {written}");
-    assert!(swapped > 60, "{swapped}");
-    assert!(whole.get() * 100 >= files * 95, "{} {files}", whole.get());
-    assert!(by_code.get() > 150, "{}", by_code.get());
+    all.get()
 }
 
 /// Something of a file whose sizes, counts and positions are said by others.

@@ -4,12 +4,25 @@
 //! What is written is chosen among [`patterns`], the simplest first. What a
 //! plan cannot say is drawn as well, and refused by name: a test says how
 //! many it expects to be read.
+//!
+//! With the feature `ksy`, `layered` draws a file and its description
+//! together: they begin now and then with fields under layers, and the
+//! bytes that these read. `composed` has a description use its structures
+//! as composites.
 
+#[cfg(feature = "ksy")]
+mod composites;
+#[cfg(feature = "ksy")]
+mod layers;
 mod patterns;
 
 use crate::drawn::Choices;
 use patterns::{BYTES, CHOSEN, ENCODINGS, READ, SIZED, TAKEN, checks};
 
+#[cfg(feature = "ksy")]
+pub use composites::composed;
+#[cfg(feature = "ksy")]
+pub use layers::{Layered, layered};
 pub use patterns::Sort;
 
 /// A description that is being drawn.

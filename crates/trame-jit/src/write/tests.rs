@@ -650,18 +650,45 @@ fn a_value_of_another_kind_is_refused() {
     assert!(refused > 40, "{refused}");
 }
 
-/// Files that are read, with what their values do not say and without it,
-/// then with some of their values changed.
 #[tag(drawn)]
 #[test]
 fn code_makes_the_file_of_the_reference() {
-    let (read, files, refused, changed) = Default::default();
-    let count = |of: &Cell<usize>| of.set(of.get() + 1);
-    let by_code = Cell::new(0);
-    drawn(600, 400, |c| {
+    let least = [500, 150, 400, 100, 60];
+    makes_the_file_of_the_reference(600, least, |c| {
         let input = descriptions::file(c, 40);
         let source = descriptions::description(c);
         let library = library(&source);
+        (input, source, Some(library))
+    });
+}
+
+#[tag(drawn)]
+#[test]
+fn code_makes_the_file_of_the_reference_under_layers() {
+    let least = [500, 150, 400, 100, 25];
+    makes_the_file_of_the_reference(600, least, |c| {
+        let drawn = descriptions::layered(c, 40);
+        (drawn.input, drawn.source, drawn.library)
+    });
+}
+
+/// Files that are read, with what their values do not say and without it,
+/// then with some of their values changed: each is drawn with its
+/// description. Enough of them are read, made, changed, refused, and made by
+/// code alone.
+fn makes_the_file_of_the_reference(
+    cases: u32,
+    least: [usize; 5],
+    draw: impl Fn(&mut Choices) -> (Vec<u8>, String, Option<Library>),
+) {
+    let (read, files, refused, changed) = Default::default();
+    let count = |of: &Cell<usize>| of.set(of.get() + 1);
+    let by_code = Cell::new(0);
+    drawn(cases, 400, |c| {
+        let (input, source, library) = draw(c);
+        let Some(library) = library else {
+            return;
+        };
         let Ok(lowered) = made(&library) else {
             return;
         };
@@ -715,9 +742,7 @@ fn code_makes_the_file_of_the_reference() {
         }
         by_code.set(by_code.get() + usize::from(both.asked().is_empty()));
     });
-    // Enough of them are made, refused, and made by code alone.
     let seen = [&read, &files, &changed, &refused, &by_code].map(Cell::get);
-    let least = [500, 150, 400, 100, 60];
     assert!(
         seen.iter().zip(least).all(|(n, least)| *n >= least),
         "{seen:?}"

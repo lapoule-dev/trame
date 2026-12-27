@@ -1859,6 +1859,7 @@ dependencies = [
  "proptest",
  "test-tag",
  "trame-cli",
+ "trame-codec",
  "trame-core",
  "trame-ksy",
 ]
