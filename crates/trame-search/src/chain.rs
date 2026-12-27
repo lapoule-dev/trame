@@ -15,6 +15,26 @@
 //! views together. A length that is worth the same in every record seen is
 //! not shown to be a length: bytes that are always the same would walk as
 //! well, and a file where they differ would be refused.
+//!
+//! A chain is proposed only when its walking is worth more than saying it.
+//! Bytes that have no such structure walk too, now and then: a walk is read
+//! from them as from any others, and it ends somewhere. The **surprise** of
+//! the walks of a shape is the sum, over the views, of `-log2` of the chance
+//! that a walk over such bytes ends as this one does ([`surprise`]):
+//!
+//! - for records that stop at a tag `X`, `min(1, R * f)`: the walk read `R`
+//!   records in the view, and `f` is the share of the places of the bytes of
+//!   the leaf, all views together, where the bytes of a tag are worth `X`.
+//!   Each record read had that chance of being the last;
+//! - for records to the end, `min(1, R / size)`, `size` being the bytes of
+//!   the view: the last record ends on the last byte with one chance in the
+//!   mean size of a record.
+//!
+//! A view where no record is read shows nothing. The shape is proposed when
+//! the surprise is more than the bits that the description grows by to say
+//! it ([`Draft::shown`]). This null model is a first one, to confirm: it
+//! takes the views as independent, a tag as no likelier at the start of a
+//! record than anywhere, and a record as likely to end on any byte.
 
 use std::collections::BTreeMap;
 
@@ -169,6 +189,24 @@ fn after(seen: &Seen, from: usize, chain: &Chain, walks: &Walks) -> f64 {
     bits + before.bits() + bodies.bits() + rests.bits()
 }
 
+/// The surprise of the walks of a chain, in bits: the sum, over the views,
+/// of `-log2` of the chance that a walk over bytes that have no such
+/// structure ends as the walk of the view does.
+fn surprise(seen: &Seen, chain: &Chain, walks: &Walks) -> f64 {
+    let share = chain.until.map(|tag| seen.share(chain.tag, tag));
+    let views = seen.leaf.views.iter().zip(&walks.records);
+    let chance = |(view, records): (&View, &Vec<Record>)| {
+        let read = read(records, chain).len() as f64;
+        match share {
+            // No record is read: nothing is shown.
+            _ if read == 0.0 => 1.0,
+            Some(share) => (read * share).min(1.0),
+            None => (read / view.bytes.len() as f64).min(1.0),
+        }
+    };
+    views.map(|walk| -chance(walk).log2()).sum()
+}
+
 /// The fields of a chain from an offset: the bytes before it, the records,
 /// and what follows them when they stop at a tag.
 fn parts(from: usize, chain: &Chain) -> Parts {
@@ -246,9 +284,118 @@ pub(crate) fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Dra
                     words: words(from, &chain),
                     change: Change::Parts(parts(from, &chain)),
                     after: after(seen, from, &chain, &walks),
+                    shown: Some(surprise(seen, &chain, &walks)),
                 });
             }
         }
     }
     drafts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shape::Place;
+    use crate::views::{Leaf, Sums};
+
+    /// A leaf that goes to the end, found once in each of these files.
+    fn leaf<'f>(files: &[&'f [u8]]) -> Leaf<'f> {
+        let view = |(file, bytes): (usize, &&'f [u8])| View {
+            file,
+            start: 0,
+            bytes,
+            tag: None,
+        };
+        Leaf {
+            path: "null/f0".into(),
+            place: Place {
+                types: Vec::new(),
+                attr: 0,
+            },
+            reach: Reach::ToEnd,
+            room: false,
+            tag: None,
+            cases: 0,
+            views: files.iter().enumerate().map(view).collect(),
+        }
+    }
+
+    /// Records of a tag of so many bytes, a length of one byte and as many
+    /// bytes.
+    fn shape(tag: usize, until: Option<u64>) -> Chain {
+        Chain {
+            tag,
+            length: Prim::from_name("u1").unwrap(),
+            counted: 0,
+            until,
+        }
+    }
+
+    /// The surprise of the walks of a shape from an offset in these files.
+    fn surprised(files: &[&[u8]], from: usize, chain: &Chain) -> f64 {
+        let leaf = leaf(files);
+        let sums = Sums::of(files);
+        let seen = Seen::new(&leaf, &sums);
+        let walks = walks(&leaf.views, from, chain, &mut Reached::default()).expect("walks");
+        surprise(&seen, chain, &walks)
+    }
+
+    #[track_caller]
+    fn close(one: f64, other: f64) {
+        assert!((one - other).abs() < 1e-9, "{one} and {other}");
+    }
+
+    #[test]
+    fn records_that_stop_at_a_tag_surprise_as_the_tag_is_rare() {
+        // Two records, then one: the tag 0xee is 3 of the 12 bytes.
+        let files: [&[u8]; 2] = [
+            &[0xa0, 1, 0x55, 0xee, 0, 0x11, 0x22],
+            &[0xee, 2, 1, 2, 0xee],
+        ];
+        // min(1, 2 * 3 / 12) is 1 / 2, and min(1, 1 * 3 / 12) is 1 / 4: one
+        // bit and two.
+        close(surprised(&files, 0, &shape(1, Some(0xee))), 3.0);
+        // Five records in a file where five bytes in sixteen are the tag:
+        // min(1, 25 / 16) is 1, and nothing is shown.
+        let often: [&[u8]; 1] = [&[1, 0, 2, 0, 3, 0, 4, 0, 9, 0, 9, 9, 9, 9, 7, 7]];
+        close(surprised(&often, 0, &shape(1, Some(9))), 0.0);
+    }
+
+    #[test]
+    fn a_tag_of_two_bytes_is_counted_at_every_place_of_two_bytes() {
+        let files: [&[u8]; 2] = [&[0xff, 0xda, 0, 0xff, 0xda], &[0xff, 0xda, 1, 7]];
+        let leaf = leaf(&files);
+        let sums = Sums::of(&files);
+        let seen = Seen::new(&leaf, &sums);
+        // Seven places of two bytes, and three hold ff da; one holds da 00.
+        close(seen.share(2, 0xffda), 3.0 / 7.0);
+        close(seen.share(2, 0xda00), 1.0 / 7.0);
+        close(seen.share(2, 0x1234), 0.0);
+        // Nine places of one byte.
+        close(seen.share(1, 0xff), 3.0 / 9.0);
+        close(seen.share(1, 0x07), 1.0 / 9.0);
+        // No place: nothing is rare.
+        let none = Leaf {
+            views: Vec::new(),
+            ..leaf.clone()
+        };
+        close(Seen::new(&none, &sums).share(2, 0xffda), 1.0);
+        // One record in each file, of the tag ff da: 3 / 7 twice.
+        let bits = -2.0 * (3.0f64 / 7.0).log2();
+        close(surprised(&files, 0, &shape(2, Some(0xffda))), bits);
+    }
+
+    #[test]
+    fn records_to_the_end_surprise_as_a_record_is_long() {
+        // After one byte, two records in a file of six bytes, and one in a
+        // file of eight: 2 / 6 and 1 / 8. A file of that one byte has no
+        // record, and shows nothing.
+        let files: [&[u8]; 3] = [
+            &[9, 0xa0, 1, 0x55, 0xa1, 0],
+            &[9, 0xa0, 5, 1, 2, 3, 4, 5],
+            &[9],
+        ];
+        let bits = 3.0f64.log2() + 3.0;
+        close(surprised(&files, 1, &shape(1, None)), bits);
+    }
 }

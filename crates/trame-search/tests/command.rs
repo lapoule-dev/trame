@@ -29,11 +29,11 @@ fn store(manifest: &str, files: &[Vec<u8>]) -> Vec<(String, Vec<u8>)> {
     all
 }
 
-/// What the command prints for these arguments, in a directory with five
+/// What the command prints for these arguments, in a directory with fifty
 /// files of records to see and two kept out.
 fn printed(test: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let mut random = Random::new(1);
-    let mut files = store("seen.tsv", &recorded(&mut random, 5, true));
+    let mut files = store("seen.tsv", &recorded(&mut random, 50, true));
     files.extend(store("held.tsv", &recorded(&mut random, 2, true)));
     let files: Vec<(&str, &[u8])> = files
         .iter()
@@ -47,11 +47,11 @@ fn printed(test: &str, args: &[&str]) -> (Option<i32>, String, String) {
 
 #[test]
 fn a_search_prints_its_tree_and_what_it_keeps() {
-    let args = ["seen.tsv", "4", "held.tsv", "store", "--budget", "8"];
+    let args = ["seen.tsv", "48", "held.tsv", "store", "--budget", "8"];
     let (code, out, err) = printed("search", &args);
     assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
     let report: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(report["seen"]["files"], json!(4));
+    assert_eq!(report["seen"]["files"], json!(48));
     assert_eq!(report["held"]["files"], json!(2));
     assert_eq!(report["stopped"], json!("budget"));
     assert_eq!(report["ledger"]["verified"], json!(8));
@@ -72,10 +72,10 @@ fn a_search_prints_its_tree_and_what_it_keeps() {
             .contains("repeated until")
     );
     assert_eq!(kept[0]["score"]["held"]["files"], json!(2));
-    // The best has records: it claims them of the four files seen.
+    // The best has records: it claims them of the files seen.
     let claims = kept[0]["claims"].as_array().unwrap();
     assert!(claims.iter().any(|claim| claim["kind"] == json!("chain")));
-    assert!(claims.iter().all(|claim| claim["files"] == json!(4)));
+    assert!(claims.iter().all(|claim| claim["files"] == json!(48)));
     let predicted = kept[0]["predicted_read"].as_f64().unwrap();
     assert!(predicted > 0.0 && predicted < 1.0, "{predicted}");
     assert!(kept[0]["spans"][0].as_array().unwrap().len() == 5);
@@ -97,10 +97,10 @@ fn what_is_wrong_with_the_arguments_is_said_and_nothing_is_printed() {
         assert_eq!((code, out.as_str(), err.as_str()), (Some(2), "", usage));
     }
     // More files than the manifest names.
-    let (code, out, err) = printed("many", &["seen.tsv", "6", "held.tsv", "store"]);
+    let (code, out, err) = printed("many", &["seen.tsv", "51", "held.tsv", "store"]);
     assert_eq!((code, out.as_str()), (Some(2), ""));
     assert!(
-        err.ends_with("seen.tsv: 5 files, and 6 are asked for\n"),
+        err.ends_with("seen.tsv: 50 files, and 51 are asked for\n"),
         "{err}"
     );
 }
