@@ -169,15 +169,18 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// Whether a key of a map is this text.
+    /// Whether a key of a map is this text. One that has no value, as one that
+    /// writes half of a character, is no text that anyone asks for: the
+    /// members after it are found.
     fn is_key(&self, at: usize, key: &str, left: &mut u64) -> Answered<bool> {
         let span = &self.spans()[at];
         match (self.trees.sort(span.field), span.inside) {
             // What stands for something else is undone first.
-            (Some(Sort::Text), 1..) => {
-                let worth = self.worth(at, left)?;
-                Ok(worth.root().as_str() == Some(key))
-            }
+            (Some(Sort::Text), 1..) => match self.worth(at, left) {
+                Ok(worth) => Ok(worth.root().as_str() == Some(key)),
+                Err(Unanswered::Not(_)) => Ok(false),
+                Err(why) => Err(why),
+            },
             _ => Ok(self.written(span)? == key.as_bytes()),
         }
     }
@@ -359,9 +362,23 @@ pub(super) fn asked(
     }
 }
 
-/// What a leaf is worth, as a type that is one of [`TYPES`] is read.
+/// Whether these bytes write a whole number that is zero, with a minus.
+fn is_minus_zero(written: &[u8]) -> bool {
+    let digits = written.strip_prefix(b"-");
+    digits.is_some_and(|digits| digits.iter().all(|digit| *digit == b'0'))
+}
+
+/// What a leaf is worth, as a type that is one of [`TYPES`] is read. It is
+/// answered when the type holds it: a whole number as it is, a float as the
+/// nearest that there is.
+///
+/// Which numbers are whole is said by how they are written, as the documents
+/// of the syntaxes have it: a sign and digits, `-0` included, and not what has
+/// a point or an exponent, be it `1.0` or `1e3`. JSON has an integer to which
+/// a fraction and an exponent may be added (RFC 8259, section 6), and YAML
+/// takes for a float what has either (1.2.2, sections 10.2.2 and 10.3.2).
 fn leaf(tree: &Tree<'_>, node: i64, ty: &str, left: &mut u64) -> Answered<Answer> {
-    let (index, _, sort) = tree.node(node)?;
+    let (index, span, sort) = tree.node(node)?;
     let is = |what: &str| match sort {
         Sort::Null => not("nothing is written there"),
         _ => not(format!("{what} is asked of what is none")),
@@ -385,18 +402,26 @@ fn leaf(tree: &Tree<'_>, node: i64, ty: &str, left: &mut u64) -> Answered<Answer
         ("bool", _) => return is("a condition"),
         ("f4" | "f8", Sort::Number) => {
             let worth = tree.worth(index, left)?;
-            let root = worth.root();
-            let float = root.as_float().or(root.as_int().map(|whole| whole as f64));
-            match (float, ty) {
-                (Some(float), "f4") => (float as f32).to_le_bytes().to_vec(),
+            match (worth.root().as_float(), ty) {
+                (Some(float), "f4") => {
+                    let single = float as f32;
+                    // An infinite one may be written as such.
+                    if single.is_infinite() && float.is_finite() {
+                        return not(format!("{float:e} is more than `f4` holds"));
+                    }
+                    single.to_le_bytes().to_vec()
+                }
                 (Some(float), _) => float.to_le_bytes().to_vec(),
                 (None, _) => return not("a number that has no value"),
             }
         }
         (_, Sort::Number) => {
             let worth = tree.worth(index, left)?;
-            let Some(whole) = worth.root().as_int() else {
-                return not("a whole number is asked of one that is not");
+            let whole = match worth.root().as_int() {
+                Some(whole) => whole,
+                // The data has it as a float, which keeps the minus.
+                None if is_minus_zero(tree.written(span)?) => 0,
+                None => return not("a whole number of 64 bits is asked of one that is none"),
             };
             let (signed, size) = (ty.starts_with('s'), ty[1..].parse::<u32>().unwrap_or(8));
             let bits = 8 * size;

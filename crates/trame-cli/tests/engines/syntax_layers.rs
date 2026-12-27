@@ -3,6 +3,8 @@
 //! type speaks of the tree that the text writes. Every engine gives the same
 //! data, and the same fields at the same places.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use trame_cli::{Engine, LeftOut, Missing, Parser};
@@ -455,6 +457,166 @@ fn a_leaf_has_a_value_of_the_type_that_is_asked() {
         "#,
         |cells| worth(cells[0]),
     );
+}
+
+/// What reads the first element of a list as a type, by the syntax and the
+/// type.
+type Numbers = RefCell<BTreeMap<(String, String), [Parser; 3]>>;
+
+/// What the first element of a list is worth as this type, in that syntax or
+/// the same in `both`: `nothing` when it has no value as one.
+fn number(known: &Numbers, syntax: &str, written: &str, ty: &str) -> String {
+    let value = |syntax: &str| {
+        let mut known = known.borrow_mut();
+        let parsers = known.entry((syntax.into(), ty.into())).or_insert_with(|| {
+            let value = format!("v: {{value: '_io[0].as<{ty}>'}}");
+            let last = "last: {value: '_io[1].as<u1>'}";
+            parsers(&speaking(syntax, &[&value, last], ""))
+        });
+        let text = match syntax {
+            "json" => format!("[{written}, 1]"),
+            _ => format!("- {written}\n- 1\n"),
+        };
+        let data = agreed(parsers, text.as_bytes()).expect("no match");
+        match data.strip_prefix(r#"{"d":{"v":"#) {
+            Some(v) => v.strip_suffix(r#","last":1}}"#).unwrap_or(&data).into(),
+            None if data == r#"{"d":{"last":1}}"# => "nothing".into(),
+            None => data,
+        }
+    };
+    if syntax != "both" {
+        return value(syntax);
+    }
+    let (json, yaml) = (value("json"), value("yaml"));
+    assert_eq!(json, yaml, "{written} as {ty}");
+    json
+}
+
+/// The documents of the syntaxes say it by how a number is written: JSON has
+/// an integer, and may add a fraction and an exponent (RFC 8259, section 6);
+/// YAML has integers and floats, one that has a point or an exponent being a
+/// float (1.2.2, sections 10.2.2 and 10.3.2).
+#[test]
+fn a_whole_number_is_one_that_is_written_with_no_point_and_no_exponent() {
+    let known = Numbers::default();
+    table(
+        "
+        # A sign and digits, whichever sign zero has.
+        both => 0 => s8 => 0
+        both => -0 => s8 => 0
+        both => -0 => s1 => 0
+        both => -0 => u1 => 0
+        both => -0 => u8 => 0
+        both => -7 => s8 => -7
+        yaml => +7 => u1 => 7
+        yaml => +0 => u1 => 0
+        yaml => -00 => u1 => 0
+        yaml => 007 => u1 => 7
+        yaml => 0x1F => u1 => 31
+        yaml => 0o17 => u1 => 15
+        # A point or an exponent, whatever the number is.
+        both => 1.0 => s8 => nothing
+        both => 0.0 => s8 => nothing
+        both => -0.0 => s8 => nothing
+        both => 1e3 => s8 => nothing
+        both => 1E3 => u8 => nothing
+        both => 10e-1 => u8 => nothing
+        both => 0e0 => u8 => nothing
+        both => -0e0 => u8 => nothing
+        yaml => 7. => s8 => nothing
+        yaml => .inf => s8 => nothing
+        yaml => .nan => s8 => nothing
+        # The same, asked as floats.
+        both => -0 => f8 => -0
+        both => -0 => f4 => -0
+        both => 1.0 => f8 => 1
+        both => 1e3 => f4 => 1000
+        ",
+        |cells| number(&known, cells[0], cells[1], cells[2]),
+    );
+}
+
+#[test]
+fn a_number_that_the_type_does_not_hold_is_left_out() {
+    let known = Numbers::default();
+    table(
+        r#"
+        # The least and the most of each whole type, and one past them.
+        both => -128 => s1 => -128
+        both => -129 => s1 => nothing
+        both => 127 => s1 => 127
+        both => 128 => s1 => nothing
+        both => 255 => u1 => 255
+        both => 256 => u1 => nothing
+        both => -1 => u1 => nothing
+        both => -32768 => s2 => -32768
+        both => -32769 => s2 => nothing
+        both => 32767 => s2 => 32767
+        both => 32768 => s2 => nothing
+        both => 65535 => u2 => 65535
+        both => 65536 => u2 => nothing
+        both => -2147483648 => s4 => -2147483648
+        both => -2147483649 => s4 => nothing
+        both => 2147483647 => s4 => 2147483647
+        both => 2147483648 => s4 => nothing
+        both => 4294967295 => u4 => 4294967295
+        both => 4294967296 => u4 => nothing
+        both => -9223372036854775808 => s8 => -9223372036854775808
+        both => -9223372036854775809 => s8 => nothing
+        both => 9223372036854775807 => s8 => 9223372036854775807
+        both => 9223372036854775808 => s8 => nothing
+        both => 18446744073709551615 => u8 => 18446744073709551615
+        both => 18446744073709551616 => u8 => nothing
+        # The most that a float of four bytes has, what is rounded to it, and what is not.
+        both => 3.4028234e38 => f4 => 340282350000000000000000000000000000000
+        both => 3.40282356e38 => f4 => 340282350000000000000000000000000000000
+        both => 3.4028236e38 => f4 => nothing
+        both => -3.4028236e38 => f4 => nothing
+        both => 1e39 => f4 => nothing
+        both => 1e39 => f8 => 1000000000000000000000000000000000000000
+        both => 1e999 => f8 => nothing
+        both => 1e999 => f4 => nothing
+        # An infinite one that is written so.
+        yaml => .inf => f4 => "Infinity"
+        yaml => -.inf => f4 => "-Infinity"
+        yaml => .inf => f8 => "Infinity"
+        yaml => .nan => f4 => "NaN"
+        # One too small to tell from zero is the nearest there is.
+        both => 1e-60 => f4 => 0
+        both => 1e-9 => f8 => 0.000000001
+        "#,
+        |cells| number(&known, cells[0], cells[1], cells[2]),
+    );
+}
+
+#[test]
+fn a_key_that_has_no_value_hides_none_of_the_others() {
+    // Half of a character that takes two is no text.
+    for (syntax, text) in [
+        (
+            "json",
+            r#"{"\ud800": 1, "name": "x", "\ud800 and": 2, "n": 3}"#,
+        ),
+        (
+            "yaml",
+            "\"\\ud800\": 1\nname: x\n\"\\ud800 and\": 2\nn: 3\n",
+        ),
+    ] {
+        let instances = [
+            r#"name: {value: '_io["name"].as<str>'}"#,
+            r#"n: {value: '_io["n"].as<u1>'}"#,
+            r#"size: {value: _io.size}"#,
+            r#"has: {value: '_io.has("n")'}"#,
+            r#"not: {value: '_io.has("nope")'}"#,
+        ];
+        let source = speaking(syntax, &instances, "");
+        assert_eq!(
+            read(&source, text.as_bytes()),
+            r#"{"d":{"name":"x","n":3,"size":4,"has":true,"not":false}}"#,
+            "{syntax}"
+        );
+        assert_eq!(left_out(&source, text.as_bytes()), [], "{syntax}");
+    }
 }
 
 #[test]
