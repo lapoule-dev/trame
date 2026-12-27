@@ -29,6 +29,7 @@ gives no other date.
 | Writing files back comes once the optimised cores are ready for reading, as fast as can be, and before discovery (2026-12-24; on 2026-12-23 it was put off) | 11.1, 11.3 |
 | The judge is the most important part: its design is worked out with the maintainer before it is started (2026-12-24) | 6 |
 | Before the design of the judge, a stage of research: theorems checked again by experiment, hypotheses validated or refuted, on formats that exist and the DSL as it is; metrics from statistics and machine learning (2026-12-26) | 6, `research/README.md` |
+| Before going further, recent scientific hypotheses from the theory of languages and from information theory are verified or refuted, in Jupyter; a review of the literature comes first (2026-12-26) | `research/README.md` |
 | The judge gives four answers kept apart: gates, cost, acceptance, confidence. A search sees the first two alone (2026-12-26) | 6 |
 | The cost that the judge gives is the size of a real message, not only a formula (2026-12-24) | 6.2 |
 | Files and compiled formats are spread over machines, scatter-gather; discovery is distributed over processes and hosts; an operator for Kubernetes is wished for (2026-12-24) | 8.4 |

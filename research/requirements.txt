@@ -1,0 +1,10 @@
+# What the notebooks of the research need. The versions are those the
+# results were made with.
+ipykernel==7.4.0
+jupytext==1.19.8
+matplotlib==3.11.2
+nbconvert==7.18.0
+numpy==2.5.3
+pandas==3.0.5
+PyYAML==6.0.3
+scipy==1.18.1

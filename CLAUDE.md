@@ -394,8 +394,9 @@ kaitai/         Kaitai's public repositories, as submodules: `formats`, the
                 gallery of descriptions; `tests`, its test suite
 design/         working documents on what is not decided yet; what is agreed goes
                 into the brief
-research/       the research before the judge: its programme, one file for
-                each experiment
+research/       the research before the judge: its programme, what the
+                literature says, one notebook for each experiment
+                (`notebooks/`), and `lab.py`, what they share
 reports/        dated Markdown reports, with the command behind every number
 brief/          the brief, one page for each subject; BRIEF.md is its map
 ```
