@@ -66,7 +66,7 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
         end: true,
     };
     assert_eq!(trailer.signed, end);
-    let said = outline_with(&trailer.library, &[], trailer.signed);
+    let said = outline_with(&trailer.library, &[], &[], trailer.signed);
     assert!(said.ends_with("\nf1: signature 45 4e 44 2e\n"), "{said}");
     // The same bytes found from the end of the first leaf are one too.
     let suffix = "null/f0: ends with the 4 bytes 45 4e 44 2e";
@@ -123,7 +123,7 @@ fn a_search_does_not_count_the_risk_of_a_signature_found_after_the_records() {
     // It is expected to read the new files that the records read.
     assert_eq!(trailer.predicted_read, records.predicted_read);
     assert!(trailer.signed.end && !trailer.signed.start);
-    let said = outline_with(&trailer.library, &[], trailer.signed);
+    let said = outline_with(&trailer.library, &[], &[], trailer.signed);
     assert!(said.ends_with("\nf1: signature 45 4e 44 2e\n"), "{said}");
 }
 

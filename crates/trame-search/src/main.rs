@@ -14,20 +14,25 @@
 //! It prints one JSON document to standard output, and ends with 0: the
 //! sets, what stopped the search, its ledger, the score of the null, every
 //! candidate, those of the front, and those that are kept, each with an
-//! outline, its whole score and what paid the bytes of the first file
-//! seen. Each candidate has its claims, the constants, the chains, the
-//! numbers put where no size was said, and what the moves that look at
-//! what is around a leaf say of every file, among the moves that led to
-//! it, a constant at an end of every file seen being a signature, the
-//! share of new files that it is expected to read, where a signature is not
-//! counted, and its value, which the search orders by: the bits that it
-//! is expected to save on a file never seen. A candidate that is kept also
-//! says what the views of its leaves of plain bytes all show in the files
-//! seen, which it does not claim. No byte of a file is printed but those of
-//! a constant that the search found, and those that every view of a leaf
-//! starts with, ends with or is. What is wrong with its arguments goes to
-//! standard error, and it ends with 2. So does what the scorer has no rule
-//! for in a candidate: the search stops there, and nothing is printed.
+//! outline, its whole score and what paid the bytes of the first file seen.
+//! Each candidate has its claims, among the moves that led to it: the
+//! constants, the chains, the values that a field has to be one of or
+//! between, the numbers put where no size was said, and what the moves that
+//! look at what is around a leaf say of every file. A claim tells its kind,
+//! its field, the move that made it, how many files and views show it, the
+//! bits that it determines of a file, and the share of new files that is
+//! expected to obey it. A constant at an end of every file seen is a
+//! signature, whose share is 1. Each candidate has the share of new files
+//! that it is expected to read, and its value, which the search orders by:
+//! the bits that it is expected to save on a file never seen. A candidate
+//! that is kept also says what the views of its leaves of plain bytes all
+//! show in the files seen, which it does not claim. Nothing of the bytes of
+//! a file is printed but the constants that the search found, the values
+//! that it says a field has to be one of or between, and what every view of
+//! a leaf starts with, ends with or is. What is wrong with its arguments
+//! goes to standard error, and it ends with 2. So does what the scorer has
+//! no rule for in a candidate: the search stops there, and nothing is
+//! printed.
 
 #![forbid(unsafe_code)]
 

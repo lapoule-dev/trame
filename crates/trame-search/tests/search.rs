@@ -41,11 +41,12 @@ fn the_structure_that_files_were_made_with_is_found() {
     let found = searched(&seen, &held, &limits(60));
     let best = &found.kept[0];
     for line in [
-        ": structure, repeated until _.tag == 0xee\n  tag: u1\n  length: u2be\n",
+        ": structure, repeated until _.tag == 0xee (48 files, 48 views)\n  tag: u1, one of ",
+        "  length: u2be\n",
         "    0xa0:\n",
         // What every file starts with and ends with is its signature.
-        "f0: signature 48 44 52 21\n",
-        ": signature 45 4e 44 2e\n",
+        "f0: signature 48 44 52 21 (48 files, 48 views)\n",
+        ": signature 45 4e 44 2e (48 files, 48 views)\n",
     ] {
         assert!(best.outline.contains(line), "{line:?} in\n{}", best.outline);
     }

@@ -109,7 +109,7 @@ fn what_real_files_all_start_with_is_found_as_their_signature() {
         start: true,
         end: false,
     };
-    let said = outline_with(&first.library, &[], signed);
+    let said = outline_with(&first.library, &[], &[], signed);
     assert!(said.contains(&format!(": signature {hex}\n")), "{said}");
     assert!(!outline(&first.library).contains("signature"));
     // It determines the bits of these bytes in each file, and its risk is

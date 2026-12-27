@@ -1244,7 +1244,10 @@ fn a_search_finds_what_is_around_its_leaves() {
     let found = search(&slices(&seen), &slices(&held), &limits).unwrap();
     let best = &found.kept[0];
     let said = &best.outline;
-    assert!(said.contains(", the size of its stream\n"), "{said}");
+    assert!(
+        said.contains(", the size of its stream (48 files, 48 views)\n"),
+        "{said}"
+    );
     assert!(said.contains(": by f"), "{said}");
     assert_eq!(best.score.held.possible, 5);
     // The size is a claim that is counted, with its files, and so is the

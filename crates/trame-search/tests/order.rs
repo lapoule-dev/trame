@@ -153,8 +153,14 @@ fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_
     assert!(signature.value_bits > bodies.value_bits);
     assert!(inside.value_bits > bodies.value_bits);
     let best = &found.kept[0].outline;
-    assert!(best.starts_with("f0: signature 7f 10 5a c3\n"), "{best}");
-    assert!(best.contains("f2: constant 31 41 59 26 53 58\n"), "{best}");
+    assert!(
+        best.starts_with("f0: signature 7f 10 5a c3 (8 files, 8 views)\n"),
+        "{best}"
+    );
+    assert!(
+        best.contains("f2: constant 31 41 59 26 53 58 (8 files, 8 views)\n"),
+        "{best}"
+    );
     // Where what is saved is small, the claim is worth its risk before the
     // signature: made from the records alone. So it is where many files
     // show it: 1 new file in 2500 is expected to break what 48 show.

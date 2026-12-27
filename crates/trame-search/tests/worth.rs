@@ -279,7 +279,10 @@ fn a_claim_that_many_files_obey_is_made() {
     // twenty-four bits.
     let best = &found.nodes[found.kept[0].id];
     let said = &found.kept[0].outline;
-    assert!(said.contains("f5: constant 55 66 77\n"), "{said}");
+    assert!(
+        said.contains("f5: constant 55 66 77 (48 files, 48 views)\n"),
+        "{said}"
+    );
     let words = "null/f5: starts with the 3 bytes 55 66 77";
     assert_eq!(claims_of(best), [(Kind::Prefix, words, 48)]);
     let made = |node: &&trame_search::Node| node.words == words;
@@ -397,7 +400,7 @@ fn what_every_file_shows_is_told_and_not_claimed() {
     let library = &found.nodes[0].library;
     assert_eq!(
         null.outline,
-        outline_with(library, &null.always, Signed::default())
+        outline_with(library, &[], &null.always, Signed::default())
     );
     assert_eq!(outline(library), "f0: bytes [to the end]\n");
     // It costs nothing and refuses no file: the score is that of the
@@ -432,7 +435,8 @@ fn what_every_file_shows_is_told_and_not_claimed() {
     assert_eq!(found.nodes[prefix.id].words, words);
     assert_eq!(
         prefix.outline,
-        "f0: signature 48 44 52 21\nf1: bytes [to the end], always ends with 45 4e 44 2e\n"
+        "f0: signature 48 44 52 21 (6 files, 6 views)\n\
+         f1: bytes [to the end], always ends with 45 4e 44 2e\n"
     );
     assert_eq!(prefix.score.held.possible, 1);
 }
@@ -456,7 +460,7 @@ fn what_the_bodies_of_records_all_show_is_told() {
         .find(|kept| found.nodes[kept.id].kind == "chain");
     let chain = chain.expect("the records");
     let lines = [
-        "f0: structure, repeated to the end",
+        "f0: structure, repeated to the end (32 files, 32 views)",
         "  tag: u1",
         "  length: u2be",
         "  f2: bytes [length - 2], always starts with 49 44",
@@ -524,7 +528,7 @@ fn what_every_file_starts_with_is_claimed_as_its_signature() {
     assert_eq!(alone.value_bits, alone.gains.mean());
     let said = &found.kept[0].outline;
     assert!(
-        said.starts_with("f0: signature 53 47\nf1: bytes ["),
+        said.starts_with("f0: signature 53 47 (48 files, 48 views)\nf1: bytes ["),
         "{said}"
     );
     assert!(!said.contains("constant"), "{said}");
@@ -560,7 +564,10 @@ fn the_same_bytes_inside_the_file_are_a_plain_claim_that_is_counted() {
     let words = "null/f5: starts with the 2 bytes 53 47";
     assert_eq!(claims_of(best), [(Kind::Prefix, words, 48)]);
     let said = &found.kept[0].outline;
-    assert!(said.contains("f5: constant 53 47\n"), "{said}");
+    assert!(
+        said.contains("f5: constant 53 47 (48 files, 48 views)\n"),
+        "{said}"
+    );
     assert!(!said.contains("signature"), "{said}");
     assert_eq!(best.predicted_read, predicted_read(&best.claims));
     assert!(best.predicted_read < 1.0);
@@ -605,8 +612,14 @@ fn what_every_file_ends_with_is_claimed_as_its_signature() {
     );
     assert_eq!(best.predicted_read, 1.0);
     let said = &found.kept[0].outline;
-    assert!(said.contains("f0: signature 48 44 52 21\n"), "{said}");
-    assert!(said.ends_with(": signature 45 4e 44 2e\n"), "{said}");
+    assert!(
+        said.contains("f0: signature 48 44 52 21 (6 files, 6 views)\n"),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(": signature 45 4e 44 2e (6 files, 6 views)\n"),
+        "{said}"
+    );
     assert_eq!(said.matches("signature").count(), 2);
     assert!(!said.contains("constant"), "{said}");
     // It refuses the files that start otherwise, or end otherwise.
@@ -619,7 +632,8 @@ fn what_every_file_ends_with_is_claimed_as_its_signature() {
     let best = &found.nodes[found.kept[0].id];
     let end = "null/f0: ends with the 4 bytes 45 4e 44 2e";
     assert_eq!(claims_of(best), [(Kind::Signature, end, 6)]);
-    let lines = "f0: bytes [_io.size - _io.pos - 4]\nf1: signature 45 4e 44 2e\n";
+    let lines =
+        "f0: bytes [_io.size - _io.pos - 4]\nf1: signature 45 4e 44 2e (6 files, 6 views)\n";
     assert_eq!(found.kept[0].outline, lines);
     // Files that only start with the same bytes: one signature, the first.
     let started: Vec<Vec<u8>> = seen
@@ -627,7 +641,7 @@ fn what_every_file_ends_with_is_claimed_as_its_signature() {
         .map(|file| file[..file.len() - 4].to_vec())
         .collect();
     let found = searched(&started, &[], 1);
-    let lines = "f0: signature 48 44 52 21\nf1: bytes [to the end]\n";
+    let lines = "f0: signature 48 44 52 21 (6 files, 6 views)\nf1: bytes [to the end]\n";
     assert_eq!(found.kept[0].outline, lines);
 }
 

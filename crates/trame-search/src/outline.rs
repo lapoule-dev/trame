@@ -2,11 +2,13 @@
 //!
 //! It is not a description that a program reads: it says what a search
 //! wrote, a line for each field, the fields of a type under the field that
-//! reads it. The outline of a candidate that is kept says more: after a
-//! leaf of plain bytes, what its views all show in the files seen, which
-//! the description does not claim ([`crate::Always`]); and of a constant
-//! at an end of the file that it is a signature, when the candidate claims
-//! it as one ([`Signed`]).
+//! reads it, with what its value has to be: `always 4`, `one of 1, 6, 17`,
+//! `within 20 to 1500`. The outline of a candidate that is kept says more:
+//! after a field that it makes a claim of, how many files and views show
+//! it ([`Claim`]); after a leaf of plain bytes, what its views all show in
+//! the files seen, which the description does not claim
+//! ([`crate::Always`]); and of a constant at an end of the file that it is
+//! a signature, when the candidate claims it as one ([`Signed`]).
 
 use std::fmt::Write;
 
@@ -14,8 +16,9 @@ use trame_core::expr::{BinOp, Expr};
 use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Type, What};
 
 use crate::always::Always;
+use crate::claim::Claim;
 use crate::moves::hex;
-use crate::shape::{a_name, binary, has_room, literal, structure_of};
+use crate::shape::{Allowed, a_name, allowed, binary, has_room, literal, structure_of};
 
 /// How deep types are told one inside the other.
 const DEEPEST: usize = 64;
@@ -31,19 +34,26 @@ pub struct Signed {
 
 /// The first description of a library, in lines.
 pub fn outline(library: &Library) -> String {
-    outline_with(library, &[], Signed::default())
+    outline_with(library, &[], &[], Signed::default())
 }
 
-/// The same, with what a candidate says beside its description: what the
-/// views of its leaves of plain bytes all show, each at the end of the line
-/// of its leaf, and `signature` in the place of `constant` for the constant
-/// that is read first or last, when the candidate claims it as one.
-pub fn outline_with(library: &Library, always: &[Always], signed: Signed) -> String {
+/// The same, with what a candidate says beside its description: how many
+/// files and views show each claim, and what the views of its leaves of
+/// plain bytes all show, each at the end of the line of its field, and
+/// `signature` in the place of `constant` for the constant that is read
+/// first or last, when the candidate claims it as one.
+pub fn outline_with(
+    library: &Library,
+    claims: &[Claim],
+    always: &[Always],
+    signed: Signed,
+) -> String {
     let mut lines = String::new();
     if let Some(first) = library.roots.first() {
         let start = signed.start.then(|| edge(first, |seq| seq.first()));
         let end = signed.end.then(|| edge(first, |seq| seq.last()));
         let told = Told {
+            claims,
             always,
             signatures: [start.flatten(), end.flatten()],
             types: first.id.clone(),
@@ -86,6 +96,7 @@ fn edge<'a>(first: &'a Type, of: fn(&'a [Attr]) -> Option<&'a Attr>) -> Option<&
 /// What is told beside the description, and where the fields being told
 /// are: the types that hold them, `first::nested`.
 struct Told<'a> {
+    claims: &'a [Claim],
     always: &'a [Always],
     /// The constants that are signatures: at the start, and at the end.
     signatures: [Option<&'a Attr>; 2],
@@ -93,13 +104,31 @@ struct Told<'a> {
 }
 
 impl Told<'_> {
+    fn path(&self, attr: &Attr) -> String {
+        format!("{}/{}", self.types, attr.id.as_deref().unwrap_or_default())
+    }
+
     /// What the views of a leaf all show, in words: nothing for a field
     /// that is no such leaf.
     fn of(&self, attr: &Attr) -> String {
-        let name = attr.id.as_deref().unwrap_or_default();
-        let path = format!("{}/{name}", self.types);
+        let path = self.path(attr);
         let always = self.always.iter().find(|one| one.path == path);
         always.map(Always::words).unwrap_or_default()
+    }
+
+    /// How many files and views show what is claimed of a field, by the
+    /// last claim that speaks of it: what the field is now was said by it.
+    /// Nothing for a field that nothing is claimed of.
+    fn support(&self, attr: &Attr) -> String {
+        let path = self.path(attr);
+        let claim = self.claims.iter().rev().find(|one| one.field == path);
+        claim.map_or_else(String::new, |claim| {
+            format!(
+                " ({}, {})",
+                many(claim.files, "file"),
+                many(claim.views, "view")
+            )
+        })
     }
 
     /// What a constant is called: a signature, when it is one.
@@ -109,6 +138,14 @@ impl Told<'_> {
             true => "signature",
             false => "constant",
         }
+    }
+}
+
+/// So many things, in words.
+fn many(count: usize, of: &str) -> String {
+    match count {
+        1 => format!("1 {of}"),
+        _ => format!("{count} {of}s"),
     }
 }
 
@@ -222,6 +259,7 @@ fn under(ty: &Type, what: &What, indent: usize, told: &Told, lines: &mut String)
         }
         Some(nested) => {
             let told = Told {
+                claims: told.claims,
                 always: told.always,
                 signatures: told.signatures,
                 types: format!("{}::{}", told.types, nested.id),
@@ -237,14 +275,15 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
     let pad = "  ".repeat(indent);
     for attr in &ty.seq {
         let name = attr.id.as_deref().unwrap_or("-");
+        let support = told.support(attr);
         match &attr.what {
             What::User { .. } => {
-                let _ = writeln!(lines, "{pad}{name}: structure{}", reach(attr));
+                let _ = writeln!(lines, "{pad}{name}: structure{}{support}", reach(attr));
                 under(ty, &attr.what, indent + 1, told, lines);
             }
             What::Switch(switch) => {
                 let on = self::told(&switch.on);
-                let _ = writeln!(lines, "{pad}{name}: by {on}{}", reach(attr));
+                let _ = writeln!(lines, "{pad}{name}: by {on}{}{support}", reach(attr));
                 for (key, what) in &switch.cases {
                     let key = key.as_ref().map_or_else(|| "else".to_string(), value);
                     match what {
@@ -272,11 +311,12 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
                 }
             }
             What::Bytes => {
-                let _ = writeln!(lines, "{pad}{name}: bytes{}{}", reach(attr), told.of(attr));
+                let (reach, of) = (reach(attr), told.of(attr));
+                let _ = writeln!(lines, "{pad}{name}: bytes{reach}{support}{of}");
             }
             What::Magic(bytes) => {
                 let constant = told.constant(attr);
-                let _ = writeln!(lines, "{pad}{name}: {constant} {}", hex(bytes));
+                let _ = writeln!(lines, "{pad}{name}: {constant} {}{support}", hex(bytes));
             }
             what @ (What::Str { .. }
             | What::Number(_)
@@ -286,15 +326,24 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
             | What::Opaque
             | What::Text(_)) => {
                 let (leaf, reach) = (leaf(what), reach(attr));
-                let _ = writeln!(lines, "{pad}{name}: {leaf}{reach}{}", given(attr));
+                let _ = writeln!(lines, "{pad}{name}: {leaf}{reach}{}{support}", given(attr));
             }
         }
     }
 }
 
-/// What a field has to be worth, in words: the size of its stream, less a
-/// constant or plus one, or an expression.
+/// What a field has to be worth, in words: one of some values, a value
+/// between two others, the size of its stream, less a constant or plus one,
+/// or an expression.
 fn given(attr: &Attr) -> String {
+    match allowed(attr) {
+        Some(Allowed::Listed(values)) => {
+            let values: Vec<String> = values.iter().map(u64::to_string).collect();
+            return format!(", one of {}", values.join(", "));
+        }
+        Some(Allowed::Within(least, most)) => return format!(", within {least} to {most}"),
+        None => {}
+    }
     let Some(equal) = attr.valid.as_ref().and_then(|valid| valid.eq.as_ref()) else {
         return String::new();
     };
@@ -333,8 +382,10 @@ fn given(attr: &Attr) -> String {
 mod tests {
     use trame_core::expr::parse;
     use trame_core::model::Switch;
+    use trame_core::prim::Prim;
 
     use super::*;
+    use crate::moves::Kind;
     use crate::shape::{self, Parts, bytes, constant, to_end, when_room};
 
     #[test]
@@ -367,7 +418,7 @@ mod tests {
             ];
             lines.join("\n")
         };
-        let said = |start: bool, end: bool| outline_with(&library, &[], Signed { start, end });
+        let said = |start: bool, end: bool| outline_with(&library, &[], &[], Signed { start, end });
         assert_eq!(said(false, false), lines("constant", "constant"));
         assert_eq!(said(true, false), lines("signature", "constant"));
         assert_eq!(said(false, true), lines("constant", "signature"));
@@ -380,6 +431,7 @@ mod tests {
         root.seq[3].repeat = Some(Repeat::ToEnd);
         let many = outline_with(
             &library,
+            &[],
             &[],
             Signed {
                 start: true,
@@ -442,7 +494,7 @@ mod tests {
             "  else: bytes, always starts with ff",
             "",
         ];
-        let said = outline_with(&library, &told, Signed::default());
+        let said = outline_with(&library, &[], &told, Signed::default());
         assert_eq!(said, lines.join("\n"));
         // The constant is no signature, whatever the candidate claims: it
         // is not what the description reads first, nor last.
@@ -450,7 +502,7 @@ mod tests {
             start: true,
             end: true,
         };
-        assert_eq!(outline_with(&library, &told, both), said);
+        assert_eq!(outline_with(&library, &[], &told, both), said);
         // Without them, the outline is that of the description alone.
         let plain = lines.join("\n").replace(", always 01 02 03", "");
         let plain = plain.replace(", always starts with ee", "");
@@ -519,5 +571,70 @@ mod tests {
         for (what, words) in all {
             assert_eq!(leaf(&what), words);
         }
+    }
+
+    #[test]
+    fn what_a_field_has_to_be_worth_is_told_with_what_shows_it() {
+        // Bits, two numbers, records of a tag and of bytes, and a constant.
+        let u1 = || shape::number(Prim::from_name("u1").unwrap());
+        let record = Parts {
+            seq: vec![shape::one_of(u1(), &[1, 6, 17]), bytes(4)],
+            types: Vec::new(),
+        };
+        let records = Attr {
+            what: shape::user("t"),
+            repeat: Some(Repeat::ToEnd),
+            ..Attr::new(What::Bytes)
+        };
+        let u2 = shape::number(Prim::from_name("u2be").unwrap());
+        let parts = Parts {
+            seq: vec![
+                shape::given(shape::bits(4), Expr::Int(4)),
+                shape::bits(4),
+                shape::within(u2, 20, 1500),
+                records,
+                constant(b"ab"),
+            ],
+            types: vec![shape::ty("t", record)],
+        };
+        let mut library = Library::alone(shape::ty("null", parts));
+        shape::name(&mut library).unwrap();
+        let claim = |field: &str, files: usize, views: usize| Claim {
+            kind: Kind::Constant,
+            field: field.into(),
+            words: String::new(),
+            files,
+            views,
+            determined_bits_a_file: 0.0,
+            share: 1.0,
+            place: shape::Place::default(),
+        };
+        // Two claims of one field: the last is what the field is now.
+        let claims = [
+            claim("null/f0", 48, 48),
+            claim("null/f2", 7, 7),
+            claim("null/f2", 1, 1),
+            claim("null/f3", 48, 50),
+            claim("null::t3/f0", 40, 812),
+            claim("null/f4", 47, 47),
+        ];
+        let lines = [
+            "f0: 4 bits, always 4 (48 files, 48 views)",
+            "f1: 4 bits",
+            "f2: u2be, within 20 to 1500 (1 file, 1 view)",
+            "f3: structure, repeated to the end (48 files, 50 views)",
+            "  f0: u1, one of 1, 6, 17 (40 files, 812 views)",
+            "  f1: bytes [4]",
+            "f4: constant 61 62 (47 files, 47 views)",
+            "",
+        ];
+        let said = outline_with(&library, &claims, &[], Signed::default());
+        assert_eq!(said, lines.join("\n"));
+        // Of the description alone, the words and not what shows them.
+        let plain: Vec<&str> = lines
+            .iter()
+            .map(|line| line.split_once(" (").map_or(*line, |(words, _)| words))
+            .collect();
+        assert_eq!(outline(&library), plain.join("\n"));
     }
 }

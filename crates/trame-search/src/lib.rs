@@ -341,9 +341,9 @@ pub struct Best {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Kept {
     pub id: usize,
-    /// The description in indented lines, for people, with what the views
-    /// of its leaves of plain bytes all show in the files seen
-    /// ([`outline_with`]).
+    /// The description in indented lines, for people, with how many files
+    /// and views show each claim, and what the views of its leaves of plain
+    /// bytes all show in the files seen ([`outline_with`]).
     pub outline: String,
     /// What the views of each of its leaves of plain bytes all show in the
     /// files seen, and that it does not claim: the leaves that show nothing
@@ -868,7 +868,7 @@ fn search_by(
         let span = |leaf: Leaf| (leaf.start, leaf.end, leaf.path, leaf.what, leaf.bits);
         Ok(Some(Kept {
             id: *id,
-            outline: outline_with(library, &always, nodes[*id].signed),
+            outline: outline_with(library, &nodes[*id].claims, &always, nodes[*id].signed),
             always,
             claims: nodes[*id].claims.clone(),
             predicted_read: nodes[*id].predicted_read,
