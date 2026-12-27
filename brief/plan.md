@@ -126,7 +126,7 @@ for reading. Phase 1 is not over: nothing under a layer is written.
 | A stream made of several fields end to end, as the data of a PNG | Read by both engines (`-join`, point 127); not written | 11.1, step 4; point 40 |
 | Layers, text and composites written in a description | `-relation`, `-layers`, `-opaque` and `-join` can be; text and composites are made in Rust | 5.2 |
 | Opaque regions | Read as bytes and told (point 127) | 5.2, 6.1 |
-| JSON and YAML as layers | In the model, refused by name by the lowering | 5.6 |
+| JSON and YAML as layers | Read by every engine; writing them is refused by the name of the field | 5.6 |
 | The three levels at which a layer comes back | In the model, nothing in the engines; what the reading keeps for it is in point 127 | 5.6 |
 | C source and CSV | No description, and nine files in the corpus | 1, 5.5 |
 | Parquet and Thrift described | The structures of Thrift are; the rest is written by hand | point 125 |

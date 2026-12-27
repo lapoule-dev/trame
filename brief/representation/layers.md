@@ -181,8 +181,8 @@ written back to the last byte. The gate of step 4 holds for reading.
 **Not done.** A value under a layer, or among bytes that are joined, is
 not written: changing one is refused, and a file is written back only
 with the bytes that it had. The three levels of 5.6 are in the model
-and in no engine. JSON and YAML as layers are refused by name
-(`enrich/layer that is json`). What the reading keeps for writing is
+and in no engine. JSON and YAML as layers are read, and not written yet
+(below). What the reading keeps for writing is
 the decoded bytes of each stream and the addresses of the encoded
 ones; it does not keep where members or frames were cut, which codec a
 value chose, or which element gave which byte of a joined stream.
@@ -213,6 +213,40 @@ Readings of the worker, to confirm:
    the joined bytes, 0 when it is not given; `each` and `if` name only
    the element (`_`); an element without these bytes leaves the
    instance out, unless `if` says that it has none.
+
+**JSON and YAML as layers, read** (2026-12-27). A layer that is a syntax
+is the last of its field: `-layers: [gzip, json]`. The text is read by the
+structure that the model holds for the syntax, as any structure is, by
+every engine; nothing in the engines names a syntax. In the type of such
+a field `_io` is the tree: `_io["key"]` and `_io[2]` lead to a member and
+to an element, to any depth, `.size` counts, `.has("key")` asks,
+`.as<s8>` and `.as<str>` take the value of a leaf. A leaf that is a text
+may have layers of its own (base64 in JSON, then a structure), and a type
+that says nothing gives the data of the text read alone. The
+documentation of `trame_core::lower::trees` has the whole list, with what
+is refused by name.
+
+Shown by tests on every engine: documents that other programs made, texts
+cut and spoilt, keys that a field of the file gives, layers above and
+below, and the texts of the corpus. A file that holds a field under a
+syntax is not written: the three ways of writing refuse it by the name of
+the field.
+
+Readings of the worker, to confirm:
+
+1. a file that holds a field under a syntax is refused for writing even
+   where what changes is another field;
+2. a whole number is a sign and digits (RFC 8259, section 6; YAML 1.2.2,
+   section 10.3.2): `-0` is one, `1.0` and `1e3` are not; a number past
+   what `f4` holds has no value, one too small for it is rounded;
+3. of several members of one key the path finds the first, and `size`
+   counts the keys; the data still gives every member;
+4. a key that has no value (half of a character) is another key than the
+   one asked for, and hides nothing;
+5. a syntax is kept as its tree whether it is said `json` or
+   `{codec: json}`, unlike the codecs of bytes (reading 3 above);
+6. `_io` of a structure of which nothing says the type is refused in a
+   library that has a syntax, since it may be a tree.
 
 The stored form of the model keeps its version line: what was added to
 it (a codec that is chosen, a join) changes the writing of no model
