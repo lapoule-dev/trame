@@ -192,14 +192,72 @@ pub fn each() -> usize {
     Limits::default().each
 }
 
+/// What the scorer lacks when it gives no score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lack {
+    /// A rule for something that the description says: it has no price,
+    /// whatever the files.
+    Rule,
+    /// Nothing but its own exactness: it met something that its rules say
+    /// cannot be. This is an error of the scorer, by its own words, and
+    /// says nothing of the description.
+    Error,
+    /// The end of the run on a file seen: it was given up on, and whether
+    /// the description reads it is not known.
+    End,
+    /// A file seen that the description reads and makes again.
+    File,
+}
+
+impl Lack {
+    /// What is said first of a description that has no score.
+    pub fn says(self) -> &'static str {
+        match self {
+            Lack::Rule => "no price",
+            Lack::Error => "an error of the scorer",
+            Lack::End => "given up on a file seen",
+            Lack::File => "not possible on a file seen",
+        }
+    }
+}
+
+/// Why there is no score, in the words of the scorer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoScore {
+    pub lack: Lack,
+    pub why: String,
+}
+
+/// What the scorer says of an error of its own, which it names as it names
+/// what it has no rule for: nothing but these words tells the two apart.
+const OWN_ERROR: &str = "(an error of the scorer)";
+
+impl From<trame_score::NoScore> for NoScore {
+    fn from(why: trame_score::NoScore) -> NoScore {
+        let lack = match &why {
+            trame_score::NoScore::Unscored(what) if what.construct.ends_with(OWN_ERROR) => {
+                Lack::Error
+            }
+            trame_score::NoScore::Unscored(_) => Lack::Rule,
+            trame_score::NoScore::Impossible(what) => match what.why {
+                trame_score::Why::GaveUp(_) => Lack::End,
+                _ => Lack::File,
+            },
+        };
+        let why = why.to_string();
+        NoScore { lack, why }
+    }
+}
+
 /// The score of a description on files seen and held, or why the scorer
 /// gives none, in its own words: a file that the description does not
 /// read, a construct that it has no rule for. Nothing else in the battery
 /// calls the scorer, and nothing is put in the place of a score that it
 /// does not give: no other measure waits for it.
-pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, String> {
+pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, NoScore> {
     let one = NonZero::<usize>::MIN;
-    trame_score::score_on(library, files, one).map_err(|why| why.to_string())
+    trame_score::score_on(library, files, one).map_err(NoScore::from)
 }
 
 /// What a search that the clock stopped says stopped it.

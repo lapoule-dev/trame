@@ -35,10 +35,11 @@ use trame_score::Files;
 use trame_score::set::Set;
 
 use super::figures::{FIGURES, Figure, Figures, Stands, ranking};
-use super::format::{encoded, parser, refused, refuses};
+use super::format::{Unread, accepted, encoded, not_own, parser};
 use super::labels::fields;
 use super::measure::{
-    Boundaries, Reach, Searched, TIME, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
+    Boundaries, Lack, Reach, Searched, TIME, TIME_LIMIT, each, saved, scored, searched, share,
+    told_apart,
 };
 use super::none;
 use super::table::Battery;
@@ -85,11 +86,43 @@ pub struct Measured {
     pub figures: Figures,
     /// How many of the wrong files it refuses.
     pub wrong_refused: usize,
+    /// What was given up on, which nothing above counts as read or as
+    /// refused.
+    #[serde(default, skip_serializing_if = "GaveUp::is_nothing")]
+    pub gave_up: GaveUp,
     /// Why the scorer gave no score, when it gave none: its own words,
     /// which name what it has no price for. There are then no bits, and
     /// nothing stands in their place; every other measure is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_score: Option<String>,
+    /// What it lacks, as a kind: a price, or something that is no matter of
+    /// a price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lack: Option<Lack>,
+}
+
+/// The files of which nobody knows whether a description reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GaveUp {
+    /// How many of the held files the engine gave up on: they are not
+    /// among those read.
+    pub held: usize,
+    /// How many of the wrong files it gave up on: they are not among those
+    /// refused.
+    pub wrong: usize,
+    /// How many of the held files that are read the scorer gave up on: they
+    /// save nothing, and are determined in nothing.
+    pub unscored: usize,
+}
+
+impl GaveUp {
+    pub fn all(&self) -> usize {
+        self.held + self.wrong + self.unscored
+    }
+
+    fn is_nothing(&self) -> bool {
+        self.all() == 0
+    }
 }
 
 /// The fields of the best candidate against those of the truth, on all the
@@ -159,6 +192,9 @@ pub struct OfNone {
     pub held: usize,
     /// How many of those the best candidate reads.
     pub held_read: usize,
+    /// What was given up on there.
+    #[serde(default, skip_serializing_if = "GaveUp::is_nothing")]
+    pub gave_up: GaveUp,
     pub stopped: String,
     pub verified: u64,
     /// Whether the best candidate is the null description, as it should
@@ -201,11 +237,21 @@ pub struct Unpriced {
 /// What is said of a format of the sealed battery whose truth has no price.
 pub(super) const NO_PRICE: &str = "the truth has no score";
 
-/// The formats whose truth has no score in some run, each once, with the
-/// reason that the first of these runs has. A run holds a truth that reads
-/// every file it is given, so that the reason is never a file.
+/// Whether what a description lacks is a price: a document of before it was
+/// told apart says nothing of it, and had nothing else.
+fn is_price(lack: Option<Lack>) -> bool {
+    lack.is_none_or(|lack| lack == Lack::Rule)
+}
+
+/// The formats whose truth has no price in some run, each once, with the
+/// reason that the first of these runs has. A truth that has no score for
+/// another reason is a failure ([`Document::failures`]).
 pub fn unpriced(formats: &[Of]) -> Vec<Unpriced> {
-    let why = |of: &Of| (of.runs.iter()).find_map(|run| run.truth.no_score.clone());
+    let price = |run: &&Run| is_price(run.truth.lack);
+    let why = |of: &Of| {
+        let mut runs = of.runs.iter().filter(price);
+        runs.find_map(|run| run.truth.no_score.clone())
+    };
     let one = |of: &Of| {
         Some(Unpriced {
             of: of.format.clone(),
@@ -321,10 +367,18 @@ pub struct Mean {
     /// each figure that ranks: how many have it above.
     #[serde(default)]
     pub truth_stands: BTreeMap<String, Stands>,
+    /// How many files were given up on in all, under the candidates and
+    /// under the truths ([`GaveUp`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gave_up: usize,
     pub precision: Over,
     pub recall: Over,
     pub f1: Over,
     pub exact: Over,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// The boundaries of the formats with an encoded body at a count of files
@@ -378,8 +432,9 @@ pub fn null_held_bits(seen: &[&[u8]], held: &[&[u8]]) -> Option<f64> {
 }
 
 /// What a description does on files seen, held and wrong. A held file is
-/// read when the description does not refuse it ([`refuses`]): the same
-/// that makes a wrong file refused.
+/// read when the description accepts it ([`accepted`]), a wrong one is
+/// refused when it refuses it, and one that the engine gave up on is
+/// neither.
 pub fn measured(
     library: &Library,
     with: &Parser,
@@ -390,11 +445,27 @@ pub fn measured(
     // What it saves is saved on the held files that it reads, and is a
     // share of what the null takes for all of them: the same files for any
     // description, so that reading fewer of them saves no more.
-    let is_read = |file: &&[u8]| !refuses(with, file);
-    let read: Vec<&[u8]> = held.iter().copied().filter(is_read).collect();
+    let mut gave_up = GaveUp::default();
+    let mut read: Vec<&[u8]> = Vec::new();
+    for file in held {
+        match accepted(with, file) {
+            Ok(_) => read.push(file),
+            Err(Unread::Refused(_)) => {}
+            Err(Unread::GaveUp(_)) => gave_up.held += 1,
+        }
+    }
+    let mut wrong_refused = 0;
+    for file in wrong {
+        match accepted(with, file) {
+            Ok(_) => {}
+            Err(Unread::Refused(_)) => wrong_refused += 1,
+            Err(Unread::GaveUp(_)) => gave_up.wrong += 1,
+        }
+    }
     let score = scored(library, &Files { seen, held: &read });
     let no_score = score.as_ref().err().cloned();
     let score = score.ok();
+    gave_up.unscored = score.as_ref().map_or(0, |score| score.held.gave_up);
     // On the files seen as on the held files, the bits of the data
     // against those of the null: the two are then the same quantity, and
     // one that is far above the other says that the description holds of
@@ -415,20 +486,23 @@ pub fn measured(
         figures: (score.as_ref())
             .map(|score| Figures::of(score, held.len() - read.len()))
             .unwrap_or_default(),
-        wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
-        no_score,
+        wrong_refused,
+        gave_up,
+        lack: no_score.as_ref().map(|no| no.lack),
+        no_score: no_score.map(|no| no.why),
     }
 }
 
 /// The fields of a candidate against those of the truth, on all the held
-/// files that the truth does not refuse, which in a run is all of them. In
-/// a file that the candidate refuses it has no field: every boundary of the
-/// truth is missed there and no field is found, so that a candidate is not
-/// judged on the files that it chose to read.
+/// files that the truth accepts, which in a run is all of them. In a file
+/// that the candidate does not accept it has no field: every boundary of
+/// the truth is missed there and no field is found, so that a candidate is
+/// not judged on the files that it chose to read. So it is in one that the
+/// engine gave up on: no field of it is known.
 pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
-    let fields = |parser: &Parser, file: &[u8]| match refuses(parser, file) {
-        true => None,
-        false => fields(parser, file).ok(),
+    let fields = |parser: &Parser, file: &[u8]| match accepted(parser, file) {
+        Err(_) => None,
+        Ok(_) => fields(parser, file).ok(),
     };
     let mut counts = Boundaries::default();
     for file in held {
@@ -487,8 +561,8 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
     // nothing for that.
     let truth = parser(&files.truth).map_err(|why| format!("the truth gives no parser: {why}"))?;
     let mut own = seen_files.iter().chain(&held);
-    if let Some(why) = own.find_map(|file| refused(&truth, file)) {
-        return Err(format!("the truth refuses a file of its format: {why}"));
+    if let Some(why) = not_own(&truth, own.by_ref()) {
+        return Err(why);
     }
     let Searched {
         best,
@@ -538,6 +612,7 @@ fn none_of(
         seen: seen.len(),
         held: held.len(),
         held_read: measured.held_read,
+        gave_up: measured.gave_up,
         stopped: found.stopped.into(),
         verified: found.verified,
         is_null: found.is_null,
@@ -809,6 +884,9 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 figures: figures(&|run| &run.candidate),
                 truth_figures: figures(&|run| &run.truth),
                 truth_stands: Stands::all(ahead.iter()),
+                gave_up: (runs.iter())
+                    .map(|(_, run)| run.candidate.gave_up.all() + run.truth.gave_up.all())
+                    .sum(),
                 precision: edges(&|edges| edges.precision),
                 recall: edges(&|edges| edges.recall),
                 f1: edges(&|edges| edges.f1),
@@ -903,6 +981,12 @@ impl Document {
         for run in self.formats.iter().flat_map(|of| &of.runs) {
             if run.candidate.no_score.is_some() {
                 failed.push(unnamed(run.seen, "the best candidate has no score"));
+            }
+            if run.truth.no_score.is_some() && !is_price(run.truth.lack) {
+                failed.push(unnamed(
+                    run.seen,
+                    "the truth has no score, for no lack of a price",
+                ));
             }
         }
         for one in &mut self.unpriced {
@@ -1015,6 +1099,58 @@ impl Document {
                 }
                 text.push('\n');
             }
+        }
+    }
+
+    /// The files that were given up on, which no table above has among those
+    /// read or refused: nothing when there is none.
+    fn given_up(&self, text: &mut String) {
+        let all = self.means.iter().filter(|mean| mean.family == ALL);
+        let counts: Vec<String> = all
+            .filter(|mean| mean.gave_up > 0)
+            .map(|mean| format!("{} with {} seen", mean.gave_up, mean.seen))
+            .collect();
+        let none = (self.none.iter()).filter(|one| !one.gave_up.is_nothing());
+        let none: Vec<&OfNone> = none.collect();
+        if counts.is_empty() && none.is_empty() {
+            return;
+        }
+        let _ = writeln!(
+            text,
+            "\nFiles that were given up on, so that nobody knows whether the description reads them. They are not counted as read, nor as refused: \"Held\" and \"Wrong\" are those that the engine gave up on, \"No bits\" the held files that are read and that the scorer gave up on. Over the formats, candidates and truths together: {}.\n",
+            match counts.is_empty() {
+                true => "none".into(),
+                false => counts.join(", "),
+            }
+        );
+        let _ = writeln!(text, "| Of | Seen | Under | Held | Wrong | No bits |");
+        let _ = writeln!(text, "|---|---|---|---|---|---|");
+        let mut line = |of: &str, seen: usize, under: &str, gave_up: &GaveUp| {
+            let GaveUp {
+                held,
+                wrong,
+                unscored,
+            } = gave_up;
+            if !gave_up.is_nothing() {
+                let _ = writeln!(
+                    text,
+                    "| {of} | {seen} | {under} | {held} | {wrong} | {unscored} |"
+                );
+            }
+        };
+        for of in &self.formats {
+            for run in &of.runs {
+                line(
+                    &of.format,
+                    run.seen,
+                    "the candidate",
+                    &run.candidate.gave_up,
+                );
+                line(&of.format, run.seen, "the truth", &run.truth.gave_up);
+            }
+        }
+        for one in none {
+            line(&one.sort, one.seen, "the candidate", &one.gave_up);
         }
     }
 
@@ -1180,6 +1316,7 @@ impl Document {
                 cell(one.no_score.as_deref().unwrap_or("")),
             );
         }
+        self.given_up(&mut text);
         if !self.unpriced.is_empty() {
             let _ = writeln!(
                 text,
@@ -1212,7 +1349,9 @@ impl Document {
 
     /// What has no measure, each with why: a search that failed, a truth
     /// that refuses a file of its format, a best candidate that the scorer
-    /// gave no score, though the search that named it asks the same scorer.
+    /// gave no score, though the search that named it asks the same scorer,
+    /// a truth that has none for another reason than a price: an error of
+    /// the scorer, or a file that it gave up on.
     /// A run that has any has not measured the battery whole.
     pub fn failures(&self) -> Vec<String> {
         let mut all = Vec::new();
@@ -1222,6 +1361,14 @@ impl Document {
                     let (format, seen) = (&of.format, run.seen);
                     all.push(format!(
                         "{format}, {seen} seen: the best candidate has no score: {why}"
+                    ));
+                }
+                let truth = &run.truth;
+                if let (Some(why), false) = (&truth.no_score, is_price(truth.lack)) {
+                    let (format, seen) = (&of.format, run.seen);
+                    let lack = truth.lack.map_or("", Lack::says);
+                    all.push(format!(
+                        "{format}, {seen} seen: the truth has no score: {lack}: {why}"
                     ));
                 }
             }

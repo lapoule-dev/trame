@@ -4,7 +4,9 @@
 use std::num::NonZero;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use trame_bench::battery::format::{Format, Made, found, parser, read, refused};
+use trame_bench::battery::format::{
+    Format, Made, Unread, accepted, found, parser, read, refused, refuses,
+};
 use trame_bench::battery::table::DEVELOPMENT;
 use trame_cli::{Engine, Functions, Parser};
 use trame_core::model::Library;
@@ -79,7 +81,7 @@ fn the_files_that_are_read_are_those_that_the_scorer_finds_possible() {
         let wrong = wrong.iter().map(|one| &one.bytes[..]);
         for file in files.iter().map(|file| &file.bytes[..]).chain(wrong) {
             let found = found(format.reader(), file).err();
-            let left_out = |why: &String| why.starts_with("left out: ");
+            let left_out = |why: &Unread| why.to_string().starts_with("left out: ");
             let ours = found.clone().filter(|why| !left_out(why));
             if let Some(theirs) = priced(format.reader(), file) {
                 assert_eq!(ours.is_some(), theirs.is_err(), "{}: {ours:?}", format.name);
@@ -135,5 +137,30 @@ fn a_file_that_is_not_made_again_is_not_read() {
     };
     assert_eq!(read(&of(0), b"ab").map(|leaves| leaves.len()), Ok(1));
     let why = "not made again: a.n: 0 is given, and 2 follows from the rest";
-    assert_eq!(read(&of(1), b"ab").unwrap_err(), why);
+    assert_eq!(read(&of(1), b"ab"), Err(Unread::Refused(why.into())));
+}
+
+/// A description of which the engine gives up on some files: after a zero
+/// it reads a type that holds itself, with no end.
+pub fn endless() -> Library {
+    library(
+        "{meta: {id: t}, seq: [{id: a, type: u1}, {id: b, type: loops, if: a == 0}], \
+        types: {loops: {seq: [{id: c, type: loops}]}}}",
+    )
+}
+
+/// A file that the engine gives up on is neither read nor refused.
+#[test]
+fn a_file_that_is_given_up_on_is_not_refused() {
+    let parser = parser(&endless()).unwrap();
+    for gave_up in [found(&parser, b"\0").err(), accepted(&parser, b"\0").err()] {
+        let Some(Unread::GaveUp(why)) = &gave_up else {
+            panic!("{gave_up:?}");
+        };
+        let told = gave_up.as_ref().map(Unread::to_string);
+        assert_eq!(told, Some(format!("the engine gave up: {why}")));
+    }
+    assert!(!refuses(&parser, b"\0") && refused(&parser, b"\0").is_none());
+    assert!(accepted(&parser, b"\x01").is_ok());
+    assert!(refuses(&parser, b"\x01\x01"));
 }

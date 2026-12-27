@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::num::NonZero;
+use std::time::Duration;
 
 use trame_bench::battery::figures::Stands;
+use trame_bench::battery::measure::Lack;
 use trame_bench::battery::near::Change;
 use trame_bench::battery::neighbours::{
-    Asked, Document, Kind, Near, Of, Run, Tried, kinds, measure,
+    Asked, CLOCK, Document, Kind, LIMIT, Near, Of, Run, Tried, kinds, measure,
 };
 use trame_bench::battery::run::{self, Failed, Unpriced};
 use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
@@ -21,6 +23,7 @@ fn asked(seen: &[usize], jobs: usize, only: Option<&str>) -> Asked {
     Asked {
         seen: seen.to_vec(),
         jobs: NonZero::new(jobs).unwrap(),
+        limit: LIMIT,
         only: only.map(str::to_string),
     }
 }
@@ -32,8 +35,10 @@ fn near(change: Change, at: &str, bits: f64, evidence: f64) -> Near {
         change: change.name().into(),
         at: at.into(),
         held_read: 3,
+        held_gave_up: 0,
         ahead: figures(&[("bits, seen", bits), ("evidence, seen", evidence)]),
         no_score: None,
+        lack: None,
     }
 }
 
@@ -44,6 +49,7 @@ fn document() -> Document {
         made,
         no_description,
         not_read,
+        gave_up: 0,
     };
     let of = |format: &str, runs: Vec<Run>| Of {
         format: format.into(),
@@ -62,7 +68,9 @@ fn document() -> Document {
     };
     let unpriced = Near {
         ahead: figures(&[]),
-        no_score: Some("no rule for this".into()),
+        no_score: Some("no rule for this | or that".into()),
+        lack: Some(Lack::Rule),
+        held_gave_up: 2,
         ..near(Change::Cut, "a_2/z", 0.0, 0.0)
     };
     let formats = vec![
@@ -99,6 +107,7 @@ fn document() -> Document {
     let seen = vec![5, 20];
     Document {
         battery: "development".into(),
+        time_limit_seconds: 60,
         sealed_opened: false,
         kinds: kinds(&formats, &seen),
         seen,
@@ -144,6 +153,7 @@ fn the_neighbours_are_counted_by_the_kind_of_the_change() {
         made: 7,
         no_description: 1,
         not_read: 2,
+        gave_up: 0,
     };
     assert_eq!((cuts.formats, cuts.tried), (2, tried));
     // One that has no score is in no share of any figure.
@@ -177,7 +187,7 @@ fn the_table_of_the_neighbours_has_the_share_and_what_is_ahead_of_the_truth() {
     let [shares, others, furthest] = &line("| a field cut in two | 5 |")[..] else {
         panic!("{table}");
     };
-    let expected = ["2", "7", "1", "2", "1", "3", "66.7", "-", "33.3", "-"];
+    let expected = ["2", "7", "1", "2", "0", "1", "3", "66.7", "-", "33.3", "-"];
     assert_eq!(shares[2..], expected);
     // Same, behind and by how much, for each figure in its order.
     assert_eq!(
@@ -201,9 +211,15 @@ fn the_table_of_the_neighbours_has_the_share_and_what_is_ahead_of_the_truth() {
     assert_eq!(furthest[2..], expected);
     // Of what nothing is kept there is no share.
     assert_eq!(
-        line("| a field cut in two | 20 |")[0][7..],
+        line("| a field cut in two | 20 |")[0][8..],
         ["0", "-", "-", "-", "-"]
     );
+    // Why a neighbour has no score, and what was given up on.
+    assert!(table.contains("| no price | no rule for this \\| or that | 1 |"));
+    assert!(table.contains(
+        "With 5 files seen, 1 neighbours have files kept out that were given up on, 2 in all"
+    ));
+    assert!(!table.contains("With 20 files seen"));
     assert!(table.contains("| a_3 | a \\| b |"));
     assert!(table.contains("| a_4 | 20 | a panic: in a_4/x |"));
     assert_eq!(document.no_price(), ["a_3: a | b"]);
@@ -234,7 +250,15 @@ fn of_the_sealed_battery_the_neighbours_are_told_over_several_formats_only() {
     let table = sealed.table();
     assert!(table.starts_with("The sealed battery was opened.\n"));
     assert!(serde_json::to_string(&whole).unwrap().contains("a_1/x"));
-    for name in ["a_1", "a_2", "a_3", "a_4", "a | b", "a \\| b"] {
+    for name in [
+        "a_1",
+        "a_2",
+        "a_3",
+        "a_4",
+        "a | b",
+        "a \\| b",
+        "no rule for",
+    ] {
         assert!(!text.contains(name) && !table.contains(name), "{name}");
     }
     assert_eq!(sealed.failures().len(), 1);
@@ -323,6 +347,30 @@ fn the_neighbours_of_the_truths_are_measured_on_what_was_written() {
     let (table, _, _) = battery(&[&args[..], &["--table"]].concat());
     assert_eq!(table, found.table());
 
+    // A format that reaches its time is told, for each count of files seen,
+    // and is in no table; the truth that has no price is told as before.
+    let hurried = Asked {
+        limit: Duration::ZERO,
+        ..asked(&[3, 6], 2, None)
+    };
+    let hurried = measure(&scratch.0, development, &hurried).unwrap();
+    assert!(hurried.formats.is_empty() && hurried.kinds.is_empty());
+    let [three, six] = &hurried.failures()[..] else {
+        panic!("{:?}", hurried.failures());
+    };
+    let told = |seen: usize| format!("sized_1_131, {seen} seen: {CLOCK}: 0 of ");
+    assert!(
+        three.starts_with(&told(3)) && six.starts_with(&told(6)),
+        "{three}"
+    );
+    assert_eq!(hurried.no_price(), found.no_price());
+    let (table, error, code) = battery(&[&args[..], &["--limit", "0", "--table"]].concat());
+    assert_eq!((table, code), (hurried.table(), Some(1)));
+    assert!(
+        error.contains(&format!("not measured: {three}\n")),
+        "{error}"
+    );
+
     // A truth that does not read its files makes the command fail.
     let truth = |name: &str| scratch.0.join("development").join(name).join("truth.bin");
     fs::copy(truth("checked_1_1b1"), truth("sized_1_131")).unwrap();
@@ -340,4 +388,42 @@ fn the_neighbours_of_the_truths_are_measured_on_what_was_written() {
     assert_eq!(twice, Err(run::TWICE.to_string()));
     let none = measure(&scratch.0, development, &asked(&[5], 1, Some("none")));
     assert_eq!(none, Err("none: no such format was written".to_string()));
+}
+
+/// A neighbour of which the engine gives up on a file seen is neither kept
+/// nor one that does not read it; nor is a truth that has an end none.
+#[test]
+fn a_neighbour_that_is_given_up_on_is_counted_apart() {
+    let run = Run {
+        seen: 5,
+        tried: BTreeMap::from([(
+            Change::Turned.name().to_string(),
+            Tried {
+                made: 4,
+                no_description: 0,
+                not_read: 1,
+                gave_up: 2,
+            },
+        )]),
+        more: 0,
+        near: vec![near(Change::Turned, "a_1/x", 1.0, 1.0)],
+    };
+    let of = Of {
+        format: "a_1".into(),
+        family: "a".into(),
+        held: 4,
+        runs: vec![run],
+    };
+    let kinds = kinds(&[of], &[5]);
+    assert_eq!((kinds[0].tried.gave_up, kinds[0].kept), (2, 1));
+    let document = Document {
+        kinds,
+        ..document()
+    };
+    let table = document.table();
+    let line = format!(
+        "| {} | 5 | 1 | 4 | 0 | 1 | 2 | 0 | 1 |",
+        Change::Turned.name()
+    );
+    assert!(table.contains(&line), "{table}");
 }
