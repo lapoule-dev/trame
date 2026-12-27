@@ -15,13 +15,13 @@
 //! When a file is made from its values, the elements say their bytes, and
 //! what is given of the instance follows from them: it is not written.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 
 use super::layout::{self, Patch};
 use super::seen::Seen;
-use super::{Edit, Refused, Undo, Writer, Written, layers};
-use crate::computed::{Leaf, Read};
+use super::{Refused, Undo, Writer, Written, layers};
+use crate::computed::Read;
 use crate::lower::{Cut, Reading};
 use crate::plan::{Parsed, Span};
 
@@ -162,31 +162,6 @@ pub(super) fn is_joined(undo: &Undo) -> bool {
     matches!(undo, Undo::Joined(_) | Undo::NotJoined(_))
 }
 
-/// Adds to the fields that followed those that a stream was cut over
-/// again, and whose bytes are others: `edits` has what was asked, and what
-/// is told already.
-pub(super) fn tell(
-    keys: &[Option<(usize, Undo)>],
-    (input, parsed): (&[u8], &Parsed),
-    (bytes, fields): (&[u8], &Parsed),
-    edits: &BTreeMap<Leaf, Edit>,
-    followed: &mut Vec<usize>,
-) {
-    let all = keys.iter().flatten().filter_map(|(_, undo)| match undo {
-        Undo::Joined(parts) => Some(parts),
-        _ => None,
-    });
-    for (part, _) in all.flat_map(|parts| &parts.0) {
-        let is_known = edits.keys().any(|(field, _)| field == part);
-        let was = parsed.bytes(input, &parsed.spans[*part]);
-        if !is_known && was != fields.bytes(bytes, &fields.spans[*part]) {
-            followed.push(*part);
-        }
-    }
-    followed.sort_unstable();
-    followed.dedup();
-}
-
 impl Writer<'_> {
     /// Gives the stream that a run made for an instance that joins how it
     /// is written. The instance is read there, or in what the first of
@@ -216,10 +191,14 @@ impl Writer<'_> {
     /// The fields whose bytes hold what these ones are read in, in a file
     /// that was written: those that an instance joins, for one that is in
     /// such an instance, and those that these are in the same way.
-    pub(super) fn joined_for(&self, written: &Written, all: &[usize]) -> Vec<usize> {
+    pub(super) fn joined_for(
+        &self,
+        written: &Written,
+        all: impl Iterator<Item = usize>,
+    ) -> Vec<usize> {
         let fields = &written.fields;
         let made = |field: usize| self.made_for(fields, &fields.spans[field]);
-        let mut left: Vec<usize> = all.iter().filter_map(|field| made(*field)).collect();
+        let mut left: Vec<usize> = all.filter_map(made).collect();
         if left.is_empty() {
             return Vec::new();
         }

@@ -568,8 +568,9 @@ impl Writer<'_> {
         let lists = now.lists.keys().filter_map(|list| to(*list));
         let others = known.iter().copied().chain(lists).collect();
         let others = self.others((input, parsed), to, &others, &written);
-        // Those that an instance joins follow from what came in it.
-        known.extend(self.joined_for(&written, &swapped));
+        // Those that an instance joins follow from what is another in it.
+        let changed = known.iter().copied().chain(swapped);
+        known.extend(self.joined_for(&written, changed));
         let is_shared = |field: &usize| {
             let (fields, spans) = (&written.fields, &written.fields.spans);
             let is = |other: &usize| layout::share(fields, &spans[*field], &spans[*other]);

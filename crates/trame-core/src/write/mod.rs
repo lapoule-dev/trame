@@ -1223,8 +1223,6 @@ impl<'a> Writer<'a> {
                 related = moved?;
                 if is_same && related.is_none() {
                     let mut told = self.told((input, parsed), &edits, &seen, was, must);
-                    let file = (input, parsed);
-                    joined::tell(&keys, file, seen.file, &edits, &mut told.followed);
                     let said = self.said(free, &seen, &mut told.chosen, must);
                     // So does what is settled, with what is told of it.
                     let known = whole(&seen);
