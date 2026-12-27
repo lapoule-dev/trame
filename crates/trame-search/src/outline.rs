@@ -10,6 +10,7 @@ use trame_core::expr::{BinOp, Expr};
 use trame_core::model::{Attr, Extent, Library, Number, Repeat, Size, Type, What};
 
 use crate::moves::hex;
+use crate::shape::has_room;
 
 /// How deep types are told one inside the other.
 const DEEPEST: usize = 64;
@@ -43,7 +44,7 @@ fn told(expr: &Expr) -> String {
     }
 }
 
-/// How far a field goes, and how many times it is read.
+/// How far a field goes, how many times it is read, and when it is there.
 fn reach(attr: &Attr) -> String {
     let size = match &attr.extent {
         Some(Extent::Sized {
@@ -63,7 +64,12 @@ fn reach(attr: &Attr) -> String {
         Some(Repeat::Many { .. }) => ", repeated".to_string(),
         None => String::new(),
     };
-    size + &repeat
+    let cond = match &attr.cond {
+        Some(_) if has_room(attr) => ", when there is room".to_string(),
+        Some(cond) => format!(", if {}", told(cond)),
+        None => String::new(),
+    };
+    size + &repeat + &cond
 }
 
 /// What a field reads, when it is one line.
@@ -127,5 +133,25 @@ fn fields(ty: &Type, indent: usize, lines: &mut String) {
                 let _ = writeln!(lines, "{pad}{name}: {}{}", leaf(what), reach(attr));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trame_core::expr::parse;
+
+    use super::*;
+    use crate::shape::{bytes, when_room};
+
+    #[test]
+    fn a_condition_is_told_in_words_when_it_is_room_and_as_it_is_written_otherwise() {
+        let room = when_room(bytes(8), 8);
+        assert_eq!(reach(&room), " [8], when there is room");
+        let other = Attr {
+            cond: parse("_io.size - _io.pos >= 7").ok(),
+            ..bytes(8)
+        };
+        assert_eq!(reach(&other), " [8], if ((_io.size - _io.pos) >= 7)");
+        assert_eq!(reach(&bytes(8)), " [8]");
     }
 }

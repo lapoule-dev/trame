@@ -145,6 +145,10 @@ pub struct Leaf<'f> {
     pub path: String,
     pub place: Place,
     pub reach: Reach,
+    /// Whether it is there only when there is room for it: a field that a
+    /// cut took out of a leaf whose size the description does not fix. A
+    /// file where it is absent has no view of it.
+    pub room: bool,
     /// The tag of the record that it is the body of, when it is one: the
     /// number of that name read before it in its type.
     pub tag: Option<Tag>,
@@ -152,6 +156,16 @@ pub struct Leaf<'f> {
     pub cases: usize,
     /// In the order of the files, and of the walk in each.
     pub views: Vec<View<'f>>,
+}
+
+impl Leaf<'_> {
+    /// How many files have one view of it at least.
+    pub fn files(&self) -> usize {
+        let mut files: Vec<usize> = self.views.iter().map(|view| view.file).collect();
+        files.sort_unstable();
+        files.dedup();
+        files.len()
+    }
 }
 
 /// The type that the field of a path is in, and its place: the path is
@@ -207,6 +221,7 @@ pub fn leaves<'f>(
             cases: cases(attr),
             place,
             reach,
+            room: attr.cond.is_some(),
             tag,
             views: Vec::new(),
         });

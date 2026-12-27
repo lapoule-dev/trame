@@ -61,6 +61,9 @@ fn a_search_prints_its_tree_and_what_it_keeps() {
     assert_eq!(nodes[0]["parent"], Value::Null);
     assert_eq!(nodes[1]["parent"], json!(0));
     assert!(nodes[1]["move"].as_str().unwrap().starts_with("null/f0: "));
+    // The start claims nothing, and reads every new file.
+    assert_eq!(nodes[0]["claims"], json!([]));
+    assert_eq!(nodes[0]["predicted_read"], json!(1.0));
     let kept = report["kept"].as_array().unwrap();
     assert!(
         kept[0]["outline"]
@@ -69,6 +72,12 @@ fn a_search_prints_its_tree_and_what_it_keeps() {
             .contains("repeated until")
     );
     assert_eq!(kept[0]["score"]["held"]["files"], json!(2));
+    // The best has records: it claims them of the four files seen.
+    let claims = kept[0]["claims"].as_array().unwrap();
+    assert!(claims.iter().any(|claim| claim["kind"] == json!("chain")));
+    assert!(claims.iter().all(|claim| claim["files"] == json!(4)));
+    let predicted = kept[0]["predicted_read"].as_f64().unwrap();
+    assert!(predicted > 0.0 && predicted < 1.0, "{predicted}");
     assert!(kept[0]["spans"][0].as_array().unwrap().len() == 5);
     assert!(report["front"].as_array().unwrap().contains(&kept[0]["id"]));
     assert!(report["seconds"].as_f64().unwrap() >= 0.0);
