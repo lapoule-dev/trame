@@ -205,6 +205,26 @@ fn not_so(parser: &Parser, file: &[u8]) -> String {
     format!("not read: {place}: {reason}")
 }
 
+/// Why nobody can say that a description reads a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The description refuses it: it does not read it, or it states of it
+    /// something that does not hold.
+    Refused(String),
+    /// The engine gave up on it: whether the description reads it is not
+    /// known. It is neither read nor refused, and is counted apart.
+    GaveUp(String),
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unread::Refused(why) => write!(f, "{why}"),
+            Unread::GaveUp(why) => write!(f, "the engine gave up: {why}"),
+        }
+    }
+}
+
 /// The fields of a file that a description reads, or why it does not read
 /// it. A description **reads** a file when all this holds, and none of it
 /// asks what a description costs:
@@ -217,17 +237,18 @@ fn not_so(parser: &Parser, file: &[u8]) -> String {
 /// - the writer makes the same bytes again from the values of these fields
 ///   and from what no value says: a description that reads a file and
 ///   could not have written it does not say what the file is.
-pub fn found(parser: &Parser, file: &[u8]) -> Result<Parsed, String> {
+pub fn found(parser: &Parser, file: &[u8]) -> Result<Parsed, Unread> {
     let parsed = parser.fields(file);
-    let parsed = parsed.map_err(|why| format!("the engine gave up: {why}"))?;
-    let parsed = parsed.ok_or_else(|| not_so(parser, file))?;
+    let parsed = parsed.map_err(|why| Unread::GaveUp(why.to_string()))?;
+    let parsed = parsed.ok_or_else(|| Unread::Refused(not_so(parser, file)))?;
+    let refused = |why: String| Err(Unread::Refused(why));
     if parsed.end != file.len() {
-        return Err(format!("{} bytes read of {}", parsed.end, file.len()));
+        return refused(format!("{} bytes read of {}", parsed.end, file.len()));
     }
     if let Some(left_out) = parser.left_out(&parsed).first() {
-        return Err(format!("left out: {left_out}"));
+        return refused(format!("left out: {left_out}"));
     }
-    let not_made = |why: String| format!("not made again: {why}");
+    let not_made = |why: String| Unread::Refused(format!("not made again: {why}"));
     let values = parser.values(file, &parsed);
     let values = values.map_err(|why| not_made(why.to_string()))?;
     let data = Put::from(values.contents.root());
@@ -240,13 +261,13 @@ pub fn found(parser: &Parser, file: &[u8]) -> Result<Parsed, String> {
     let made = parser.make_with(&data, &how);
     match made.map_err(|why| not_made(why.to_string()))?.bytes == file {
         true => Ok(parsed),
-        false => Err("made again with other bytes".into()),
+        false => refused("made again with other bytes".into()),
     }
 }
 
 /// The leaves of a file under a description that reads it ([`found`]), or
 /// why it does not.
-pub fn read(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
+pub fn read(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, Unread> {
     Ok(parser.leaves(file, &found(parser, file)?))
 }
 
@@ -254,28 +275,56 @@ pub fn read(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
 /// why it refuses it: it does not read it ([`found`]), or something that it
 /// states of it does not hold, as a checksum.
 ///
-/// Every error of what reads counts as not read: a bound of an engine, a
-/// file that is not written again to the same bytes. On a wrong file that
-/// is a refusal, for a candidate as for the truth. That the scorer has no
-/// price for a description is none: nothing here asks it.
-pub fn accepted(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
-    let parsed = found(parser, file).map_err(|why| format!("it does not read it: {why}"))?;
+/// A file that is not written again to the same bytes is refused. One that
+/// the engine gives up on, or of which it cannot check what is stated, is
+/// not: nobody knows. That the scorer has no price for a description is no
+/// refusal: nothing here asks it.
+pub fn accepted(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, Unread> {
+    let parsed = found(parser, file).map_err(|why| match why {
+        Unread::Refused(why) => Unread::Refused(format!("it does not read it: {why}")),
+        gave_up @ Unread::GaveUp(_) => gave_up,
+    })?;
     let unheld = parser.unheld(file, &parsed);
     match unheld.map_err(|why| why.to_string()).as_deref() {
         Ok([]) => Ok(parser.leaves(file, &parsed)),
-        Ok([first, ..]) => Err(format!("it states of it what does not hold: {first}")),
-        Err(why) => Err(format!("what it states of it is not checked: {why}")),
+        Ok([first, ..]) => Err(Unread::Refused(format!(
+            "it states of it what does not hold: {first}"
+        ))),
+        Err(why) => Err(Unread::GaveUp(format!(
+            "what it states of it is not checked: {why}"
+        ))),
     }
 }
 
-/// Why a description refuses a file, when it does ([`accepted`]).
+/// Why a description refuses a file, when it does ([`accepted`]): nothing
+/// of one that the engine gave up on.
 pub fn refused(parser: &Parser, file: &[u8]) -> Option<String> {
-    accepted(parser, file).err()
+    match accepted(parser, file) {
+        Err(Unread::Refused(why)) => Some(why),
+        Ok(_) | Err(Unread::GaveUp(_)) => None,
+    }
 }
 
-/// Whether a description refuses a file ([`accepted`]).
+/// Whether a description refuses a file ([`refused`]).
 pub fn refuses(parser: &Parser, file: &[u8]) -> bool {
     refused(parser, file).is_some()
+}
+
+/// Why the truth of a format does not accept one of its files, the first
+/// that it does not: a file of a format is one that its truth accepts, so
+/// that nothing is measured against a truth that has any.
+pub(super) fn not_own<'a>(
+    truth: &Parser,
+    files: impl IntoIterator<Item = &'a &'a [u8]>,
+) -> Option<String> {
+    let mut files = files.into_iter();
+    let why = files.find_map(|file| accepted(truth, file).err())?;
+    Some(match why {
+        Unread::Refused(why) => format!("the truth refuses a file of its format: {why}"),
+        Unread::GaveUp(why) => {
+            format!("the engine gave up on a file of the format under its truth: {why}")
+        }
+    })
 }
 
 /// Bytes of a file that a description reads through a decoding: the body
@@ -468,7 +517,7 @@ impl Format {
     /// ([`accepted`]): a file of which it is an error is not one of the
     /// format.
     pub fn leaves(&self, file: &[u8]) -> Result<Vec<Leaf>, Fault> {
-        accepted(&self.reader, file).map_err(Fault::NotPossible)
+        accepted(&self.reader, file).map_err(|why| Fault::NotPossible(why.to_string()))
     }
 
     /// The first files of the format, each with its leaves, drawn on so many

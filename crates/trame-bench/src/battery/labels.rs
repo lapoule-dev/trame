@@ -23,7 +23,7 @@ use serde::Serialize;
 use trame_cli::Leaf;
 use trame_core::prim::Prim;
 
-use super::format::{Coded, Format, encoded};
+use super::format::{Coded, Format, Unread, encoded};
 use super::piece::Role;
 
 /// The kind of a field.
@@ -225,7 +225,7 @@ pub fn parts(len: usize, leaves: &[Leaf], coded: &[Coded]) -> Vec<Part> {
 
 /// The fields of a file under a description, or why it does not read the
 /// file ([`super::format::read`]).
-pub fn fields(parser: &trame_cli::Parser, file: &[u8]) -> Result<Vec<Part>, String> {
+pub fn fields(parser: &trame_cli::Parser, file: &[u8]) -> Result<Vec<Part>, Unread> {
     let leaves = super::format::read(parser, file)?;
     Ok(parts(file.len(), &leaves, &encoded(parser, file)))
 }
