@@ -167,6 +167,10 @@ pub struct Tried {
     pub possible: u64,
     /// How many are not: they are dropped.
     pub impossible: u64,
+    /// How many more the engine would have proposed, that were withheld:
+    /// what the views showed was not worth the bits that say it
+    /// ([`moves::Proposed::withheld`]).
+    pub withheld: u64,
 }
 
 /// Every candidate that was tried, kept or not.
@@ -181,6 +185,9 @@ pub struct Ledger {
     pub seen_before: u64,
     /// The same, for those that are not among the best of their candidate.
     pub beyond_the_best: u64,
+    /// The moves that were withheld, and are not counted as proposed: what
+    /// the views showed was not worth the bits that say it.
+    pub withheld: u64,
     /// The candidates that were expanded.
     pub expanded: u64,
     /// Those of them whose leaves could not be found again: none is
@@ -330,6 +337,7 @@ pub struct Bounds {
     pub max_constant: usize,
     pub max_records: usize,
     pub max_cases: usize,
+    pub cases_at_once: usize,
     pub max_depth: usize,
     pub max_bits_row: usize,
     pub sized_at_once: usize,
@@ -580,6 +588,10 @@ fn search_from(
             ledger.proposed += count;
             ledger.by_move.entry(kind.name()).or_default().proposed += count;
         }
+        for (kind, count) in &proposed.withheld {
+            ledger.withheld += count;
+            ledger.by_move.entry(kind.name()).or_default().withheld += count;
+        }
         let mut verified = 0;
         for proposal in proposed.moves {
             if proposal.estimate <= 0.0 {
@@ -694,6 +706,7 @@ fn search_from(
             max_constant: moves::MAX_CONSTANT,
             max_records: moves::MAX_RECORDS,
             max_cases: moves::MAX_CASES,
+            cases_at_once: moves::CASES_AT_ONCE,
             max_depth: moves::MAX_DEPTH,
             max_bits_row: more::MAX_BITS_ROW,
             sized_at_once: more::SIZED_AT_ONCE,

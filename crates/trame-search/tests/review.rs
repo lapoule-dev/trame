@@ -6,7 +6,8 @@ mod common;
 
 use common::{ONE, Random, holds, proposed, record, slices};
 use trame_core::expr::Expr;
-use trame_core::model::{Instance, InstanceBody, Library};
+use trame_core::model::{Attr, Extent, Instance, InstanceBody, Library, Number, Size, Type, What};
+use trame_core::prim::Prim;
 use trame_search::moves::{Kind, Proposal, proposals};
 use trame_search::views::{Sums, fields, leaves};
 use trame_search::{Limits, NoLeaves, NoRule, Signed, outline_with, search, start};
@@ -151,4 +152,252 @@ fn a_description_that_says_what_a_search_has_no_rule_for_has_no_views_and_no_mov
     // And no move, even with the views of the description without it:
     // each change names the fields again, and would leave the value.
     assert_eq!(proposals(&odd, &found, &sums, ONE).err(), Some(no_rule));
+}
+
+/// A description of fields of bits of these widths, one byte, fields of
+/// bits of these other widths, then bytes to the end. The widths on each
+/// side make whole bytes.
+fn a_byte_among_bits(before: &[u8], after: &[u8]) -> Library {
+    let sized = |size: Size| Attr {
+        extent: Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }),
+        ..Attr::new(What::Bytes)
+    };
+    let bits = |width: &u8| {
+        Attr::new(What::Bits {
+            width: *width,
+            order: None,
+        })
+    };
+    let mut seq: Vec<Attr> = before.iter().map(bits).collect();
+    seq.push(sized(Size::Bytes(Expr::Int(1))));
+    seq.extend(after.iter().map(bits));
+    seq.push(sized(Size::ToEnd));
+    for (place, attr) in seq.iter_mut().enumerate() {
+        attr.id = Some(format!("f{place}"));
+    }
+    let first = Type {
+        id: "null".into(),
+        seq,
+        ..Type::default()
+    };
+    Library::alone(first)
+}
+
+#[test]
+fn a_byte_next_to_a_row_of_bits_is_cut_while_the_row_is_within_its_bound() {
+    // Bytes of any value, and between them one byte of two fields of four
+    // bits, each of four values: it costs less cut where they meet.
+    let mut random = Random::new(71);
+    let highs = [1u8, 2, 6, 9];
+    let lows = [3u8, 5, 10, 12];
+    let file = |random: &mut Random| {
+        let byte = highs[random.below(4)] << 4 | lows[random.below(4)];
+        [random.bytes(1), vec![byte], random.bytes(13)].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..300).map(|_| file(&mut random)).collect();
+    let cut = |before: &[u8], after: &[u8]| {
+        let library = a_byte_among_bits(before, after);
+        let proposed = proposed(&library, &seen);
+        let byte = format!("null/f{}: 4 bits and 4 bits", before.len());
+        let cuts = proposed.moves.iter().filter(|one| one.words == byte);
+        (cuts.count(), proposed.reached.bits)
+    };
+    // Six fields of bits before it: with its two, a row of eight.
+    assert_eq!(cut(&[2, 2, 1, 1, 1, 1], &[]), (1, 0));
+    // Seven: a row of nine. It is not cut, and that is told.
+    assert_eq!(cut(&[2, 1, 1, 1, 1, 1, 1], &[]), (0, 1));
+    assert_eq!(cut(&[1; 8], &[]), (0, 1));
+    // The fields of bits after it are of the row as well.
+    assert_eq!(cut(&[4, 2, 2], &[4, 2, 2]), (1, 0));
+    assert_eq!(cut(&[4, 2, 2], &[2, 2, 2, 2]), (0, 1));
+}
+
+const TO_END: &str =
+    "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, to the end";
+
+#[test]
+fn the_body_of_a_record_is_read_by_its_tag_as_a_case_and_not_as_a_switch() {
+    // Records of three tags: the bodies of one are bytes of two values,
+    // those of the others bytes of any value.
+    let mut random = Random::new(83);
+    let file = |random: &mut Random| {
+        let one = |random: &mut Random| {
+            let tag = [0xa0u8, 0xa1, 0xa2][random.below(3)];
+            let len = 6 + random.below(20);
+            let body = match tag {
+                0xa0 => random.among(&[0, 1], len),
+                _ => random.bytes(len),
+            };
+            record(tag, &body)
+        };
+        (0..5).map(|_| one(random)).collect::<Vec<_>>().concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let chain = the_move_on(&start(), &seen, TO_END).expect("the records");
+    holds(&start(), &chain, &seen);
+    let on_body = proposed(&chain.library, &seen);
+    let of_body = |kind: Kind| {
+        let moves = on_body.moves.iter();
+        let of_kind =
+            moves.filter(|one| one.kind == kind && one.words.starts_with("null::t0/f2: "));
+        of_kind.map(|one| one.words.as_str()).collect::<Vec<&str>>()
+    };
+    // The bodies of each tag apart: `case` says it.
+    let cases = [
+        "null::t0/f2: the bodies of the tag 0xa0 apart",
+        "null::t0/f2: the bodies of the tag 0xa1 apart",
+        "null::t0/f2: the bodies of the tag 0xa2 apart",
+    ];
+    let mut found = of_body(Kind::Case);
+    found.sort_unstable();
+    assert_eq!(found, cases);
+    // `switch` does not say it again by the tag: the description would be
+    // the same. The length is the only other field before the body.
+    let switches = of_body(Kind::Switch);
+    assert_eq!(
+        switches,
+        ["null::t0/f2: read by length, the bytes of 0xc apart"]
+    );
+    // It is not counted as proposed either, and takes the place of no
+    // other field.
+    assert_eq!(on_body.drafted.get(&Kind::Switch), Some(&1));
+    assert_eq!(on_body.reached.switched, 0);
+    // Bytes of a fixed size after a tag are the body of no record: no
+    // case reads them by the tag, and `switch` does.
+    let number = Attr::new(What::Number(Number::Exact(Prim::from_name("u1").unwrap())));
+    let sized = |size: Size| Attr {
+        extent: Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }),
+        ..Attr::new(What::Bytes)
+    };
+    let named = |id: &str, attr: Attr| Attr {
+        id: Some(id.into()),
+        ..attr
+    };
+    let first = Type {
+        id: "null".into(),
+        seq: vec![
+            named("tag", number),
+            named("f1", sized(Size::Bytes(Expr::Int(6)))),
+            named("f2", sized(Size::ToEnd)),
+        ],
+        ..Type::default()
+    };
+    let fixed = Library::alone(first);
+    let file = |random: &mut Random| {
+        let tag = [0xa0u8, 0xa1, 0xa2][random.below(3)];
+        let part = match tag {
+            0xa0 => random.among(&[0, 1], 6),
+            _ => random.bytes(6),
+        };
+        [vec![tag], part, random.bytes(9)].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let by_tag = "null/f1: read by tag, the bytes of 0xa0 apart";
+    let switch = the_move_on(&fixed, &seen, by_tag).expect("a switch");
+    holds(&fixed, &switch, &seen);
+    let moves = proposed(&fixed, &seen).moves;
+    assert!(moves.iter().all(|one| one.kind != Kind::Case));
+}
+
+#[test]
+fn it_is_told_when_more_values_hold_bytes_than_are_tried() {
+    // Records of so many tags, whose bodies have one of three sizes.
+    let records = |tags: u8| {
+        let mut random = Random::new(89);
+        let file = |random: &mut Random| {
+            let one = |random: &mut Random| {
+                let tag = 0x40 + random.below(usize::from(tags)) as u8;
+                let len = [8, 12, 20][random.below(3)];
+                record(tag, &random.bytes(len))
+            };
+            (0..6).map(|_| one(random)).collect::<Vec<_>>().concat()
+        };
+        (0..60).map(|_| file(&mut random)).collect::<Vec<Vec<u8>>>()
+    };
+    let cases = |tags: u8| {
+        let seen = records(tags);
+        let chain = the_move_on(&start(), &seen, TO_END).expect("the records");
+        let proposed = proposed(&chain.library, &seen);
+        let cases = proposed.moves.iter().filter(|one| one.kind == Kind::Case);
+        (cases.count(), proposed.reached.values)
+    };
+    // Sixteen tags: a case for each. Twenty: sixteen cases, those that
+    // hold the most bytes, and it is told once, for the body.
+    assert_eq!(cases(16), (16, 0));
+    assert_eq!(cases(20), (16, 1));
+    // A leaf after one byte of so many values: the byte is tried with
+    // sixteen of them.
+    let by_first = |values: u8| {
+        let mut random = Random::new(97);
+        let file = |random: &mut Random| {
+            let first = 0x40 + random.below(usize::from(values)) as u8;
+            [vec![first], random.bytes(10)].concat()
+        };
+        let seen: Vec<Vec<u8>> = (0..200).map(|_| file(&mut random)).collect();
+        let library = a_byte_among_bits(&[], &[]);
+        let proposed = proposed(&library, &seen);
+        let switches = proposed.moves.iter().filter(|one| one.kind == Kind::Switch);
+        (switches.count(), proposed.reached.values)
+    };
+    assert_eq!(by_first(16), (1, 0));
+    assert_eq!(by_first(20), (1, 1));
+    // The bound is told with the others.
+    let seen = records(20);
+    let limits = Limits {
+        budget: 14,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &[], &limits).unwrap();
+    let bounds = serde_json::json!(found.bounds);
+    assert_eq!(bounds["cases_at_once"].as_u64(), Some(16));
+    assert!(bounds["reached"]["values"].as_u64() >= Some(1), "{bounds}");
+}
+
+#[test]
+fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
+    // Twelve files show too little for the records up to a last tag to
+    // be worth saying: the shape is withheld, and that is counted.
+    let few = trailed(2, 12);
+    let on_few = proposed(&start(), &few);
+    assert!(on_few.moves.iter().all(|one| one.words != UNTIL));
+    let withheld = on_few.withheld.get(&Kind::Chain).copied().unwrap_or(0);
+    assert!(withheld >= 1, "{:?}", on_few.withheld);
+    // It is not counted as proposed: what is proposed is a move.
+    let chains = on_few.moves.iter().filter(|one| one.kind == Kind::Chain);
+    let drafted = on_few.drafted.get(&Kind::Chain).copied().unwrap_or(0);
+    assert_eq!(chains.count() as u64, drafted);
+    // Forty-eight files show enough: the same shape is proposed.
+    let many = trailed(1, 48);
+    let on_many = proposed(&start(), &many);
+    assert!(on_many.moves.iter().any(|one| one.words == UNTIL));
+    // No other move is withheld so.
+    let others = |kind: &&Kind| **kind != Kind::Chain;
+    assert_eq!(on_few.withheld.keys().filter(others).count(), 0);
+    assert_eq!(on_many.withheld.keys().filter(others).count(), 0);
+    // A search tells it in its ledger, by move and in all.
+    let limits = Limits {
+        budget: 8,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&few), &[], &limits).unwrap();
+    let of_chain = found.ledger.by_move["chain"].withheld;
+    assert!(of_chain >= withheld, "{:?}", found.ledger);
+    let by_move: u64 = found.ledger.by_move.values().map(|one| one.withheld).sum();
+    assert_eq!((found.ledger.withheld, by_move), (of_chain, of_chain));
+    let ledger = serde_json::json!(found.ledger);
+    assert_eq!(ledger["withheld"].as_u64(), Some(of_chain));
+    assert_eq!(
+        ledger["by_move"]["chain"]["withheld"].as_u64(),
+        Some(of_chain)
+    );
 }

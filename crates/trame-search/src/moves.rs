@@ -127,10 +127,15 @@ pub struct Reached {
     pub records: u64,
     /// Leaves that got no case more, having [`MAX_CASES`].
     pub cases: u64,
+    /// Times that more values of a field held the bytes of a leaf than the
+    /// [`CASES_AT_ONCE`] that were tried: a case is proposed for those
+    /// that hold the most bytes, and a field that a leaf may be read by is
+    /// tried with those and no others.
+    pub values: u64,
     /// Leaves that no move was proposed for, being [`MAX_DEPTH`] deep.
     pub depth: u64,
-    /// Fields of bits that were not cut again, being in a row of
-    /// [`crate::more::MAX_BITS_ROW`].
+    /// Fields that were not cut in two fields of bits, as the row would
+    /// have more than [`crate::more::MAX_BITS_ROW`].
     pub bits: u64,
     /// Leaves that more sizes of a first part held for than the
     /// [`crate::more::SIZED_AT_ONCE`] that were proposed.
@@ -149,6 +154,7 @@ impl Reached {
         self.constant += other.constant;
         self.records += other.records;
         self.cases += other.cases;
+        self.values += other.values;
         self.depth += other.depth;
         self.bits += other.bits;
         self.sized += other.sized;
@@ -255,8 +261,9 @@ pub(crate) struct Draft {
     pub signed: Signed,
     /// For a move that is proposed only when what the views show is worth
     /// more than saying it: the surprise of what they show, in bits. The
-    /// move is dropped, and is not counted as proposed, unless this is more
-    /// than the bits that the description grows by.
+    /// move is withheld, and is not counted as proposed, unless this is
+    /// more than the bits that the description grows by
+    /// ([`Proposed::withheld`]).
     pub shown: Option<f64>,
 }
 
@@ -612,14 +619,20 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
     least.map(draft).into_iter().collect()
 }
 
+/// Whether a leaf is the body of a record: bytes of a size that is worked
+/// out, after a tag in their sequence.
+pub(crate) fn is_body(leaf: &Leaf) -> bool {
+    leaf.tag.is_some() && matches!(leaf.reach, Reach::Worked(_))
+}
+
 /// The bytes of one value more, as a type of their own: the bodies of one
 /// tag value, on the body of a record that has a tag, and the bytes of one
 /// value of the field that the leaf is read by, on a leaf that a move made
 /// so ([`crate::more`]). One draft for each value, those that hold the most
-/// bytes first, [`CASES_AT_ONCE`] at most.
+/// bytes first, [`CASES_AT_ONCE`] at most ([`Reached::values`]).
 pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
-    let body = leaf.tag.is_some() && matches!(leaf.reach, Reach::Worked(_));
+    let body = is_body(leaf);
     // The field that the leaf is read by already. The body of a record is
     // read by its tag: so is its first case, and the others when it is.
     let read_by = leaf.context.on.and_then(|on| leaf.context.before.get(on));
@@ -660,6 +673,7 @@ pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         signed: Signed::default(),
         shown: None,
     };
+    reached.values += u64::from(values.len() > CASES_AT_ONCE);
     values.iter().take(CASES_AT_ONCE).map(draft).collect()
 }
 
@@ -671,6 +685,10 @@ pub struct Proposed {
     pub moves: Vec<Proposal>,
     /// How many moves each engine proposed.
     pub drafted: BTreeMap<Kind, u64>,
+    /// How many more each engine would have proposed, that were withheld:
+    /// what the views show was not worth the bits that say it
+    /// ([`Draft::shown`]).
+    pub withheld: BTreeMap<Kind, u64>,
     pub reached: Reached,
 }
 
@@ -746,6 +764,7 @@ fn of_leaf(
         if let (Some(shown), Some(grown)) = (draft.shown, grown)
             && shown <= grown
         {
+            *proposed.withheld.entry(draft.kind).or_default() += 1;
             continue;
         }
         *proposed.drafted.entry(draft.kind).or_default() += 1;
@@ -801,6 +820,9 @@ pub fn proposals(
             all.moves.extend(of_leaf.moves);
             for (kind, count) in of_leaf.drafted {
                 *all.drafted.entry(kind).or_default() += count;
+            }
+            for (kind, count) in of_leaf.withheld {
+                *all.withheld.entry(kind).or_default() += count;
             }
             all.reached.add(&of_leaf.reached);
             ControlFlow::Continue(())

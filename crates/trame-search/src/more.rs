@@ -8,8 +8,9 @@
 //!   decoder knows the size. It is a claim.
 //! - **bits**: a leaf of one byte or two, plain bytes or a number, becomes
 //!   two fields of bits, cut where the two cost least, when they cost less
-//!   than the leaf does now. A field of bits may be cut again,
-//!   [`MAX_BITS_ROW`] fields in a row at most. It claims nothing, but on a
+//!   than the leaf does now. A field of bits may be cut again. Whatever
+//!   is cut, the fields of bits that are next to each other are
+//!   [`MAX_BITS_ROW`] in a row at most. It claims nothing, but on a
 //!   field that is there when there is room for it: the first field of
 //!   bits keeps that condition and the second cannot, so the two claim
 //!   that the field is there.
@@ -23,7 +24,9 @@
 //!   read before it in its sequence: the bytes of one value are a type of
 //!   their own, those of the others stay plain bytes, and [`case`] adds
 //!   other values one at a time. A variant leaves the first bytes of the
-//!   leaf out, as a leaf of their own. It claims nothing, but when `T` is
+//!   leaf out, as a leaf of their own. `T` is not the tag of a record
+//!   whose body the leaf is: [`case`] reads the body by its tag, and the
+//!   description would be the same. It claims nothing, but when `T` is
 //!   there only when there is room for it: the leaf cannot be read by a
 //!   field that is absent, so it claims that `T` is there.
 //!
@@ -34,19 +37,19 @@
 //!
 //! [`case`]: crate::moves::case
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use trame_core::expr::{BinOp, Expr};
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Reached, Seen};
+use crate::moves::{CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Reached, Seen, is_body};
 use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::{Before, Counts, Is, View};
 
-/// The most fields of bits in a row: one that is in a row of as many is
-/// not cut again ([`Reached::bits`]).
+/// The most fields of bits in a row: a field is not cut where the row
+/// that its two fields would be in has more ([`Reached::bits`]).
 pub const MAX_BITS_ROW: usize = 8;
 
 /// What a number may be multiplied by to be a size.
@@ -166,7 +169,13 @@ pub(crate) fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     if leaf.context.named {
         return Vec::new();
     }
-    if leaf.context.row >= MAX_BITS_ROW {
+    // The row once it is cut: one field more where it is one of bits
+    // already, two where it is bytes or a number, next to a row.
+    let more = match leaf.context.is {
+        Is::Bits { .. } => 1,
+        Is::Bytes | Is::Number(_) => 2,
+    };
+    if leaf.context.row + more > MAX_BITS_ROW {
         reached.bits += 1;
         return Vec::new();
     }
@@ -377,7 +386,10 @@ pub(crate) fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
 /// The leaf read by the value of a field before it: the bytes of the value
 /// that gains most are a type of their own. The fields that gain most,
 /// [`SWITCHES_AT_ONCE`] at most, each with the first bytes of the leaf left
-/// out when that costs less.
+/// out when that costs less. The tag of a record is not one of them for
+/// the body of the record: that is a case ([`crate::moves::case`]). A
+/// field is tried with the [`CASES_AT_ONCE`] of its values that hold the
+/// most bytes, and no others ([`Reached::values`]).
 pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let plain = leaf.context.is == Is::Bytes && leaf.cases == 0 && !leaf.room;
@@ -428,9 +440,15 @@ pub(crate) fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         let costs = most.iter().map(|(value, _)| of(*value));
         costs.min_by(|one, other| one.0.total_cmp(&other.0))
     };
+    let body = is_body(leaf);
     let mut fields = Vec::new();
     for before in &leaf.context.before {
+        if body && before.name == shape::TAG {
+            continue;
+        }
         for number in numbers(before, false) {
+            let values: BTreeSet<u64> = number.values.iter().copied().collect();
+            reached.values += u64::from(values.len() > CASES_AT_ONCE);
             if let Some((after, value)) = cost(&number, 0) {
                 fields.push((after, value, number));
             }
