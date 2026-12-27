@@ -147,6 +147,7 @@ impl<'a> Draft<'_, '_, 'a> {
             None => None,
         };
         let is_array = |of: &Reading| matches!(of, Reading::Array | Reading::Column { .. });
+        let ends_at_one = matches!(attr.repeat, Some(Repeat::Until(_)));
         let mut array = None;
         if attr.repeat.is_some() {
             let field = self.field(place, is_array)?;
@@ -161,6 +162,7 @@ impl<'a> Draft<'_, '_, 'a> {
                     place,
                     cond,
                     array: Some(number),
+                    ends_at_one,
                     item: Item::Column(self.leaves.len() - 1),
                 });
             }
@@ -174,6 +176,7 @@ impl<'a> Draft<'_, '_, 'a> {
             place,
             cond,
             array,
+            ends_at_one,
             item,
         })
     }

@@ -132,6 +132,9 @@ pub struct One {
     pub cond: Option<Num>,
     /// The number of the field of the whole, for one that is repeated.
     pub array: Option<usize>,
+    /// Whether it is a list that ends at one of its elements: it has one at
+    /// least.
+    pub ends_at_one: bool,
     pub item: Item,
 }
 
@@ -607,7 +610,7 @@ impl<'a> Making<'_, 'a> {
         let chooses = chooses.filter(|(_, endian)| matches!(endian, Endian::Switch(_)));
         Rule {
             path: self.tree.path(ty),
-            key: Hash::of(&[b"trame writing 1\0", &written[..]].concat()),
+            key: Hash::of(&[b"trame writing 2\0", &written[..]].concat()),
             size: written.len(),
             body,
             is_code,

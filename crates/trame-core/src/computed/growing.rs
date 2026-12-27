@@ -43,19 +43,17 @@ impl<'a, S: Source> Values<'a, S> {
                 Some((after + index, None))
             }
             _ => from.field.map(|place| {
+                // The one that was just read is there.
                 let before = |index: usize| index + usize::from(from.added);
                 (place, from.index.map(before))
             }),
         };
         let mut unsure = false;
-        let mut is_ended = matches!(from.when, When::Ended(_));
         loop {
             if let Some((place, index)) = field {
                 if (at, place) == (held.by, held.place) {
                     return match index {
                         Some(_) if unsure => unsupported("array that was being read when asked"),
-                        // The one that was just read is there.
-                        Some(index) if is_ended => Ok(index + 1),
                         Some(index) => Ok(index),
                         None => count(),
                     };
@@ -78,7 +76,6 @@ impl<'a, S: Source> Values<'a, S> {
             };
             at = around.by;
             field = Some((around.place, around.index));
-            is_ended = false;
         }
     }
 
