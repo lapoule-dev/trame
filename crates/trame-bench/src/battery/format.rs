@@ -1,0 +1,367 @@
+//! A format of the battery: its truth, and as many files of it as are asked.
+//!
+//! The truth is a description that the model holds. A file is made by the
+//! writer from values that were drawn with the description
+//! ([`super::piece`]), then read by the truth to its last byte and written
+//! again to the same bytes: a file of which this is not so is a
+//! [`Fault`], and is never passed over in silence.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::num::NonZero;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
+use trame_cli::{Engine, Parser, batch};
+use trame_core::hash::Hash;
+use trame_core::model::{Attr, InstanceBody, Library, Type, What};
+use trame_core::write::Put;
+use trame_score::Leaf;
+
+use super::families::Family;
+use super::piece::{Bound, Draw, Piece, Place, Role, Says, Values};
+use super::rng::{Rng, mix};
+
+/// The longest that a file of the battery is, in bytes.
+pub const MAX_FILE: usize = 64 * 1024;
+
+/// How many times a file is drawn again at most, when it is too long or the
+/// same as another.
+pub const TRIES: u64 = 8;
+
+/// How many files of a format a search may see, and how many are held.
+pub const SEEN: usize = 200;
+pub const HELD: usize = 100;
+
+/// The first files of a format have nothing that is rare in it: a claim
+/// that holds of them may fail on the others.
+pub const NEVER_RARE: usize = 20;
+
+/// A format with its truth.
+pub struct Format {
+    /// Made from its family, its level and its seed.
+    pub name: String,
+    pub family: Family,
+    pub level: u8,
+    pub seed: u64,
+    /// The description that says what a file of the format is.
+    pub truth: Library,
+    /// Whether the writer makes every byte of its files. When not, some
+    /// bytes are encoded by the code of the battery ([`Format::coded`]).
+    pub by_writer: bool,
+    /// The fields that code encodes, by their paths.
+    pub coded: Vec<String>,
+    /// What each field is for, by its path as the scorer tells it:
+    /// `first::nested/name`. A field that is not here holds a payload, or
+    /// is a constant.
+    pub roles: BTreeMap<String, Role>,
+    /// What says what: the path of a field, and that of the one it speaks
+    /// of.
+    pub relations: Vec<(Says, String, String)>,
+    /// What about one file in a hundred has, and none of the first
+    /// [`NEVER_RARE`].
+    pub rare: Vec<String>,
+    /// What it is made of, in words.
+    pub notes: Vec<String>,
+    values: Values,
+    reader: Parser,
+    writer: Parser,
+}
+
+/// Why a file of a format is not what it should be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// No values could be drawn.
+    NotDrawn(String),
+    /// The writer makes no file from the values.
+    NotMade(String),
+    /// The writer made a file in which something does not hold.
+    Unheld(String),
+    /// The truth does not read the file to its last byte, or it is not
+    /// written again to the same bytes.
+    NotPossible(String),
+    /// Every draw was longer than [`MAX_FILE`].
+    TooLong(usize),
+    /// Every draw was a file that the format has already.
+    Same,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fault::NotDrawn(why) => write!(f, "not drawn: {why}"),
+            Fault::NotMade(why) => write!(f, "not made: {why}"),
+            Fault::Unheld(why) => write!(f, "made with what does not hold: {why}"),
+            Fault::NotPossible(why) => write!(f, "not possible: {why}"),
+            Fault::TooLong(size) => write!(
+                f,
+                "{size} bytes after {TRIES} draws, and {MAX_FILE} is the most"
+            ),
+            Fault::Same => write!(f, "the same file after {TRIES} draws"),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
+
+/// The path of a field as the scorer tells it.
+fn path(root: &str, place: &Place) -> String {
+    match (place.holder.as_str(), place.holder.strip_prefix('=')) {
+        ("", _) => format!("{root}/{}", place.field),
+        (_, Some(composite)) => format!("{composite}/{}", place.field),
+        (holder, None) => format!("{root}::{holder}/{}", place.field),
+    }
+}
+
+/// The same field as plain bytes: what the writer is given of a field that
+/// code encodes.
+fn plainly(attr: &mut Attr) {
+    attr.what = What::Bytes;
+    attr.layers.clear();
+    attr.process = None;
+}
+
+/// The field of this name among those of a type, read in order or on
+/// demand.
+fn field_mut<'a>(ty: &'a mut Type, name: &str) -> Option<&'a mut Attr> {
+    let Type { seq, instances, .. } = ty;
+    let read = instances.iter_mut().filter_map(|one| match &mut one.body {
+        InstanceBody::Read { attr, .. } if one.id == name => Some(&mut **attr),
+        _ => None,
+    });
+    let named = seq
+        .iter_mut()
+        .filter(|attr| attr.id.as_deref() == Some(name));
+    named.chain(read).next()
+}
+
+/// A type of a library by the name that a place gives it: the first type
+/// when the name is empty, a composite after `=`, else a type of the first.
+fn type_mut<'a>(library: &'a mut Library, holder: &str) -> Option<&'a mut Type> {
+    if let Some(composite) = holder.strip_prefix('=') {
+        let others = library.roots.iter_mut().skip(1);
+        return others.into_iter().find(|ty| ty.id == composite);
+    }
+    let first = library.roots.first_mut()?;
+    match holder {
+        "" => Some(first),
+        holder => first.types.iter_mut().find(|ty| ty.id == holder),
+    }
+}
+
+/// The description that a first type and composites make, and the same as
+/// the writer is given it: the fields that code encodes are plain bytes
+/// there, and those that only the truth has are not there.
+pub fn described(
+    first: Type,
+    composites: &[Type],
+    coded: &[Place],
+    unwritten: &[Place],
+) -> Result<(Library, Library), Bound> {
+    let name = first.id.clone();
+    let mut truth = Library::alone(first);
+    for composite in composites {
+        truth.define(composite.clone());
+    }
+    let mut written = truth.clone();
+    let no_field = |place: &Place| {
+        let place = path(&name, place);
+        Bound::NotDrawn(format!("{place}: no such field"))
+    };
+    for place in coded {
+        let attr = type_mut(&mut written, &place.holder);
+        let attr = attr.and_then(|ty| field_mut(ty, &place.field));
+        plainly(attr.ok_or_else(|| no_field(place))?);
+    }
+    for place in unwritten {
+        let ty = type_mut(&mut written, &place.holder).ok_or_else(|| no_field(place))?;
+        let before = ty.seq.len();
+        ty.seq
+            .retain(|attr| attr.id.as_deref() != Some(place.field.as_str()));
+        if ty.seq.len() == before {
+            return Err(no_field(place));
+        }
+    }
+    Ok((truth, written))
+}
+
+/// A parser that the reference engine runs, or why the description gives
+/// none.
+pub fn parser(library: &Library) -> Result<Parser, Bound> {
+    Parser::new(library, Engine::Reference).map_err(|error| Bound::Refused(error.to_string()))
+}
+
+impl Format {
+    /// The format that a piece is, alone in a file.
+    pub fn of(
+        name: String,
+        (family, level, seed): (Family, u8, u64),
+        piece: Piece,
+    ) -> Result<Format, Bound> {
+        let root = Type {
+            id: name.clone(),
+            seq: piece.seq,
+            instances: piece.instances,
+            types: piece.types,
+            enums: piece.enums,
+            ..Type::default()
+        };
+        let (truth, written) = described(root, &piece.composites, &piece.coded, &piece.unwritten)?;
+        let roles = piece.roles.iter();
+        let relations = piece.relations.iter();
+        Ok(Format {
+            reader: parser(&truth)?,
+            writer: parser(&written)?,
+            truth,
+            by_writer: piece.coded.is_empty(),
+            coded: piece.coded.iter().map(|place| path(&name, place)).collect(),
+            roles: roles
+                .map(|(place, role)| (path(&name, place), *role))
+                .collect(),
+            relations: relations
+                .map(|one| (one.says, path(&name, &one.field), path(&name, &one.of)))
+                .collect(),
+            rare: piece.rare,
+            notes: piece.notes,
+            values: {
+                let fields = piece.fields;
+                Arc::new(move |draw| Ok(Put::Map(fields(draw)?)))
+            },
+            name,
+            family,
+            level,
+            seed,
+        })
+    }
+
+    /// A format whose truth is a description that is given whole, with what
+    /// draws the values of a file of it.
+    pub fn whole(
+        name: String,
+        (family, level, seed): (Family, u8, u64),
+        truth: Library,
+        values: Values,
+        notes: Vec<String>,
+    ) -> Result<Format, Bound> {
+        Ok(Format {
+            reader: parser(&truth)?,
+            writer: parser(&truth)?,
+            truth,
+            by_writer: true,
+            coded: Vec::new(),
+            roles: BTreeMap::new(),
+            relations: Vec::new(),
+            rare: Vec::new(),
+            notes,
+            values,
+            name,
+            family,
+            level,
+            seed,
+        })
+    }
+
+    /// The parser of the truth, which the reference engine runs.
+    pub fn reader(&self) -> &Parser {
+        &self.reader
+    }
+
+    /// Whether the file at this place has what is rare in the format: none
+    /// of the first [`NEVER_RARE`], one at least of the files seen after
+    /// them, one at least of the files held, and about one in a hundred of
+    /// all the others.
+    pub fn is_rare(&self, index: usize) -> bool {
+        if index < NEVER_RARE {
+            return false;
+        }
+        let seen = NEVER_RARE as u64 + mix(self.seed, 0xa) % (SEEN - NEVER_RARE) as u64;
+        let held = SEEN as u64 + mix(self.seed, 0xb) % HELD as u64;
+        let index = index as u64;
+        index == seen || index == held || mix(self.seed, 0x100 + index).is_multiple_of(100)
+    }
+
+    /// The file at a place, drawn for the `again`-th time. It is made by the
+    /// writer, and is [`MAX_FILE`] bytes at most.
+    fn drawn(&self, index: usize, again: u64) -> Result<Vec<u8>, Fault> {
+        let mut size = 0;
+        for attempt in 0..TRIES {
+            let seed = mix(mix(self.seed, index as u64), again * TRIES + attempt);
+            let mut rng = Rng::new(seed);
+            // A file that was too long is drawn smaller.
+            let scale = (rng.below(8) as u32).saturating_sub(attempt as u32);
+            let mut draw = Draw {
+                rng: &mut rng,
+                rare: self.is_rare(index),
+                scale,
+            };
+            let values = (self.values)(&mut draw).map_err(Fault::NotDrawn)?;
+            let made = self.writer.make(&values);
+            let made = made.map_err(|why| Fault::NotMade(why.to_string()))?;
+            if let Some(unheld) = made.unheld.first() {
+                return Err(Fault::Unheld(format!("{unheld:?}")));
+            }
+            if let Some(not_so) = made.not_so.first() {
+                return Err(Fault::Unheld(format!("{not_so:?}")));
+            }
+            if made.bytes.len() <= MAX_FILE {
+                return Ok(made.bytes);
+            }
+            size = made.bytes.len();
+        }
+        Err(Fault::TooLong(size))
+    }
+
+    /// The file at a place, whatever the others are.
+    pub fn file(&self, index: usize) -> Result<Vec<u8>, Fault> {
+        self.drawn(index, 0)
+    }
+
+    /// What paid the bytes of a file under the truth, when the truth reads
+    /// it to its last byte and it is written again to the same bytes.
+    pub fn leaves(&self, file: &[u8]) -> Result<Vec<Leaf>, Fault> {
+        let leaves = trame_score::leaves_parser(&self.reader, file);
+        leaves.map_err(|why| Fault::NotPossible(why.to_string()))
+    }
+
+    /// The first files of the format, each with what paid its bytes, drawn
+    /// on so many threads. No two are the same: one that is the same as
+    /// another before it is drawn again, [`TRIES`] times at most. Each is
+    /// possible, or is a fault that is told with its place.
+    pub fn files(&self, count: usize, threads: NonZero<usize>) -> Vec<Result<Made, Fault>> {
+        let mut all = Vec::with_capacity(count);
+        let mut known = HashSet::new();
+        let one = |index: usize, again: u64| {
+            let bytes = self.drawn(index, again)?;
+            let leaves = self.leaves(&bytes)?;
+            Ok(Made { bytes, leaves })
+        };
+        batch::in_order(
+            count,
+            threads,
+            |index| one(index, 0),
+            |index, mut made: Result<Made, Fault>| {
+                let mut again = 0;
+                while let Ok(file) = &made
+                    && !known.insert(Hash::of(&file.bytes))
+                {
+                    again += 1;
+                    made = match again < TRIES {
+                        true => one(index, again),
+                        false => Err(Fault::Same),
+                    };
+                }
+                all.push(made);
+                ControlFlow::Continue(())
+            },
+        );
+        all
+    }
+}
+
+/// A file of a format.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub bytes: Vec<u8>,
+    /// What paid its bytes under the truth ([`trame_score::leaves`]).
+    pub leaves: Vec<Leaf>,
+}

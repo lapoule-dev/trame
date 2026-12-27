@@ -1710,6 +1710,7 @@ dependencies = [
  "png",
  "replicant-regex",
  "saphyr",
+ "serde",
  "serde_json",
  "simd-json",
  "symphonia-bundle-mp3",
@@ -1719,6 +1720,8 @@ dependencies = [
  "trame-core",
  "trame-jit",
  "trame-ksy",
+ "trame-score",
+ "trame-search",
  "trame-testing",
 ]
 
