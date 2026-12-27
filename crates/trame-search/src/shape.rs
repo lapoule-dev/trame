@@ -258,6 +258,17 @@ pub(crate) fn left() -> Expr {
     Expr::Binary(BinOp::Sub, Box::new(io("size")), Box::new(io("pos")))
 }
 
+/// Whether an expression is what is left of the stream, less a number that
+/// is written or nothing: a field that starts so many bytes further has as
+/// many bytes less by the same expression.
+fn is_counted_from_here(size: &Expr) -> bool {
+    let left = left();
+    match size {
+        Expr::Binary(BinOp::Sub, all, less) if literal(less).is_some() => **all == left,
+        size => *size == left,
+    }
+}
+
 /// `_io.size - _io.pos >= count`: the stream has so many bytes left.
 pub(crate) fn room(count: u64) -> Expr {
     let count = Expr::Int(i128::from(count));
@@ -772,7 +783,9 @@ fn number_at(ty: &mut Type, number: Option<(usize, Prim)>) -> Option<()> {
 /// The description with the first bytes of a leaf of plain bytes as a leaf
 /// of their own, as many as an expression says: the two are in the place
 /// of the leaf, in its sequence, where the expression can name the fields
-/// read before. What is left is the size of the leaf less the expression.
+/// read before. What is left is the size of the leaf less the expression,
+/// or the size of the leaf as it is when that is counted from where the
+/// field starts (`_io.size - _io.pos - 4`): it starts later by as much.
 /// A field of plain bytes that the expression names becomes the number
 /// that it is read as.
 pub(crate) fn with_sized(
@@ -792,6 +805,10 @@ pub(crate) fn with_sized(
         let rest = match reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())? {
             Reach::ToEnd => to_end(),
             Reach::Fixed(count) => worked(less(Expr::Int(i128::from(count)))),
+            Reach::Worked(all) if is_counted_from_here(&all) => worked(all),
+            // Of any other size that speaks of the stream, nothing says
+            // what it is worth further on.
+            Reach::Worked(all) if names(&all, "_io") => return None,
             Reach::Worked(all) => worked(less(all)),
         };
         ty.seq
@@ -1623,6 +1640,13 @@ mod tests {
             (to_end(), to_end()),
             (bytes(40), rest("40 - (4 * f0 - 1)")),
             (rest("f0 + 9"), rest("f0 + 9 - (4 * f0 - 1)")),
+            // What is left of the stream from where a field starts is less
+            // by as much where the rest starts, by the same words.
+            (
+                rest("_io.size - _io.pos - 4"),
+                rest("_io.size - _io.pos - 4"),
+            ),
+            (rest("_io.size - _io.pos"), rest("_io.size - _io.pos")),
         ];
         for (leaf, left) in leaves {
             let library = of(vec![bytes(1), leaf]);
@@ -1659,6 +1683,11 @@ mod tests {
         assert_eq!(with_sized(&library, &at(3), &size, Some((0, two))), None);
         assert!(with_sized(&library, &at(3), &size, Some((0, one))).is_some());
         assert_eq!(with_sized(&library, &at(9), &size, None), None);
+        // Nor of a leaf whose size speaks of the stream in another way.
+        for all in ["_io.size - 4", "2 * (_io.size - _io.pos)"] {
+            let library = of(vec![number(one), rest(all)]);
+            assert_eq!(with_sized(&library, &at(1), &size, None), None);
+        }
     }
 
     #[test]

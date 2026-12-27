@@ -444,6 +444,34 @@ fn a_number_that_is_one_of_some_sizes_a_part_still() {
 }
 
 #[test]
+fn what_follows_a_part_is_not_for_the_part() {
+    // A number, the part that it sizes, bytes, and four bytes that every
+    // file ends with. Once these are claimed, no value of the number takes
+    // them for the part: it determines more, whether it is any number or
+    // one of six.
+    let mut random = Random::new(43);
+    let mut file = |number: usize| {
+        let body = random.among(&[0, 1], number);
+        [&[number as u8][..], &body, &random.bytes(12), b"END."].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..60).map(|at| file(at % 6)).collect();
+    let any = layout(&[Is::Number("u1")]);
+    let one_of_six = of_field(&any, &seen, "null/f0", Kind::OneOf).expect("the values");
+    for library in [any, one_of_six.library] {
+        let sized = |library: &Library| {
+            let mut moves = proposed(library, &seen).moves.into_iter();
+            let words = "null/f1: its first f0 bytes apart";
+            let sized = moves.find(|one| one.words == words).expect("the part");
+            holds(library, &sized, &seen);
+            sized.claim.expect("a claim").determined_bits_a_file
+        };
+        let end = of_field(&library, &seen, "null/f1", Kind::Suffix).expect("the end");
+        let (with, without) = (sized(&end.library), sized(&library));
+        assert!(with > without || without == 0.0, "{with} and {without}");
+    }
+}
+
+#[test]
 fn a_size_is_never_less_than_nothing() {
     // A number of one byte that counts itself and two bytes more, and a
     // part of as many bytes as it says without them. It is worth 3 at least
