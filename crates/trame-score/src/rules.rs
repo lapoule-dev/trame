@@ -263,6 +263,18 @@ pub(crate) struct Allowed {
 }
 
 impl Allowed {
+    /// Whether a value is allowed.
+    pub(crate) fn has(&self, value: i128) -> bool {
+        let within = |values: &Option<Vec<i128>>| match values {
+            None => true,
+            Some(values) => values.contains(&value),
+        };
+        self.least.is_none_or(|least| value >= least)
+            && self.most.is_none_or(|most| value <= most)
+            && within(&self.listed)
+            && within(&self.named)
+    }
+
     /// How many values from `low` to `high`, which are those of a type, are
     /// allowed.
     pub(crate) fn count(&self, low: i128, high: i128) -> u128 {
@@ -373,6 +385,9 @@ pub(crate) struct Ruled {
     pub pay: Vec<Pay>,
     /// For a whole number that sizes a field after it, what it sizes.
     pub fits: Vec<Option<Fit>>,
+    /// For a field that is one of the values that a `valid` allows, which
+    /// they are.
+    pub allowed: Vec<Option<Allowed>>,
     pub holds: Vec<Hold>,
     /// Whether something is said that takes what may come next at each byte
     /// ([`crate::next`]).
@@ -776,6 +791,7 @@ impl<'a> Said<'a> {
         let mut ruled = Ruled {
             pay: Vec::new(),
             fits: Vec::new(),
+            allowed: Vec::new(),
             holds: Vec::new(),
             asks: self.asks,
             chosen: Vec::new(),
@@ -792,7 +808,8 @@ impl<'a> Said<'a> {
             let allowed = allowed().filter(|_| matches!(pay, Pay::Among(_)));
             ruled
                 .fits
-                .push(fit.map(|fit| fit.clone().allowing(allowed)));
+                .push(fit.map(|fit| fit.clone().allowing(allowed.clone())));
+            ruled.allowed.push(allowed);
             ruled.holds.push(match field.reading {
                 Reading::Structure if self.own.contains(&plain) => Hold::Own,
                 Reading::Array => self

@@ -116,7 +116,10 @@
 //! free bits whose `2^-free` add up to one at most, since at each leaf the
 //! decoder takes one of the values allowed there, which the bits tell
 //! apart. A rule gives nothing away when that holds, and the tests
-//! enumerate the files of a few bytes to hold it.
+//! enumerate the files of a few bytes to hold it. A value that the run took
+//! and that is not among those counted is an error of the scorer, and would
+//! be free: there is no score then, and [`Unscored`] says so with the field
+//! where it stands.
 //!
 //! Nothing is learned: the free bits of a file do not depend on the other
 //! files, and those of N files that obey a rule are N times what the rule
@@ -142,7 +145,8 @@
 //! The files that a search never saw are coded after the files seen, one
 //! after the other, by the same coders in the state that the files seen left
 //! them, which go on learning ([`Held`]). One that the description does not
-//! read is counted, and is no error. The coders of values and of bytes are
+//! read is counted, and is no error, and so is one that the engine gives up
+//! on, apart. The coders of values and of bytes are
 //! exchangeable, so the bits of these files do not depend on their order;
 //! with a description that says what may come next, they do a little, as
 //! those of the files seen ([`code::Among`]).
@@ -175,15 +179,15 @@ use trame_cli::{Engine, Making, Parser, Put, batch};
 use trame_core::lower::{Lowered, Reading};
 use trame_core::model::{Attr, Extent, Library, Size, Type, What, store};
 use trame_core::plan::{Parsed, Span};
-use trame_core::prim::{Order, Prim};
+use trame_core::prim::{self, Order, Prim};
 
 pub use description::description_bits;
 pub use evidence::Construction;
 use evidence::{Place, Support};
 use fit::{Fit, Hold, Tail};
 use next::{Asks, Key, Machine, Unasked};
+use rules::{Allowed, Pay, Ruled};
 pub use rules::{NoScore, Unscored, ruled};
-use rules::{Pay, Ruled};
 
 /// The files a description is scored on.
 #[derive(Clone, Copy, Debug)]
@@ -289,6 +293,10 @@ pub struct Held {
     pub files: usize,
     /// How many the description reads, and the writer makes again.
     pub possible: usize,
+    /// How many, of the others, the engine gave up on
+    /// ([`Why::GaveUp`]): whether the description reads them is not known.
+    /// They count as not read.
+    pub gave_up: usize,
     /// How many bytes those have.
     pub bytes: u64,
     /// Their bits, given the description.
@@ -454,7 +462,7 @@ pub fn score_on(
     let parser = parser(library)?;
     let ruled = said.rules(parser.lowered())?;
     let places = evidence::places(library, &said, parser.lowered())?;
-    let mut partial = scored(&parser, library, (ruled, places), files, threads, true);
+    let mut partial = scored(&parser, library, (ruled, places), files, threads, true)?;
     match partial.not_read.pop() {
         Some(first) => Err(first.into()),
         None => Ok(partial.score),
@@ -469,18 +477,14 @@ pub fn leaves(library: &Library, file: &[u8]) -> Result<Vec<Leaf>, NoScore> {
     let said = rules::Said::of(library)?;
     let parser = parser(library)?;
     let ruled = said.rules(parser.lowered())?;
-    Ok(told(&parser, ruled, file)?)
+    told(&parser, ruled, file)
 }
 
 /// [`leaves`], for a description that a parser was made of already, as one
 /// that was read from a file is.
 pub fn leaves_parser(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, NoScore> {
     match parser.library() {
-        Some(library) => Ok(told(
-            parser,
-            rules::rules(library, parser.lowered())?,
-            file,
-        )?),
+        Some(library) => told(parser, rules::rules(library, parser.lowered())?, file),
         None => {
             let why = Why::NoParser("the description of the parser cannot be read".into());
             Err(Impossible { file: None, why }.into())
@@ -488,14 +492,15 @@ pub fn leaves_parser(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, NoScore>
     }
 }
 
-fn told(parser: &Parser, ruled: Ruled, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
+fn told(parser: &Parser, ruled: Ruled, file: &[u8]) -> Result<Vec<Leaf>, NoScore> {
     let lowered = parser.lowered();
     let reader = Reader::new(parser, &ruled);
-    let read = reader.possible(file);
-    let read = read.map_err(|why| Impossible { file: Some(0), why })?;
+    let read = reader.possible(file).map_err(|fault| fault.of(0))?;
     let mut coding = Coding::new(lowered, ruled);
     coding.told = Some(Vec::new());
-    coding.file(file, &read, &mut Counts::new(lowered.fields.len()));
+    let mut counts = Counts::new(lowered.fields.len());
+    let coded = coding.file(file, &read, &mut counts);
+    coded.map_err(|field| field.of(lowered))?;
     let leaf = |told: Told| Leaf {
         start: told.start as u64,
         end: told.end as u64,
@@ -528,7 +533,7 @@ pub fn score_where_read(library: &Library, files: &Files) -> Result<Partial, Uns
             let ruled = said.rules(parser.lowered())?;
             let places = evidence::places(library, &said, parser.lowered())?;
             let said = (ruled, places);
-            Ok(scored(&parser, library, said, files, batch::cores(), false))
+            scored(&parser, library, said, files, batch::cores(), false)
         }
         Err(why) => Ok(no_parser(library, why)),
     }
@@ -544,7 +549,7 @@ pub fn score_parser(parser: &Parser, files: &Files) -> Result<Partial, Unscored>
             let ruled = said.rules(parser.lowered())?;
             let places = evidence::places(library, &said, parser.lowered())?;
             let said = (ruled, places);
-            Ok(scored(parser, library, said, files, batch::cores(), false))
+            scored(parser, library, said, files, batch::cores(), false)
         }
         None => {
             let why = Why::NoParser("the description of the parser cannot be read".into());
@@ -560,7 +565,8 @@ pub fn score_parser(parser: &Parser, files: &Files) -> Result<Partial, Unscored>
 /// ([`Structure::free_bits`]), in the order of the files: none for a file
 /// that the description does not read to its end or does not make again. No
 /// file changes the bits of another, and the length of a file is not among
-/// its bits.
+/// its bits. A file that the engine gives up on is not one that is not read:
+/// it is an error ([`Why::GaveUp`]).
 pub fn free_bits_parser(parser: &Parser, files: &[&[u8]]) -> Result<Vec<Option<f64>>, NoScore> {
     let Some(library) = parser.library() else {
         let why = Why::NoParser("the description of the parser cannot be read".into());
@@ -570,13 +576,21 @@ pub fn free_bits_parser(parser: &Parser, files: &[&[u8]]) -> Result<Vec<Option<f
     let ruled = rules::rules(library, lowered)?;
     let reader = Reader::new(parser, &ruled);
     let mut coding = Coding::new(lowered, ruled);
-    let free = |file: &&[u8]| {
-        let read = reader.made_again(file).ok()??;
+    let free = |(at, file): (usize, &&[u8])| {
+        let read = match reader.made_again(file) {
+            Ok(Some(read)) => read,
+            Ok(None) => return Ok(None),
+            Err(fault @ (Fault::Scorer(_) | Fault::File(Why::GaveUp(_)))) => {
+                return Err(fault.of(at));
+            }
+            Err(Fault::File(_)) => return Ok(None),
+        };
         let mut counts = Counts::new(lowered.fields.len());
-        coding.file(file, &read, &mut counts);
-        Some(counts.free_bits)
+        let coded = coding.file(file, &read, &mut counts);
+        coded.map_err(|field| field.of(lowered))?;
+        Ok(Some(counts.free_bits))
     };
-    Ok(files.iter().map(free).collect())
+    files.iter().enumerate().map(free).collect()
 }
 
 /// What is said of a description that gives no parser: a score over no
@@ -587,6 +601,7 @@ fn no_parser(library: &Library, why: Impossible) -> Partial {
         fixed: Vec::new(),
         among: Vec::new(),
         fits: Vec::new(),
+        allowed: Vec::new(),
         holds: Vec::new(),
     };
     Partial {
@@ -619,6 +634,45 @@ struct Read {
     asks: Option<Asks>,
 }
 
+/// Why a file is not coded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Fault {
+    /// Something of the file, or of the description on it.
+    File(Why),
+    /// An error of the scorer.
+    Scorer(Unscored),
+}
+
+impl Fault {
+    /// Why there is no score, for the file at a place among those seen.
+    fn of(self, file: usize) -> NoScore {
+        match self {
+            Fault::File(why) => Impossible {
+                file: Some(file),
+                why,
+            }
+            .into(),
+            Fault::Scorer(why) => why.into(),
+        }
+    }
+}
+
+/// A field of a plan of which a run took a value that is not one of those
+/// counted: what is counted is then no code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+struct Uncounted(usize);
+
+impl Uncounted {
+    fn of(self, lowered: &Lowered) -> Unscored {
+        let path = lowered.plan.fields.get(self.0);
+        rules::no(
+            "a value that a run took and that is not among those counted (an error of the scorer)",
+            path.map_or("", String::as_str),
+        )
+    }
+}
+
 impl<'p> Reader<'p> {
     fn new(parser: &'p Parser, ruled: &Ruled) -> Reader<'p> {
         let machine = || Machine::new(parser.lowered(), &ruled.chosen);
@@ -628,35 +682,44 @@ impl<'p> Reader<'p> {
 
     /// A file that the description reads to its last byte and that the
     /// writer makes again, or why it is not one.
-    fn possible(&self, input: &[u8]) -> Result<Read, Why> {
+    fn possible(&self, input: &[u8]) -> Result<Read, Fault> {
         match self.made_again(input)? {
             Some(read) => Ok(read),
-            None => Err(not_read(self.parser, input)),
+            None => Err(Fault::File(not_read(self.parser, input))),
         }
     }
 
     /// The same, without what a file that is not read is not: none for
     /// such a file.
-    fn made_again(&self, input: &[u8]) -> Result<Option<Read>, Why> {
-        let parsed = made_again(self.parser, input)?;
+    fn made_again(&self, input: &[u8]) -> Result<Option<Read>, Fault> {
+        let parsed = made_again(self.parser, input).map_err(Fault::File)?;
         parsed.map(|parsed| self.asked(input, parsed)).transpose()
     }
 
     /// A file that was read, with what its run asked of each byte.
-    fn asked(&self, input: &[u8], parsed: Parsed) -> Result<Read, Why> {
-        let asks = match &self.machine {
-            None => None,
-            Some(machine) => Some(machine.ask(input).map_err(|why| {
-                debug_assert!(why != Unasked::Refused, "a file that an engine read");
-                let why = match why {
-                    Unasked::TooLong => "what may come next takes too many steps to be found",
-                    Unasked::Refused => "the run that tells what may come next refuses the file",
-                    Unasked::Operation => "the run that tells what may come next lacks a step",
-                };
-                Why::GaveUp(why.into())
-            })?),
+    fn asked(&self, input: &[u8], parsed: Parsed) -> Result<Read, Fault> {
+        let Some(machine) = &self.machine else {
+            return Ok(Read { parsed, asks: None });
         };
-        Ok(Read { parsed, asks })
+        let wrong = |what: &str| {
+            let first = self.parser.lowered().plan.fields.first();
+            let what = format!("{what} (an error of the scorer)");
+            Fault::Scorer(rules::no(what, first.map_or("", String::as_str)))
+        };
+        let asks = machine.ask(input).map_err(|why| match why {
+            Unasked::TooLong => {
+                let why = "what may come next takes too many steps to be found";
+                Fault::File(Why::GaveUp(why.into()))
+            }
+            Unasked::Refused => {
+                wrong("a file that the engine reads and that is refused byte by byte")
+            }
+            Unasked::Operation => wrong("an operation of the plan byte by byte"),
+        })?;
+        Ok(Read {
+            parsed,
+            asks: Some(asks),
+        })
     }
 }
 
@@ -715,7 +778,8 @@ fn not_read(parser: &Parser, input: &[u8]) -> Why {
 }
 
 /// The score over the files seen that are possible. With `all`, it stops at
-/// the first that is not, which is then the only one told.
+/// the first that is not, which is then the only one told. An error of the
+/// scorer on any file is that of all.
 fn scored(
     parser: &Parser,
     library: &Library,
@@ -723,7 +787,7 @@ fn scored(
     files: &Files,
     threads: NonZero<usize>,
     all: bool,
-) -> Partial {
+) -> Result<Partial, Unscored> {
     let lowered = parser.lowered();
     let reader = Reader::new(parser, &ruled);
     let mut coding = Coding::new(lowered, ruled);
@@ -736,16 +800,24 @@ fn scored(
     let mut seen = Counts::new(lowered.fields.len());
     seen.places = vec![Support::default(); places.len()];
     let mut not_read = Vec::new();
+    let mut wrong = None;
     batch::in_order(
         files.seen.len(),
         threads,
         |file| reader.possible(files.seen[file]),
         |file, read| match read {
-            Ok(read) => {
-                coding.file(files.seen[file], &read, &mut seen);
-                ControlFlow::Continue(())
+            Ok(read) => match coding.file(files.seen[file], &read, &mut seen) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(field) => {
+                    wrong = Some(field.of(lowered));
+                    ControlFlow::Break(())
+                }
+            },
+            Err(Fault::Scorer(why)) => {
+                wrong = Some(why);
+                ControlFlow::Break(())
             }
-            Err(why) => {
+            Err(Fault::File(why)) => {
                 let file = Some(file);
                 not_read.push(Impossible { file, why });
                 match all {
@@ -758,22 +830,42 @@ fn scored(
     let mut held = Counts::new(lowered.fields.len());
     // Nothing is said of the files kept out by a description that is not
     // possible on the files seen.
-    if !(all && !not_read.is_empty()) {
+    let mut gave_up = 0;
+    if wrong.is_none() && !(all && !not_read.is_empty()) {
         batch::in_order(
             files.held.len(),
             threads,
-            |file| reader.possible(files.held[file]).ok(),
+            |file| reader.made_again(files.held[file]),
             |file, read| {
-                if let Some(read) = read {
-                    coding.file(files.held[file], &read, &mut held);
+                let coded = match read {
+                    Ok(Some(read)) => coding.file(files.held[file], &read, &mut held),
+                    Ok(None) => Ok(()),
+                    Err(Fault::Scorer(why)) => {
+                        wrong = Some(why);
+                        return ControlFlow::Break(());
+                    }
+                    Err(Fault::File(why)) => {
+                        gave_up += usize::from(matches!(why, Why::GaveUp(_)));
+                        Ok(())
+                    }
+                };
+                match coded {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(field) => {
+                        wrong = Some(field.of(lowered));
+                        ControlFlow::Break(())
+                    }
                 }
-                ControlFlow::Continue(())
             },
         );
+    }
+    if let Some(why) = wrong {
+        return Err(why);
     }
     let held = Held {
         files: files.held.len(),
         possible: held.files,
+        gave_up,
         bytes: held.bytes,
         bits: held.bits,
         null_bits: held.null_bits,
@@ -786,10 +878,10 @@ fn scored(
         true => 0.0,
         false => code::which_bits(seen.files, files.seen.len()),
     };
-    Partial {
+    Ok(Partial {
         score: seen.score(which_bits, paths, library, &coding.kinds, held, &places),
         not_read,
-    }
+    })
 }
 
 /// What a field of the plan is to the code.
@@ -862,6 +954,9 @@ struct Coding {
     /// something of it ([`Counts::places`]): empty when they are not
     /// counted.
     places: Vec<Vec<usize>>,
+    /// For the file being coded: the first field of which a value is not
+    /// one of those counted.
+    uncounted: Option<Uncounted>,
 }
 
 /// What the run of a file said of its bytes when it was asked what may come.
@@ -1066,6 +1161,8 @@ struct Kinds {
     /// What each field sizes, when it is a whole number that sizes a field
     /// after it ([`fit`]).
     fits: Vec<Option<Fit>>,
+    /// Which values the description allows of each field, when it says so.
+    allowed: Vec<Option<Allowed>>,
     /// What each field is to the bytes that are left where its fields are
     /// read.
     holds: Vec<Hold>,
@@ -1139,7 +1236,11 @@ impl Kinds {
 
 fn kinds(lowered: &Lowered, ruled: Ruled) -> Kinds {
     let Ruled {
-        pay, fits, holds, ..
+        pay,
+        fits,
+        allowed,
+        holds,
+        ..
     } = ruled;
     let kind = |reading: &Reading| match reading {
         Reading::Number(prim) => Kind::Number(*prim),
@@ -1177,6 +1278,7 @@ fn kinds(lowered: &Lowered, ruled: Ruled) -> Kinds {
         among: kinds.iter().zip(&pay).map(among).collect(),
         kinds,
         fits,
+        allowed,
         holds,
     }
 }
@@ -1248,11 +1350,14 @@ impl Coding {
             looked: None,
             told: None,
             places: Vec::new(),
+            uncounted: None,
         }
     }
 
-    /// Codes one file, and adds what it took.
-    fn file(&mut self, input: &[u8], read: &Read, to: &mut Counts) {
+    /// Codes one file, and adds what it took. A value that is not one of
+    /// those counted is told, and what was added is then worth nothing.
+    fn file(&mut self, input: &[u8], read: &Read, to: &mut Counts) -> Result<(), Uncounted> {
+        self.uncounted = None;
         let parsed = &read.parsed;
         let length = code::length_bits(input.len() as u64);
         self.before.clear();
@@ -1380,6 +1485,7 @@ impl Coding {
         to.length_bits += length;
         to.bits += length + bits;
         to.null_bits += length + sum;
+        self.uncounted.map_or(Ok(()), Err)
     }
 
     /// What a field found in a file pays, when it is a leaf: `left` is how
@@ -1502,11 +1608,15 @@ impl Coding {
         // what is left.
         let fit = self.kinds.fits.get(field).and_then(Option::as_ref);
         let fits = |allowed: bool| fit.map(|fit| fit.count(left.0, left.1, allowed).max(1));
-        if let (Some(fit), Worth::Whole(_, value)) = (fit, &worth) {
-            debug_assert!(
-                fit.has(*value, left.0, left.1),
-                "a run read a size that is not one of those that fit: {value}"
-            );
+        // A value that is not one of those counted would be free.
+        if let Worth::Whole(_, word) = &worth {
+            let signed = matches!(kind, Kind::Number(prim) if prim.kind() == prim::Kind::Signed);
+            let allowed = self.kinds.allowed.get(field).and_then(Option::as_ref);
+            let has = fit.is_none_or(|fit| fit.has(*word, left.0, left.1))
+                && allowed.is_none_or(|allowed| allowed.has(fit::value_of(*word, signed)));
+            if !has {
+                self.uncounted.get_or_insert(Uncounted(field));
+            }
         }
         let free = match &worth {
             Worth::Fixed => 0.0,
@@ -1620,13 +1730,15 @@ mod tests {
         let among = vec![None; kinds.len()];
         let kinds = Kinds {
             fits: vec![None; kinds.len()],
+            allowed: vec![None; kinds.len()],
             holds: vec![Hold::Same; kinds.len()],
             kinds,
             fixed,
             among,
         };
         let read = Read { parsed, asks: None };
-        Coding::of(kinds).file(input, &read, &mut counts);
+        let coded = Coding::of(kinds).file(input, &read, &mut counts);
+        coded.expect("values that are counted");
         counts
     }
 
@@ -1666,6 +1778,7 @@ mod tests {
             fixed: vec![false; 4],
             among: vec![None; 4],
             fits: vec![None; 4],
+            allowed: vec![None; 4],
             holds: vec![Hold::Same; 4],
         };
         let paid = |read_bits: u64, paid: u64| Tally {
@@ -1793,6 +1906,66 @@ mod tests {
         assert_eq!((counts.unvalued, counts.gaps.bytes), (0, 0));
     }
 
+    /// A value that a run takes and that is not counted would be free: no
+    /// score is made of it, in any build.
+    #[test]
+    fn a_value_that_is_not_counted_is_an_error_of_the_scorer() {
+        let description = |valid: &str| {
+            let fields =
+                format!("  - {{id: n, type: u1{valid}}}\n  - {{id: rest, size-eos: true}}\n");
+            trame_testing::lowering::library(&format!("meta: {{id: t}}\nseq:\n{fields}"))
+        };
+        // What the rules say of it, with one value less in what is counted.
+        let ruled = |valid: &str, wrong: &dyn Fn(&mut Ruled)| {
+            let library = description(valid);
+            let parser = parser(&library).expect("a parser");
+            let mut ruled = rules::rules(&library, parser.lowered()).expect("rules");
+            wrong(&mut ruled);
+            let read = Reader::new(&parser, &ruled)
+                .possible(b"\x05abc")
+                .expect("read");
+            let mut counts = Counts::new(parser.lowered().fields.len());
+            let coded = Coding::new(parser.lowered(), ruled).file(b"\x05abc", &read, &mut counts);
+            coded.map_err(|field| field.of(parser.lowered()).to_string())
+        };
+        let wrong = Err(
+            "the scorer has no rule for a value that a run took and that is not \
+            among those counted (an error of the scorer), in t/n"
+                .to_string(),
+        );
+        // Three bytes are left, and it would say that five follow it.
+        let sizes = |ruled: &mut Ruled| ruled.fits[0] = Fit::sizes(8, false, (1, 0), 1);
+        assert_eq!(ruled("", &|_| {}), Ok(()));
+        assert_eq!(ruled("", &sizes), wrong);
+        let allowed = |ruled: &mut Ruled| {
+            let some = ruled.allowed.iter_mut().flatten().next();
+            some.expect("some values").listed = Some(vec![4, 6]);
+        };
+        let valid = ", valid: {any-of: [4, 5, 6]}";
+        assert_eq!(ruled(valid, &|_| {}), Ok(()));
+        assert_eq!(ruled(valid, &allowed), wrong);
+    }
+
+    #[test]
+    fn a_file_that_one_run_reads_and_not_the_other_is_an_error_of_the_scorer() {
+        let library = trame_testing::lowering::library(
+            "meta: {id: t}\nseq:\n  - {id: tag, contents: AB}\n  - {id: name, type: strz, encoding: ASCII}\n",
+        );
+        let parser = parser(&library).expect("a parser");
+        let ruled = rules::rules(&library, parser.lowered()).expect("rules");
+        let reader = Reader::new(&parser, &ruled);
+        let parsed = || parser.fields(b"ABx\0").expect("a run").expect("read");
+        assert!(reader.asked(b"ABx\0", parsed()).is_ok());
+        let Err(Fault::Scorer(why)) = reader.asked(b"AXx\0", parsed()) else {
+            panic!("another file");
+        };
+        assert_eq!(
+            why.construct,
+            "a file that the engine reads and that is refused byte by byte (an error of the scorer)"
+        );
+        assert!(matches!(Fault::Scorer(why).of(3), NoScore::Unscored(_)));
+    }
+
     #[test]
     fn a_field_that_is_paid_as_values_of_two_widths_has_a_coder_for_each() {
         // The numbers of a row are paid as a field that is a wider number.
@@ -1861,7 +2034,8 @@ mod tests {
             let taken = |ruled: Ruled| {
                 let read = Reader::new(&parser, &ruled).possible(&file).ok()?;
                 let mut counts = Counts::new(parser.lowered().fields.len());
-                Coding::new(parser.lowered(), ruled).file(&file, &read, &mut counts);
+                let coded = Coding::new(parser.lowered(), ruled).file(&file, &read, &mut counts);
+                coded.expect("values that are counted");
                 Some((counts, read.asks.map(|asks| asks.wholes.len())))
             };
             let (Some((asked, wholes)), Some((ruled, _))) = (taken(one), taken(other)) else {

@@ -3,14 +3,17 @@
 
 use std::num::NonZero;
 
+use trame_cli::{Engine, Parser};
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Enum, Evidence, Instance, InstanceBody, Library, Type, Valid, What};
 use trame_core::prim::Order;
 use trame_score::code::{Bytes, Whole, length_bits};
 use trame_score::{
-    Files, Impossible, NoScore, Score, Why, description_bits, null, score, score_on,
+    Files, Impossible, NoScore, Score, Why, description_bits, free_bits_parser, null, score,
+    score_on,
 };
 use trame_testing::drawn::drawn;
+use trame_testing::lowering::library;
 use trame_testing::model::{literal, named, number, sized, ty};
 use trame_testing::tag;
 
@@ -311,6 +314,39 @@ fn a_file_kept_out_that_is_not_read_is_counted_and_is_no_error() {
         score.held.null_bits,
         lengths + null.take_all(b"AB\x01zAB\x03"),
     );
+}
+
+/// The engine gives up on what nests too deep: nothing says then whether
+/// the description reads the file, and it is not one that it does not read.
+#[test]
+fn a_file_that_the_engine_gives_up_on_is_told_apart() {
+    let nested = library(
+        "meta: {id: node}
+seq:
+  - {id: more, type: u1, valid: {max: 1}}
+  - {id: next, type: node, if: more == 1}
+",
+    );
+    let deep = vec![1u8; 100_000];
+    let files: [&[u8]; 3] = [&[1, 1, 0], &[7], &deep];
+    let score = score(
+        &nested,
+        &Files {
+            seen: &files[..1],
+            held: &files,
+        },
+    )
+    .unwrap();
+    let held = score.held;
+    assert_eq!((held.files, held.possible, held.gave_up), (3, 1, 1));
+    let parser = Parser::new(&nested, Engine::Reference).unwrap();
+    let free = free_bits_parser(&parser, &files[..2]).unwrap();
+    assert_eq!(free, [Some(3.0), None]);
+    let Err(NoScore::Impossible(why)) = free_bits_parser(&parser, &files) else {
+        panic!("the engine reads it");
+    };
+    assert_eq!(why.file, Some(2));
+    assert!(matches!(why.why, Why::GaveUp(_)), "{why}");
 }
 
 #[tag(drawn)]
