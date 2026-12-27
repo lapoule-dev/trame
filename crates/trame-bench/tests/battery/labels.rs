@@ -513,6 +513,29 @@ fn every_byte_has_one_label_and_the_boundaries_are_those_of_the_truth() {
 
 #[tag(slow)]
 #[test]
+fn a_constant_is_a_magic_and_never_a_tag() {
+    let mut constants = 0;
+    for entry in DEVELOPMENT {
+        let format = entry.format().unwrap();
+        for file in files(&format, 6) {
+            for label in format.labels(&file.bytes, &file.leaves) {
+                // A tag chooses among several values: what is the same in
+                // every file chooses nothing, and a wrong file that has
+                // another value there is a constant that was changed.
+                let about = format!("{}: {label:?}", format.name);
+                if label.kind == Kind::Constant {
+                    assert_eq!(label.role, Role::Magic, "{about}");
+                    constants += 1;
+                }
+                assert!(label.role != Role::Tag || label.kind != Kind::Constant);
+            }
+        }
+    }
+    assert!(constants > 300, "{constants} constants");
+}
+
+#[tag(slow)]
+#[test]
 fn what_a_family_draws_has_its_role_in_the_files() {
     let roles = [
         (Family::Plain, Role::Magic),

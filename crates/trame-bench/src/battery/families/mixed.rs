@@ -48,7 +48,9 @@ pub fn piece(ask: &mut Ask<'_>) -> Result<Piece, Bound> {
         Ok(vec![("body".into(), bytes(draw)?)])
     });
     line.coded.push(Place::here("body"));
-    let line = line.with(&inside).role("key", Role::Tag);
+    // The key is the same in every line: a constant, and so a magic. A
+    // tag is a value that chooses among several.
+    let line = line.with(&inside);
     let line = held(&names.next("line"), vec![line])?;
     let len = rng.count(3, 8);
     let first = format!("#{}\n", letters(rng, len));

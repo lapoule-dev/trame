@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::num::NonZero;
 
 use trame_bench::battery::families::{self, Family};
-use trame_bench::battery::format::{Format, MAX_FILE, Made};
+use trame_bench::battery::format::{Fault, Format, MAX_FILE, Made, accepted, read, refused};
 use trame_bench::battery::labels::Kind;
 use trame_bench::battery::none;
 use trame_bench::battery::piece::Role;
@@ -196,16 +196,30 @@ fn a_tag_that_no_file_has_is_put_where_a_tag_is() {
 #[test]
 fn the_truth_refuses_what_it_does_not_read_and_what_does_not_hold() {
     let format = families::format(Family::Checked, 1, 0x1b1).unwrap();
+    let truth = format.reader();
     for file in files(&format, 6) {
         assert!(!format.refuses(&file.bytes));
+        assert_eq!(refused(truth, &file.bytes), None);
+        assert_eq!(accepted(truth, &file.bytes), Ok(file.leaves.clone()));
         // A checksum that is wrong: the file is read to its last byte and
-        // written again the same, and is refused all the same.
+        // written again the same, and is refused all the same, with why.
         let mut rng = Rng::new(3);
         let (_, bytes) = (format.changed(Sort::Checksum, &file, &Tags::new(), &mut rng)).unwrap();
-        assert!(format.leaves(&bytes).is_ok());
+        assert!(read(truth, &bytes).is_ok());
         assert!(format.refuses(&bytes));
+        let why = refused(truth, &bytes).unwrap();
+        assert!(
+            why.starts_with("it states of it what does not hold: "),
+            "{why}"
+        );
+        // Such a file is not one of the format: the truth is asked whether
+        // it refuses a file that is made, not only whether it reads it.
+        assert_eq!(format.leaves(&bytes), Err(Fault::NotPossible(why)));
         // A file that stops early is not read.
-        assert!(format.refuses(&file.bytes[..file.bytes.len() / 2]));
+        let half = &file.bytes[..file.bytes.len() / 2];
+        assert!(format.refuses(half));
+        let why = refused(truth, half).unwrap();
+        assert!(why.starts_with("it does not read it: "), "{why}");
         assert!(format.refuses(&[]));
     }
 }
@@ -290,6 +304,41 @@ fn entropy(files: &[Vec<u8>]) -> f64 {
         }
     };
     counts.iter().map(bits).sum()
+}
+
+#[test]
+fn a_size_is_even_on_the_scale_of_the_sizes_and_is_drawn_in_whole_numbers() {
+    let mut rng = Rng::new(11);
+    let sizes: Vec<usize> = (0..20_000).map(|_| none::size(&mut rng)).collect();
+    assert!(sizes.iter().all(|size| (16..24 << 10).contains(size)));
+    let within = |least: usize, most: usize| {
+        let inside = |size: &&usize| (least..most).contains(*size);
+        sizes.iter().filter(inside).count()
+    };
+    // Nine in ten are between 100 bytes and 8 KiB, and one in twenty on
+    // each side.
+    assert!((17_600..18_400).contains(&within(100, 8 << 10)));
+    assert!((800..1200).contains(&within(16, 100)));
+    assert!((800..1200).contains(&within(8 << 10, 24 << 10)));
+    // As many between 100 and 200 as between 3200 and 6400: of the six
+    // doublings and a third from 100 to 8192, each has its share.
+    let doublings: Vec<usize> = (0..6).map(|at| within(100 << at, 200 << at)).collect();
+    for count in &doublings {
+        assert!((2600..3100).contains(count), "{doublings:?}");
+    }
+    // A size is any in its step, not the first.
+    let known: BTreeSet<usize> = sizes.iter().copied().collect();
+    assert!(known.len() > 4000, "{} sizes", known.len());
+    // No number that is not whole is in what draws the files: what a
+    // library makes of one is not the same on every machine.
+    let source = include_str!("../../src/battery/none.rs");
+    for word in ["f64", "f32", ".ln()", ".exp()", ".powf(", ".log2()"] {
+        assert!(!source.contains(word), "{word}");
+    }
+    // The same sizes again.
+    let mut rng = Rng::new(11);
+    let again: Vec<usize> = (0..20_000).map(|_| none::size(&mut rng)).collect();
+    assert_eq!(again, sizes);
 }
 
 #[test]

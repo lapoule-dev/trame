@@ -82,8 +82,9 @@ pub enum Fault {
     NotMade(String),
     /// The writer made a file in which something does not hold.
     Unheld(String),
-    /// The truth does not read the file to its last byte, or it is not
-    /// written again to the same bytes.
+    /// The truth refuses the file: it does not read it to its last byte,
+    /// the file is not written again to the same bytes, or something that
+    /// the truth states of it does not hold.
     NotPossible(String),
     /// Every draw was longer than [`MAX_FILE`].
     TooLong(usize),
@@ -206,18 +207,37 @@ pub fn read(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
     }
 }
 
-/// Whether a description refuses a file: it does not read it ([`read`]),
-/// or something that it states of it does not hold, as a checksum.
+/// What paid the bytes of a file under a description that does not refuse
+/// it, or why it refuses it: it does not read it ([`read`]), or something
+/// that it states of it does not hold, as a checksum.
+///
+/// Every error of what reads counts as not read: no parser, a bound of an
+/// engine, a file that is not written again to the same bytes, and a
+/// construct that the scorer has no rule for. On a wrong file that is a
+/// refusal, for a candidate as for the truth. It stays so until the scorer
+/// has an error of its own for "no rule", which is then told apart.
+pub fn accepted(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
+    let leaves = read(parser, file).map_err(|why| format!("it does not read it: {why}"))?;
+    let unheld = match parser.fields(file) {
+        Ok(Some(parsed)) => parser.unheld(file, &parsed).map_err(|why| why.to_string()),
+        Ok(None) => Err("it reads no field of it".to_string()),
+        Err(why) => Err(why.to_string()),
+    };
+    match unheld.as_deref() {
+        Ok([]) => Ok(leaves),
+        Ok([first, ..]) => Err(format!("it states of it what does not hold: {first}")),
+        Err(why) => Err(format!("what it states of it is not checked: {why}")),
+    }
+}
+
+/// Why a description refuses a file, when it does ([`accepted`]).
+pub fn refused(parser: &Parser, file: &[u8]) -> Option<String> {
+    accepted(parser, file).err()
+}
+
+/// Whether a description refuses a file ([`accepted`]).
 pub fn refuses(parser: &Parser, file: &[u8]) -> bool {
-    if read(parser, file).is_err() {
-        return true;
-    }
-    match parser.fields(file) {
-        Ok(Some(parsed)) => parser
-            .unheld(file, &parsed)
-            .map_or(true, |unheld| !unheld.is_empty()),
-        _ => true,
-    }
+    refused(parser, file).is_some()
 }
 
 /// Bytes of a file that a description reads through a decoding: the body
@@ -406,10 +426,11 @@ impl Format {
         self.drawn(index, 0)
     }
 
-    /// What paid the bytes of a file under the truth ([`read`]): a file of
-    /// which it is an error is not one of the format.
+    /// What paid the bytes of a file under the truth, which does not
+    /// refuse it ([`accepted`]): a file of which it is an error is not one
+    /// of the format.
     pub fn leaves(&self, file: &[u8]) -> Result<Vec<Leaf>, Fault> {
-        read(&self.reader, file).map_err(Fault::NotPossible)
+        accepted(&self.reader, file).map_err(Fault::NotPossible)
     }
 
     /// The first files of the format, each with what paid its bytes, drawn

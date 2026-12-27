@@ -23,7 +23,7 @@ use trame_core::model::{self, Library};
 use trame_score::Files;
 use trame_score::set::Set;
 
-use super::format::{encoded, parser, read, refuses};
+use super::format::{encoded, parser, refused, refuses};
 use super::labels::fields;
 use super::measure::{
     Boundaries, Reach, Searched, TIME, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
@@ -419,15 +419,14 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
         all.len()
     ))?;
     let (held, wrong) = (files.held.bytes(), files.wrong.bytes());
-    // The truth reads the files of its format, by construction. Where it
-    // does not, what reads says why in its own words, as the scorer does
+    // The truth refuses no file of its format, by construction: it reads
+    // each, and what it states of it holds. Where it does not, why is
+    // told, in the words of what reads when it is that, as the scorer's
     // of a construct that it has no rule for, and nothing is measured
     // against a truth that is none.
     let truth = parser(&files.truth).map_err(|why| format!("the truth gives no parser: {why}"))?;
-    if let Some(why) = held.iter().find_map(|file| read(&truth, file).err()) {
-        return Err(format!(
-            "the truth does not read a file of its format: {why}"
-        ));
+    if let Some(why) = held.iter().find_map(|file| refused(&truth, file)) {
+        return Err(format!("the truth refuses a file of its format: {why}"));
     }
     let Searched {
         best,
@@ -527,6 +526,9 @@ pub fn run_with(
 ) -> Result<Document, String> {
     if battery == Battery::Sealed && asked.only.is_some() {
         return Err(SEALED_WHOLE.into());
+    }
+    if twice(&asked.seen).is_some() {
+        return Err(TWICE.into());
     }
     let mut formats = formats(out, battery)?;
     if let Some(only) = &asked.only {
@@ -632,6 +634,16 @@ pub fn run_with(
         Battery::Sealed => document.sealed(),
         Battery::Development => document,
     })
+}
+
+/// Why a count of files seen is not asked for twice.
+pub const TWICE: &str =
+    "a count of files seen is given once: each format would be in its mean twice";
+
+/// A count of files seen that is asked for more than once.
+pub fn twice(seen: &[usize]) -> Option<usize> {
+    let again = |(at, count): (usize, &usize)| seen[..at].contains(count).then_some(*count);
+    seen.iter().enumerate().find_map(again)
 }
 
 /// Why one format of the sealed battery is not measured alone.

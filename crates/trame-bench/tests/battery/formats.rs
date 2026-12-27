@@ -5,12 +5,13 @@
 use std::num::NonZero;
 
 use trame_bench::battery::families::{self, Family, sized};
-use trame_bench::battery::format::{Fault, Format, MAX_FILE, TRIES};
+use trame_bench::battery::format::{Fault, Format, MAX_FILE, TRIES, refused};
 use trame_bench::battery::piece::{Bound, MAX_DEPTH, Names, Piece, joined};
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::say::{constant, named, to_end};
-use trame_bench::battery::table::DEVELOPMENT;
-use trame_core::model::What;
+use trame_bench::battery::table::{DEVELOPMENT, Entry};
+use trame_core::model::{Switch, Type, What};
+use trame_core::plan::Rule;
 use trame_core::write::Put;
 use trame_testing::tag;
 
@@ -19,7 +20,8 @@ fn threads(count: usize) -> NonZero<usize> {
 }
 
 /// The first files of every format of a family are possible: made by the
-/// writer, read by the truth to the last byte, written again the same.
+/// writer, read by the truth to the last byte, written again the same, and
+/// not refused by the truth for what it states of them.
 fn twenty_are_possible(family: Family) {
     let mut formats = 0;
     for entry in DEVELOPMENT.iter().filter(|entry| entry.family == family) {
@@ -32,6 +34,10 @@ fn twenty_are_possible(family: Family) {
             let file = file.unwrap_or_else(|why| panic!("{} {index}: {why}", format.name));
             assert!(file.bytes.len() <= MAX_FILE);
             assert!(!file.leaves.is_empty(), "{} {index}", format.name);
+            // The truth does not refuse it: it reads it, and what it
+            // states of it holds.
+            let why = refused(format.reader(), &file.bytes);
+            assert_eq!(why, None, "{} {index}", format.name);
         }
         formats += 1;
     }
@@ -68,6 +74,98 @@ possible! {
     twenty_files_of_each_shared_format_are_possible: Shared,
     twenty_files_of_each_ordered_format_are_possible: Ordered,
     twenty_files_of_each_mixed_format_are_possible: Mixed,
+}
+
+/// The switches of a type and of the types inside it.
+fn switches<'a>(ty: &'a Type, into: &mut Vec<&'a Switch<What>>) {
+    for attr in &ty.seq {
+        if let What::Switch(switch) = &attr.what {
+            into.push(switch);
+        }
+    }
+    for inner in &ty.types {
+        switches(inner, into);
+    }
+}
+
+#[test]
+fn no_case_of_a_switch_of_a_truth_is_written_twice() {
+    let mut seen = 0;
+    for entry in DEVELOPMENT {
+        let format = entry.format().unwrap();
+        let mut all = Vec::new();
+        for root in &format.truth.roots {
+            switches(root, &mut all);
+        }
+        for switch in &all {
+            let keys: Vec<_> = switch.cases.iter().map(|(key, _)| key).collect();
+            for (at, key) in keys.iter().enumerate() {
+                assert!(!keys[..at].contains(key), "{}: {key:?}", format.name);
+            }
+            assert!(keys.len() > 1, "{}", format.name);
+        }
+        let switched = entry.family == Family::Switched && entry.level < 3;
+        assert!(!switched || !all.is_empty(), "{}", format.name);
+        seen += all.len();
+    }
+    assert!(seen >= 4, "{seen} switches");
+    // At level 1 every body has a case, the rare one too, and there are
+    // as many cases as bodies: four to six.
+    let plain = |entry: &&Entry| entry.family == Family::Switched && entry.level == 1;
+    let format = DEVELOPMENT.iter().find(plain).unwrap().format().unwrap();
+    let mut all = Vec::new();
+    switches(&format.truth.roots[0], &mut all);
+    assert_eq!(all.len(), 1);
+    let bodies: Vec<&What> = all[0].cases.iter().map(|(_, body)| body).collect();
+    assert!((4..=6).contains(&bodies.len()), "{}", bodies.len());
+    for (at, body) in bodies.iter().enumerate() {
+        assert!(!bodies[..at].contains(body), "{body:?}");
+    }
+}
+
+/// What the truth of a format reads, without the names that it gives to
+/// its types and to its fields: the rules of its plan, each by its slots,
+/// its body and what it gives.
+fn unnamed(format: &Format) -> Vec<String> {
+    let plan = &format.reader().lowered().plan;
+    let rule = |rule: &Rule| {
+        format!(
+            "{} {} {:?} {:?}",
+            rule.params, rule.slots, rule.body, rule.gives
+        )
+    };
+    plan.rules.iter().map(rule).collect()
+}
+
+#[tag(slow)]
+#[test]
+fn no_two_truths_of_the_battery_are_the_same() {
+    let formats: Vec<Format> = (DEVELOPMENT.iter())
+        .map(|entry| entry.format().unwrap())
+        .collect();
+    assert_eq!(formats.len(), 50);
+    for (at, format) in formats.iter().enumerate() {
+        for other in &formats[..at] {
+            let about = format!("{} and {}", other.name, format.name);
+            // Not as they are written, and not with other names for the
+            // same things either.
+            assert_ne!(other.truth, format.truth, "{about}");
+            assert_ne!(unnamed(other), unnamed(format), "{about}");
+        }
+    }
+    // The same format drawn again is the same, and so is the same
+    // structure under other names: the comparison sees through names.
+    let again = DEVELOPMENT[0].format().unwrap();
+    assert_eq!(unnamed(&again), unnamed(&formats[0]));
+    let one = |names: [&str; 3]| {
+        let rest = to_end(named(names[2], What::Bytes));
+        let seq = vec![constant(names[1], b"ab"), rest];
+        let piece = Piece::of(seq, |_| Ok(Vec::new()));
+        Format::of(names[0].into(), (Family::Plain, 1, 9), piece).unwrap()
+    };
+    let (first, second) = (one(["one", "magic", "rest"]), one(["two", "start", "all"]));
+    assert_ne!(first.truth, second.truth);
+    assert_eq!(unnamed(&first), unnamed(&second));
 }
 
 #[test]
