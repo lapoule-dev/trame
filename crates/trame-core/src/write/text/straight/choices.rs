@@ -5,6 +5,7 @@
 
 use super::super::worth::{FORMS, Form, Forms};
 use super::ahead::{Ahead, First, Has, Known};
+use super::costs::{self, Cost};
 use super::program::{Body, Id, Inside, Often, Piece, Program, Sure, What};
 use crate::model::{Constant, Meaning};
 use crate::plan::ByteSet;
@@ -88,6 +89,12 @@ pub(super) struct Tried {
     pub all: Vec<usize>,
     /// How many of them may take something. The others take nothing.
     pub taking: usize,
+    /// The bytes that those which are not tried may start with, and what they
+    /// cost.
+    pub left: ByteSet,
+    pub cost: Cost,
+    /// What each that is tried costs when it is not, for a text or a number.
+    pub costs: Vec<Cost>,
 }
 
 enum By {
@@ -149,12 +156,16 @@ pub(super) fn settle(program: &mut Program) {
     for (piece, least) in program.pieces.iter_mut().zip(&least) {
         piece.least = *least;
     }
+    let mut found = Vec::new();
+    let mut costs = costs::Maker::new(program);
     for at in 0..program.pieces.len() {
         let written = program.pieces[at].written;
         let What::Choice(choice) = &program.pieces[at].what else {
             continue;
         };
-        let by = by(program, &choice.all, written);
+        found.push((at, by(program, &choice.all, written, &mut costs)));
+    }
+    for (at, by) in found {
         if let What::Choice(choice) = &mut program.pieces[at].what {
             choice.by = by;
         }
@@ -297,7 +308,7 @@ fn element(program: &Program, piece: &Piece) -> Facts {
 const TEXTS: Forms = Forms::of(&[Form::Name, Form::Text, Form::Undecoded]);
 
 /// What a piece that is worth something takes, from what is in it.
-fn meant(means: &Meaning, inside: Inside, held: Facts) -> Facts {
+pub(super) fn meant(means: &Meaning, inside: Inside, held: Facts) -> Facts {
     let mut all = Facts::default();
     let is_some = held.is_idle || !held.eats.is_empty();
     let takes_character = held.takes.meets(Forms::of(&[Form::Char]));
@@ -582,7 +593,7 @@ fn least_meant(means: &Meaning, inside: Inside, held: Least) -> Least {
 /// Whether reading a piece depends on what follows, whatever that is.
 fn is_open(program: &Program, piece: Id) -> bool {
     let ahead = Ahead::new(program, &[], false);
-    ahead.after(Has::Read(piece), None).is_none()
+    ahead.after(Has::Read(piece), None).is_none() && !ahead.was_past()
 }
 
 impl Least {
@@ -607,7 +618,7 @@ impl Least {
 }
 
 /// Which alternatives are tried for what comes next.
-fn by(program: &Program, all: &[Id], inside: Inside) -> By {
+fn by(program: &Program, all: &[Id], inside: Inside, costs: &mut costs::Maker) -> By {
     let of = |at: usize| &program.pieces[all[at]];
     let (every, idle) = {
         let is_idle = |at: &usize| of(*at).facts.is_idle || of(*at).facts.stops;
@@ -617,6 +628,7 @@ fn by(program: &Program, all: &[Id], inside: Inside) -> By {
     match inside {
         Inside::Names => By::Names,
         Inside::Values => {
+            let mut looked = STARTS;
             let forms = (0..FORMS).map(|form| {
                 let is_text = TEXTS.meets(Forms::one(form));
                 let holds_others = OTHERS.meets(Forms::one(form));
@@ -643,7 +655,24 @@ fn by(program: &Program, all: &[Id], inside: Inside) -> By {
                 idle.retain(|at| !tried.contains(at));
                 idle.sort_by_key(|at| (least(*at).is_open, least(*at).bytes, *at));
                 tried.extend(idle);
-                Tried { all: tried, taking }
+                let next = match form == Form::End as usize {
+                    true => Forms::NONE,
+                    false => takes,
+                };
+                let mut starts = |at: usize| starts_in(program, all[at], next, 0, &mut looked).0;
+                let others = || every.clone().filter(|at| !tried.contains(at));
+                let left = others().fold(ByteSet::EMPTY, |set, at| set.or(starts(at)));
+                let cost = others().map(|at| costs.tried(all[at], next));
+                let cost = cost.fold(Cost::default(), Cost::and);
+                let mut of_each =
+                    |at: &usize| costs.tried(all[*at], next).and(costs.before(&all[..*at]));
+                Tried {
+                    left,
+                    cost,
+                    costs: tried.iter().map(&mut of_each).collect(),
+                    all: tried,
+                    taking,
+                }
             });
             By::Form(forms.collect())
         }
@@ -659,7 +688,12 @@ fn by(program: &Program, all: &[Id], inside: Inside) -> By {
                 let taking = tried.len();
                 let idle = idle.iter().filter(|at| !is_taken(at));
                 tried.extend(idle);
-                let tried = Tried { all: tried, taking };
+                // The others write nothing of a text.
+                let tried = Tried {
+                    all: tried,
+                    taking,
+                    ..Tried::default()
+                };
                 let same = lists.iter().position(|one| *one == tried);
                 numbers.push(same.unwrap_or(lists.len()));
                 if same.is_none() {
@@ -683,7 +717,8 @@ const OTHERS: Forms = Forms::of(&[
     Form::Undecoded,
 ]);
 
-/// How many pieces what follows looks into, and one inside the other.
+/// How many pieces what follows looks into, and one inside the other: the
+/// same as where it is looked at ahead, which would end it a little later.
 const STARTS: usize = 10_000;
 const DEEP: usize = 64;
 

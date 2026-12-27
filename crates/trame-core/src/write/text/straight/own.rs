@@ -43,16 +43,24 @@ impl Own {
         }
     }
 
-    /// Whether a text is read whole, when that is not too long to tell. What
-    /// it owes to what follows is added.
-    pub fn reads(&self, program: &Program, text: &[u8], owed: &mut Vec<Owed>) -> Option<bool> {
+    /// Whether a text is read whole, when that is not too long to tell, and
+    /// how many pieces the printer looks at ahead in it if it writes each byte
+    /// once. What it owes to what follows is added.
+    pub fn reads(
+        &self,
+        program: &Program,
+        text: &[u8],
+        owed: &mut Vec<Owed>,
+    ) -> (Option<bool>, u64) {
         if let Some(rests) = self.states(program).and_then(|states| states.end(text)) {
             owed.extend(rests.iter().map(|(rest, is_inside)| Owed {
                 rest: *rest,
                 at: text.len(),
                 is_inside: *is_inside,
             }));
-            return Some(true);
+            // The next byte says all that it looks at: that is counted with
+            // what it costs to write a byte.
+            return (Some(true), 0);
         }
         let ahead = Ahead::new(program, text, false);
         let mut reader = Reader {
@@ -62,9 +70,11 @@ impl Own {
             owed,
             alone: Scope::default(),
             left: PIECES * (text.len() + 16),
+            looked: 0,
         };
         let end = reader.piece(self.piece, 0, false);
-        (reader.left > 0).then_some(end == Some(text.len()))
+        let is_read = (reader.left > 0).then_some(end == Some(text.len()));
+        (is_read, reader.looked)
     }
 
     /// The states that it goes through, when there are few enough.
@@ -371,7 +381,7 @@ impl Going<'_, '_> {
     fn wait(&mut self, has: Has, doubt: bool, is_inside: bool) -> Option<()> {
         match self.ahead.after(has, self.next) {
             Some(is) => is.then_some(()),
-            None if self.next.is_some() => None,
+            None if self.next.is_some() || self.ahead.was_past() => None,
             None => {
                 self.owed.push((Rest { has, doubt }, is_inside));
                 Some(())
@@ -389,6 +399,8 @@ struct Reader<'o, 'p, 'a> {
     alone: Scope,
     /// How many pieces may still be looked at.
     left: usize,
+    /// How many the printer looks at ahead.
+    looked: u64,
 }
 
 impl Reader<'_, '_, '_> {
@@ -514,13 +526,18 @@ impl Reader<'_, '_, '_> {
     /// Something that has to hold of what follows a place: `None` when it
     /// does not.
     fn wait(&mut self, has: Has, at: usize, doubt: bool, is_inside: bool) -> Option<()> {
-        let next = self.text.get(at).copied();
-        let is = match self.ahead.after(has, next) {
-            None if next.is_some() => self.ahead.holds(has, &self.alone, at),
-            is => is,
-        };
+        let is = self.ahead.holds(has, &self.alone, at);
+        // It looks again with each byte more, until it is known.
+        let times = self.ahead.long(at) as u64;
+        let looked = self.ahead.looked().saturating_mul(times);
+        self.looked = self.looked.saturating_add(looked);
         match is {
             Some(is) => is.then_some(()),
+            None if self.ahead.was_past() => {
+                // It is not to be told.
+                self.left = 0;
+                None
+            }
             None => {
                 let rest = Rest { has, doubt };
                 self.owed.push(Owed {

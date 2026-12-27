@@ -2,22 +2,19 @@
 //! program once, held to the reference, which follows the description and
 //! tries each way in turn ([`Writer::trying_all`]).
 //!
-//! What the reference writes of a syntax that is known, the quick way writes
-//! byte for byte. What it refuses is refused in the same words, but for some
-//! of what it says that there is no way to write: it gives up a way where one
-//! that is of no use in it goes against what was before, or leads back to
-//! itself, whether or not another would do. That is written, and is worth what
-//! was given when it is read again. For the same reason, one text in many of a
-//! description that is drawn is another one that is worth the same. Both are
-//! counted here.
+//! The two give the same bytes for every value, or refuse it in the same
+//! words. What is written is worth what was given when it is read again. This
+//! is so of the syntaxes that are known, of descriptions that are drawn, and
+//! on each side of what bounds either way: where the quick one stops at one of
+//! its own, the reference writes the text.
 
 use std::cell::Cell;
 
 use trame_core::contents::contents;
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::{Attr, Constant, Library, Meaning, Param, Repeat, Text, Type, What, known};
-use trame_core::plan::{ByteSet, run};
-use trame_core::write::{Made, Put, Refused, Writer};
+use trame_core::plan::{ByteSet, Error, run};
+use trame_core::write::{Made, Put, Writer};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::model::{expr, literal, lowered, named, number, ty, user};
 use trame_testing::{grammars, settings, tag, values};
@@ -27,130 +24,167 @@ struct Both<'a> {
     lowered: &'a Lowered,
     quick: Writer<'a>,
     reference: Writer<'a>,
+    /// A text, which says how any other is compared with what was given.
+    text: Made,
 }
 
 impl<'a> Both<'a> {
     fn new(library: &'a Library, lowered: &'a Lowered) -> Both<'a> {
         let quick = Writer::new(library, lowered, Vec::new());
+        let library = known::json();
+        let json = trame_testing::model::lowered(&library);
         Both {
             lowered,
             reference: quick.clone().trying_all(),
             quick,
+            text: Writer::new(&library, &json, Vec::new())
+                .make(&Put::Null, None)
+                .unwrap(),
         }
     }
 
-    /// What this makes. Where the two are not the same, each text that there
-    /// is is worth what was given, and the reference is the one that has no
-    /// way to write it.
-    #[track_caller]
-    fn told(&self, data: &Put) -> Told {
-        let made = |writer: &Writer| match writer.make(data, None) {
-            Ok(made) => {
-                let bytes = made.written.bytes.clone();
-                Ok((made, bytes))
-            }
-            Err(why) => Err(why.refused),
-        };
-        let (quick, reference) = (made(&self.quick), made(&self.reference));
-        let told = |made: &Result<(Made, Vec<u8>), Refused>| match made {
-            Ok((_, bytes)) => Ok(bytes.clone()),
-            Err(why) => Err(format!("{why:?}")),
-        };
-        let all = (told(&quick), told(&reference));
-        if all.0 == all.1 {
-            return Told::Same(all.0);
-        }
-        for (made, bytes) in [&quick, &reference].into_iter().flatten() {
-            let shown = || format!("{data:?}: `{}`", bytes.escape_ascii());
-            let found = run(&self.lowered.plan, bytes).unwrap();
-            let found = found.unwrap_or_else(|| panic!("not read again: {}", shown()));
-            let read = contents(self.lowered, &found, bytes).unwrap();
-            let same = made.same(&grammars::worth(data), read.root());
-            assert!(same.is_ok(), "{}: {same:?}", shown());
-        }
-        match (all, reference) {
-            ((Ok(quick), Ok(reference)), _) => Told::Another(quick, reference),
-            ((quick, _), Err(Refused::Given { why, .. })) if GIVEN_UP.contains(&&why[..]) => {
-                Told::More(quick)
-            }
-            (all, _) => panic!("{data:?}: {all:?}"),
-        }
-    }
-
-    /// What both make of it, which is to be the same.
+    /// What both make of a value: the same text, which is worth that value
+    /// when it is read again, or the same refusal.
     #[track_caller]
     fn made(&self, data: &Put) -> Result<Vec<u8>, String> {
-        match self.told(data) {
-            Told::Same(made) => made,
-            Told::Another(quick, reference) => panic!(
-                "{data:?}: `{}`, where the reference gives `{}`",
-                quick.escape_ascii(),
-                reference.escape_ascii()
-            ),
-            Told::More(quick) => panic!("{data:?}: {quick:?}, where the reference gives up"),
-        }
+        let made = self.written(data)?;
+        let read = self.read(data, &made);
+        let bytes = made.written.bytes;
+        assert_eq!(read, Ok(()), "{data:?}: `{}`", bytes.escape_ascii());
+        Ok(bytes)
+    }
+
+    /// The same for what nests so deep, or goes round in such a circle, that
+    /// the reader may refuse it: it says so.
+    #[track_caller]
+    fn made_deep(&self, data: &Put) -> Result<Vec<u8>, String> {
+        let made = self.written(data)?;
+        let read = self.read(data, &made);
+        assert!(matches!(read, Ok(()) | Err(Unread::TooDeep)), "{read:?}");
+        Ok(made.written.bytes)
+    }
+
+    /// What both make of a value, whatever it is read as.
+    #[track_caller]
+    fn written(&self, data: &Put) -> Result<Made, String> {
+        let made = |writer: &Writer| {
+            let made = writer.make(data, None);
+            made.map_err(|why| format!("{:?}", why.refused))
+        };
+        let (quick, reference) = (made(&self.quick), made(&self.reference));
+        let shown = |made: &Result<Made, String>| match made {
+            Ok(made) => format!("`{}`", made.written.bytes.escape_ascii()),
+            Err(why) => why.clone(),
+        };
+        let (one, other) = (shown(&quick), shown(&reference));
+        let is_same = quick.is_ok() == reference.is_ok() && one == other;
+        assert!(
+            is_same,
+            "{data:?}: {one}, where the reference gives {other}"
+        );
+        quick
+    }
+
+    /// Whether a text is worth this when it is read. When the reader refuses
+    /// it, why.
+    #[track_caller]
+    fn read(&self, data: &Put, made: &Made) -> Result<(), Unread> {
+        let bytes = &made.written.bytes[..];
+        let shown = || format!("{data:?}: `{}`", bytes.escape_ascii());
+        let found = match run(&self.lowered.plan, bytes) {
+            Err(Error::TooDeep) => return Err(Unread::TooDeep),
+            found => found.unwrap(),
+        };
+        let found = found.unwrap_or_else(|| panic!("not read again: {}", shown()));
+        assert_eq!(found.end, bytes.len(), "{}", shown());
+        let read = match contents(self.lowered, &found, bytes) {
+            Err(why) if why.to_string().contains(TOO_LARGE) => return Err(Unread::TooLarge),
+            read => read.unwrap(),
+        };
+        let same = |as_what: &Made, data: &Put, read| as_what.same(&grammars::worth(data), read);
+        let same = match data {
+            // Each text of a file that is none: it says how long they are
+            // too, which nobody gave.
+            Put::Map(texts) if !self.quick.is_text() => texts.iter().try_for_each(|(name, one)| {
+                let read = read.root().get(name).expect("a field of the file");
+                match one {
+                    Put::Bytes(one) => {
+                        assert_eq!(read.as_bytes(), Some(&one[..]), "{}", shown());
+                        Ok(())
+                    }
+                    one => same(&self.text, one, read).map(|_| ()),
+                }
+            }),
+            data => same(made, data, read.root()).map(|_| ()),
+        };
+        assert!(same.is_ok(), "{}: {same:?}", shown());
+        Ok(())
     }
 }
 
+/// Why the reader refuses a text that is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unread {
+    /// The rules of its description go round in a circle before any byte, or
+    /// deeper than it goes.
+    TooDeep,
+    /// It has a number that no float is.
+    TooLarge,
+}
+
+/// Whether a word that was given is a number that no float is.
+fn is_too_large(data: &Put) -> bool {
+    match data {
+        Put::Word(word) => {
+            let has_digits = word.bytes().any(|byte| byte.is_ascii_digit());
+            has_digits && word.parse::<f64>().is_ok_and(f64::is_infinite)
+        }
+        Put::List(all) => all.iter().any(is_too_large),
+        Put::Map(all) => all.iter().any(|(_, one)| is_too_large(one)),
+        _ => false,
+    }
+}
+
+const TOO_LARGE: &str = "a number too large for a float";
 const NO_WAY: &str = "the description has no way to write it";
 const TOO_DEEP: &str = "its types nest too deep to be written";
 const TOO_MANY: &str = "there are too many ways to write it";
 
-/// Why the reference may refuse what the quick way writes.
-const GIVEN_UP: [&str; 2] = [NO_WAY, TOO_DEEP];
-
-/// What the two ways make of a value.
-#[derive(Debug)]
-enum Told {
-    /// The same text, or no text for the same reason.
-    Same(Result<Vec<u8>, String>),
-    /// Two texts that are worth it.
-    Another(Vec<u8>, Vec<u8>),
-    /// A text where the reference has given up. Where there are several in a
-    /// file, the next one may still be refused.
-    More(Result<Vec<u8>, String>),
+/// What is told of a file that is one text, which cannot be written.
+fn refused(why: &str) -> String {
+    format!("Given {{ path: \"\", why: \"{why}\" }}")
 }
 
-/// How many texts were asked for, how many were written, and how many of
-/// these are not those of the reference, or are none for it.
+/// How many values were given, how many were written, and how many of these
+/// texts no reader reads.
 #[derive(Clone, Copy, Debug, Default)]
 struct Count {
     all: usize,
     written: usize,
-    another: usize,
-    more: usize,
+    unread: usize,
 }
 
 impl Count {
-    fn add(&mut self, told: &Told) {
+    /// Adds a text that is refused, or how it is read again.
+    fn add(&mut self, read: Result<Result<(), Unread>, String>) {
         self.all += 1;
-        let made = match told {
-            Told::Same(made) | Told::More(made) => made.is_ok(),
-            Told::Another(..) => true,
-        };
-        self.written += usize::from(made);
-        self.another += usize::from(matches!(told, Told::Another(..)));
-        self.more += usize::from(matches!(told, Told::More(_)));
+        self.written += usize::from(read.is_ok());
+        self.unread += usize::from(matches!(read, Ok(Err(_))));
     }
 }
 
 /// Holds what is drawn, and that so many in a hundred are written: that is
 /// what says that something was held.
-fn held(
-    cases: u32,
-    choices: usize,
-    some: usize,
-    property: impl Fn(&mut Choices, &mut Count),
-) -> Count {
+fn held(cases: u32, choices: usize, some: usize, property: impl Fn(&mut Choices, &mut Count)) {
     let count = Cell::new(Count::default());
     drawn(cases, choices, |c| {
         let mut counted = count.get();
         property(c, &mut counted);
         count.set(counted);
     });
-    let Count { all, written, .. } = count.get();
-    assert!(100 * written >= some * all, "{written} of {all}");
-    count.get()
+    let count = count.get();
+    assert!(100 * count.written >= some * count.all, "{count:?}");
+    println!("{count:?}");
 }
 
 #[test]
@@ -167,24 +201,25 @@ fn the_quick_way_writes_what_the_reference_does() {
         let all = (0..c.below(5)).map(|_| one(c)).collect();
         Put::Map(vec![("lines".into(), Put::List(all))])
     };
-    // How many in a hundred are written, and how many of 150 may be written
-    // where the reference gives up: it is two in a hundred of one of them, and
-    // none of the others.
+    // How many in a hundred are written.
     type Drawn = fn(&mut Choices) -> Put;
-    let all: [(Library, Drawn, usize, usize); 4] = [
-        (known::json(), |c| values::value(c, 3), 90, 0),
-        (known::yaml(), |c| values::value(c, 3), 90, 10),
-        (settings::settings(), settings::drawn, 60, 0),
-        (known::lines(), lines, 40, 0),
+    let all: [(Library, Drawn, usize); 4] = [
+        (known::json(), |c| values::value(c, 3), 90),
+        (known::yaml(), |c| values::value(c, 3), 90),
+        (settings::settings(), settings::drawn, 60),
+        (known::lines(), lines, 40),
     ];
-    for (library, value, some, more) in &all {
+    for (library, value, some) in &all {
         let lowered = lowered(library);
         let both = Both::new(library, &lowered);
-        let count = held(150, 80, *some, |c, count| {
-            count.add(&both.told(&value(c)));
+        held(150, 80, *some, |c, count| {
+            let data = value(c);
+            let again = both.written(&data).map(|made| both.read(&data, &made));
+            // What the reader refuses holds a number that no float is.
+            let is_read = !matches!(again, Ok(Err(_)));
+            assert!(is_read || is_too_large(&data), "{data:?}: {again:?}");
+            count.add(again);
         });
-        let is_so = count.another == 0 && count.more <= *more;
-        assert!(is_so, "{}: {count:?}", library.roots[0].id);
     }
 }
 
@@ -194,7 +229,7 @@ fn the_quick_way_writes_what_the_reference_does() {
 #[test]
 #[tag(drawn)]
 fn any_description_is_written_as_the_reference_does() {
-    let count = held(150, 500, 35, |c, count| {
+    held(150, 500, 35, |c, count| {
         let (library, value): (_, fn(&mut Choices) -> Put) = match c.below(6) {
             0 => (known::json(), |c| grammars::value(c, 3)),
             1 => (known::yaml(), |c| grammars::value(c, 3)),
@@ -205,10 +240,25 @@ fn any_description_is_written_as_the_reference_does() {
             true => library,
             false => grammars::altered(c, &library),
         };
-        let has_names = library.roots[0].seq.iter().any(|attr| attr.id.is_some());
+        let some = library.roots[0].seq.iter().find(|attr| attr.id.is_some());
+        let is_many = some.is_some_and(|some| some.repeat.is_some());
+        let has_names = some.is_some();
         let value = |c: &mut Choices| match has_names {
             true => grammars::fields(c),
             false => value(c),
+        };
+        // What is given of a field that is repeated is read as a list.
+        let listed = |data: &Put| match data {
+            Put::Map(fields) if is_many => {
+                let mut fields = fields.clone();
+                fields[0].1 = match &fields[0].1 {
+                    Put::List(all) => Put::List(all.clone()),
+                    Put::Null => Put::List(Vec::new().into()),
+                    one => Put::List(vec![one.clone()].into()),
+                };
+                Put::Map(fields)
+            }
+            data => data.clone(),
         };
         let is_within = c.one_in(3);
         let library = match is_within {
@@ -221,19 +271,28 @@ fn any_description_is_written_as_the_reference_does() {
         };
         let both = Both::new(&library, &lowered);
         for _ in 0..4 {
-            let data = match is_within {
+            let (data, read) = match is_within {
                 true => {
-                    let one = |id: &str, value| (id.to_string(), value);
-                    Put::Map(vec![one("some", value(c)), one("last", value(c))])
+                    let [some, last] = [value(c), value(c)];
+                    let file =
+                        |some, last| Put::Map(vec![("some".into(), some), ("last".into(), last)]);
+                    let read = file(listed(&some), listed(&last));
+                    (file(some, last), read)
                 }
-                false => value(c),
+                false => {
+                    let data = value(c);
+                    let read = listed(&data);
+                    (data, read)
+                }
             };
-            count.add(&both.told(&data));
+            // What is drawn may read itself before it reads a byte: then the
+            // reader reads nothing with it, and says so. The values nest too
+            // little for that, and no number is too large.
+            let again = both.written(&data).map(|made| both.read(&read, &made));
+            assert_ne!(again, Ok(Err(Unread::TooLarge)));
+            count.add(again);
         }
     });
-    // Of 250 000 values, one in 20 000 was another text, and one in 400 was
-    // written where the reference gives up.
-    assert!(count.another <= 1 && count.more <= 10, "{count:?}");
 }
 
 /// An alternative that does not do leaves the others, whatever it goes
@@ -447,14 +506,9 @@ fn first_told(types: Vec<Type>, data: Put) -> String {
 /// written between quotes, here as where it is the whole file.
 #[test]
 fn a_text_in_a_file_that_is_none_is_written_both_ways() {
-    let mut library = known::yaml();
-    let text = std::mem::take(&mut library.roots[0]);
-    let text = What::Composite {
-        hash: library.define(text),
-        args: Vec::new(),
-        types: Vec::new(),
-    };
-    library.roots[0] = ty("file", vec![named("n", number("u1")), named("text", text)]);
+    let library = holding(known::yaml(), |text| {
+        vec![named("n", number("u1")), named("text", text)]
+    });
     let lowered = lowered(&library);
     let both = Both::new(&library, &lowered);
     let of = |name: &str| {
@@ -466,6 +520,26 @@ fn a_text_in_a_file_that_is_none_is_written_both_ways() {
     };
     assert_eq!(of("a").unwrap(), b"\x01a: []\n");
     assert_eq!(of("--- #").unwrap(), b"\x01'--- #': []\n");
+}
+
+/// A map is written the same whatever it is in: from some depth on, the
+/// reference writes the text alone.
+#[test]
+fn a_map_is_the_same_however_deep_it_is() {
+    let library = known::yaml();
+    let lowered = lowered(&library);
+    let both = Both::new(&library, &lowered);
+    let made = |deep: usize| {
+        let map = Put::Map(vec![("--- #".into(), Put::List(Vec::new().into()))]);
+        let data = (0..deep).fold(map, |one, _| Put::List(vec![one].into()));
+        both.made(&data)
+    };
+    for deep in [0, 1, 2, 40, 80, 120] {
+        let expected = format!("{}'--- #': []\n", "- ".repeat(deep));
+        assert_eq!(String::from_utf8(made(deep).unwrap()).unwrap(), expected);
+    }
+    let too_deep = made(700).unwrap_err();
+    assert!(too_deep.contains(TOO_DEEP), "{too_deep}");
 }
 
 /// Fields that are no type of their own: what one of them writes is not what
@@ -486,7 +560,9 @@ fn each_field_of_a_type_is_written_as_it_says() {
     let both = Both::new(&library, &lowered);
     let made = |some: &str| {
         let some = ("some".into(), Put::Str(some.into()));
-        both.made(&Put::Map(vec![("n".into(), Put::Int(1)), some]))
+        // Its bytes are no text for who reads them.
+        let made = both.written(&Put::Map(vec![("n".into(), Put::Int(1)), some]));
+        made.map(|made| made.written.bytes)
     };
     assert_eq!(made("abc").unwrap(), b"\x01<abc>");
     assert_eq!(made("-").unwrap(), b"\x01<->");
@@ -494,10 +570,12 @@ fn each_field_of_a_type_is_written_as_it_says() {
     assert!(why.contains("path: \"some\""), "{why}");
 }
 
-/// Lists in one another, each a few types and choices further in.
+/// Lists in one another, each a few types and choices further in: both ways
+/// stop where the reference has no more room, and the quick one leaves the
+/// last ones before that to it.
 #[test]
 fn lists_in_one_another_are_refused_where_the_reference_has_no_room() {
-    let made = |types: usize, choices: usize, lists: usize| {
+    let written = |types: usize, choices: usize, most: usize| {
         let list = Attr {
             means: Some(Meaning::List),
             ..Attr::new(user("list"))
@@ -515,20 +593,27 @@ fn lists_in_one_another_are_refused_where_the_reference_has_no_room() {
             ..ty("whole", vec![Attr::new(user("value"))])
         });
         let lowered = lowered(&library);
+        let both = Both::new(&library, &lowered);
         // Long, so that it is not what is tried that is too much.
         let word = "abc".repeat(1_000);
-        let expected = format!("{}{word}{}", "(".repeat(lists), ")".repeat(lists));
-        let one = |data, _| Put::List(vec![data].into());
-        let data = (0..lists).fold(Put::Str(word), one);
-        let made = Both::new(&library, &lowered).made(&data);
-        made.map(|bytes| bytes == expected.as_bytes())
+        let is_written = |lists: &usize| {
+            let one = |data, _| Put::List(vec![data].into());
+            let made = both.made_deep(&(0..*lists).fold(Put::Str(word.clone()), one));
+            let expected = format!("{}{word}{}", "(".repeat(*lists), ")".repeat(*lists));
+            match &made {
+                Ok(bytes) => assert_eq!(*bytes, expected.as_bytes()),
+                Err(why) => assert_eq!(*why, refused(TOO_DEEP)),
+            }
+            made.is_ok()
+        };
+        let all: Vec<usize> = (1..=most).filter(is_written).collect();
+        // Those that are written are the first ones.
+        assert_eq!(all, (1..=all.len()).collect::<Vec<_>>());
+        all.len()
     };
-    let refused = Err(format!("Given {{ path: \"\", why: \"{TOO_DEEP}\" }}"));
     // A hundred types for each list, or ten with thirty choices in each.
-    assert_eq!(made(100, 0, 15), Ok(true));
-    assert_eq!(made(100, 0, 30), refused);
-    assert_eq!(made(10, 30, 15), Ok(true));
-    assert_eq!(made(10, 30, 60), refused);
+    assert_eq!(written(100, 0, 24), 19);
+    assert_eq!(written(10, 30, 40), 23);
 }
 
 /// A composite is given a type, with what that type is handed, and is handed
@@ -597,6 +682,35 @@ fn chain(count: usize, of: fn(Attr) -> Vec<Attr>, last: Attr) -> Vec<Type> {
     types.chain([last]).collect()
 }
 
+/// A text that starts with the first of these types.
+fn first_of(types: Vec<Type>, after: Vec<Attr>) -> Library {
+    let first = Attr::new(user("t0"));
+    Library::alone(Type {
+        types,
+        ..ty("whole", [vec![first], after].concat())
+    })
+}
+
+/// Two ways for one piece, which are the same.
+fn either(one: Attr) -> Vec<Attr> {
+    vec![choice(vec![one.clone(), one])]
+}
+
+fn twice(one: Attr) -> Vec<Attr> {
+    vec![one.clone(), one]
+}
+
+/// What both ways make of `abc`.
+fn abc(library: &Library) -> Result<String, String> {
+    text_of(library, "abc")
+}
+
+fn text_of(library: &Library, text: &str) -> Result<String, String> {
+    let lowered = lowered(library);
+    let made = Both::new(library, &lowered).made_deep(&Put::Str(text.into()));
+    made.map(|bytes| String::from_utf8(bytes).unwrap())
+}
+
 /// What a description may ask for without end has an end.
 #[test]
 fn a_description_that_asks_for_too_much_is_refused() {
@@ -606,33 +720,12 @@ fn a_description_that_asks_for_too_much_is_refused() {
             ..ty(id, seq)
         })
     };
-    let first = || Attr::new(user("t0"));
-    let alone = |count| {
-        of(
-            "alone",
-            vec![first()],
-            chain(count, |one| vec![one], word()),
-        )
-    };
-    let either = |one: Attr| vec![choice(vec![one.clone(), one])];
-    let twice = |one: Attr| vec![one.clone(), one];
     let spaces = |repeat, min| {
         let one = Attr {
             repeat: Some(repeat),
             ..literal(&" ".repeat(min))
         };
         of("spaces", vec![one, word()], Vec::new())
-    };
-    // Choices in one another, in types that are too.
-    let within = |types, choices| {
-        let one = |one: Attr| (0..choices).fold(one, |one, _| choice(vec![one]));
-        let types = chain(types, |attr| vec![attr], word());
-        let types = types.into_iter().map(|mut ty| {
-            let attr = ty.seq.remove(0);
-            ty.seq.push(one(attr));
-            ty
-        });
-        of("within", vec![first()], types.collect())
     };
     // A type that is itself before anything is read, or after letters.
     let circle = |all: Vec<Attr>| {
@@ -644,35 +737,22 @@ fn a_description_that_asks_for_too_much_is_refused() {
         )
     };
     let itself = || Attr::new(user("circle"));
+    let space = |long| choice(vec![literal(&" ".repeat(long))]);
     let all = [
-        (alone(500), Ok("abc")),
-        (alone(1_200), Ok("abc")),
-        (alone(2_100), Err(TOO_DEEP)),
-        (within(250, 30), Ok("abc")),
-        (within(2_000, 2), Ok("abc")),
-        (within(990, 30), Err(TOO_DEEP)),
         (circle(vec![letters(1), itself()]), Ok("abc")),
         (circle(vec![itself(), letters(1)]), Err(TOO_DEEP)),
         // Two ways for each of a hundred types, or twice what each is.
         (
-            of("either", vec![first()], chain(100, either, word())),
+            first_of(chain(100, either, word()), Vec::new()),
             Err(TOO_MANY),
         ),
         (
-            of(
-                "twice",
-                vec![first(), word()],
-                chain(100, twice, choice(vec![literal(" ")])),
-            ),
+            first_of(chain(100, twice, space(1)), vec![word()]),
             Err(TOO_MANY),
         ),
         // The same of what is too long to be copied where it is named.
         (
-            of(
-                "twice",
-                vec![first(), word()],
-                chain(40, twice, choice(vec![literal(&" ".repeat(100))])),
-            ),
+            first_of(chain(40, twice, space(100)), vec![word()]),
             Err(TOO_MANY),
         ),
         (spaces(Repeat::Times(expr("3")), 1), Ok("   abc")),
@@ -690,14 +770,440 @@ fn a_description_that_asks_for_too_much_is_refused() {
         ),
     ];
     for (library, expected) in &all {
-        let lowered = lowered(library);
-        let made = Both::new(library, &lowered).made(&Put::Str("abc".into()));
-        let made = made.map(|bytes| String::from_utf8(bytes).unwrap());
-        let expected = expected.map(str::to_string);
-        let refused = |why| format!("Given {{ path: \"\", why: \"{why}\" }}");
-        let expected = expected.map_err(refused);
-        assert_eq!(made, expected, "{}", library.roots[0].id);
+        let expected = expected.map(str::to_string).map_err(refused);
+        assert_eq!(abc(library), expected, "{}", library.roots[0].id);
     }
+}
+
+/// How deep the types and the choices of a text may be. The reference stops
+/// there; past a thousand types there is no quick way, and it is alone.
+#[test]
+fn types_and_choices_nest_as_deep_as_the_reference_goes() {
+    // Choices in one another, in types that are too.
+    let within = |types, choices| {
+        let one = |one: Attr| (0..choices).fold(one, |one, _| choice(vec![one]));
+        let types = chain(types, |attr| vec![attr], word());
+        let types = types.into_iter().map(|mut ty| {
+            let attr = ty.seq.remove(0);
+            ty.seq.push(one(attr));
+            ty
+        });
+        first_of(types.collect(), Vec::new())
+    };
+    let is_written = |library: &Library| match abc(library) {
+        Ok(text) => text == "abc",
+        Err(why) if why == refused(TOO_DEEP) => false,
+        Err(why) => panic!("{why}"),
+    };
+    // The quick way has a thousand types at the most.
+    let types = [998, 999, 2_046, 2_047].map(|types| is_written(&within(types, 0)));
+    assert_eq!(types, [true, true, true, false]);
+    // Pieces, of which it has as many as the reference has levels.
+    let levels = [254, 255].map(|types| is_written(&within(types, 31)));
+    assert_eq!(levels, [true, false]);
+}
+
+/// What the reference tries for nothing counts as what it writes: an
+/// alternative that takes no text, and one that is longer. The quick way
+/// tries neither.
+#[test]
+fn what_is_tried_for_nothing_is_refused_where_there_is_too_much() {
+    let is = Attr {
+        means: Some(Meaning::Is(Constant::Bool(true))),
+        ..literal("yes")
+    };
+    let of = |types: Vec<Type>, all: Vec<Attr>| {
+        Library::alone(Type {
+            types,
+            ..ty("whole", vec![choice(all)])
+        })
+    };
+    let before = |types| of(types, vec![Attr::new(user("t0")), word()]);
+    let behind = |types| of(types, vec![word(), Attr::new(user("t0"))]);
+    let after = |types: Vec<Type>| {
+        let all = vec![word(), Attr::new(user("long"))];
+        let long = vec![literal("<<"), Attr::new(user("t0")), literal(">>")];
+        of([types, vec![ty("long", long)]].concat(), all)
+    };
+    // It comes before one that may be the shortest, since it may write a
+    // part of the text as less.
+    let between = |types: Vec<Type>| {
+        let less = Attr {
+            means: Some(Meaning::Is(Constant::Str("aaa".into()))),
+            ..literal("%")
+        };
+        let part = many(choice(vec![Attr::new(letters(1).what), less]));
+        let own = vec![
+            ty("long", vec![literal("<"), Attr::new(user("t0"))]),
+            ty("less", vec![literal("("), text(part), literal(")")]),
+        ];
+        let all = ["long", "less"].map(|id| Attr::new(user(id)));
+        of([types, own].concat(), [vec![word()], all.into()].concat())
+    };
+    let written = |expected: &str, library: &dyn Fn(usize) -> Library| {
+        let is_written = |count: &usize| match abc(&library(*count)) {
+            Ok(text) => {
+                assert_eq!(text, expected);
+                true
+            }
+            Err(why) if why == refused(TOO_MANY) => false,
+            Err(why) => panic!("{why}"),
+        };
+        let all: Vec<usize> = (1..=20).filter(is_written).collect();
+        assert_eq!(all, (1..=all.len()).collect::<Vec<_>>());
+        all.len()
+    };
+    let is = |count| chain(count, either, is.clone());
+    assert_eq!(written("abc", &|count| before(is(count))), 15);
+    assert_eq!(written("abc", &|count| behind(is(count))), 15);
+    let words = |count| chain(count, either, word());
+    assert_eq!(written("abc", &|count| after(words(count))), 15);
+    assert_eq!(written("abc", &|count| between(words(count))), 15);
+}
+
+/// Each length that is guessed is counted by what it asks for.
+#[test]
+fn a_length_may_be_guessed_up_to_what_its_guesses_ask_for() {
+    let text = "abc".repeat(300);
+    let written = |long: usize| {
+        let mut library = indented(&long.to_string(), "next.length == n");
+        let spaces = literal(&" ".repeat(1_000));
+        let line = [vec![spaces; long / 1_000], vec![word()]].concat();
+        let types = &mut library.roots[0].types;
+        types[0].seq[1] = choice(vec![Attr {
+            cond: Some(expr("next.length == n")),
+            ..Attr::new(user("line"))
+        }]);
+        types.push(ty("line", line));
+        match text_of(&library, &text) {
+            Ok(is) => {
+                assert!(is == " ".repeat(long) + &text);
+                true
+            }
+            Err(why) => {
+                assert_eq!(why, refused(TOO_MANY));
+                false
+            }
+        }
+    };
+    assert!(written(80_000));
+    assert!(!written(100_000));
+}
+
+/// The reference looks at so many pieces of what follows, and so deep, and
+/// takes what is not known then for a doubt: it goes on with another
+/// alternative, if there is one.
+#[test]
+fn what_is_not_known_ahead_is_a_doubt_both_ways() {
+    let not = |types: Vec<Type>| {
+        let first = What::Text(Text::Not(Box::new(user("t0"))));
+        let quoted = vec![literal("'"), word(), literal("'")];
+        let all = vec![Attr::new(user("quoted")), Attr::new(user("first"))];
+        let own = [
+            ty("first", vec![Attr::new(first), word()]),
+            ty("quoted", quoted),
+        ];
+        Library::alone(Type {
+            types: [types, own.to_vec()].concat(),
+            ..ty("whole", vec![choice(all)])
+        })
+    };
+    let known = |library: &dyn Fn(usize) -> Library, counts: Vec<usize>| {
+        let is_known = |count: &usize| match &abc(&library(*count)).unwrap()[..] {
+            "abc" => true,
+            "'abc'" => false,
+            text => panic!("{text}"),
+        };
+        counts.into_iter().filter(is_known).last()
+    };
+    let deep = |count| not(chain(count, |one| vec![one], literal("-")));
+    assert_eq!(known(&deep, (55..=75).collect()), Some(63));
+    let many = |count| not(chain(count, either, literal("-")));
+    assert_eq!(known(&many, (1..=20).collect()), Some(12));
+}
+
+/// The same, one piece after the other: some are seen at once not to be there,
+/// and the last that may be looked at is among those that are not.
+#[test]
+fn the_last_piece_that_is_looked_at_ahead_is_the_same_both_ways() {
+    let run = |set: &[u8]| {
+        Attr::new(What::Text(Text::Run {
+            set: ByteSet::of(set),
+            min: 0,
+            max: None,
+        }))
+    };
+    let made = |count: usize, last: &Attr| {
+        let mark = |at: usize| literal(["-", "+", "*", "/"][at % 4]);
+        let marks = many(Attr::new(user("mark")));
+        let not = Attr::new(What::Text(Text::Not(Box::new(user("marks")))));
+        let last = vec![last.clone()];
+        let all = [vec![marks; 70], vec![run(b"="); 400], last];
+        let types = vec![
+            ty("mark", vec![choice((0..count).map(mark).collect())]),
+            ty("marks", all.concat()),
+            ty("first", vec![not, word()]),
+            ty("quoted", vec![literal("'"), word(), literal("'")]),
+        ];
+        let all = ["quoted", "first"].map(|id| Attr::new(user(id)));
+        let whole = ty("whole", vec![choice(all.into())]);
+        abc(&Library::alone(Type { types, ..whole })).unwrap()
+    };
+    // It is not there: its first byte says so, or it is gone into.
+    for last in [Attr::new(user("mark")), literal("a-")] {
+        let all: Vec<String> = (255..290).map(|count| made(count, &last)).collect();
+        assert_eq!(all[0], "abc");
+        assert_eq!(all[34], "'abc'");
+    }
+}
+
+/// What the reference sees at once may take the quick way more than it may
+/// look at. That is no doubt, and the text is not written with one.
+#[test]
+fn what_the_quick_way_does_not_see_is_left_to_the_reference() {
+    // It is none where the first alternative is, whatever the other one is.
+    let null = |attr| Attr {
+        means: Some(Meaning::Is(Constant::Null)),
+        ..attr
+    };
+    let some = Attr::new(What::Text(Text::Run {
+        set: ByteSet::of(b"x"),
+        min: 0,
+        max: None,
+    }));
+    let maybe = choice([vec![null(some)], vec![Attr::new(user("t0")); 10]].concat());
+    let after = |before: &[Attr]| {
+        let rest = [Attr::new(user("rest"))];
+        ty("none", [before, &rest].concat())
+    };
+    let letter = Attr::new(What::Text(Text::Run {
+        set: ByteSet::span(b'a', b'z'),
+        min: 1,
+        max: Some(1),
+    }));
+    let not = || Attr::new(What::Text(Text::Not(Box::new(user("none")))));
+    let made = |none: Type, all: &[&str], first: Vec<Attr>, text: &str| {
+        let quoted = vec![literal("''"), word(), literal("''")];
+        let rest = ty("rest", vec![maybe.clone(), literal("z")]);
+        let own = vec![rest, none, ty("first", first), ty("quoted", quoted)];
+        let all = all.iter().map(|id| Attr::new(user(id)));
+        // There are many others, so that as much may be looked at.
+        let items = many(Attr::new(user("item")));
+        let items = vec![choice(all.collect()), literal("="), items];
+        let more = vec![ty("item", vec![word(), literal(";")]), ty("items", items)];
+        let whole = Attr {
+            means: Some(Meaning::List),
+            ..Attr::new(user("items"))
+        };
+        let library = Library::alone(Type {
+            types: [chain(10, either, null(literal("-"))), own, more].concat(),
+            ..ty("whole", vec![whole])
+        });
+        let lowered = lowered(&library);
+        let of = |text: &str| Put::Str(text.into());
+        let all = [vec![of(text)], vec![of("b"); 1_000]].concat();
+        let made = Both::new(&library, &lowered).made_deep(&Put::List(all.into()));
+        let made = String::from_utf8(made.unwrap()).unwrap();
+        made.split_once('=').unwrap().0.to_string()
+    };
+    // As the bytes come, and once more of them are there.
+    let all = ["quoted", "first"];
+    let first = made(after(&[]), &all, vec![not(), word()], "a");
+    assert_eq!(first, "a");
+    let first = vec![not(), literal("a"), word(), literal(".")];
+    let first = made(after(&[literal("aa")]), &all, first, "a");
+    assert_eq!(first, "aa.");
+    // Where the bytes are there already: an alternative that comes first.
+    let all = ["none", "quoted", "first"];
+    let first = made(after(&[letter]), &all, vec![word()], "ab");
+    assert_eq!(first, "ab");
+}
+
+/// A number that goes against something before it is written in another way,
+/// though the quick way sees it once the number is over.
+#[test]
+fn a_number_that_goes_against_what_was_before_is_written_another_way() {
+    let number = || Attr {
+        means: Some(Meaning::Number { base: 10 }),
+        ..Attr::new(What::Text(Text::Run {
+            set: ByteSet::span(b'0', b'9'),
+            min: 1,
+            max: None,
+        }))
+    };
+    // A list is written in the first way that does, not in the shortest.
+    let list = |id: &str| Attr {
+        means: Some(Meaning::List),
+        ..Attr::new(user(id))
+    };
+    let not = Attr::new(What::Text(Text::Not(Box::new(literal("-----1").what))));
+    let library = Library::alone(Type {
+        types: vec![
+            ty(
+                "first",
+                vec![literal("("), not, literal("-----"), number(), literal(")")],
+            ),
+            ty("second", vec![literal("<"), number(), literal(">")]),
+        ],
+        ..ty("whole", vec![choice(vec![list("first"), list("second")])])
+    });
+    let lowered = lowered(&library);
+    let made = |value: &str| {
+        let made =
+            Both::new(&library, &lowered).made(&Put::List(vec![Put::Word(value.into())].into()));
+        String::from_utf8(made.unwrap()).unwrap()
+    };
+    assert_eq!(made("0023"), "(-----23)");
+    assert_eq!(made("0012"), "(-----0012)");
+}
+
+/// What rests on what follows is looked at again with each piece more, and
+/// all of that counts: before a text, once it has begun, and in it.
+#[test]
+fn what_is_looked_at_ahead_is_refused_where_there_is_too_much() {
+    let one = || {
+        Attr::new(What::Text(Text::Run {
+            set: ByteSet::span(b'a', b'z'),
+            min: 1,
+            max: Some(1),
+        }))
+    };
+    // Letters up to a mark, which is not there.
+    let not = || Attr::new(What::Text(Text::Not(Box::new(user("marked")))));
+    let marked = vec![many(Attr::new(user("letter"))), literal("!")];
+    let not_read = Attr::new(What::Text(Text::Not(Box::new(user("run")))));
+    let letters = "bcdefghijk".repeat(20) + "a";
+    let letters = letters.chars().map(|one| literal(&one.to_string()));
+    let letters = letters.collect();
+    let types = vec![
+        ty("marked", marked),
+        ty("letter", vec![choice(letters)]),
+        ty("part", vec![not(), one()]),
+        ty("read", vec![not_read, one()]),
+        ty("run", vec![many(one()), literal("!")]),
+        ty("wrong", vec![one(), literal("-")]),
+        ty("longer", vec![literal("("), word(), literal(")")]),
+    ];
+    let of = |part| text(many(choice(vec![part])));
+    let made = |seq: &[Attr], count: usize| {
+        let library = Library::alone(Type {
+            types: types.clone(),
+            ..ty("whole", seq.to_vec())
+        });
+        let lowered = lowered(&library);
+        let data = Put::Str("a".repeat(count));
+        let made = Both::new(&library, &lowered).made_deep(&data);
+        made.map(|bytes| bytes.len())
+    };
+    let before = [vec![not(); 200], vec![of(one())]].concat();
+    assert_eq!(made(&before, 5), Ok(5));
+    assert_eq!(made(&before, 30), Err(refused(TOO_MANY)));
+    let begun = [vec![not(); 200], vec![literal("a"), of(one())]].concat();
+    assert_eq!(made(&begun, 5), Ok(6));
+    assert_eq!(made(&begun, 30), Err(refused(TOO_MANY)));
+    let within = [of(Attr::new(user("part")))];
+    assert_eq!(made(&within, 20), Ok(20));
+    assert_eq!(made(&within, 60), Err(refused(TOO_MANY)));
+    // A letter is one piece there: each of them is looked at with each byte.
+    let part = || Attr::new(user("read"));
+    assert_eq!(made(&[of(part())], 100), Ok(100));
+    assert_eq!(made(&[of(part())], 500), Err(refused(TOO_MANY)));
+    let wrong = |count| vec![Attr::new(user("wrong")); count];
+    let within = |count| [text(many(choice([wrong(count), vec![part()]].concat())))];
+    assert_eq!(made(&within(10), 30), Ok(30));
+    assert_eq!(made(&within(10), 150), Err(refused(TOO_MANY)));
+    // As often as there are ways to write a letter, of which one does.
+    let wrong = [vec![Attr::new(user("wrong")); 60], vec![one()]].concat();
+    let ways = [vec![not(); 5], vec![text(many(choice(wrong)))]].concat();
+    assert_eq!(made(&ways, 5), Ok(5));
+    assert_eq!(made(&ways, 50), Err(refused(TOO_MANY)));
+    // And for each alternative that would be longer.
+    let longer = |count| [vec![word()], vec![Attr::new(user("longer")); count]].concat();
+    let left = |count| [vec![not(); 200], vec![choice(longer(count))]].concat();
+    assert_eq!(made(&left(5), 1), Ok(1));
+    assert_eq!(made(&left(80), 1), Err(refused(TOO_MANY)));
+}
+
+/// Lengths that are guessed are counted by what each asks for: a condition
+/// that has to be worked out is given that many bytes.
+#[test]
+fn lengths_are_guessed_for_no_longer_than_the_values_allow() {
+    let made = |by: &str| {
+        let mut library = indented(by, "(next.length > n + 10 ? 1 : 0) == 1");
+        let whole = &mut library.roots[0];
+        let block = whole.seq.remove(0);
+        whole.types.push(ty("line", vec![block, literal(";")]));
+        whole.seq.push(Attr {
+            means: Some(Meaning::List),
+            ..many(Attr::new(user("line")))
+        });
+        let lowered = lowered(&library);
+        let words = vec![Put::Str("abc".into()); 1_000];
+        Both::new(&library, &lowered).made(&Put::List(words.into()))
+    };
+    let why = made("0x4000_0000_0000").unwrap_err();
+    assert!(why.contains(TOO_MANY), "{why}");
+}
+
+/// A character is one number, and a number holds no value: each unit of a
+/// text is a piece of its own, and not one that holds others.
+#[test]
+fn a_number_that_holds_characters_is_no_description() {
+    let means = |attr: Attr, meaning| Attr {
+        means: Some(meaning),
+        ..attr
+    };
+    let digits = Attr::new(What::Text(Text::Run {
+        set: ByteSet::span(b'0', b'9'),
+        min: 1,
+        max: None,
+    }));
+    let number = |attr| means(attr, Meaning::Number { base: 10 });
+    let character = |one| means(choice(vec![number(one)]), Meaning::Char);
+    let refused = |library: &Library| match lower(library) {
+        Ok(_) => Vec::new(),
+        Err(all) => all.into_iter().map(|one| one.construct).collect(),
+    };
+    // Each number is a type, or is said where it stands.
+    let types = |count: usize| {
+        let one = |at: usize| character(Attr::new(user(&format!("t{at}"))));
+        let last = ty(&format!("t{}", count - 1), vec![digits.clone()]);
+        let held = (1..count).map(|at| {
+            let next = many(choice(vec![one(at)]));
+            ty(&format!("t{}", at - 1), vec![next])
+        });
+        Library::alone(Type {
+            types: held.chain([last]).collect(),
+            ..ty("whole", vec![text(many(choice(vec![one(0)])))])
+        })
+    };
+    let alone = |count: usize| {
+        let held = |one, _| character(many(choice(vec![one])));
+        let one = (1..count).fold(character(digits.clone()), held);
+        Library::alone(ty("whole", vec![text(many(choice(vec![one])))]))
+    };
+    assert_eq!(refused(&types(1)), [""; 0]);
+    assert_eq!(refused(&alone(1)), [""; 0]);
+    for count in [2, 3, 4] {
+        let held = vec!["text/value inside a constant or a number"; count - 1];
+        assert_eq!(refused(&types(count)), held);
+        assert_eq!(
+            refused(&alone(count)),
+            ["text/alternative that is repeated"]
+        );
+    }
+}
+
+/// A description with a field that is another one.
+fn holding(mut library: Library, fields: impl Fn(What) -> Vec<Attr>) -> Library {
+    let text = std::mem::take(&mut library.roots[0]);
+    let text = What::Composite {
+        hash: library.define(text),
+        args: Vec::new(),
+        types: Vec::new(),
+    };
+    library.roots[0] = ty("whole", fields(text));
+    library
 }
 
 fn letters(min: u64) -> Attr {

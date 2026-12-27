@@ -765,8 +765,7 @@ impl<'a> Writer<'a> {
 
     /// The same, whose texts are all written piece by piece, with each way
     /// tried in turn: those that are a file, and those within one. That is
-    /// the reference: the quicker way that is taken first gives the same text,
-    /// or, for one in many, another one that is worth the same.
+    /// the reference: the quicker way that is taken first gives the same text.
     pub fn trying_all(self) -> Writer<'a> {
         let texts = text::of_text(self.library).map(|types| Arc::new(types.printed()));
         Writer {
