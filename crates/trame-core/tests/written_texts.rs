@@ -82,7 +82,12 @@ impl<'a> Both<'a> {
     fn made(&self, data: &Put) -> Result<Vec<u8>, String> {
         match self.told(data) {
             Told::Same(made) => made,
-            told => panic!("{data:?}: {told:?}"),
+            Told::Another(quick, reference) => panic!(
+                "{data:?}: `{}`, where the reference gives `{}`",
+                quick.escape_ascii(),
+                reference.escape_ascii()
+            ),
+            Told::More(quick) => panic!("{data:?}: {quick:?}, where the reference gives up"),
         }
     }
 }
@@ -231,10 +236,11 @@ fn any_description_is_written_as_the_reference_does() {
     assert!(count.another <= 1 && count.more <= 10, "{count:?}");
 }
 
-/// Where the reference gives up a way for one that is of no use in it: the
-/// value is no `-yes`, but its first byte is one that may not stand there.
+/// An alternative that does not do leaves the others, whatever it goes
+/// against: the first byte of `-yes` is one that may not stand there, and the
+/// value is no `-yes`.
 #[test]
-fn a_way_is_not_given_up_for_one_that_is_of_no_use_in_it() {
+fn an_alternative_goes_against_what_was_before_for_itself_alone() {
     let is = |bytes, is| Attr {
         means: Some(Meaning::Is(Constant::Bool(is))),
         ..literal(bytes)
@@ -250,14 +256,27 @@ fn a_way_is_not_given_up_for_one_that_is_of_no_use_in_it() {
     });
     let one = || Attr::new(user("one"));
     let next = Attr::new(What::Text(Text::Ahead(Box::new(letter))));
+    let after = |last: Attr| {
+        let all = many(Attr::new(user("yes")));
+        vec![literal("["), next.clone(), all, last, literal("]")]
+    };
     let types = vec![
         ty(
             "one",
             vec![choice(vec![Attr::new(user("yes")), is("no", false)])],
         ),
         ty("yes", vec![literal("-"), is("yes", true)]),
-        ty("first", vec![literal("("), next, one(), literal(")")]),
+        ty(
+            "first",
+            vec![literal("("), next.clone(), one(), literal(")")],
+        ),
         ty("second", vec![literal("<"), one(), literal(">")]),
+        // An element of a repetition: it is none when it does not take the
+        // value where nothing is before it.
+        ty("no_after", after(is("no", false))),
+        // It is one that does not do when it takes it, and what comes after
+        // the repetition does not take it in its place.
+        ty("yes_after", after(is("yes", true))),
     ];
     let told = |all: &[&str], given: bool| {
         let library = Library::alone(Type {
@@ -269,22 +288,163 @@ fn a_way_is_not_given_up_for_one_that_is_of_no_use_in_it() {
         });
         let lowered = lowered(&library);
         let data = Put::List(vec![Put::Bool(given)].into());
-        let shown = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-        match Both::new(&library, &lowered).told(&data) {
-            Told::Same(made) => format!("{:?}", made.map(shown)),
-            Told::Another(quick, reference) => {
-                format!("{}, not {}", shown(quick), shown(reference))
-            }
-            Told::More(made) => format!("{:?} alone", made.map(shown)),
-        }
+        let made = Both::new(&library, &lowered).made(&data);
+        made.map(|bytes| String::from_utf8(bytes).unwrap())
     };
-    assert_eq!(told(&["first", "second"], false), "(no), not <no>");
-    assert_eq!(told(&["first"], false), "Ok(\"(no)\") alone");
-    assert_eq!(told(&["first", "second"], true), "Ok(\"<-yes>\")");
+    assert_eq!(told(&["first", "second"], false).unwrap(), "(no)");
+    assert_eq!(told(&["first"], false).unwrap(), "(no)");
+    assert_eq!(told(&["first", "second"], true).unwrap(), "<-yes>");
+    let path = format!("Given {{ path: \"[0]\", why: \"{NO_WAY}\" }}");
+    assert_eq!(told(&["first"], true), Err(path));
+    assert_eq!(told(&["no_after", "second"], false).unwrap(), "[no]");
+    assert_eq!(told(&["yes_after", "second"], true).unwrap(), "<-yes>");
+    assert!(told(&["yes_after"], true).unwrap_err().contains(NO_WAY));
+}
+
+/// The same for a length that is guessed: a word may not stand where a space
+/// is to be, and it does after two of them.
+#[test]
+fn a_length_goes_against_what_was_before_for_itself_alone() {
+    let ahead = |what| Attr::new(What::Text(Text::Ahead(Box::new(what))));
+    let mut library = indented("4", "true");
+    let block = &mut library.roots[0].types[0];
+    let spaces = Attr {
+        repeat: Some(Repeat::Times(expr("next.length"))),
+        ..literal(" ")
+    };
+    block.seq.insert(1, spaces);
+    // That a space is to be there is asked for by a choice.
+    let whole = &mut library.roots[0];
+    let block = whole.seq.remove(0);
+    whole
+        .types
+        .push(ty("first", vec![ahead(literal(" ").what), block]));
+    whole.seq.push(choice(vec![Attr::new(user("first"))]));
+    let lowered = lowered(&library);
+    let made = Both::new(&library, &lowered).made(&Put::Str("abc".into()));
+    assert_eq!(made.unwrap(), b"  abc");
+}
+
+/// When no alternative does, the last choice that one goes against is the
+/// one that is made otherwise: the first is left as it was.
+#[test]
+fn the_last_choice_that_is_gone_against_is_made_otherwise() {
+    // After it, there is none of what could be repeated.
+    let then = |id: &str, first: &[u8], more| {
+        let first = What::Text(Text::Run {
+            set: ByteSet::of(first),
+            min: 1,
+            max: Some(1),
+        });
+        ty(id, vec![Attr::new(first), many(literal(more))])
+    };
+    let is = |bytes| Attr {
+        means: Some(Meaning::Is(Constant::Bool(true))),
+        ..literal(bytes)
+    };
+    let either = |first: &str, other| choice(vec![Attr::new(user(first)), literal(other)]);
+    let library = Library::alone(Type {
+        types: vec![then("one", b"a", "cx"), then("two", b"c", "y")],
+        ..ty(
+            "whole",
+            vec![
+                either("one", "b"),
+                either("two", "d"),
+                choice(vec![is("x"), is("y")]),
+            ],
+        )
+    });
+    let lowered = lowered(&library);
+    let made = Both::new(&library, &lowered).made(&Put::Bool(true));
+    assert_eq!(made.unwrap(), b"adx");
+}
+
+/// What went wrong after one length that is guessed, or in one way to write a
+/// number, may do after the next, though it stands at the same place.
+#[test]
+fn what_went_wrong_after_one_guess_may_do_after_the_next() {
+    let not = |what: Attr| Attr::new(What::Text(Text::Not(Box::new(what.what))));
+    let ahead = |what: Attr| Attr::new(What::Text(Text::Ahead(Box::new(what.what))));
+    let spaces = Attr {
+        repeat: Some(Repeat::Times(expr("next.length"))),
+        ..literal(" ")
+    };
+    // Neither does where the word is not indented.
+    let either = choice(vec![not(literal("a")), ahead(literal("   "))]);
+    let block = vec![named("next", ahead(blank())), either, spaces, word()];
+    let block = ty("block", block);
+    assert_eq!(first_told(vec![block], Put::Str("abc".into())), "  abc");
+    // Neither does where the number has no sign.
+    let digits = Attr::new(What::Text(Text::Run {
+        set: ByteSet::of(b"+0123456789"),
+        min: 1,
+        max: None,
+    }));
+    let either = choice(vec![not(literal("5")), ahead(literal("++"))]);
+    let number = Attr {
+        means: Some(Meaning::Number { base: 10 }),
+        ..Attr::new(user("digits"))
+    };
+    let types = vec![
+        ty("block", vec![number]),
+        ty("digits", vec![either, digits]),
+    ];
+    assert_eq!(first_told(types, Put::Word("+5".into())), "+5");
+}
+
+/// What tells that a length was wrong may come after the type that guesses.
+#[test]
+fn a_length_that_went_wrong_is_not_guessed_again() {
+    let next = Attr::new(What::Text(Text::Ahead(Box::new(blank().what))));
+    let types = vec![
+        ty(
+            "block",
+            vec![Attr::new(user("peek")), literal("  "), word()],
+        ),
+        ty("peek", vec![named("next", next)]),
+    ];
+    assert_eq!(first_told(types, Put::Str("abc".into())), "  abc");
+}
+
+/// Where the same bytes go against two choices, the one that asked first is
+/// made otherwise.
+#[test]
+fn what_is_asked_for_first_is_told_first() {
+    let not = |bytes| Attr::new(What::Text(Text::Not(Box::new(literal(bytes).what))));
+    let either = |one, other| choice(vec![Attr::new(user(one)), Attr::new(user(other))]);
+    let types = vec![
+        ty(
+            "block",
+            vec![
+                either("one", "one_too"),
+                either("two", "two_too"),
+                literal("x"),
+                word(),
+            ],
+        ),
+        ty("one", vec![literal("a"), not("cx")]),
+        ty("one_too", vec![literal("b"), not("y")]),
+        ty("two", vec![literal("c"), not("x")]),
+        ty("two_too", vec![literal("d"), not("y")]),
+    ];
+    assert_eq!(first_told(types, Put::Str("e".into())), "bdxe");
+}
+
+/// What both ways write by the first of these types.
+#[track_caller]
+fn first_told(types: Vec<Type>, data: Put) -> String {
+    let first = Attr::new(user(&types[0].id));
+    let library = Library::alone(Type {
+        types,
+        ..ty("whole", vec![first])
+    });
+    let lowered = lowered(&library);
+    let made = Both::new(&library, &lowered).made(&data);
+    String::from_utf8(made.unwrap()).unwrap()
 }
 
 /// A name that starts as a document does and has the mark of a comment is
-/// one that the reference gives up, here as where it is the whole file.
+/// written between quotes, here as where it is the whole file.
 #[test]
 fn a_text_in_a_file_that_is_none_is_written_both_ways() {
     let mut library = known::yaml();
@@ -299,14 +459,13 @@ fn a_text_in_a_file_that_is_none_is_written_both_ways() {
     let both = Both::new(&library, &lowered);
     let of = |name: &str| {
         let text = Put::Map(vec![(name.into(), Put::List(Vec::new().into()))]);
-        Put::Map(vec![("n".into(), Put::Int(1)), ("text".into(), text)])
+        both.made(&Put::Map(vec![
+            ("n".into(), Put::Int(1)),
+            ("text".into(), text),
+        ]))
     };
-    assert_eq!(both.made(&of("a")).unwrap(), b"\x01a: []\n");
-    let made = both.quick.make(&of("--- #"), None).unwrap();
-    assert_eq!(made.written.bytes, b"\x01'--- #': []\n");
-    let refused = both.reference.make(&of("--- #"), None).unwrap_err();
-    let (path, why) = ("text.--- #".into(), NO_WAY.into());
-    assert_eq!(refused.refused, Refused::Given { path, why });
+    assert_eq!(of("a").unwrap(), b"\x01a: []\n");
+    assert_eq!(of("--- #").unwrap(), b"\x01'--- #': []\n");
 }
 
 /// Fields that are no type of their own: what one of them writes is not what
@@ -521,8 +680,14 @@ fn a_description_that_asks_for_too_much_is_refused() {
         (spaces(Repeat::Times(expr("0x8000_0000")), 0), Err(TOO_MANY)),
         (spaces(Repeat::Many { min: 1 << 31 }, 1), Err(TOO_MANY)),
         // Words that follow more spaces than there can be.
-        (indented("0x4000_0000_0000"), Err(TOO_MANY)),
-        (indented("0xffff_ffff_ffff_fffe"), Err(TOO_MANY)),
+        (
+            indented("0x4000_0000_0000", "next.length > n + 10"),
+            Err(TOO_MANY),
+        ),
+        (
+            indented("0xffff_ffff_ffff_fffe", "next.length > n + 10"),
+            Err(TOO_MANY),
+        ),
     ];
     for (library, expected) in &all {
         let lowered = lowered(library);
@@ -540,6 +705,15 @@ fn letters(min: u64) -> Attr {
     Attr::new(What::Text(Text::Run {
         set,
         min,
+        max: None,
+    }))
+}
+
+/// Spaces, or none.
+fn blank() -> Attr {
+    Attr::new(What::Text(Text::Run {
+        set: ByteSet::of(b" "),
+        min: 0,
         max: None,
     }))
 }
@@ -579,16 +753,11 @@ fn taking(id: &str, seq: Vec<Attr>) -> Type {
     }
 }
 
-/// A word after ten spaces more than so many.
-fn indented(by: &str) -> Library {
-    let spaces = What::Text(Text::Run {
-        set: ByteSet::of(b" "),
-        min: 0,
-        max: None,
-    });
-    let next = Attr::new(What::Text(Text::Ahead(Box::new(spaces))));
+/// A word after as many spaces as `cond` takes, by what it is handed.
+fn indented(by: &str, cond: &str) -> Library {
+    let next = Attr::new(What::Text(Text::Ahead(Box::new(blank().what))));
     let after = Attr {
-        cond: Some(expr("next.length > n + 10")),
+        cond: Some(expr(cond)),
         ..word()
     };
     let block = taking("block", vec![named("next", next), choice(vec![after])]);
