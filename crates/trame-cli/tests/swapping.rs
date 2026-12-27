@@ -302,6 +302,12 @@ fn a_text_is_given_whole_and_a_composite_is_as_others_are() {
         lists => 0100 00000005 0100 0100 'a' => +numbers.items[0] 7; -strings.items[0]; +strings.items[] {text: bc} => 02000000000700000005010002006263 numbers.count strings.items[0].length
         records => 01 0800 01000000 02000000 02 0500 0300 070809 => point.value := {x: 3, y: 4}; +bytes.value.items[1] 5 => 0108000300000004000000020600040007050809 bytes.length bytes.value.count
         pairs => 01 0002 00000003 00000004 => great.first := {is: {long: 5}}; small := {first: 6, second: 7} => 0600070000000500000004
+        ## One of which it is not known what it is given has fields all the same,
+        ## which are of no type that is known: nothing comes in it, nor in those.
+        chosen => 02 'b' 05 06 => +x.is.y 9 => 02624d0906 x.is.v
+        => 02 'b' 05 06 => +x.is.o.z 9 => 0262054d09 x.is.o.w
+        => 02 ff 05 06 => +x.is.y 9 => x.is.y: the type of x.is is not known: unsupported structure whose type is not known
+        => 02 ff 05 06 => +x.is.o.z 9 => x.is.o.z: the type of x.is.o is not known
         "#;
     table(lines, |cells| {
         let [name, input, edits] = cells else {
