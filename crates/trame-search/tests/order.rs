@@ -194,3 +194,49 @@ fn the_order_is_the_same_on_every_run_and_on_any_number_of_threads() {
     assert_eq!(order(&once), order(&on_three));
     assert_eq!(once.nodes, on_three.nodes);
 }
+
+#[test]
+fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
+    let seen = files(48);
+    // A search that stops while it expands a candidate, one that stops
+    // between two, and one that verifies one move of each candidate.
+    for (budget, each) in [(8, 6), (6, 6), (3, 1), (0, 6)] {
+        let found = searched(&seen, budget, each, 1);
+        let ledger = &found.ledger;
+        let after = [
+            ledger.verified,
+            ledger.no_gain,
+            ledger.seen_before,
+            ledger.beyond_the_best,
+            ledger.at_the_stop,
+        ];
+        assert_eq!(ledger.proposed, after.iter().sum::<u64>(), "{ledger:?}");
+        assert_eq!(ledger.verified, budget as u64);
+        assert_eq!(ledger.verified, ledger.possible + ledger.impossible);
+        // What is proposed is a move: none is refused by the shapes, and
+        // those that are withheld are not among them.
+        let by_move =
+            |of: fn(&trame_search::Tried) -> u64| -> u64 { ledger.by_move.values().map(of).sum() };
+        assert_eq!(by_move(|tried| tried.proposed), ledger.proposed);
+        assert_eq!(by_move(|tried| tried.verified), ledger.verified);
+        assert_eq!(by_move(|tried| tried.withheld), ledger.withheld);
+        assert_eq!((by_move(|tried| tried.refused), ledger.refused), (0, 0));
+        assert_eq!(ledger.not_expanded, 0);
+        assert!(ledger.why_not_expanded.is_empty());
+    }
+    // The moves that gain nothing, those beyond the best, and those left
+    // when the budget ends are all there in one of these searches.
+    let ledger = searched(&seen, 8, 6, 1).ledger;
+    assert!(
+        ledger.no_gain > 0 && ledger.beyond_the_best > 0,
+        "{ledger:?}"
+    );
+    assert!(ledger.at_the_stop > 0, "{ledger:?}");
+    // A search that expands nothing proposes nothing.
+    assert_eq!(searched(&seen, 0, 6, 1).ledger.proposed, 0);
+    let said = serde_json::json!(ledger);
+    for name in ["no_gain", "at_the_stop", "refused", "why_not_expanded"] {
+        assert!(!said[name].is_null(), "{name}");
+    }
+    assert_eq!(said["by_move"]["cut"]["refused"].as_u64(), Some(0));
+}

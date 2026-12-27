@@ -175,28 +175,48 @@ pub struct Tried {
     /// what the views showed was not worth the bits that say it
     /// ([`moves::Proposed::withheld`]).
     pub withheld: u64,
+    /// How many changes the engine drafted that the shapes refused: no
+    /// move, and not counted as proposed ([`moves::Proposed::refused`]).
+    pub refused: u64,
 }
 
 /// Every candidate that was tried, kept or not.
+///
+/// What is proposed is a description that was built, and that may be
+/// verified. Each is counted once more:
+/// `proposed = verified + no_gain + seen_before + beyond_the_best +
+/// at_the_stop`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Ledger {
     pub proposed: u64,
     pub verified: u64,
     pub possible: u64,
     pub impossible: u64,
+    /// The moves whose estimate gains no bit: they are not verified.
+    pub no_gain: u64,
     /// The moves whose estimate gains bits and that were not verified: the
     /// description they give was verified before, by another way.
     pub seen_before: u64,
     /// The same, for those that are not among the best of their candidate.
     pub beyond_the_best: u64,
+    /// The moves of the candidate that was being expanded when the search
+    /// stopped, that were not looked at: the one that was to be verified,
+    /// and those after it.
+    pub at_the_stop: u64,
     /// The moves that were withheld, and are not counted as proposed: what
     /// the views showed was not worth the bits that say it.
     pub withheld: u64,
+    /// The changes that an engine drafted and that the shapes refused:
+    /// they are no moves, and are not counted as proposed. None is
+    /// expected.
+    pub refused: u64,
     /// The candidates that were expanded.
     pub expanded: u64,
     /// Those of them whose leaves could not be found again: none is
     /// expected, as a candidate reads every file.
     pub not_expanded: u64,
+    /// Why they could not, and how many for each reason.
+    pub why_not_expanded: BTreeMap<&'static str, u64>,
     pub by_move: BTreeMap<&'static str, Tried>,
     /// Why the candidates that are not possible are not, and how many for
     /// each reason.
@@ -428,6 +448,25 @@ fn slim(score: &Score) -> Value {
     value
 }
 
+impl Ledger {
+    /// Counts what the engines made of the leaves of a candidate: what
+    /// they proposed, withheld, and drafted that the shapes refused.
+    fn propose(&mut self, proposed: &Proposed) {
+        for (kind, count) in &proposed.drafted {
+            self.proposed += count;
+            self.by_move.entry(kind.name()).or_default().proposed += count;
+        }
+        for (kind, count) in &proposed.withheld {
+            self.withheld += count;
+            self.by_move.entry(kind.name()).or_default().withheld += count;
+        }
+        for (kind, count) in &proposed.refused {
+            self.refused += count;
+            self.by_move.entry(kind.name()).or_default().refused += count;
+        }
+    }
+}
+
 /// The reason a candidate is not possible, as a word.
 fn reason(why: &Why) -> &'static str {
     match why {
@@ -549,7 +588,8 @@ impl From<NoRule> for Failed {
 }
 
 /// The leaves of a candidate that is taken to be expanded. Nothing when it
-/// has none on these files, which the ledger counts.
+/// has none on these files, which the ledger counts, with the reason: the
+/// description gives no parser, or a file is not read.
 ///
 /// # Errors
 ///
@@ -560,14 +600,15 @@ fn to_expand<'f>(
     threads: NonZero<usize>,
     ledger: &mut Ledger,
 ) -> Result<Option<Vec<views::Leaf<'f>>>, NoRule> {
-    match views::fields(library, seen, threads) {
-        Ok(leaves) => Ok(Some(leaves)),
-        Err(NoLeaves::NoRule(why)) => Err(why),
-        Err(NoLeaves::NoParser(_) | NoLeaves::NotRead(_)) => {
-            ledger.not_expanded += 1;
-            Ok(None)
-        }
-    }
+    let reason = match views::fields(library, seen, threads) {
+        Ok(leaves) => return Ok(Some(leaves)),
+        Err(NoLeaves::NoRule(why)) => return Err(why),
+        Err(NoLeaves::NoParser(_)) => "no parser",
+        Err(NoLeaves::NotRead(_)) => "not read",
+    };
+    ledger.not_expanded += 1;
+    *ledger.why_not_expanded.entry(reason).or_default() += 1;
+    Ok(None)
 }
 
 /// Searches descriptions of the files seen. The files kept out are tried on
@@ -638,17 +679,13 @@ fn search_from(
         };
         let proposed = moves::proposals(&library, &leaves, &sums, threads)?;
         reached.add(&proposed.reached);
-        for (kind, count) in &proposed.drafted {
-            ledger.proposed += count;
-            ledger.by_move.entry(kind.name()).or_default().proposed += count;
-        }
-        for (kind, count) in &proposed.withheld {
-            ledger.withheld += count;
-            ledger.by_move.entry(kind.name()).or_default().withheld += count;
-        }
+        ledger.propose(&proposed);
         let mut verified = 0;
+        let all = proposed.moves.len();
         let moves = by_estimated_value(proposed.moves, &nodes[next], null_sum, seen.len());
-        for (estimated, proposal) in moves {
+        ledger.no_gain += (all - moves.len()) as u64;
+        let mut moves = moves.into_iter();
+        while let Some((estimated, proposal)) = moves.next() {
             let hash = proposal.library.hash();
             if known.contains(&hash) {
                 ledger.seen_before += 1;
@@ -659,6 +696,7 @@ fn search_from(
                 continue;
             }
             if let Some(stopped) = spent(&ledger) {
+                ledger.at_the_stop += 1 + moves.len() as u64;
                 break 'search stopped;
             }
             known.insert(hash);
@@ -1115,14 +1153,59 @@ mod tests {
         assert_eq!(why.file, Some(0));
         assert_eq!(failed.to_string(), why.to_string());
         // A candidate that does not read the files has no leaves to
-        // expand: it is counted, and is no error.
+        // expand: it is counted with the reason, and is no error.
         let mut ledger = Ledger::default();
         let leaves = to_expand(&start, &seen, limits.threads, &mut ledger);
         assert_eq!(leaves.map(|leaves| leaves.is_none()), Ok(true));
         assert_eq!(ledger.not_expanded, 1);
+        assert_eq!(ledger.why_not_expanded, BTreeMap::from([("not read", 1)]));
+        // One that gives no parser: a field read by the value of a field
+        // that the description does not have.
+        let mut unknown = self::start();
+        unknown.roots[0].seq[0].what = trame_core::model::What::Switch(trame_core::model::Switch {
+            on: trame_core::expr::Expr::Name("nowhere".into()),
+            cases: vec![(None, trame_core::model::What::Bytes)],
+        });
+        let leaves = to_expand(&unknown, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.is_none()), Ok(true));
+        let why = BTreeMap::from([("no parser", 1), ("not read", 1)]);
+        assert_eq!((ledger.not_expanded, &ledger.why_not_expanded), (2, &why));
         // One that reads them has its leaves.
         let leaves = to_expand(&self::start(), &seen, limits.threads, &mut ledger);
         let leaves = leaves.unwrap().expect("leaves");
-        assert_eq!((leaves.len(), ledger.not_expanded), (1, 1));
+        assert_eq!((leaves.len(), ledger.not_expanded), (1, 2));
+        assert_eq!(ledger.why_not_expanded, why);
+    }
+
+    #[test]
+    fn the_ledger_counts_what_is_proposed_withheld_and_refused_by_move() {
+        let mut ledger = Ledger::default();
+        let proposed = Proposed {
+            drafted: BTreeMap::from([(Kind::Cut, 5), (Kind::Chain, 2)]),
+            withheld: BTreeMap::from([(Kind::Chain, 3)]),
+            refused: BTreeMap::from([(Kind::Bits, 1), (Kind::Cut, 4)]),
+            ..Proposed::default()
+        };
+        ledger.propose(&proposed);
+        ledger.propose(&proposed);
+        let counts = (ledger.proposed, ledger.withheld, ledger.refused);
+        assert_eq!(counts, (14, 6, 10));
+        let of = |kind: &str| {
+            let tried = ledger.by_move[kind];
+            (tried.proposed, tried.withheld, tried.refused)
+        };
+        assert_eq!(of("cut"), (10, 0, 8));
+        assert_eq!(of("chain"), (4, 6, 0));
+        assert_eq!(of("bits"), (0, 0, 2));
+        assert_eq!(ledger.by_move.len(), 3);
+        // Nothing else is counted there.
+        let others = Ledger {
+            proposed: 14,
+            withheld: 6,
+            refused: 10,
+            by_move: ledger.by_move.clone(),
+            ..Ledger::default()
+        };
+        assert_eq!(ledger, others);
     }
 }

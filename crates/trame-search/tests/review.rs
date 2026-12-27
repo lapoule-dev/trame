@@ -401,3 +401,35 @@ fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
         Some(of_chain)
     );
 }
+
+#[test]
+fn a_change_that_the_shapes_refuse_is_counted_apart_and_is_no_move() {
+    let seen = trailed(2, 12);
+    let files = slices(&seen);
+    let found = fields(&start(), &files, ONE).unwrap();
+    let sums = Sums::of(&files);
+    // The moves of the start: the shapes take every change.
+    let moves = proposals(&start(), &found, &sums, ONE).unwrap();
+    assert!(moves.refused.is_empty());
+    assert!(!moves.drafted.is_empty() && !moves.withheld.is_empty());
+    for (kind, count) in &moves.drafted {
+        let of_kind = moves.moves.iter().filter(|one| one.kind == *kind);
+        assert_eq!(of_kind.count() as u64, *count, "{kind:?}");
+    }
+    // The same views, on a description whose first field is a constant:
+    // the place is that of no leaf, and the shapes refuse every change.
+    // Each is counted apart, by its move, and none is proposed.
+    let mut other = start();
+    other.roots[0].seq[0] = Attr {
+        id: Some("f0".into()),
+        ..Attr::new(What::Magic(b"none".to_vec()))
+    };
+    let refused = proposals(&other, &found, &sums, ONE).unwrap();
+    assert!(refused.moves.is_empty() && refused.drafted.is_empty());
+    assert!(refused.withheld.is_empty());
+    let mut drafts = moves.drafted.clone();
+    for (kind, count) in &moves.withheld {
+        *drafts.entry(*kind).or_default() += count;
+    }
+    assert_eq!(refused.refused, drafts);
+}
