@@ -714,7 +714,7 @@ fn the_sizes_that_cost_least_are_proposed_and_it_is_told_when_there_are_more() {
         .iter()
         .filter(|one| one.kind == Kind::Sized)
         .collect();
-    assert_eq!((sized.len(), all.reached.sized), (4, 1));
+    assert_eq!((sized.len(), all.reached.of("sized")), (4, 1));
     let best = "null/f1: its first 4 * f0 bytes apart, f0 being a number, u1";
     assert_eq!(sized[0].words, best);
     // A number that is far from the leaf by more bytes in a file than in
@@ -748,7 +748,7 @@ fn the_sizes_that_cost_least_are_proposed_and_it_is_told_when_there_are_more() {
         "null/f2: its first 8 * f0 bytes apart",
         "null/f2: its first f0 bytes apart",
     ];
-    assert_eq!((sized, all.reached.sized), (times.to_vec(), 0));
+    assert_eq!((sized, all.reached.of("sized")), (times.to_vec(), 0));
 }
 
 #[test]
@@ -778,7 +778,7 @@ fn a_size_is_looked_for_in_the_fields_before_a_leaf_as_far_as_the_bound() {
         let all = proposed(&library, &seen);
         let by_first =
             |one: &Proposal| one.kind == Kind::Sized && one.words.contains(" f0 bytes apart");
-        (all.moves.iter().any(by_first), all.reached.before)
+        (all.moves.iter().any(by_first), all.reached.of("before"))
     };
     // Sixteen fields before the leaf: the first is one of them.
     assert_eq!(far(15), (true, 0));
@@ -1166,7 +1166,7 @@ fn the_fields_before_a_leaf_are_looked_at_as_far_as_the_bound() {
         }
         let all = proposed(&library, &seen);
         let by_first = |one: &Proposal| one.words.contains(": read by f0, ");
-        (all.moves.iter().any(by_first), all.reached.before)
+        (all.moves.iter().any(by_first), all.reached.of("before"))
     };
     // Sixteen fields before the leaf: the first is one of them.
     assert_eq!(far(15), (true, 0));
@@ -1207,7 +1207,7 @@ fn a_field_that_takes_one_value_tells_no_bytes_apart() {
             .words
             .starts_with("null/f5: read by f0, the bytes of 0x2 apart")
     );
-    assert_eq!(all.reached.switched, 1);
+    assert_eq!(all.reached.of("switched"), 1);
 }
 
 #[test]

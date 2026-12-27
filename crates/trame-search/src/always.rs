@@ -195,11 +195,11 @@ mod tests {
         assert_eq!(all[0].bytes, None);
         assert_eq!(all[0].starts_with.as_deref(), Some(hex.as_str()));
         assert_eq!(all[0].ends_with.as_deref(), Some(hex.as_str()));
-        assert_eq!(reached.constant, 2);
+        assert_eq!(reached.of("constant"), 2);
         // As long as a constant may be, they are told whole.
         let most = vec![7; MAX_CONSTANT];
         let all = always(&[leaf("null/f0", &[&most, &most])], &mut reached);
         assert_eq!(all[0].bytes.as_deref(), Some(hex.as_str()));
-        assert_eq!(reached.constant, 2);
+        assert_eq!(reached.of("constant"), 2);
     }
 }

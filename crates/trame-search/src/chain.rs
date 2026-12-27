@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{Change, Draft, Kind, MAX_RECORDS, Reached, STOPS, Seen};
+use crate::moves::{Change, Draft, Kind, MAX_RECORDS, RECORDS, Reached, STOPS, Seen};
 use crate::outline::Signed;
 use crate::shape::{self, Chain, Parts, Reach};
 use crate::views::{Counts, View};
@@ -110,7 +110,7 @@ fn walks(views: &[View], from: usize, chain: &Chain, reached: &mut Reached) -> O
     };
     for (index, view) in views.iter().enumerate() {
         let Some((records, lands)) = walk(view.bytes, from, chain) else {
-            reached.records += 1;
+            reached.at(&RECORDS);
             return None;
         };
         all.lands &= lands;
