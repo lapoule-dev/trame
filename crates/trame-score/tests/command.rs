@@ -44,6 +44,11 @@ fn printed(test: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let unruled = "meta: {id: unruled}\nseq:\n  - {id: magic, contents: AB}\n  \
                    - {id: name, terminator: 0}\n";
     files.push(("unruled.ksy".into(), unruled.as_bytes().to_vec()));
+    // One that says two things of the bytes: a number that has to be a
+    // constant, then a constant.
+    let said = "meta: {id: said}\nseq:\n  - {id: a, type: u1, valid: {eq: 65}}\n  \
+                - {id: b, contents: B}\n  - {id: rest, size-eos: true}\n";
+    files.push(("said.ksy".into(), said.as_bytes().to_vec()));
     // One that reads the second file alone, and one that reads none.
     for (name, contents) in [("second", "other"), ("none", "zzz")] {
         let description =
@@ -145,6 +150,46 @@ fn a_description_is_scored_where_it_reads_and_the_other_files_are_named() {
     assert!(why.starts_with("not read: at byte 0, in magic: "), "{why}");
     // Nothing of what the file holds is printed.
     assert!(!why.contains("6f 74") && !why.contains("found"), "{why}");
+}
+
+#[test]
+fn what_a_description_says_is_printed_with_its_support_the_most_evidence_first() {
+    let args = ["said.ksy", "files.tsv", "3", "held.tsv", "store"];
+    let (code, out, err) = printed("said", &args);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    let score = &report["score"];
+    // Two files seen are read. The constant is said second, and comes
+    // first: a byte in each file, said in a byte. The number costs more to
+    // say than two files show: the value 65 is 13 bits and its sign, after
+    // four that say it is a whole number and six of the `valid`.
+    let expected = serde_json::json!([
+        {
+            "path": "said/b", "what": "contents", "files": 2, "views": 2,
+            "determined_bits": 16.0, "view_bits": 8.0, "stated_bits": 8.0,
+            "evidence_bits": 8.0,
+        },
+        {
+            "path": "said/a", "what": "valid", "files": 2, "views": 2,
+            "determined_bits": 16.0, "view_bits": 8.0, "stated_bits": 24.0,
+            "evidence_bits": -8.0,
+        },
+    ]);
+    assert_eq!(score["constructions"], expected, "{out}");
+    // The whole: 32 bits determined, less the bits of the description.
+    let structure = &score["structure"];
+    assert_eq!(structure["determined_bits"], 32.0);
+    let described = score["description_bits"].as_f64().unwrap();
+    let evidence = structure["evidence_bits"].as_f64().unwrap();
+    assert!((evidence - (32.0 - described)).abs() < 1e-9, "{out}");
+    // Of the two files kept out, one is read: 16 bits, less a bit a file.
+    assert_eq!(score["held"]["structure"]["determined_bits"], 16.0);
+    assert_eq!(score["held"]["structure"]["evidence_bits"], 14.0);
+    // The null says nothing.
+    let args = ["--null", "files.tsv", "3", "held.tsv", "store"];
+    let (_, out, _) = printed("said-null", &args);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["score"]["constructions"], serde_json::json!([]));
 }
 
 #[test]

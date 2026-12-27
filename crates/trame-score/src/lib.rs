@@ -111,6 +111,13 @@
 //! a byte, which is what it determines in one file. The criterion is given
 //! apart, as the others are: nothing is summed.
 //!
+//! What the files show for the description, and for each thing that it
+//! says, is their evidence ([`evidence`]): what is determined, less what
+//! saying it costs. A structure that comes back in 2000 files, or 2000
+//! times in one, has 2000 times the bits of one place against a statement
+//! that is paid once; the chance of as much evidence on bytes with no
+//! structure is `2^-evidence` at most.
+//!
 //! For each field, its bits under the first code stand beside its free
 //! bits ([`Field`]): where the first are far below the second, the files
 //! show something that the description does not say.
@@ -133,6 +140,7 @@
 
 pub mod code;
 mod description;
+pub mod evidence;
 pub mod rules;
 pub mod set;
 
@@ -149,6 +157,8 @@ use trame_core::plan::{Parsed, Span};
 use trame_core::prim::{Order, Prim};
 
 pub use description::description_bits;
+pub use evidence::Construction;
+use evidence::{Place, Support};
 use rules::Pay;
 pub use rules::{NoScore, Unscored, ruled};
 
@@ -206,6 +216,10 @@ pub struct Score {
     pub held: Held,
     /// Each field of the plan, in the order of the plan.
     pub fields: Vec<Field>,
+    /// Each thing that the description says of the bytes of a field, with
+    /// what the files seen show for it: the most evidence first
+    /// ([`evidence`]).
+    pub constructions: Vec<Construction>,
 }
 
 /// The criterion of structure: files under the code of what the description
@@ -219,6 +233,13 @@ pub struct Structure {
     /// What the description gives of the files without the message:
     /// `8 * bytes - free_bits`.
     pub determined_bits: f64,
+    /// The evidence that the files give for the description against bytes
+    /// with no structure ([`evidence`]): the chance of `k` bits or more on
+    /// such bytes is `2^-k` at most. For the files seen, `determined_bits`
+    /// less the bits of the description, which was chosen with them in
+    /// sight. For the files kept out, `determined_bits` less one bit a
+    /// file, which says whether the description reads it.
+    pub evidence_bits: f64,
 }
 
 /// What some bytes took.
@@ -400,7 +421,8 @@ pub fn score_on(
     let said = rules::Said::of(library)?;
     let parser = parser(library)?;
     let pay = said.rules(parser.lowered())?;
-    let mut partial = scored(&parser, library, pay, files, threads, true);
+    let places = evidence::places(library, &said, parser.lowered())?;
+    let mut partial = scored(&parser, library, (pay, places), files, threads, true);
     match partial.not_read.pop() {
         Some(first) => Err(first.into()),
         None => Ok(partial.score),
@@ -470,7 +492,9 @@ pub fn score_where_read(library: &Library, files: &Files) -> Result<Partial, Uns
     match parser(library) {
         Ok(parser) => {
             let pay = said.rules(parser.lowered())?;
-            Ok(scored(&parser, library, pay, files, batch::cores(), false))
+            let places = evidence::places(library, &said, parser.lowered())?;
+            let said = (pay, places);
+            Ok(scored(&parser, library, said, files, batch::cores(), false))
         }
         Err(why) => Ok(no_parser(library, why)),
     }
@@ -482,8 +506,11 @@ pub fn score_where_read(library: &Library, files: &Files) -> Result<Partial, Uns
 pub fn score_parser(parser: &Parser, files: &Files) -> Result<Partial, Unscored> {
     match parser.library() {
         Some(library) => {
-            let pay = rules::rules(library, parser.lowered())?;
-            Ok(scored(parser, library, pay, files, batch::cores(), false))
+            let said = rules::Said::of(library)?;
+            let pay = said.rules(parser.lowered())?;
+            let places = evidence::places(library, &said, parser.lowered())?;
+            let said = (pay, places);
+            Ok(scored(parser, library, said, files, batch::cores(), false))
         }
         None => {
             let why = Why::NoParser("the description of the parser cannot be read".into());
@@ -525,7 +552,7 @@ fn no_parser(library: &Library, why: Impossible) -> Partial {
         among: Vec::new(),
     };
     Partial {
-        score: Counts::new(0).score(&[], library, &nothing, Held::default()),
+        score: Counts::new(0).score(&[], library, &nothing, Held::default(), &[]),
         not_read: vec![why],
     }
 }
@@ -607,14 +634,21 @@ fn not_read(parser: &Parser, input: &[u8]) -> Why {
 fn scored(
     parser: &Parser,
     library: &Library,
-    pay: Vec<Pay>,
+    (pay, places): (Vec<Pay>, Vec<Place>),
     files: &Files,
     threads: NonZero<usize>,
     all: bool,
 ) -> Partial {
     let lowered = parser.lowered();
     let mut coding = Coding::new(lowered, pay);
+    coding.places = vec![Vec::new(); lowered.fields.len()];
+    for (place, said) in places.iter().enumerate() {
+        for (field, _) in &said.fields {
+            coding.places[*field].push(place);
+        }
+    }
     let mut seen = Counts::new(lowered.fields.len());
+    seen.places = vec![Support::default(); places.len()];
     let mut not_read = Vec::new();
     batch::in_order(
         files.seen.len(),
@@ -657,10 +691,12 @@ fn scored(
         bytes: held.bytes,
         bits: held.bits,
         null_bits: held.null_bits,
-        structure: held.structure(),
+        // A bit a file says whether the description reads it.
+        structure: held.structure(files.held.len() as f64),
     };
+    let paths = &lowered.plan.fields;
     Partial {
-        score: seen.score(&lowered.plan.fields, library, &coding.kinds, held),
+        score: seen.score(paths, library, &coding.kinds, held, &places),
         not_read,
     }
 }
@@ -723,6 +759,10 @@ struct Coding {
     /// What paid, when it is asked for: each leaf, then each run of bytes
     /// that no leaf paid.
     told: Option<Vec<Told>>,
+    /// For each field of the plan, the places where the description says
+    /// something of it ([`Counts::places`]): empty when they are not
+    /// counted.
+    places: Vec<Vec<usize>>,
 }
 
 /// Bytes that were paid together.
@@ -752,6 +792,9 @@ struct Counts {
     outside: u64,
     unvalued: u64,
     fields: Vec<Tally>,
+    /// How often the fields of each place where the description says
+    /// something were found.
+    places: Vec<Support>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -763,6 +806,9 @@ struct Tally {
     last: usize,
     /// The bits it paid for: eight for a byte.
     read_bits: u64,
+    /// How many values it paid for: one for each leaf, and each number of
+    /// those read in a row.
+    paid: u64,
     bits: f64,
     null_bits: f64,
     free_bits: f64,
@@ -784,20 +830,31 @@ impl Counts {
             outside: 0,
             unvalued: 0,
             fields: vec![Tally::default(); fields],
+            places: Vec::new(),
         }
     }
 
-    /// What the description determines of the files counted.
-    fn structure(&self) -> Structure {
+    /// What the description determines of the files counted, and their
+    /// evidence, which is that less so many bits.
+    fn structure(&self, less: f64) -> Structure {
+        let determined_bits = 8.0 * self.bytes as f64 - self.free_bits;
         Structure {
             free_bits: self.free_bits,
-            determined_bits: 8.0 * self.bytes as f64 - self.free_bits,
+            determined_bits,
+            evidence_bits: determined_bits - less,
         }
     }
 
     /// The score that these counts are, of a description whose plan has
-    /// these fields.
-    fn score(self, paths: &[String], library: &Library, kinds: &Kinds, held: Held) -> Score {
+    /// these fields and that says something at these places.
+    fn score(
+        self,
+        paths: &[String],
+        library: &Library,
+        kinds: &Kinds,
+        held: Held,
+        places: &[Place],
+    ) -> Score {
         let field = |(index, tally): (usize, &Tally)| Field {
             path: paths[index].clone(),
             what: kinds.name(index),
@@ -809,12 +866,23 @@ impl Counts {
             free_bits: tally.free_bits,
             determined_bits: tally.read_bits as f64 - tally.free_bits,
         };
-        let structure = self.structure();
+        let description_bits = description_bits(library);
+        // The description was chosen with the files in sight: its bits
+        // are taken from what it determines of them.
+        let structure = self.structure(description_bits);
+        // The bits of a field under the code of what the description
+        // allows, as it pays or as it would pay.
+        let free = |field: usize, pay: Option<Pay>| match (self.fields.get(field), pay) {
+            (None, _) => 0.0,
+            (Some(tally), None) => tally.free_bits,
+            (Some(tally), Some(pay)) => kinds.free_as(field, &pay, tally),
+        };
+        let constructions = evidence::constructions(places, &self.places, free);
         Score {
             files: self.files,
             bytes: self.bytes,
             data_bits: self.bits,
-            description_bits: description_bits(library),
+            description_bits,
             null_bits: self.null_bits,
             explained_bytes: self.explained_bits / 8,
             stored_bytes: store::to_bytes(library).len(),
@@ -827,6 +895,7 @@ impl Counts {
             structure,
             held,
             fields: self.fields.iter().enumerate().map(field).collect(),
+            constructions,
         }
     }
 }
@@ -841,7 +910,46 @@ struct Kinds {
     among: Vec<Option<u128>>,
 }
 
+/// Whether a field of this kind that pays so is fixed. Only a leaf is:
+/// what holds the bytes of others pays nothing anyway.
+fn is_fixed(kind: &Kind, pay: &Pay) -> bool {
+    let is_leaf = !matches!(
+        kind,
+        Kind::Nothing | Kind::Structure | Kind::Array | Kind::Column { .. }
+    );
+    is_leaf && *pay == Pay::Fixed
+}
+
+/// How many values a field of this kind that pays so is one of, when it is
+/// a number or bits that are one of some.
+fn is_among(kind: &Kind, pay: &Pay) -> Option<u128> {
+    match (kind, pay) {
+        (Kind::Number(_) | Kind::Bits { .. }, Pay::Among(count)) => Some(*count),
+        _ => None,
+    }
+}
+
 impl Kinds {
+    /// The bits of what a field paid for under the code of what the
+    /// description allows, were it to pay so: nothing when it is fixed,
+    /// the logarithm of how many for each value that is one of some, and
+    /// the bits that were read for anything else.
+    fn free_as(&self, field: usize, pay: &Pay, tally: &Tally) -> f64 {
+        let Some(kind) = self.kinds.get(field) else {
+            return 0.0;
+        };
+        let width = match kind {
+            Kind::Number(prim) => 8 * prim.size() as u32,
+            Kind::Bits { width, .. } => u32::from(*width),
+            _ => 0,
+        };
+        match (is_fixed(kind, pay), is_among(kind, pay)) {
+            (true, _) => 0.0,
+            (false, Some(count)) => tally.paid as f64 * code::Whole::among_bits(width, count),
+            (false, None) => tally.read_bits as f64,
+        }
+    }
+
     /// What a field is, in a word.
     fn name(&self, field: usize) -> String {
         if self.fixed[field] {
@@ -890,20 +998,8 @@ fn kinds(lowered: &Lowered, pay: Vec<Pay>) -> Kinds {
         .iter()
         .map(|one| kind(&one.reading))
         .collect();
-    // Only a leaf is free: what holds the bytes of others pays nothing
-    // anyway.
-    let fixed = |(kind, pay): (&Kind, &Pay)| {
-        let is_leaf = !matches!(
-            kind,
-            Kind::Nothing | Kind::Structure | Kind::Array | Kind::Column { .. }
-        );
-        is_leaf && *pay == Pay::Fixed
-    };
-    // A number or bits that are one of some values.
-    let among = |(kind, pay): (&Kind, &Pay)| match (kind, pay) {
-        (Kind::Number(_) | Kind::Bits { .. }, Pay::Among(count)) => Some(*count),
-        _ => None,
-    };
+    let fixed = |(kind, pay): (&Kind, &Pay)| is_fixed(kind, pay);
+    let among = |(kind, pay): (&Kind, &Pay)| is_among(kind, pay);
     Kinds {
         fixed: kinds.iter().zip(&pay).map(fixed).collect(),
         among: kinds.iter().zip(&pay).map(among).collect(),
@@ -960,6 +1056,7 @@ impl Coding {
             before: Vec::new(),
             paid: Vec::new(),
             told: None,
+            places: Vec::new(),
         }
     }
 
@@ -1122,6 +1219,10 @@ impl Coding {
             Worth::Bytes => 8.0 * bytes.len() as f64,
         };
         to.free_bits += free;
+        let values = match &worth {
+            Worth::Wholes(_, _, values) => values.len() as u64,
+            Worth::Fixed | Worth::Whole(..) | Worth::Bytes => 1,
+        };
         let wholes = &mut self.wholes;
         let mut whole = |field: usize, width: u32, value: u64| {
             let coder = wholes.entry((field, width));
@@ -1141,6 +1242,7 @@ impl Coding {
         }
         if let Some(tally) = to.fields.get_mut(field) {
             tally.read_bits += read_bits;
+            tally.paid += values;
             tally.bits += bits;
             tally.null_bits += null;
             tally.free_bits += free;
@@ -1166,6 +1268,11 @@ impl Coding {
             if tally.last != file {
                 tally.last = file;
                 tally.files += 1;
+            }
+        }
+        for place in self.places.get(field).into_iter().flatten() {
+            if let Some(support) = to.places.get_mut(*place) {
+                support.add(file);
             }
         }
         0.0
@@ -1217,6 +1324,76 @@ mod tests {
     /// What bytes cost a coder of bytes that has seen nothing.
     fn bytes_bits(bytes: &[u8]) -> f64 {
         code::Bytes::new().take_all(bytes)
+    }
+
+    #[test]
+    fn what_a_field_would_pay_is_counted_from_what_it_paid_for() {
+        let kinds = Kinds {
+            kinds: vec![
+                Kind::Number(prim("u2le")),
+                Kind::Bits {
+                    taken: 0,
+                    width: 3,
+                    order: Order::Big,
+                },
+                Kind::Bytes,
+                Kind::Column {
+                    of: prim("u1"),
+                    each: 0,
+                },
+            ],
+            fixed: vec![false; 4],
+            among: vec![None; 4],
+        };
+        let paid = |read_bits: u64, paid: u64| Tally {
+            read_bits,
+            paid,
+            ..Tally::default()
+        };
+        // Three numbers of 16 bits: all their bits, two bits each when
+        // they are one of four, nothing when they are given.
+        let number = paid(48, 3);
+        assert_eq!(kinds.free_as(0, &Pay::Read, &number), 48.0);
+        assert_eq!(kinds.free_as(0, &Pay::Among(4), &number), 6.0);
+        assert_eq!(kinds.free_as(0, &Pay::Fixed, &number), 0.0);
+        // One of all the values of the width is the width.
+        assert_eq!(kinds.free_as(0, &Pay::Among(1 << 16), &number), 48.0);
+        // Five fields of three bits, one of two values each.
+        let bits = paid(15, 5);
+        assert_eq!(kinds.free_as(1, &Pay::Read, &bits), 15.0);
+        assert_eq!(kinds.free_as(1, &Pay::Among(2), &bits), 5.0);
+        assert_eq!(kinds.free_as(1, &Pay::Among(8), &bits), 15.0);
+        // Bytes are no number: they are their bits, or nothing.
+        let bytes = paid(80, 2);
+        assert_eq!(kinds.free_as(2, &Pay::Among(4), &bytes), 80.0);
+        assert_eq!(kinds.free_as(2, &Pay::Fixed, &bytes), 0.0);
+        // Numbers in a row are paid as another field: they are not given.
+        let row = paid(64, 8);
+        assert_eq!(kinds.free_as(3, &Pay::Fixed, &row), 64.0);
+        assert_eq!(kinds.free_as(3, &Pay::Among(2), &row), 64.0);
+        // A field that the plan has not.
+        assert_eq!(kinds.free_as(9, &Pay::Read, &number), 0.0);
+    }
+
+    #[test]
+    fn the_values_that_a_field_paid_for_are_counted() {
+        // Two numbers of one byte, then four numbers in a row that are
+        // paid as the first field.
+        let kinds = vec![
+            Kind::Number(prim("u1")),
+            Kind::Column {
+                of: prim("u1"),
+                each: 0,
+            },
+        ];
+        let found = [(0, 0, 1), (0, 1, 2), (1, 2, 6)];
+        let counts = coded(kinds, &[7, 7, 1, 2, 3, 4], &found);
+        let paid: Vec<(u64, u64)> = counts
+            .fields
+            .iter()
+            .map(|tally| (tally.paid, tally.read_bits))
+            .collect();
+        assert_eq!(paid, [(2, 16), (4, 32)]);
     }
 
     #[test]
