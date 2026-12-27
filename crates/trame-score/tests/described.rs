@@ -33,66 +33,210 @@ fn checked(valid: Valid) -> Attr {
     }
 }
 
+/// The bits of a whole number.
+fn whole(number: u128) -> f64 {
+    f64::from(2 * (number + 1).ilog2() + 1)
+}
+
+/// The bits of a constant of an expression: the node, the number and its
+/// sign.
+fn constant(value: i128) -> f64 {
+    4.0 + whole(value.unsigned_abs()) + 1.0
+}
+
+/// What the whole numbers of `m` bits share, of either sign: those from
+/// `2^j - 1` to `2^(j+1) - 2` share `2^-(j+1)`, and the zero has no sign.
+fn numbers(m: i32) -> (std::ops::RangeInclusive<i128>, f64) {
+    let most = (1i128 << m) - 2;
+    (-most..=most, 0.75 - 0.5f64.powi(m))
+}
+
+/// The ways of saying one thing share what the count leaves to them, and
+/// not a bit more: a sum that is twice as much is a bit that is not paid.
 #[test]
 fn each_way_of_saying_one_thing_pays_for_the_others() {
     let plain = of(vec![named("n", number("u2le"))]);
-    // The value of an equality, of a bound, of a list: every whole number
-    // of 14 bits, of either sign.
-    let numbers = || (-16384..=16384i128).map(Expr::Int);
-    let forms: [fn(Expr) -> Valid; 4] = [
-        |eq| Valid {
-            eq: Some(eq),
-            ..Valid::default()
-        },
-        |min| Valid {
-            min: Some(min),
-            ..Valid::default()
-        },
-        |max| Valid {
-            max: Some(max),
-            ..Valid::default()
-        },
-        |one| Valid {
-            any_of: vec![one],
-            ..Valid::default()
-        },
+    let (values, share) = numbers(14);
+    // The value of an equality, of a bound, of a list. A `valid` is six
+    // things that it may say, the node of a constant is one of sixteen, and
+    // a list of one value pays its length.
+    type Form = fn(Expr) -> Valid;
+    let forms: [(Form, f64); 4] = [
+        (
+            |eq| Valid {
+                eq: Some(eq),
+                ..Valid::default()
+            },
+            10.0,
+        ),
+        (
+            |min| Valid {
+                min: Some(min),
+                ..Valid::default()
+            },
+            10.0,
+        ),
+        (
+            |max| Valid {
+                max: Some(max),
+                ..Valid::default()
+            },
+            10.0,
+        ),
+        (
+            |one| Valid {
+                any_of: vec![one],
+                ..Valid::default()
+            },
+            12.0,
+        ),
     ];
-    for form in forms {
-        let all = ways(
-            &plain,
-            numbers().map(|value| of(vec![checked(form(value))])),
-        );
-        assert!(all <= 1.0, "{all}");
+    for (form, before) in forms {
+        let said = values
+            .clone()
+            .map(|value| of(vec![checked(form(Expr::Int(value)))]));
+        close(ways(&plain, said) * f64::exp2(before), share);
     }
-    // The four forms at once, for the same value: they share one too.
-    let all: f64 = forms
-        .iter()
-        .map(|form| {
-            ways(
-                &plain,
-                numbers().map(|value| of(vec![checked(form(value))])),
-            )
-        })
-        .sum();
-    assert!(all <= 1.0, "{all}");
-    // The bytes of a constant: every constant of one byte and of two,
-    // beside the same field as bytes of which nothing is said.
+    // The bytes of a constant: every constant of one byte and of two, whose
+    // lengths take three bits, beside the same field as bytes of which
+    // nothing is said, whose length takes none.
     let constants = (0..=u16::MAX).map(|bytes| What::Magic(bytes.to_be_bytes().to_vec()));
     let shorter = (0..=u8::MAX).map(|byte| What::Magic(vec![byte]));
-    let all = ways(
-        &of(vec![named("magic", What::Bytes)]),
-        constants
-            .chain(shorter)
-            .map(|what| of(vec![named("magic", what)])),
+    let bytes = of(vec![named("n", What::Bytes)]);
+    let said = constants.chain(shorter);
+    close(
+        ways(&bytes, said.map(|what| of(vec![named("n", what)]))),
+        0.25,
     );
-    assert!(all <= 1.0, "{all}");
-    // Every number of the language, for one field.
-    let prims = trame_core::prim::Prim::ALL.iter();
-    let all = ways(
-        &of(vec![named("n", What::Bytes)]),
-        prims.map(|prim| of(vec![named("n", number(prim.name()))])),
-    );
-    assert!(all <= 1.0, "{all}");
+    // Every number of the language, for one field: half, the other half
+    // being the numbers that take the order of their type.
+    let prims = Prim::ALL.iter();
+    let said = prims.map(|prim| of(vec![named("n", number(prim.name()))]));
+    close(ways(&bytes, said), 0.5);
+}
+
+/// What each thing that a field says costs, beside the same field without
+/// it.
+#[test]
+fn each_thing_that_is_said_costs_what_the_table_gives() {
+    let bits = |field: &str| {
+        let text = format!(
+            "meta: {{id: t}}\nseq:\n  - {{id: a, type: u1}}\n  - {{id: b, {field}}}\nenums: {{none: {{}}, one: {{3: x}}, two: {{3: x, -9: y}}}}\n"
+        );
+        description_bits(&library(&text))
+    };
+    let prim = 1.0 + (Prim::ALL.len() as f64).log2();
+    // One of the names of the type, or of the five that every type has.
+    let name = 4.0 + 7f64.log2();
+    // A name of the language after a dot, the first time.
+    let given = 4.0 + 2.0 + 4.0;
+    let valid = 6.0;
+    let cases = |cases: &str| format!("type: {{switch-on: a, cases: {{{cases}}}}}");
+    let plain = "type: u1".to_string();
+    let with = |said: &str| format!("type: u1, {said}");
+    let compared: &[(String, String, f64)] = &[
+        // A kind of repeat among four, and what it has.
+        (with("repeat: eos"), plain.clone(), 2.0),
+        (
+            with("repeat: expr, repeat-expr: 3"),
+            plain.clone(),
+            2.0 + constant(3),
+        ),
+        (
+            with("repeat: until, repeat-until: _io.eof"),
+            plain.clone(),
+            2.0 + name + given,
+        ),
+        // A name costs which one it is, whatever its letters.
+        (with("if: a"), plain.clone(), name),
+        (with("if: a"), with("if: 3"), name - constant(3)),
+        (
+            with("if: a == 3"),
+            with("if: a"),
+            4.0 + 18f64.log2() + constant(3),
+        ),
+        (with("if: -a"), with("if: a"), 4.0 + 3f64.log2()),
+        // How many cases there are, then each: a key that may be absent
+        // and what is read.
+        (
+            cases("3: u1"),
+            plain.clone(),
+            3.0 + name + 1.0 + constant(3) + 11f64.log2() + prim - prim,
+        ),
+        (
+            cases("3: u1, 4: u1"),
+            cases("3: u1"),
+            1.0 + constant(4) + 11f64.log2() + prim,
+        ),
+        (
+            cases("3: u1, 4: u1, _: u1"),
+            cases("3: u1, 4: u1"),
+            2.0 + 1.0 + 11f64.log2() + prim,
+        ),
+        // Each form of `valid`.
+        (with("valid: {eq: 3}"), plain.clone(), valid + constant(3)),
+        (with("valid: {min: 3}"), plain.clone(), valid + constant(3)),
+        (
+            with("valid: {max: -3}"),
+            plain.clone(),
+            valid + constant(-3),
+        ),
+        (
+            with("valid: {min: 3, max: 9}"),
+            plain.clone(),
+            valid + constant(3) + constant(9),
+        ),
+        (
+            with("valid: {any-of: [3, 9]}"),
+            plain.clone(),
+            valid + 2.0 + constant(3) + constant(9),
+        ),
+        (
+            with("valid: {expr: _ > 3}"),
+            plain.clone(),
+            valid + 4.0 + 18f64.log2() + name + constant(3),
+        ),
+        (with("enum: one"), plain.clone(), 0.0),
+        // The values of an enum: how many, and each with its sign.
+        (
+            with("enum: none, valid: {in-enum: true}"),
+            plain.clone(),
+            valid + whole(0),
+        ),
+        (
+            with("enum: one, valid: {in-enum: true}"),
+            plain.clone(),
+            valid + whole(1) + whole(3) + 1.0,
+        ),
+        (
+            with("enum: two, valid: {in-enum: true}"),
+            plain.clone(),
+            valid + whole(2) + whole(3) + 1.0 + whole(9) + 1.0,
+        ),
+        // A size: what it is, how it is given, and neither a terminator nor
+        // padding.
+        ("size: 3".into(), "size-eos: true".into(), constant(3)),
+        ("size: 3, terminator: 0".into(), "size: 3".into(), 8.0 + 3.0),
+        ("size: 3, pad-right: 0".into(), "size: 3".into(), 8.0),
+        (
+            "terminator: 0".into(),
+            "size-eos: true".into(),
+            8.0 + 3.0 - 1.0 - 2.0,
+        ),
+        (
+            "contents: [1, 2, 3]".into(),
+            "contents: [1]".into(),
+            2.0 + 16.0,
+        ),
+        ("type: b9".into(), "type: b1".into(), whole(9) - whole(1)),
+    ];
+    for (one, other, costs) in compared {
+        let found = bits(one) - bits(other);
+        assert!(
+            (found - costs).abs() < 1e-9,
+            "{one}, {other}: {found} and {costs}"
+        );
+    }
 }
 
 /// The byte order, the bit order and the encoding of a type change how the
@@ -307,11 +451,12 @@ fn a_name_that_is_no_field_pays_its_letters() {
     close(cast("abcdefgh"), cast("abcd") + 32.0 + 2.0);
 }
 
+/// Every description of one type and one field that is a constant of one
+/// byte or of two, a number with an equality of 14 bits, or bits of a
+/// width: 98 000 descriptions that all read differently, and share what is
+/// left to them.
 #[test]
 fn the_descriptions_of_one_field_share_one() {
-    // Every description of one type and one field that is a constant of
-    // one byte or of two, a number with an equality of 14 bits, or bits of
-    // a width: 98 000 descriptions that all read differently.
     let constants = (0..=u16::MAX).map(|bytes| What::Magic(bytes.to_be_bytes().to_vec()));
     let shorter = (0..=u8::MAX).map(|byte| What::Magic(vec![byte]));
     let bits = (1..=64).map(|width| What::Bits { width, order: None });
@@ -319,7 +464,8 @@ fn the_descriptions_of_one_field_share_one() {
         .chain(shorter)
         .chain(bits)
         .map(|what| named("f", what));
-    let equal = (-16384..=16384i128).map(|value| {
+    let (values, share) = numbers(14);
+    let equal = values.map(|value| {
         checked(Valid {
             eq: Some(Expr::Int(value)),
             ..Valid::default()
@@ -329,7 +475,15 @@ fn the_descriptions_of_one_field_share_one() {
         .chain(equal)
         .map(|field| (-description_bits(&of(vec![field]))).exp2())
         .sum();
-    assert!(all <= 1.0 && all > 0.0, "{all}");
+    // One type, its four lists, of which one has one thing, and the field:
+    // what it is, among eleven, and ten things that it has not.
+    let before = whole(0) + 3.0 * whole(0) + whole(1) + 11f64.log2() + 10.0;
+    // A width, that no order is given, and the one that is taken.
+    let widths: f64 = (1..=64)
+        .map(|width| (-(whole(width) + 1.0 + 1.0)).exp2())
+        .sum();
+    let equalities = share * f64::exp2(-10.0 - 1.0) / Prim::ALL.len() as f64;
+    close(all * before.exp2(), 0.25 + widths + equalities);
     // The null is one of the shortest.
     assert!(description_bits(&null()) < description_bits(&of(vec![named("m", literal("A"))])));
 }

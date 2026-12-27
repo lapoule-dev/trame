@@ -390,17 +390,49 @@ fn what_two_statements_share_is_in_neither() {
 
 #[test]
 fn the_things_that_can_be_said_at_one_place_share_one() {
-    // Every constant that a number of one byte may have to be: the files
-    // of one byte, each read by one of them.
+    // Every form of `valid` that has a rule, on a number of one byte, with
+    // every value that it may have there. Six things that it may say, and
+    // for each value the node of a constant, the number and its sign; how
+    // many a list has takes two bits more for two than for none, and the
+    // values of an enum are three bits and no node.
+    let whole = |value: u8| f64::from(2 * (u32::from(value) + 1).ilog2() + 1);
     let mut shares = 0.0;
-    for value in 0..=255u8 {
-        let field = format!("{{id: n, type: u1, valid: {{eq: {value}}}}}");
-        let score = scored(&described(&[&field]), &[vec![value]]);
-        let one = said(&score, "t/n", "valid");
-        assert_eq!(one.determined_bits, 8.0);
-        shares += (-one.stated_bits).exp2();
+    for value in 0..=254u8 {
+        let one = whole(value) + 1.0;
+        let next = whole(value + 1) + 1.0;
+        let above = f64::from(256 - u32::from(value));
+        let forms = [
+            (format!("eq: {value}"), 4.0 + one, 1.0),
+            (format!("min: {value}"), 4.0 + one, above),
+            (format!("max: {value}"), 4.0 + one, f64::from(value) + 1.0),
+            (
+                format!("min: {value}, max: {}", value + 1),
+                8.0 + one + next,
+                2.0,
+            ),
+            (
+                format!("any-of: [{value}, {}]", value + 1),
+                10.0 + one + next,
+                2.0,
+            ),
+            ("in-enum: true".to_string(), 3.0 + one, 1.0),
+        ];
+        for (form, states, allows) in forms {
+            let names = match form.starts_with("in-enum") {
+                true => "enum: one, ",
+                false => "",
+            };
+            let library = library(&format!(
+                "meta: {{id: t}}\nseq:\n  - {{id: n, type: u1, {names}valid: {{{form}}}}}\nenums: {{one: {{{value}: x}}}}\n"
+            ));
+            let score = scored(&library, &[vec![value]]);
+            let said = said(&score, "t/n", "valid");
+            close(said.determined_bits, 8.0 - allows.log2());
+            close(said.stated_bits, 6.0 + states);
+            shares += (-said.stated_bits).exp2();
+        }
     }
-    assert!(shares <= 1.0 && shares > 0.0, "{shares}");
+    assert!(shares <= 1.0, "{shares}");
     // A constant states 8 bits a byte: the constants of one length share
     // one exactly.
     for size in 1..=8usize {

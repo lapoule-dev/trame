@@ -8,7 +8,7 @@
 use trame_cli::{Engine, Parser};
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Extent, Library, Size, Switch, What, known};
-use trame_score::{Files, NoScore, Score, score, score_parser, score_where_read};
+use trame_score::{Files, NoScore, Score, free_bits_parser, score, score_parser, score_where_read};
 use trame_testing::lowering::library;
 use trame_testing::model::{named, number, ty};
 
@@ -17,7 +17,7 @@ use trame_testing::model::{named, number, ty};
 enum Is {
     /// A rule uses it: the files cost fewer bits than under the same
     /// description with these words changed for those, which says the same
-    /// without it.
+    /// without it, and fewer are left free.
     Fewer(&'static str, &'static str),
     /// It is paid without being used, or it says nothing: the files cost
     /// the same bits as under the same description with these words
@@ -111,11 +111,14 @@ fn holds(name: &str, text: &str, files: &[&[u8]], is: Is) {
         (Fewer(from, to), Ok(score)) => {
             let other = other(from, to);
             assert!(score.data_bits < other.data_bits, "{name}: {score:?}");
+            let free = [&score, &other].map(|one| one.structure.free_bits);
+            assert!(free[0] < free[1], "{name}: {free:?}");
             the_same_by_every_engine(name, &library, files, &score);
         }
         (Same(from, to), Ok(score)) => {
             let other = other(from, to);
             assert_eq!(score.data_bits, other.data_bits, "{name}");
+            assert_eq!(score.structure, other.structure, "{name}");
             the_same_by_every_engine(name, &library, files, &score);
         }
         (Scored, Ok(score)) => {
@@ -233,6 +236,65 @@ fn each_construct_is_held() {
     for (name, text, files, is) in CONSTRUCTS {
         holds(name, text, files, *is);
     }
+}
+
+/// Every file of four bytes at most, or as long as those of the table, made
+/// of a few bytes: those of the files of the table and some that are near.
+fn around(files: &[&[u8]]) -> Vec<Vec<u8>> {
+    let mut bytes: Vec<u8> = files.concat();
+    bytes.extend([0, 1, 2, 3]);
+    bytes.sort_unstable();
+    bytes.dedup();
+    let of = |length: usize| bytes.len().pow(length as u32);
+    let mut all = Vec::new();
+    for length in 0..=5 {
+        // Every one of the least, or as many of them as are gone through
+        // in no more time.
+        let step = of(length).div_ceil(2000);
+        for mut number in (0..of(length)).step_by(step) {
+            let mut file = Vec::new();
+            for _ in 0..length {
+                file.push(bytes[number % bytes.len()]);
+                number /= bytes.len();
+            }
+            all.push(file);
+        }
+    }
+    all.extend(files.iter().map(|file| file.to_vec()));
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// Under the code of what a description allows, the files of one length
+/// that it reads share one at most, whatever the construct: and none costs
+/// more than its bytes.
+#[test]
+fn the_files_that_each_construct_reads_share_one_at_most() {
+    let mut held = 0;
+    for (name, text, files, is) in CONSTRUCTS {
+        if matches!(is, Stops(_) | Refused(_)) {
+            continue;
+        }
+        let library = described(text);
+        let parser = Parser::new(&library, Engine::Reference).expect("a parser");
+        let all = around(files);
+        let slices: Vec<&[u8]> = all.iter().map(|file| &file[..]).collect();
+        let free = free_bits_parser(&parser, &slices).expect("a rule for everything");
+        let mut shares = [0.0; 16];
+        for (file, free) in all.iter().zip(free) {
+            let Some(free) = free else { continue };
+            assert!(free <= 8.0 * file.len() as f64 + 1e-9, "{name}: {file:?}");
+            shares[file.len()] += (-free).exp2();
+            held += 1;
+        }
+        assert!(
+            shares.iter().all(|share| *share <= 1.0 + 1e-9),
+            "{name}: {shares:?}"
+        );
+        assert!(shares.iter().any(|share| *share > 0.0), "{name}");
+    }
+    assert!(held > 10_000, "{held}");
 }
 
 /// An expression for each node that an expression has, which is worth 2
