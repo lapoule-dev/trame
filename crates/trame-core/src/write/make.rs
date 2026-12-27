@@ -467,9 +467,9 @@ fn once_here(
     if maker.is_deep && levels < DEEPEST {
         return None;
     }
-    Some(end.map(|end| {
+    Some(end.and_then(|end| {
         let (last, short) = (std::mem::take(&mut maker.last), maker.short);
-        (maker.laid_out(end), last, short)
+        Ok((maker.laid_out(end)?, last, short))
     }))
 }
 
@@ -639,6 +639,16 @@ impl<'m, 'a> Maker<'m, 'a> {
         Ok(())
     }
 
+    /// Where so many bytes end that stand at a place of a window. Past the
+    /// last place that there is, there are more bytes before them that no
+    /// value says than a file is made with: that is why not.
+    fn ends(&self, window: usize, at: usize, long: usize) -> Result<usize, String> {
+        at.checked_add(long).ok_or_else(|| {
+            let before = at.saturating_sub(self.windows.long(window));
+            no_room(before, self.room)
+        })
+    }
+
     /// Writes bytes in a window, and in those that have it in them already.
     fn put(
         &mut self,
@@ -648,7 +658,10 @@ impl<'m, 'a> Maker<'m, 'a> {
         mask: Option<&[u8]>,
         node: usize,
     ) -> Result<(), Refused> {
-        let end = at.saturating_add(bytes.len());
+        let end = match self.ends(window, at, bytes.len()) {
+            Ok(end) => end,
+            Err(why) => return self.at(node, "", why),
+        };
         self.room = self.room.saturating_add(bytes.len());
         if self.run.is_some() && self.windows.goes_on(window, at) {
             // Nothing is there: it is not made of zeros first.
@@ -720,7 +733,11 @@ impl<'m, 'a> Maker<'m, 'a> {
             }
         };
         self.windows[window].takes = bytes.len();
-        self.windows[into].held.push(at..at + bytes.len());
+        let end = match self.ends(into, at, bytes.len()) {
+            Ok(end) => end,
+            Err(why) => return self.at(node, "", why),
+        };
+        self.windows[into].held.push(at..end);
         self.put(into, at, &bytes, mask.as_deref(), node)?;
         if mask.is_some() {
             self.put_beside(into, at, &bytes);
@@ -1735,7 +1752,10 @@ impl<'m, 'a> Maker<'m, 'a> {
         };
         self.named(value, of, &to);
         let start = cursor.at;
-        let end = start + bytes.len();
+        let end = match self.ends(cursor.window, start, bytes.len()) {
+            Ok(end) => end,
+            Err(why) => return self.no(holder, slot, why),
+        };
         let node = self.add(
             holder,
             Node {
@@ -1826,10 +1846,14 @@ impl<'m, 'a> Maker<'m, 'a> {
         };
         self.named(value, of, &to);
         let bytes = self.spelled(value, bytes, false);
+        let end = match self.ends(cursor.window, cursor.at, bytes.len()) {
+            Ok(end) => end,
+            Err(why) => return self.no(holder, slot, why),
+        };
         let mut node = Node {
             window: cursor.window,
             start: cursor.at,
-            end: cursor.at + bytes.len(),
+            end,
             field,
             kids: Vec::new(),
             holder,
@@ -1860,8 +1884,10 @@ impl<'m, 'a> Maker<'m, 'a> {
     }
 
     /// The bytes and the fields, in the order of a walk from the root. A
-    /// window that is decoded is a stream, after those that hold it.
-    fn laid_out(mut self, end: usize) -> Made {
+    /// window that is decoded is a stream, after those that hold it. A field
+    /// of no byte may stand anywhere in its window: where that is past the
+    /// last place that a file has, it is refused.
+    fn laid_out(mut self, end: usize) -> Result<Made, Refused> {
         let mut unsaid: Option<Unsaid> = None;
         for window in 0..self.windows.how_many() {
             let one = &self.windows[window];
@@ -1946,11 +1972,19 @@ impl<'m, 'a> Maker<'m, 'a> {
             match step {
                 Step::Start(index) => {
                     let node = &self.nodes[index];
-                    let base = bases[node.window];
+                    let base: u64 = bases[node.window];
                     places[index] = spans.len();
+                    let stands = (
+                        base.checked_add(node.start as u64),
+                        base.checked_add(node.end as u64),
+                    );
+                    let (Some(from), Some(to)) = stands else {
+                        let why = "it stands past the last place that a file has";
+                        return self.at(index, "", why);
+                    };
                     spans.push(Span {
-                        start: base + node.start as u64,
-                        end: base + node.end as u64,
+                        start: from,
+                        end: to,
                         field: node.field,
                         inside: 0,
                     });
@@ -1966,7 +2000,7 @@ impl<'m, 'a> Maker<'m, 'a> {
                 }
             }
         }
-        Made {
+        Ok(Made {
             bytes: self.windows.take(0),
             fields: Parsed {
                 end,
@@ -1982,7 +2016,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             unsaid,
             dropped: self.dropped,
             found,
-        }
+        })
     }
 }
 

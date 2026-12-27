@@ -343,6 +343,81 @@ fn what_fills_a_size_is_counted_before_it_is_made() {
     gives(&lines);
 }
 
+/// A position and a size are numbers that a value gives, up to the greatest
+/// that there is: where they would have a file end past the last place that
+/// one has, or have more in it that no value says than it is made with, that
+/// is refused in words, and by every engine. FAR is the greatest number of 64
+/// bits, HALF the greatest that is signed.
+#[test]
+fn what_stands_or_ends_past_the_last_place_of_a_file_is_refused() {
+    let lines = "
+        ## A number, bits, a structure that has a size, bytes that are decoded.
+        P {pos: n, type: u1}} => {n: 9, x: 7} => 00000000000000090007
+        => {n: HALF, x: 7} => x: 9223372036854775799 bytes that no value says: MOST
+        => {n: 9223372036854775808, x: 7} => x: 9223372036854775800 bytes that no value says: MOST
+        => {n: 18446744073709551614, x: 7} => x: 18446744073709551606 bytes that no value says: MOST
+        => {n: FAR, x: 7} => x: 18446744073709551607 bytes that no value says: MOST
+        => {n: 18446744073709551616, x: 7} => n: 18446744073709551616 does not fit in u8be
+        P {pos: n, type: b3}} => {n: 18446744073709551614, x: 7} => x: 18446744073709551606 bytes that no value says: MOST
+        => {n: FAR, x: 7} => x: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, size: 1, type: e}}, E => {n: 18446744073709551614, x: {v: 1}} => x: 18446744073709551606 bytes that no value says: MOST
+        => {n: FAR, x: {v: 1}} => x: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, size: 1, process: xor(1)}} => {n: 18446744073709551614, x: '07'} => x: 18446744073709551606 bytes that no value says: MOST
+        => {n: FAR, x: '07'} => x: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, type: u1, repeat: expr, repeat-expr: 2}} => {n: FAR, x: [1, 2]} => x: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, type: strz}} => {n: FAR, x: ab} => x: 18446744073709551607 bytes that no value says: MOST
+        ## What holds nothing: bytes, and a structure that has a size.
+        P {pos: n, size: 0}} => {n: FAR, x: ''} => x: 18446744073709551607 bytes that no value says: MOST
+        P {pos: n, size: 0, type: g}}, G => {n: FAR, x: {}} => x: 18446744073709551607 bytes that no value says: MOST
+        ## A structure that holds nothing and has no size takes no byte where
+        ## it stands: it is there as far as a file is read.
+        P {pos: n, type: g}}, G => {n: HALF, x: {}} => 7fffffffffffffff
+        => {n: 9223372036854775808, x: {}} => x: a structure is given, and nothing follows from the rest
+        => {n: FAR, x: {}} => x: a structure is given, and nothing follows from the rest
+        ## In what stands further in the file, it would be past the last place
+        ## that there is.
+        seq: [{id: n, type: u8}, {id: a, type: f, size: 4}], types: {f: {seq: [], instances: {x: {pos: _root.n, type: g}}}, g: {seq: []}} => {n: 1152921504606846976, a: {x: {}}} => 100000000000000000000000
+        => {n: 18446744073709551607, a: {x: {}}} => a.x: a structure is given, and nothing follows from the rest
+        => {n: 18446744073709551608, a: {x: {}}} => a.x: it stands past the last place that a file has
+        => {n: FAR, a: {x: {}}} => a.x: it stands past the last place that a file has
+        ## A size: of a structure, of bytes that are padded, of a text.
+        seq: [{id: n, type: u8}, {id: a, type: e, size: n}], E => {n: HALF, a: {v: 1}} => a: 9223372036854775806 bytes that no value says: MOST
+        => {n: 9223372036854775808, a: {v: 1}} => a: 9223372036854775807 bytes that no value says: MOST
+        => {n: FAR, a: {v: 1}} => a: 18446744073709551614 bytes that no value says: MOST
+        => {n: 18446744073709551616, a: {v: 1}} => n: 18446744073709551616 does not fit in u8be
+        seq: [{id: n, type: u8}, {id: s, size: n, pad-right: 0}] => {n: HALF, s: '01'} => s: 9223372036854775806 bytes that no value says: MOST
+        => {n: 9223372036854775808, s: '01'} => s: 9223372036854775807 bytes that no value says: MOST
+        => {n: FAR, s: '01'} => s: 18446744073709551614 bytes that no value says: MOST
+        seq: [{id: n, type: u8}, {id: s, type: strz, size: n}] => {n: HALF, s: a} => s: 9223372036854775806 bytes that no value says: MOST
+        => {n: 9223372036854775808, s: a} => s: 9223372036854775807 bytes that no value says: MOST
+        => {n: FAR, s: a} => s: 18446744073709551614 bytes that no value says: MOST
+        ## One that nothing fills is the length of what is given.
+        seq: [{id: n, type: u8}, {id: s, size: n}] => {n: HALF, s: '01'} => n: 9223372036854775807 is given, and 1 follows from the rest
+        => {n: 9223372036854775808, s: '01'} => n: 9223372036854775808 is given, and 1 follows from the rest
+        => {n: FAR, s: '01'} => n: 18446744073709551615 is given, and 1 follows from the rest
+        ## A count.
+        seq: [{id: n, type: u8}, {id: s, type: u1, repeat: expr, repeat-expr: n}] => {n: FAR, s: [1]} => n: 18446744073709551615 is given, and 1 follows from the rest
+        ## Both at once.
+        seq: [{id: n, type: u8}, {id: m, type: u8}], instances: {x: {pos: n, size: m, type: e}}, E => {n: FAR, m: FAR, x: {v: 1}} => x: 18446744073709551614 bytes that no value says: MOST
+        ## A sum that is past the greatest number is no position.
+        seq: [{id: n, type: u8}, {id: m, type: u8}], instances: {x: {pos: n + m, type: u1}} => {n: FAR, m: 1, x: 1} => x: its position is not one
+        ";
+    holds(&far(lines));
+}
+
+/// Lines about what stands far, as they are written short: P is a number
+/// with what stands at the position that it says, E and G are a type of one
+/// byte and one of none.
+fn far(lines: &str) -> String {
+    lines
+        .replace("P {", "seq: [{id: n, type: u8}], instances: {x: {")
+        .replace("E =>", "types: {e: {seq: [{id: v, type: u1}]}} =>")
+        .replace("G =>", "types: {g: {seq: []}} =>")
+        .replace("MOST", "a file is made with 268435456 of them at most")
+        .replace("FAR", &u64::MAX.to_string())
+        .replace("HALF", &i64::MAX.to_string())
+}
+
 /// Why a file is not written when the steps that it has ran out.
 const NOT: &str = "what is said of it cannot be worked out: more work than there is for this file";
 
