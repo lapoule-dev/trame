@@ -87,11 +87,11 @@
 //! the length of its records takes two values at least, all views
 //! together: nothing shows that a number which never varies is a length. A
 //! prefix or a suffix is proposed only when two views at least show the
-//! same bytes: with one view nothing says that its bytes are constant. A
-//! chain is proposed only when its walking is worth more than saying it:
-//! the surprise of its walks, under a null model of bytes that have no such
-//! structure, is more than the bits that the description grows by. That
-//! null model is a first one, to confirm: the module of the chain says it.
+//! same bytes: with one view nothing says that its bytes are constant. And
+//! a claim is proposed only when what it determines over all the views is
+//! more than the bits that say it ([`Proposed::withheld`]): the gate is the
+//! same for every move, and is that of the scorer, under which bytes that
+//! have no structure show an evidence of `k` bits once in `2^k` at most.
 //!
 //! A field cut out refuses no file. A cut made in a leaf whose size the
 //! description does not fix says nothing of how long the leaf is: no file
@@ -126,7 +126,6 @@
 //! bodies of records all start with, wherever the bodies are in the files
 //! seen.
 
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::num::NonZero;
 use std::ops::ControlFlow;
@@ -392,11 +391,11 @@ pub(crate) enum Change {
 /// What a move claims of every file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Says {
-    /// That a field is there, or how many bytes it has. It says nothing of
-    /// what they are, so that a description determines nothing by it.
+    /// That a field is there, or how many bytes it has: so many, or as many
+    /// as a number says. It says nothing of what they are.
     There,
     /// That something is always so: bytes that are always the same,
-    /// records that walk, a number that is a size.
+    /// records that walk, a number that is the size of its stream.
     Always,
 }
 
@@ -428,10 +427,12 @@ pub(crate) struct Draft {
     /// The ends of the file where the constant that it claims is, when it
     /// is a signature: the change puts a constant there, or it is none.
     pub signed: Signed,
-    /// For a move that is proposed only when what the views show is worth
-    /// more than saying it: the surprise of what they show, in bits. The
-    /// move is withheld, and is not counted as proposed, unless this is
-    /// more than the bits that the description grows by
+    /// For a claim that ties a number to how many bytes follow it: how
+    /// surprising it is that the number does in the views, in bits, by the
+    /// values that the bytes of the leaf take at any place. The scorer counts
+    /// what such a number determines against bytes of any value; where most
+    /// bytes are worth little, any of them is a size that fits, and nothing
+    /// is shown. The gate takes the least of the two
     /// ([`Proposed::withheld`]).
     pub shown: Option<f64>,
 }
@@ -507,9 +508,6 @@ pub(crate) struct Seen<'a, 'f> {
     pub sums: &'a Sums,
     /// How many bytes of each value its views have in all.
     pub all: Counts,
-    /// How many places of its views hold each pair of bytes, the first byte
-    /// highest: counted when it is first asked for.
-    pub pairs: OnceCell<Vec<u64>>,
     /// Whether the description reads the leaf once in a file, and no more
     /// ([`shape::once`]): what an end of the file needs to be a signature.
     pub once: bool,
@@ -521,44 +519,11 @@ impl<'a, 'f> Seen<'a, 'f> {
         for view in &leaf.views {
             all.add(&sums.all(view));
         }
-        let pairs = OnceCell::new();
         Seen {
             leaf,
             sums,
             all,
-            pairs,
             once: false,
-        }
-    }
-
-    /// The share of the places of the views, all together, where bytes read
-    /// as a tag of this width, one byte or two, are worth this value. A
-    /// place is where so many bytes start in a view. One when there is no
-    /// place.
-    pub(crate) fn share(&self, width: usize, value: u64) -> f64 {
-        let views = self.leaf.views.iter();
-        let places: usize = views
-            .map(|view| (view.bytes.len() + 1).saturating_sub(width))
-            .sum();
-        let at = usize::try_from(value).ok();
-        let worth = match width {
-            1 => at.and_then(|at| self.all.0.get(at).copied()),
-            _ => {
-                let count = || {
-                    let mut pairs = vec![0u64; 1 << 16];
-                    for view in &self.leaf.views {
-                        for pair in view.bytes.windows(2) {
-                            pairs[usize::from(pair[0]) << 8 | usize::from(pair[1])] += 1;
-                        }
-                    }
-                    pairs
-                };
-                at.and_then(|at| self.pairs.get_or_init(count).get(at).copied())
-            }
-        };
-        match places {
-            0 => 1.0,
-            places => worth.unwrap_or(0) as f64 / places as f64,
         }
     }
 }
@@ -720,8 +685,20 @@ pub struct Proposed {
     /// counted as proposed.
     pub refused: BTreeMap<Kind, u64>,
     /// How many more each engine would have proposed, that were withheld:
-    /// what the views show was not worth the bits that say it. The module
-    /// of a move that may be withheld says how what they show is counted.
+    /// claims that are not estimated to add to the evidence of the
+    /// description. The gate is one for every move: over all the views,
+    /// what the claim determines is not more than the bits that the
+    /// description grows by to say it. It is what keeps from being said a
+    /// rule that one file shows, or two. A claim that ties a number to how
+    /// many bytes follow it goes through the same gate a second time, with
+    /// what the bytes of the leaf do not show without it (`Draft::shown`).
+    ///
+    /// A claim that a field is there, or has so many bytes, says nothing of
+    /// what they are: it has no such gate, and is judged by its value. So
+    /// is a part that a number sizes. What the number is known to be is
+    /// counted by the scorer for the first thing alone that it sizes, when
+    /// nothing else is in the size: a part inside a body that is sized
+    /// already is true and determines less.
     pub withheld: BTreeMap<Kind, u64>,
     pub reached: Reached,
 }
@@ -804,8 +781,21 @@ fn of_leaf(
             continue;
         };
         let grown = description_bits(&library) - described;
-        // What the views show is not worth saying.
-        if draft.shown.is_some_and(|shown| shown <= grown) {
+        let adds = Gains {
+            structure: draft.determines - leaf.determined - grown,
+            compression: before - draft.after - grown,
+        };
+        // The gate, the same for every move: what a claim determines, and
+        // what the bytes of the leaf do not show without it, is more than
+        // what it takes to say it.
+        let gated = match draft.claims {
+            Some(Says::Always) => true,
+            Some(Says::There) | None => false,
+        };
+        let shown = draft
+            .shown
+            .map_or(draft.determines, |shown| shown.min(draft.determines));
+        if gated && shown - leaf.determined <= grown {
             *proposed.withheld.entry(kind).or_default() += 1;
             continue;
         }
@@ -813,10 +803,7 @@ fn of_leaf(
         proposed.moves.push(Proposal {
             kind,
             words: format!("{}: {}", leaf.path, draft.words),
-            adds: Gains {
-                structure: draft.determines - leaf.determined - grown,
-                compression: before - draft.after - grown,
-            },
+            adds,
             library,
             files,
             claims,

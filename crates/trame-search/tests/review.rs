@@ -12,7 +12,7 @@ use trame_core::model::{
 use trame_core::prim::Prim;
 use trame_search::moves::{Kind, Proposal, proposals};
 use trame_search::views::{Sums, fields, leaves};
-use trame_search::{Limits, NoLeaves, NoRule, Signed, outline_with, search, start};
+use trame_search::{Limits, NoLeaves, NoRule, Proposed, Signed, outline_with, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -366,9 +366,9 @@ fn it_is_told_when_more_values_hold_bytes_than_are_tried() {
 
 #[test]
 fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
-    // Twelve files show too little for the records up to a last tag to
-    // be worth saying: the shape is withheld, and that is counted.
-    let few = trailed(2, 12);
+    // Two files show too little for the records up to a last tag to be
+    // worth saying: the shape is withheld, and that is counted.
+    let few = trailed(2, 2);
     let on_few = proposed(&start(), &few);
     assert!(on_few.moves.iter().all(|one| one.words != UNTIL));
     let withheld = on_few.withheld.get(&Kind::Chain).copied().unwrap_or(0);
@@ -377,14 +377,16 @@ fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
     let chains = on_few.moves.iter().filter(|one| one.kind == Kind::Chain);
     let drafted = on_few.drafted.get(&Kind::Chain).copied().unwrap_or(0);
     assert_eq!(chains.count() as u64, drafted);
-    // Forty-eight files show enough: the same shape is proposed.
+    // Forty-eight files show enough: the same shape is proposed, and the
+    // other moves that claim something.
     let many = trailed(1, 48);
     let on_many = proposed(&start(), &many);
     assert!(on_many.moves.iter().any(|one| one.words == UNTIL));
-    // No other move is withheld so.
-    let others = |kind: &&Kind| **kind != Kind::Chain;
-    assert_eq!(on_few.withheld.keys().filter(others).count(), 0);
-    assert_eq!(on_many.withheld.keys().filter(others).count(), 0);
+    // The gate is the same for every move: the four bytes that two files
+    // end with are not worth saying either.
+    let kinds = |of: &Proposed| of.withheld.keys().copied().collect::<Vec<Kind>>();
+    assert_eq!(kinds(&on_few), [Kind::Suffix, Kind::Chain]);
+    assert_eq!(kinds(&on_many), [Kind::Chain]);
     // A search tells it in its ledger, by move and in all.
     let limits = Limits {
         budget: 8,
@@ -395,9 +397,12 @@ fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
     let of_chain = found.ledger.by_move["chain"].withheld;
     assert!(of_chain >= withheld, "{:?}", found.ledger);
     let by_move: u64 = found.ledger.by_move.values().map(|one| one.withheld).sum();
-    assert_eq!((found.ledger.withheld, by_move), (of_chain, of_chain));
+    let of_suffix = found.ledger.by_move["suffix"].withheld;
+    assert!(of_suffix >= 1);
+    assert_eq!(found.ledger.withheld, by_move);
+    assert_eq!(by_move, of_chain + of_suffix);
     let ledger = serde_json::json!(found.ledger);
-    assert_eq!(ledger["withheld"].as_u64(), Some(of_chain));
+    assert_eq!(ledger["withheld"].as_u64(), Some(by_move));
     assert_eq!(
         ledger["by_move"]["chain"]["withheld"].as_u64(),
         Some(of_chain)

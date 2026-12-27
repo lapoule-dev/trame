@@ -1,6 +1,6 @@
 //! What a search proposes is worth saying, and what it claims is counted:
-//! a chain is proposed only when its walking shows more than the
-//! description grows by to say it, a number put where no size is said
+//! a claim is proposed only when it determines more than the description
+//! grows by to say it, a number put where no size is said
 //! claims the width, and a claim that gains less than it risks is left
 //! behind. What every file shows and a candidate does not claim is told.
 //! What every file starts with, or ends with, is taken as its signature.
@@ -10,7 +10,7 @@ mod common;
 use common::{ONE, Random, gains, holds, proposed, record, slices};
 use serde_json::json;
 use trame_core::model::Library;
-use trame_score::{Files, description_bits, score};
+use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
 use trame_search::{
     Always, Claim, Limits, Signed, outline, outline_with, predicted_read, search, start, value,
@@ -38,69 +38,102 @@ fn read(library: &Library, seen: &[Vec<u8>], held: &[Vec<u8>]) -> usize {
     score(library, &files).expect("possible").held.possible
 }
 
-/// Files of two records of a tag of one byte, a length of one byte and as
-/// many bytes, the second of the tag 0, then sixty bytes: of any value, or
-/// three in four of them worth 0.
-fn two_records(seed: u64, files: usize, zeros: bool) -> Vec<Vec<u8>> {
+const RECORDS: &str = "null/f0: records of a tag of one byte, a length u2be and length - 2 \
+                       bytes, to the end";
+
+/// Files of so many records of a tag of one byte, a length of two bytes that
+/// counts itself, and bytes of any value: eleven bytes a record or so.
+fn of_records(seed: u64, files: usize, records: usize) -> Vec<Vec<u8>> {
     let mut random = Random::new(seed);
-    let record = |tag: u8, len: usize, random: &mut Random| {
-        [&[tag, len as u8][..], &random.bytes(len)].concat()
+    let one = |random: &mut Random| {
+        let len = 4 + random.below(9);
+        record(0xa0 + random.below(3) as u8, &random.bytes(len))
     };
-    let file = |random: &mut Random| {
-        let lens = (4 + random.below(8), 3 + random.below(4));
-        let rest = match zeros {
-            true => random.among(&[0, 0, 0, 1], 60),
-            false => random.bytes(60),
-        };
-        let records = [record(7, lens.0, random), record(0, lens.1, random)];
-        [records.concat(), rest].concat()
-    };
+    let file = |random: &mut Random| (0..records).flat_map(|_| one(random)).collect();
     (0..files).map(|_| file(&mut random)).collect()
 }
 
-#[test]
-fn a_walk_that_stops_on_a_value_that_is_everywhere_shows_no_chain() {
-    let words = "null/f0: records of a tag of one byte, a length u1 and length bytes, \
-                 until the tag 0x0";
-    // The tag 0 is rare among the bytes: that every file has a record of
-    // it after one other is no accident.
-    let rare = two_records(1, 60, false);
-    let chain = the_move(&rare, words).expect("a chain");
-    holds(&start(), &chain, &rare);
-    // More than half of the bytes are worth 0: a walk of two records over
-    // any bytes is as likely as not to stop on one. The same walks show
-    // nothing, however many files there are.
-    assert_eq!(the_move(&two_records(1, 60, true), words), None);
-    assert_eq!(the_move(&two_records(1, 600, true), words), None);
+/// How many chains are proposed on the null, and how many are withheld.
+fn chains(files: &[Vec<u8>]) -> (u64, u64) {
+    let proposed = proposed(&start(), files);
+    let of = |counts: &std::collections::BTreeMap<Kind, u64>| {
+        counts.get(&Kind::Chain).copied().unwrap_or(0)
+    };
+    (of(&proposed.drafted), of(&proposed.withheld))
 }
 
 #[test]
-fn a_chain_is_proposed_when_its_walking_is_worth_more_than_saying_it() {
-    // Each file is four records, 36 bytes in all, to its end: a walk over
-    // bytes that have no records lands there with 4 chances in 36.
-    let files = |count: usize| {
-        let mut random = Random::new(2);
-        let lens = [5, 7, 6, 6];
-        let file = |file: usize, random: &mut Random| {
-            let records = (0..4).map(|at| record(0xa0, &random.bytes(lens[(file + at) % 4])));
-            records.collect::<Vec<_>>().concat()
+fn bytes_without_order_show_no_chain_whatever_they_are_worth() {
+    let any = |random: &mut Random, len: usize| random.bytes(len);
+    let letters = |random: &mut Random, len: usize| random.among(b"etaoin shrdlu", len);
+    let zeros = |random: &mut Random, len: usize| random.among(&[0, 0, 0, 1], len);
+    let draw: [fn(&mut Random, usize) -> Vec<u8>; 3] = [any, letters, zeros];
+    let mut random = Random::new(1);
+    let mut files = |draw: fn(&mut Random, usize) -> Vec<u8>, count: usize, len: usize| {
+        let file = |random: &mut Random| {
+            let len = len + random.below(len / 4);
+            draw(random, len)
         };
-        (0..count)
-            .map(|at| file(at, &mut random))
-            .collect::<Vec<_>>()
+        (0..count).map(|_| file(&mut random)).collect::<Vec<_>>()
     };
-    let words = "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, \
-                 to the end";
-    let chain = the_move(&files(100), words).expect("a chain");
-    // The bits that the description grows by to say the chain, and the
-    // fewest files whose walks are worth more: each shows log2(36 / 4).
-    let grown = description_bits(&chain.library) - description_bits(&start());
-    let each = 9.0f64.log2();
-    let fewest = (grown / each).floor() as usize + 1;
-    assert!(fewest > 10 && fewest < 100, "{fewest}");
-    assert_eq!(the_move(&files(fewest - 1), words), None);
-    let chain = the_move(&files(fewest), words).expect("a chain");
-    holds(&start(), &chain, &files(fewest));
+    for draw in draw {
+        for (count, len) in [(2, 75), (60, 75), (600, 75), (60, 700)] {
+            assert_eq!(chains(&files(draw, count, len)).0, 0);
+        }
+    }
+    // Bytes that are all worth 0 or 1 walk as records everywhere, and each
+    // is a size that fits. By the scorer alone, which takes any value of a
+    // length for as likely, a hundred of these files show a chain. By the
+    // bytes that are there, no number of files does.
+    let shown = chains(&files(zeros, 600, 75));
+    assert!(shown.0 == 0 && shown.1 > 0, "{shown:?}");
+}
+
+#[test]
+fn the_evidence_of_a_chain_grows_with_the_records_of_a_file_and_with_the_files() {
+    let evidence = |files: usize, records: usize| {
+        let files = of_records(2, files, records);
+        let chain = the_move(&files, RECORDS)?;
+        holds(&start(), &chain, &files);
+        Some((10.0 * chain.adds.structure).round() / 10.0)
+    };
+    // Twenty-four files of six records, of twelve, and of twenty-four.
+    assert_eq!(evidence(24, 6), Some(1528.0));
+    assert_eq!(evidence(24, 12), Some(2868.3));
+    assert_eq!(evidence(24, 24), Some(5289.9));
+    // Twice the files of six records.
+    assert_eq!(evidence(48, 6), Some(3143.3));
+    // One file: what its records determine is not more than the bits that
+    // say the chain.
+    assert_eq!(evidence(1, 6), None);
+    assert_eq!(evidence(1, 2), None);
+}
+
+#[test]
+fn a_length_that_any_value_fits_shows_no_chain() {
+    // Records of a tag, a length of one byte and as many bytes, up to one of
+    // the tag 0xee, then more bytes than a length of one byte may say.
+    // Any value of a length fits, in every record of every file.
+    let one = |tag: u8, random: &mut Random| {
+        let len = 5 + random.below(200);
+        [&[tag, len as u8][..], &random.bytes(len)].concat()
+    };
+    let files = |rest: usize, random: &mut Random| {
+        let file = |random: &mut Random| {
+            let tags = [0xa0, 0xa1, 0xa0, 0xee];
+            let records = tags.map(|tag| one(tag, random)).concat();
+            [records, random.bytes(rest)].concat()
+        };
+        (0..200).map(|_| file(random)).collect::<Vec<_>>()
+    };
+    let words = "null/f0: records of a tag of one byte, a length u1 and length bytes, until the \
+                 tag 0xee";
+    let mut random = Random::new(3);
+    assert_eq!(the_move(&files(255, &mut random), words), None);
+    assert!(chains(&files(255, &mut random)).1 > 0);
+    // With nothing after them, a little is known of the lengths near the
+    // end of each file, and the two hundred files show it.
+    assert!(the_move(&files(0, &mut random), words).is_some());
 }
 
 const MAGIC: &str = "null/f0: starts with the 5 bytes 4d 41 47 49 43";
@@ -167,9 +200,7 @@ fn a_number_put_on_bytes_of_a_fixed_size_claims_nothing() {
         (suffix.kind, suffix.claims),
         (Kind::Suffix, Some(Kind::Signature))
     );
-    let chain = "null/f0: records of a tag of one byte, a length u1 and length bytes, \
-                 until the tag 0x0";
-    let chain = the_move(&two_records(1, 60, false), chain).expect("a chain");
+    let chain = the_move(&of_records(1, 24, 6), RECORDS).expect("a chain");
     assert_eq!(chain.claims, Some(Kind::Chain));
 }
 
@@ -582,7 +613,8 @@ fn one_file_shows_no_signature_and_an_inner_body_has_none() {
     );
     // Two files: what both start with and end with is a signature.
     let mut seen = marked(2, true);
-    seen.iter_mut().for_each(|file| file.extend(b"END."));
+    seen.iter_mut()
+        .for_each(|file| file.extend(b"THE END OF A FILE."));
     let moves = proposed(&start(), &seen).moves;
     let claim = |kind: Kind| {
         let mut moves = moves.iter().filter(|one| one.kind == kind);

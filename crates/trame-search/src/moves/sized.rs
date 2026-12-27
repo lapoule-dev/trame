@@ -160,7 +160,7 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                     },
                     after: counts.bits() + seen.bits_without(&counts) + number.more,
                     determines: determines(seen, before, (times, less)),
-                    claims: Some(Says::Always),
+                    claims: Some(Says::There),
                     signed: Signed::default(),
                     shown: None,
                 });

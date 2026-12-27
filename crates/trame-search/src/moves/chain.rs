@@ -16,25 +16,30 @@
 //! not shown to be a length: bytes that are always the same would walk as
 //! well, and a file where they differ would be refused.
 //!
-//! A chain is proposed only when its walking is worth more than saying it.
 //! Bytes that have no such structure walk too, now and then: a walk is read
-//! from them as from any others, and it ends somewhere. The **surprise** of
-//! the walks of a shape is the sum, over the views, of `-log2` of the chance
-//! that a walk over such bytes ends as this one does (`surprise`):
+//! from them as from any others, and it ends somewhere. What tells a chain
+//! from those is what it determines (`determines`). At each record the
+//! length is one of the values for which the body fits in what is left of
+//! the stream, and in a chain that goes to the end, for which what is left
+//! after the body is nothing, or enough for one more record. That is the
+//! rule of the scorer ([`trame_score::fit`]), and it counts at every record
+//! of every file: a structure that comes again inside one file is worth
+//! more, as one that comes again from file to file. A length of one byte
+//! where more than 255 bytes are left determines nothing: any value fits.
+//! So the walk over bytes drawn at random determines little, near the end
+//! of each file, and less than the bits that say the chain, and the chain
+//! is withheld, by the rule that holds for every claim
+//! ([`Proposed::withheld`](crate::Proposed::withheld)).
 //!
-//! - for records that stop at a tag `X`, `min(1, R * f)`: the walk read `R`
-//!   records in the view, and `f` is the share of the places of the bytes of
-//!   the leaf, all views together, where the bytes of a tag are worth `X`.
-//!   Each record read had that chance of being the last;
-//! - for records to the end, `min(1, R / size)`, `size` being the bytes of
-//!   the view: the last record ends on the last byte with one chance in the
-//!   mean size of a record.
-//!
-//! A view where no record is read shows nothing. The shape is proposed when
-//! the surprise is more than the bits that the description grows by to say
-//! it (`Draft::shown`). This null model is a first one, to confirm: it
-//! takes the views as independent, a tag as no likelier at the start of a
-//! record than anywhere, and a record as likely to end on any byte.
+//! The scorer takes every value of a length for as likely. Bytes that are
+//! drawn without order and are worth 0 or 1 are small sizes wherever they
+//! are read: under that rule each of them determines bits, though no file
+//! holds a record. So a chain has to show as much against the bytes that
+//! are there (`surprise`): at each record, the chance that a value drawn
+//! among those that the same number of bytes is worth at every place of the
+//! leaf fits as well. The sum of the `-log2` of these has to be more than
+//! the bits that say the chain too. On bytes of any value the two are the
+//! same but for what the draw gives.
 
 use std::collections::BTreeMap;
 use std::num::NonZero;
@@ -69,6 +74,10 @@ pub(crate) const STOPPED: Bound = Bound {
     most: STOPS,
     reached: "stops",
 };
+
+/// The most bytes that a length counts besides those of the body: its own,
+/// four at most, and two of the tag.
+const MOST_COUNTED: u64 = 6;
 
 /// The move, as the table of the moves has it.
 pub(crate) struct Engine;
@@ -259,22 +268,76 @@ fn determines(seen: &Seen, chain: &Chain, walks: &Walks) -> f64 {
     views.map(of_view).sum()
 }
 
-/// The surprise of the walks of a chain, in bits: the sum, over the views,
-/// of `-log2` of the chance that a walk over bytes that have no such
-/// structure ends as the walk of the view does.
-fn surprise(seen: &Seen, chain: &Chain, walks: &Walks) -> f64 {
-    let share = chain.until.map(|tag| seen.share(chain.tag, tag));
-    let views = seen.leaf.views.iter().zip(&walks.records);
-    let chance = |(view, records): (&View, &Vec<Record>)| {
-        let read = read(records, chain).len() as f64;
-        match share {
-            // No record is read: nothing is shown.
-            _ if read == 0.0 => 1.0,
-            Some(share) => (read * share).min(1.0),
-            None => (read / view.bytes.len() as f64).min(1.0),
+/// What a length read at any place of the views of a leaf is worth: how
+/// many places there are, and the values that are no more than the longest
+/// view, which are the ones that may fit, in their order.
+struct Places {
+    all: usize,
+    small: Vec<u64>,
+}
+
+impl Places {
+    fn of(views: &[View], length: Prim) -> Places {
+        let longest = views.iter().map(|view| view.bytes.len()).max();
+        // A length may count itself and its tag.
+        let most = longest.unwrap_or(0) as u64 + MOST_COUNTED;
+        let (mut all, mut small) = (0, Vec::new());
+        for view in views {
+            for place in view.bytes.windows(length.size()) {
+                all += 1;
+                small.extend(length.read(place).filter(|value| *value <= most));
+            }
         }
+        small.sort_unstable();
+        Places { all, small }
+    }
+
+    /// How many places are worth something from one value to another.
+    fn among(&self, from: u64, to: u64) -> usize {
+        let before = |value: u64| self.small.partition_point(|one| *one < value);
+        (before(to.saturating_add(1))).saturating_sub(before(from))
+    }
+
+    /// The share of the places whose value, as a length that counts so many
+    /// bytes more than the body, fits where so many bytes are left after
+    /// it. In records that go to the end, `least` is what one more takes at
+    /// least: what is left after the body is nothing, or that. A length
+    /// that was read is at a place of the views, so that one fits.
+    fn fit(&self, counted: u64, left: u64, least: Option<u64>) -> f64 {
+        let to_the_end = counted + left;
+        let fit = match least {
+            None => self.among(counted, to_the_end),
+            Some(least) => {
+                let more = match left.checked_sub(least) {
+                    Some(body) => self.among(counted, counted + body),
+                    None => 0,
+                };
+                more + self.among(to_the_end, to_the_end)
+            }
+        };
+        fit.max(1) as f64 / self.all.max(1) as f64
+    }
+}
+
+/// How surprising it is that every length of a chain fits, in bits, when
+/// what the bytes of the leaf are worth at any place is known: the sum over
+/// the records read of `-log2` of the share of the places whose value fits
+/// there as well ([`Places::fit`]).
+fn surprise(seen: &Seen, chain: &Chain, walks: &Walks, places: &Places) -> f64 {
+    let least = match chain.until {
+        Some(_) => None,
+        None => Some((chain.tag + chain.length.size()) as u64),
     };
-    views.map(|walk| -chance(walk).log2()).sum()
+    let views = seen.leaf.views.iter().zip(&walks.records);
+    let of_view = |(view, records): (&View, &Vec<Record>)| {
+        let fits = |record: &Record| {
+            let left = (view.bytes.len() - record.body.0) as u64;
+            places.fit(chain.counted, left, least)
+        };
+        let bits = |record: &Record| -fits(record).log2();
+        read(records, chain).iter().map(bits).sum::<f64>()
+    };
+    views.map(of_view).sum()
 }
 
 /// The fields of a chain from an offset: the bytes before it, the records,
@@ -323,6 +386,8 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
     let lengths = ["u1", "u2be", "u2le", "u4be", "u4le"];
     let lengths = lengths.iter().filter_map(|name| Prim::from_name(name));
     let mut drafts = Vec::new();
+    // What each length is worth at every place, for the shapes that walk.
+    let mut places: Option<(Prim, Places)> = None;
     for (tag, length) in lengths.flat_map(|length| (0..=2).map(move |tag| (tag, length))) {
         let mut counts = vec![0, length.size() as u64, (length.size() + tag) as u64];
         counts.dedup();
@@ -352,6 +417,10 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                 if !varies(&walks, &chain) {
                     continue;
                 }
+                let known = places.take().filter(|(of, _)| *of == length);
+                let known = known.unwrap_or_else(|| (length, Places::of(views, length)));
+                let shown = surprise(seen, &chain, &walks, &known.1);
+                places = Some(known);
                 drafts.push(Draft {
                     words: words(from, &chain),
                     change: Change::Parts(parts(from, &chain)),
@@ -359,7 +428,7 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                     determines: determines(seen, &chain, &walks),
                     claims: Some(Says::Always),
                     signed: Signed::default(),
-                    shown: Some(surprise(seen, &chain, &walks)),
+                    shown: Some(shown),
                 });
             }
         }
@@ -398,26 +467,6 @@ mod tests {
         }
     }
 
-    /// Records of a tag of so many bytes, a length of one byte and as many
-    /// bytes.
-    fn shape(tag: usize, until: Option<u64>) -> Chain {
-        Chain {
-            tag,
-            length: Prim::from_name("u1").unwrap(),
-            counted: 0,
-            until,
-        }
-    }
-
-    /// The surprise of the walks of a shape from an offset in these files.
-    fn surprised(files: &[&[u8]], from: usize, chain: &Chain) -> f64 {
-        let leaf = leaf(files);
-        let sums = Sums::of(files);
-        let seen = Seen::new(&leaf, &sums);
-        let walks = walks(&leaf.views, from, chain, &mut Reached::default()).expect("walks");
-        surprise(&seen, chain, &walks)
-    }
-
     /// A file of one record of each of these tags, of a tag of one byte, a
     /// length of one byte and as many bytes, each one byte longer than
     /// the one before.
@@ -427,6 +476,76 @@ mod tests {
             [vec![tag, len], vec![0xff; usize::from(len)]].concat()
         };
         tags.enumerate().flat_map(record).collect()
+    }
+
+    /// What a chain of a tag of one byte and a length of so many
+    /// determines of these files, and what they show of it.
+    fn of(files: &[&[u8]], length: &str, until: Option<u64>) -> (f64, f64) {
+        let leaf = leaf(files);
+        let sums = Sums::of(files);
+        let seen = Seen::new(&leaf, &sums);
+        let length = Prim::from_name(length).unwrap();
+        let chain = Chain {
+            tag: 1,
+            length,
+            counted: 0,
+            until,
+        };
+        let walks = walks(&leaf.views, 0, &chain, &mut Reached::default()).expect("walks");
+        let places = Places::of(&leaf.views, length);
+        (
+            determines(&seen, &chain, &walks),
+            surprise(&seen, &chain, &walks, &places),
+        )
+    }
+
+    #[track_caller]
+    fn close(one: f64, other: f64) {
+        assert!((one - other).abs() < 1e-9, "{one} and {other}");
+    }
+
+    #[test]
+    fn a_length_is_one_of_the_values_that_fit_and_that_other_places_seldom_have() {
+        // Until the tag 0xee: five bytes are left after the first length,
+        // and two after the second: one of six values, then one of three.
+        let files: [&[u8]; 1] = [&[0xa0, 1, 0x55, 0xee, 0, 0x11, 2]];
+        let (determined, shown) = of(&files, "u1", Some(0xee));
+        close(determined, 16.0 - 6f64.log2() - 3f64.log2());
+        // Of the seven bytes, 1, 0 and 2 fit in both places.
+        close(shown, -2.0 * (3.0 / 7f64).log2());
+        // To the end, a record more takes two bytes. After the first length
+        // three bytes are left: 3, or 1 at most. After the last, none.
+        let files: [&[u8]; 1] = [&[0xa0, 1, 0x55, 0xa1, 0]];
+        let (determined, shown) = of(&files, "u1", None);
+        close(determined, 16.0 - 3f64.log2());
+        // Of the five bytes, 1 and 0 fit in the first place, and 0 alone in
+        // the second.
+        close(shown, -(2.0 / 5f64).log2() - (1.0 / 5f64).log2());
+        // Twice the file, twice as much: it is of the same share of places.
+        let (twice, shown_twice) = of(&[files[0], files[0]], "u1", None);
+        close(twice, 2.0 * determined);
+        close(shown_twice, 2.0 * shown);
+        // Bytes that are all small are sizes that fit wherever they are.
+        let files: [&[u8]; 1] = [&[1, 1, 0, 0, 0, 1, 1, 0, 1, 1]];
+        let (determined, shown) = of(&files, "u1", Some(0));
+        assert!(determined > 9.0 && shown == 0.0, "{determined} and {shown}");
+    }
+
+    #[test]
+    fn a_length_that_any_value_fits_determines_nothing() {
+        // One record of one byte, then a record of the last tag, then more
+        // bytes than its length may say, by one or by none.
+        let file = |length: &[u8], rest: usize| {
+            let head = [&[0xa0], length, &[0x55, 0xee], length].concat();
+            [head, vec![0x33; rest]].concat()
+        };
+        let (long, short) = (file(&[1], 255), file(&[1], 254));
+        assert_eq!(of(&[&long], "u1", Some(0xee)).0, 0.0);
+        close(of(&[&short], "u1", Some(0xee)).0, 8.0 - 255f64.log2());
+        let most = usize::from(u16::MAX);
+        let (long, short) = (file(&[0, 1], most), file(&[0, 1], most - 1));
+        assert_eq!(of(&[&long], "u2be", Some(0xee)).0, 0.0);
+        close(of(&[&short], "u2be", Some(0xee)).0, 16.0 - 65_535f64.log2());
     }
 
     #[test]
@@ -449,64 +568,5 @@ mod tests {
         // One tag more: the six that are met latest are tried, and it is
         // counted that one was not, the first.
         assert_eq!(stops(0x21..=0x27), (STOPS, false, 1));
-    }
-
-    #[track_caller]
-    fn close(one: f64, other: f64) {
-        assert!((one - other).abs() < 1e-9, "{one} and {other}");
-    }
-
-    #[test]
-    fn records_that_stop_at_a_tag_surprise_as_the_tag_is_rare() {
-        // Two records, then one: the tag 0xee is 3 of the 12 bytes.
-        let files: [&[u8]; 2] = [
-            &[0xa0, 1, 0x55, 0xee, 0, 0x11, 0x22],
-            &[0xee, 2, 1, 2, 0xee],
-        ];
-        // min(1, 2 * 3 / 12) is 1 / 2, and min(1, 1 * 3 / 12) is 1 / 4: one
-        // bit and two.
-        close(surprised(&files, 0, &shape(1, Some(0xee))), 3.0);
-        // Five records in a file where five bytes in sixteen are the tag:
-        // min(1, 25 / 16) is 1, and nothing is shown.
-        let often: [&[u8]; 1] = [&[1, 0, 2, 0, 3, 0, 4, 0, 9, 0, 9, 9, 9, 9, 7, 7]];
-        close(surprised(&often, 0, &shape(1, Some(9))), 0.0);
-    }
-
-    #[test]
-    fn a_tag_of_two_bytes_is_counted_at_every_place_of_two_bytes() {
-        let files: [&[u8]; 2] = [&[0xff, 0xda, 0, 0xff, 0xda], &[0xff, 0xda, 1, 7]];
-        let leaf = leaf(&files);
-        let sums = Sums::of(&files);
-        let seen = Seen::new(&leaf, &sums);
-        // Seven places of two bytes, and three hold ff da; one holds da 00.
-        close(seen.share(2, 0xffda), 3.0 / 7.0);
-        close(seen.share(2, 0xda00), 1.0 / 7.0);
-        close(seen.share(2, 0x1234), 0.0);
-        // Nine places of one byte.
-        close(seen.share(1, 0xff), 3.0 / 9.0);
-        close(seen.share(1, 0x07), 1.0 / 9.0);
-        // No place: nothing is rare.
-        let none = Leaf {
-            views: Vec::new(),
-            ..leaf.clone()
-        };
-        close(Seen::new(&none, &sums).share(2, 0xffda), 1.0);
-        // One record in each file, of the tag ff da: 3 / 7 twice.
-        let bits = -2.0 * (3.0f64 / 7.0).log2();
-        close(surprised(&files, 0, &shape(2, Some(0xffda))), bits);
-    }
-
-    #[test]
-    fn records_to_the_end_surprise_as_a_record_is_long() {
-        // After one byte, two records in a file of six bytes, and one in a
-        // file of eight: 2 / 6 and 1 / 8. A file of that one byte has no
-        // record, and shows nothing.
-        let files: [&[u8]; 3] = [
-            &[9, 0xa0, 1, 0x55, 0xa1, 0],
-            &[9, 0xa0, 5, 1, 2, 3, 4, 5],
-            &[9],
-        ];
-        let bits = 3.0f64.log2() + 3.0;
-        close(surprised(&files, 1, &shape(1, None)), bits);
     }
 }

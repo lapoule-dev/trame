@@ -138,8 +138,9 @@ fn records_that_fill_every_file_go_to_the_end() {
 
 #[test]
 fn every_chain_that_is_proposed_is_read_and_gains_what_it_says() {
-    // Many files walk in some ways, and more in fewer: each is read as it
-    // was walked.
+    // The files are read as they were walked, and show the records that
+    // they hold and no other: of the shapes that walk by chance, none
+    // determines as much as it takes to say.
     let mut all = 0;
     for files in [40, 80, 160] {
         let files = recorded(&mut Random::new(17), files, true);
@@ -149,7 +150,7 @@ fn every_chain_that_is_proposed_is_read_and_gains_what_it_says() {
             all += 1;
         }
     }
-    assert!(all > 6, "{all}");
+    assert_eq!(all, 3);
 }
 
 #[test]

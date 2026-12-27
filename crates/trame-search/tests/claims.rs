@@ -89,7 +89,14 @@ fn constants(files: &[Vec<u8>]) -> (Option<u64>, Option<u64>) {
 #[test]
 fn one_view_shows_no_constant() {
     // One file: nothing says that another starts or ends as it does.
-    let one = vec![[&b"MAGIC"[..], &Random::new(3).bytes(40), b"END."].concat()];
+    let one = vec![
+        [
+            &b"MAGIC"[..],
+            &Random::new(3).bytes(40),
+            b"THE END OF A FILE.",
+        ]
+        .concat(),
+    ];
     assert_eq!(constants(&one), (None, None));
     // A second file that starts the same: the start is proposed, and not
     // the end, which differs.
@@ -108,11 +115,28 @@ fn one_view_shows_no_constant() {
     // And one that ends the same: the end is proposed.
     let two = vec![
         one[0].clone(),
-        [&Random::new(5).bytes(30)[..], b"END."].concat(),
+        [&Random::new(5).bytes(30)[..], b"THE END OF A FILE."].concat(),
     ];
     assert_eq!(constants(&two), (None, Some(1)));
-    let suffix = the_move(&two, "null/f0: ends with the 4 bytes 45 4e 44 2e");
+    let suffix = the_move(
+        &two,
+        "null/f0: ends with the 18 bytes 54 48 45 20 45 4e 44 20 4f 46 20 41 20 46 49 4c 45 2e",
+    );
     holds(&start(), &suffix.expect("a suffix"), &two);
+    // Four bytes that two files end with are 64 bits, and take more to say:
+    // the claim is withheld. Four files show it.
+    let ended = |files: u64| -> Vec<Vec<u8>> {
+        let file = |seed| [&Random::new(seed).bytes(30)[..], b"END."].concat();
+        (0..files).map(file).collect()
+    };
+    let withheld = |files: &[Vec<u8>]| {
+        let withheld = proposed(&start(), files).withheld;
+        withheld.get(&Kind::Suffix).copied()
+    };
+    assert_eq!(constants(&ended(2)), (None, None));
+    assert_eq!(withheld(&ended(2)), Some(1));
+    assert_eq!(constants(&ended(4)), (None, Some(1)));
+    assert_eq!(withheld(&ended(4)), None);
 }
 
 #[test]
@@ -334,12 +358,6 @@ fn a_field_that_is_absent_has_no_view() {
 /// goes on with records to its end. Sixteen of the thirty-two have three
 /// records of the tag 0xb0, whose bodies all start with `IDENT:` and go on
 /// with bytes of four values.
-///
-/// The files are as many because a chain is proposed only when its walks
-/// surprise more than saying it costs. Six records in a file of 185 bytes
-/// or so surprise by 4.95 bits, however many the records: 118.728 bits on
-/// twenty-four such files, and 158.574 on these. Saying the chain costs
-/// 119.348 bits.
 fn claimed() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let mut random = Random::new(13);
     let file = |number: usize, random: &mut Random| {
