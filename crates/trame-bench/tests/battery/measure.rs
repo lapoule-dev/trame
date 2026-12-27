@@ -10,6 +10,7 @@ use trame_bench::battery::format::parser;
 use trame_bench::battery::labels::Part;
 use trame_bench::battery::measure::{
     Boundaries, Reach, Searched, TIME_LIMIT, best_of, each, limits, saved, searched, share,
+    told_apart,
 };
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
@@ -47,6 +48,25 @@ fn counted(truth: &[usize], candidate: &[usize]) -> Boundaries {
 
 fn close(one: f64, other: f64) -> bool {
     (one - other).abs() < 1e-12
+}
+
+#[test]
+fn reading_every_file_or_none_tells_nothing_apart() {
+    let apart = |read: u64, refused: u64| told_apart(share(read, 100), share(refused, 40));
+    // The truth: every held file read, every wrong one refused.
+    assert_eq!(apart(100, 40), Some(1.0));
+    // The null reads everything, and a candidate that overfits nothing:
+    // each has one share at its best, and both are at 0.
+    assert_eq!(apart(100, 0), Some(0.0));
+    assert_eq!(apart(0, 40), Some(0.0));
+    assert_eq!(apart(50, 30), Some(0.25));
+    // Refusing its own files and reading the others is below nothing.
+    assert_eq!(apart(0, 0), Some(-1.0));
+    // No held file, or no wrong one: nothing to tell apart.
+    assert_eq!(told_apart(share(0, 0), share(40, 40)), None);
+    assert_eq!(told_apart(share(100, 100), share(0, 0)), None);
+    let format = of("a_1_1", "a", Vec::new());
+    assert_eq!(run::apart(&format, &measured(50, 0.1)), Some(-0.25));
 }
 
 #[test]
@@ -327,6 +347,9 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
     };
     assert_eq!(first.precision, one);
     assert_eq!(first.wrong_refused, both(0.25));
+    // One candidate reads no held file and refuses a wrong file in four,
+    // the other reads half: told apart, -0.75 and -0.25.
+    assert_eq!(first.told_apart, both(-0.5));
     assert_eq!(first.truth_saved_seen, both(0.5));
     assert_eq!(first.truth_saved_held, both(0.25));
     assert_eq!(document.means[1].held_read, both(0.5));
@@ -356,10 +379,21 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
         formats: 0,
     };
     assert_eq!(mean.truth_saved_held, none);
-    assert_eq!(
-        Over::of([Some(1.0), None, Some(2.0)].into_iter()).formats,
-        2
-    );
+    let some = Over::of([Some(1.0), None, Some(2.0)].into_iter());
+    assert_eq!((some.mean, some.formats), (Some(1.5), 2));
+    // A format with no wrong file has none refused, which is not all of
+    // them, and is not told apart from anything.
+    let mut bare = three.clone();
+    bare[0].wrong = 0;
+    bare[0].runs[0].candidate.wrong_refused = 0;
+    let mean = &means(&bare)[0];
+    let two = |mean: f64| Over {
+        mean: Some(mean),
+        formats: 2,
+    };
+    assert_eq!(mean.wrong_refused, two(0.25));
+    assert_eq!(mean.told_apart, two(-0.25));
+    assert_eq!(mean.held_read.formats, 3);
 }
 
 #[test]
@@ -397,6 +431,12 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     let mean = ["b", "2", "1"];
     let of_mean = |columns: &[&str]| cells_of(&table, "Family", &mean, columns);
     assert_eq!(of_mean(&["Held read", "Wrong refused"]), ["25.0", "25.0"]);
+    assert_eq!(of_mean(&["Told apart"]), ["-50.0"]);
+    // Reading every held file and refusing a wrong file in four tells
+    // little apart; reading none, less than nothing.
+    assert_eq!(of_run(&["Told apart"]), ["25.0"]);
+    assert_eq!(of_none(&["Told apart"]), ["-75.0"]);
+    assert!(table.contains("0 for a candidate that reads every file or none"));
     assert_eq!(of_mean(&bits), ["30.0", "10.0"]);
     assert_eq!(of_mean(&truth[..2]), ["50.0", "25.0"]);
     assert_eq!(of_mean(&edges), ["25.0", "25.0", "12.5"]);

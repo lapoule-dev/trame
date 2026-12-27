@@ -23,7 +23,7 @@ use trame_score::set::Set;
 use super::format::{parser, read, refuses};
 use super::labels::parts;
 use super::measure::{
-    Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched, share,
+    Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
 };
 use super::none;
 use super::table::Battery;
@@ -172,6 +172,9 @@ pub struct Mean {
     /// The shares of the held files read and of the wrong files refused.
     pub held_read: Over,
     pub wrong_refused: Over,
+    /// The two as one number ([`told_apart`]): 0 for a candidate that reads
+    /// every file or none.
+    pub told_apart: Over,
     /// The bits have no value where the scorer gave no score.
     pub saved_seen: Over,
     pub saved_held: Over,
@@ -501,6 +504,14 @@ pub fn run_with(
     })
 }
 
+/// How well a description tells the files of a format from the others
+/// ([`told_apart`]).
+pub fn apart(of: &Of, one: &Measured) -> Option<f64> {
+    let read = share(one.held_read as u64, of.held as u64);
+    let refused = share(one.wrong_refused as u64, of.wrong as u64);
+    told_apart(read, refused)
+}
+
 /// The mean of some numbers: none of no number.
 pub fn mean(all: &[f64]) -> Option<f64> {
     (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
@@ -545,6 +556,7 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 formats: runs.len(),
                 held_read: over(&|of, run| share(run.candidate.held_read, of.held)),
                 wrong_refused: over(&|of, run| share(run.candidate.wrong_refused, of.wrong)),
+                told_apart: over(&|of, run| apart(of, &run.candidate)),
                 saved_seen: over(&|_, run| run.candidate.saved_seen),
                 saved_held: over(&|_, run| run.candidate.saved_held),
                 truth_saved_seen: over(&|_, run| run.truth.saved_seen),
@@ -592,11 +604,11 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
-        let head = "Seen | Held read | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact | Wrong refused";
-        let rule = "---|---|---|---|---|---|---|---|---|---|---";
+        let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact";
+        let rule = "---|---|---|---|---|---|---|---|---|---|---|---";
         let _ = writeln!(
             text,
             "| Format | {head} | Truth refuses | Best is null | Stopped by | No score |"
@@ -612,11 +624,14 @@ impl Document {
                     .collect();
                 let _ = writeln!(
                     text,
-                    "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {}/{} | {} | {} | {} |",
+                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
                     of.format,
                     run.seen,
                     found.held_read,
                     of.held,
+                    found.wrong_refused,
+                    of.wrong,
+                    percent(apart(of, found)),
                     percent(found.saved_seen),
                     percent(found.saved_held),
                     percent(truth.saved_seen),
@@ -625,8 +640,6 @@ impl Document {
                     percent(edges.recall),
                     percent(edges.f1),
                     percent(edges.exact),
-                    found.wrong_refused,
-                    of.wrong,
                     truth.wrong_refused,
                     of.wrong,
                     if run.is_null { "yes" } else { "no" },
@@ -642,11 +655,13 @@ impl Document {
             let cell = |over: &Over| mean_cell(over, mean.formats);
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 mean.family,
                 mean.formats,
                 mean.seen,
                 cell(&mean.held_read),
+                cell(&mean.wrong_refused),
+                cell(&mean.told_apart),
                 cell(&mean.saved_seen),
                 cell(&mean.saved_held),
                 cell(&mean.truth_saved_seen),
@@ -655,7 +670,6 @@ impl Document {
                 cell(&mean.recall),
                 cell(&mean.f1),
                 cell(&mean.exact),
-                cell(&mean.wrong_refused),
             );
         }
         if !self.none.is_empty() {

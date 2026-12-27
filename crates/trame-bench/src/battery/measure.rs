@@ -5,6 +5,9 @@
 //!
 //! - **Bits**: the share of the bits of the null description that a
 //!   description saves ([`saved`]).
+//! - **Files told apart**: whether a description reads the files of the
+//!   format and refuses the others, in one number that reading everything
+//!   or nothing does not raise ([`told_apart`]).
 //! - **Boundaries**: a description cuts a file into fields; a boundary is
 //!   where a field starts, the start of the file aside. Against the truth,
 //!   the precision is the share of the boundaries of the candidate that are
@@ -39,6 +42,16 @@ pub fn saved(bits: f64, null_bits: f64) -> Option<f64> {
 /// no mean, and the table shows a dash.
 pub fn share(part: u64, of: u64) -> Option<f64> {
     (of > 0).then(|| part as f64 / of as f64)
+}
+
+/// How well a description tells the files of a format from the others:
+/// the share of the held files that it reads, plus the share of the wrong
+/// files that it refuses, less one. A description that reads every file
+/// refuses no wrong one, and one that reads none refuses them all: both
+/// have 0, where either share alone would have them at the best. The truth
+/// has 1. None when there is no held file, or no wrong one.
+pub fn told_apart(read: Option<f64>, refused: Option<f64>) -> Option<f64> {
+    Some(read? + refused? - 1.0)
 }
 
 /// The boundaries of a candidate against those of the truth, counted over
