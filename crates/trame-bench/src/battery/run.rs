@@ -1,7 +1,8 @@
 //! The measure of a search on a battery that was written
 //! ([`super::written`]): for each format and each count of files seen, the
 //! best candidate of the search and the truth beside it, and on the files
-//! of no format whether the search finds nothing.
+//! of no format whether the search finds nothing: what its best candidate
+//! saves on files of the same sort that it did not see.
 //!
 //! The result is one document, which says nothing of the time or of the
 //! machine: the same battery and the same search give the same one. A table
@@ -20,14 +21,14 @@ use trame_core::model::{self, Library};
 use trame_score::Files;
 use trame_score::set::Set;
 
-use super::format::{parser, read, refuses};
-use super::labels::parts;
+use super::format::{encoded, parser, read, refuses};
+use super::labels::fields;
 use super::measure::{
     Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
 };
 use super::none;
 use super::table::Battery;
-use super::written::{FORMATS, root, store_of};
+use super::written::{FORMATS, none_manifest, root, store_of};
 
 /// What is asked of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,10 +51,16 @@ pub const NONE_SEEN: usize = 20;
 pub struct Measured {
     /// How many of the held files it reads.
     pub held_read: usize,
-    /// The share of the bits of the null that it saves on the files seen,
-    /// its own bits counted.
+    /// The share of the bits of the null that it saves on the files seen:
+    /// the bits of the data, and not its own, which are beside
+    /// ([`Measured::description_bits`]). The null saves nothing.
     pub saved_seen: Option<f64>,
-    /// The same on all the held files, coded after the files seen: what it
+    /// The bits that the description itself takes: what is paid once to
+    /// say it, whatever the files. None when the scorer gave no score.
+    #[serde(default)]
+    pub description_bits: Option<f64>,
+    /// The same quantity as on the files seen, on all the held files,
+    /// coded after the files seen: what it
     /// saves on those that it reads, as a share of the bits that the null
     /// takes for all of them. A file that it does not read saves nothing.
     /// None when there is no held file.
@@ -108,26 +115,58 @@ pub struct Of {
     pub level: u8,
     pub held: usize,
     pub wrong: usize,
+    /// Whether the truth reads a body of its held files through a
+    /// decoding, a `process` or a layer. That body is one field, no
+    /// boundary inside it is judged, and the boundaries of the format are
+    /// in no mean of its family: they are given apart
+    /// ([`Document::encoded`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encoded: bool,
     pub runs: Vec<Run>,
 }
 
-/// One search on files of no format.
+/// One search on files of no format, or on those of the control: it sees
+/// the first files of a sort, and its best candidate is measured on the
+/// others of the sort, which it does not see.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OfNone {
     pub sort: String,
+    /// Whether the sort is the control: structure is expected in its
+    /// files, and what is found there is not false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub control: bool,
     pub seen: usize,
+    /// How many files of the sort the search did not see.
+    pub held: usize,
+    /// How many of those the best candidate reads.
+    pub held_read: usize,
     pub stopped: String,
     pub verified: u64,
     /// Whether the best candidate is the null description, as it should
-    /// be: there is nothing to find.
+    /// be where there is nothing to find.
     pub is_null: bool,
-    /// What it is when it is not: false structure.
+    /// What it is when it is not.
     pub outline: Option<String>,
     pub saved_seen: Option<f64>,
+    /// What the best candidate saves on the files that the search did not
+    /// see, as [`Measured::saved_held`]. Above nothing in a sort of no
+    /// format, it is false structure: something that the candidate says
+    /// of the files seen holds of files that are of no format.
+    pub saved_held: Option<f64>,
     /// Why the scorer gave no score of the best candidate, when it gave
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_score: Option<String>,
+}
+
+impl OfNone {
+    /// The false structure that the search found: what its best candidate
+    /// saves on the files that it did not see, when it saves something
+    /// and the sort is of no format. Nothing for the control.
+    pub fn false_structure(&self) -> Option<f64> {
+        self.saved_held
+            .filter(|saved| !self.control && *saved > 0.0)
+    }
 }
 
 /// A search that gave nothing to measure, and why: the search or the
@@ -178,8 +217,25 @@ pub struct Mean {
     /// The bits have no value where the scorer gave no score.
     pub saved_seen: Over,
     pub saved_held: Over,
+    /// The bits of the descriptions, not a share.
+    pub described: Over,
     pub truth_saved_seen: Over,
     pub truth_saved_held: Over,
+    pub truth_described: Over,
+    pub precision: Over,
+    pub recall: Over,
+    pub f1: Over,
+    pub exact: Over,
+}
+
+/// The boundaries of the formats with an encoded body at a count of files
+/// seen, apart from the means of the families: a candidate that says a
+/// length and then bytes has every boundary of such a format, without
+/// finding what the body is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bodies {
+    pub seen: usize,
+    pub formats: usize,
     pub precision: Over,
     pub recall: Over,
     pub f1: Over,
@@ -203,6 +259,10 @@ pub struct Document {
     pub formats: Vec<Of>,
     pub none: Vec<OfNone>,
     pub means: Vec<Mean>,
+    /// The boundaries of the formats with an encoded body, which are in
+    /// no mean of a family.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encoded: Vec<Bodies>,
     /// The searches that gave nothing to measure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<Failed>,
@@ -233,9 +293,13 @@ pub fn measured(
     let score = scored(library, &Files { seen, held: &read });
     let no_score = score.as_ref().err().cloned();
     let score = score.ok();
+    // On the files seen as on the held files, the bits of the data
+    // against those of the null: the two are then the same quantity, and
+    // one that is far above the other says that the description holds of
+    // the files seen more than of the format.
     let seen_bits = score
         .as_ref()
-        .map(|score| (score.data_bits + score.description_bits, score.null_bits));
+        .map(|score| (score.data_bits, score.null_bits));
     let all = null_held_bits(seen, held).filter(|all| *all > 0.0);
     let saved_held = score
         .as_ref()
@@ -244,6 +308,7 @@ pub fn measured(
     Measured {
         held_read: read.len(),
         saved_seen: seen_bits.and_then(|(bits, null)| saved(bits, null)),
+        description_bits: score.as_ref().map(|score| score.description_bits),
         saved_held,
         wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
         no_score,
@@ -258,7 +323,7 @@ pub fn measured(
 pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
     let fields = |parser: &Parser, file: &[u8]| match refuses(parser, file) {
         true => None,
-        false => Some(parts(file.len(), &read(parser, file).ok()?)),
+        false => fields(parser, file).ok(),
     };
     let mut counts = Boundaries::default();
     for file in held {
@@ -341,7 +406,8 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
     })
 }
 
-/// One search on files of no format.
+/// One search on the first files of a sort of no format, or of the
+/// control, measured on the others.
 fn none_of(
     out: &Path,
     battery: Battery,
@@ -349,30 +415,29 @@ fn none_of(
     reach: &Reach,
     search: Search<'_>,
 ) -> Result<OfNone, String> {
-    let manifest = root(out, battery)
-        .join("none")
-        .join(format!("{}.tsv", sort.name()));
-    let set = Set::read(&manifest, Some(NONE_SEEN), &store_of(out, battery))?;
-    let seen = set.bytes();
-    let found = search(&seen, reach)?;
-    let files = Files {
-        seen: &seen,
-        held: &[],
-    };
-    let score = scored(&found.best, &files);
-    let no_score = score.as_ref().err().cloned();
-    let bits = score
-        .ok()
-        .map(|score| (score.data_bits + score.description_bits, score.null_bits));
+    let manifest = none_manifest(&root(out, battery), sort);
+    let set = Set::read(&manifest, None, &store_of(out, battery))?;
+    let all = set.bytes();
+    let (seen, held) = all.split_at_checked(NONE_SEEN).ok_or(format!(
+        "{} files are of the sort, and {NONE_SEEN} are seen",
+        all.len()
+    ))?;
+    let found = search(seen, reach)?;
+    let candidate = parser(&found.best).map_err(|why| why.to_string())?;
+    let measured = measured(&found.best, &candidate, seen, held, &[]);
     Ok(OfNone {
         sort: sort.name().into(),
-        seen: NONE_SEEN,
+        control: sort.is_control(),
+        seen: seen.len(),
+        held: held.len(),
+        held_read: measured.held_read,
         stopped: found.stopped.into(),
         verified: found.verified,
         is_null: found.is_null,
         outline: (!found.is_null).then(|| trame_search::outline(&found.best)),
-        saved_seen: bits.and_then(|(bits, null)| saved(bits, null)),
-        no_score,
+        saved_seen: measured.saved_seen,
+        saved_held: measured.saved_held,
+        no_score: measured.no_score,
     })
 }
 
@@ -435,12 +500,16 @@ pub fn run_with(
                 "{name}: {seen} files are seen, and {most} are asked for"
             ));
         }
+        // A truth that gives no parser is told when its searches are run.
+        let held = files.held.bytes();
+        let bodies = |truth: Parser| held.iter().any(|file| !encoded(&truth, file).is_empty());
         of.push(Of {
             format: name.clone(),
             family: family.clone(),
             level: *level,
             held: files.held.files.len(),
             wrong: files.wrong.files.len(),
+            encoded: parser(&files.truth).is_ok_and(bodies),
             runs: Vec::new(),
         });
     }
@@ -458,7 +527,7 @@ pub fn run_with(
         let failed = |of: String, seen: usize, why: String| Done::Failed(Failed { of, seen, why });
         match work[at] {
             (_, Some(sort)) => {
-                let of = format!("none/{}", sort.name());
+                let of = format!("{}/{}", sort.place(), sort.name());
                 let done = none_of(out, battery, sort, &reach, search);
                 Ok(done.map_or_else(|why| failed(of, NONE_SEEN, why), Done::None))
             }
@@ -498,6 +567,7 @@ pub fn run_with(
         time_limit_seconds: TIME_LIMIT.as_secs(),
         seen: asked.seen.clone(),
         means: means(&of),
+        encoded: bodies(&of),
         formats: of,
         none,
         failed,
@@ -550,6 +620,11 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
             let over = |value: &dyn Fn(&Of, &Run) -> Option<f64>| {
                 Over::of(runs.iter().map(|(of, run)| value(of, run)))
             };
+            // The boundaries of a format with an encoded body are apart.
+            let edges = |value: &dyn Fn(&Against) -> Option<f64>| {
+                let judged = runs.iter().filter(|(of, _)| !of.encoded);
+                Over::of(judged.map(|(_, run)| value(&run.boundaries)))
+            };
             means.push(Mean {
                 family: family.into(),
                 seen: *seen,
@@ -559,16 +634,48 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 told_apart: over(&|of, run| apart(of, &run.candidate)),
                 saved_seen: over(&|_, run| run.candidate.saved_seen),
                 saved_held: over(&|_, run| run.candidate.saved_held),
+                described: over(&|_, run| run.candidate.description_bits),
                 truth_saved_seen: over(&|_, run| run.truth.saved_seen),
                 truth_saved_held: over(&|_, run| run.truth.saved_held),
-                precision: over(&|_, run| run.boundaries.precision),
-                recall: over(&|_, run| run.boundaries.recall),
-                f1: over(&|_, run| run.boundaries.f1),
-                exact: over(&|_, run| run.boundaries.exact),
+                truth_described: over(&|_, run| run.truth.description_bits),
+                precision: edges(&|edges| edges.precision),
+                recall: edges(&|edges| edges.recall),
+                f1: edges(&|edges| edges.f1),
+                exact: edges(&|edges| edges.exact),
             });
         }
     }
     means
+}
+
+/// The boundaries of the formats with an encoded body, by count of files
+/// seen: nothing when no format has one.
+pub fn bodies(formats: &[Of]) -> Vec<Bodies> {
+    let runs = |seen: usize| {
+        let with = formats.iter().filter(|of| of.encoded);
+        with.flat_map(move |of| of.runs.iter().filter(move |run| run.seen == seen))
+    };
+    let mut counts: Vec<usize> = formats
+        .iter()
+        .filter(|of| of.encoded)
+        .flat_map(|of| of.runs.iter().map(|run| run.seen))
+        .collect();
+    counts.sort_unstable();
+    counts.dedup();
+    let one = |seen: &usize| {
+        let over = |value: &dyn Fn(&Against) -> Option<f64>| {
+            Over::of(runs(*seen).map(|run| value(&run.boundaries)))
+        };
+        Bodies {
+            seen: *seen,
+            formats: runs(*seen).count(),
+            precision: over(&|edges| edges.precision),
+            recall: over(&|edges| edges.recall),
+            f1: over(&|edges| edges.f1),
+            exact: over(&|edges| edges.exact),
+        }
+    };
+    counts.iter().map(one).collect()
 }
 
 /// A mean as so many in a hundred, with how many formats it is over when
@@ -580,16 +687,31 @@ fn mean_cell(over: &Over, formats: usize) -> String {
     }
 }
 
+/// A count of bits as a whole number, or a dash for none.
+fn bits(bits: Option<f64>) -> String {
+    bits.map_or_else(|| "-".into(), |bits| format!("{bits:.0}"))
+}
+
 /// A share as so many in a hundred, or a dash for none.
 fn percent(share: Option<f64>) -> String {
+    in_a_hundred(share, 1)
+}
+
+/// The same with three digits after the point, for a share that is small:
+/// what is saved on files of no format.
+fn fine(share: Option<f64>) -> String {
+    in_a_hundred(share, 3)
+}
+
+fn in_a_hundred(share: Option<f64>, digits: usize) -> String {
     let Some(share) = share else {
         return "-".into();
     };
-    let text = format!("{:.1}", 100.0 * share);
+    let text = format!("{:.digits$}", 100.0 * share);
     // Nothing has no sign.
-    match text == "-0.0" {
-        true => "0.0".into(),
-        false => text,
+    match text.strip_prefix('-') {
+        Some(nothing) if nothing.bytes().all(|byte| byte == b'0' || byte == b'.') => nothing.into(),
+        _ => text,
     }
 }
 
@@ -604,16 +726,16 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. \"Saved\" is the share of the bits of the null that the data takes less under a description, the same quantity on the files seen and on the held files, which are coded after them: the null saves 0. What the description itself takes is beside it, in bits, and is in neither. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A field is the bytes of one leaf of a description, with two exceptions that hold for the truth and for a candidate alike: the numbers of an array of plain numbers are one field, and so are the bit fields that share bytes; no boundary between the numbers of an array of the truth is asked of a candidate or counted against it. A text format of level 2 is judged on the tokens of its syntax, not on the schema that its files were drawn from. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
-        let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact";
-        let rule = "---|---|---|---|---|---|---|---|---|---|---|---";
+        let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Described, bits | Truth saved, seen | Truth saved, held | Truth described, bits | Precision | Recall | F1 | Fields exact";
+        let rule = "---|---|---|---|---|---|---|---|---|---|---|---|---|---";
         let _ = writeln!(
             text,
-            "| Format | {head} | Truth refuses | Best is null | Stopped by | No score |"
+            "| Format | {head} | Encoded body | Truth refuses | Best is null | Stopped by | No score |"
         );
-        let _ = writeln!(text, "|---|{rule}|---|---|---|---|");
+        let _ = writeln!(text, "|---|{rule}|---|---|---|---|---|");
         for of in &self.formats {
             for run in &of.runs {
                 let (found, truth) = (&run.candidate, &run.truth);
@@ -624,7 +746,7 @@ impl Document {
                     .collect();
                 let _ = writeln!(
                     text,
-                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
+                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
                     of.format,
                     run.seen,
                     found.held_read,
@@ -634,12 +756,15 @@ impl Document {
                     percent(apart(of, found)),
                     percent(found.saved_seen),
                     percent(found.saved_held),
+                    bits(found.description_bits),
                     percent(truth.saved_seen),
                     percent(truth.saved_held),
+                    bits(truth.description_bits),
                     percent(edges.precision),
                     percent(edges.recall),
                     percent(edges.f1),
                     percent(edges.exact),
+                    if of.encoded { "yes" } else { "" },
                     truth.wrong_refused,
                     of.wrong,
                     if run.is_null { "yes" } else { "no" },
@@ -653,9 +778,13 @@ impl Document {
         let _ = writeln!(text, "|---|---|{rule}|");
         for mean in &self.means {
             let cell = |over: &Over| mean_cell(over, mean.formats);
+            let whole = |over: &Over| match over.formats == mean.formats {
+                true => bits(over.mean),
+                false => format!("{} ({} of {})", bits(over.mean), over.formats, mean.formats),
+            };
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 mean.family,
                 mean.formats,
                 mean.seen,
@@ -664,31 +793,73 @@ impl Document {
                 cell(&mean.told_apart),
                 cell(&mean.saved_seen),
                 cell(&mean.saved_held),
+                whole(&mean.described),
                 cell(&mean.truth_saved_seen),
                 cell(&mean.truth_saved_held),
+                whole(&mean.truth_described),
                 cell(&mean.precision),
                 cell(&mean.recall),
                 cell(&mean.f1),
                 cell(&mean.exact),
             );
         }
-        if !self.none.is_empty() {
-            let _ = writeln!(text, "\nFiles of no format:\n");
+        if !self.encoded.is_empty() {
+            let named = self.formats.iter().filter(|of| of.encoded);
+            let named: Vec<&str> = named.map(|of| of.format.as_str()).collect();
             let _ = writeln!(
                 text,
-                "| Sort | Seen | Best is null | Saved, seen | Stopped by | False structure | No score |"
+                "\nFormats with an encoded body: {}. The body of a field under a process or a layer is one field of the truth, and no boundary inside it is judged: what the truth reads there is in the stream that is decoded, not in the file. A candidate that says a length and then bytes has every boundary of such a format without finding what the body is, so their boundaries and fields are in no mean above. They are here, apart:\n",
+                named.join(", ")
             );
-            let _ = writeln!(text, "|---|---|---|---|---|---|---|");
+            let _ = writeln!(
+                text,
+                "| Seen | Formats | Precision | Recall | F1 | Fields exact |"
+            );
+            let _ = writeln!(text, "|---|---|---|---|---|---|");
+        }
+        for one in &self.encoded {
+            let cell = |over: &Over| mean_cell(over, one.formats);
+            let _ = writeln!(
+                text,
+                "| {} | {} | {} | {} | {} | {} |",
+                one.seen,
+                one.formats,
+                cell(&one.precision),
+                cell(&one.recall),
+                cell(&one.f1),
+                cell(&one.exact),
+            );
+        }
+        if !self.none.is_empty() {
+            let _ = writeln!(
+                text,
+                "\nFiles of no format. A search sees the first files of a sort, and its best candidate is measured on the others of the sort, which it does not see. Structure that is found where there is none is a saving on those: \"False structure\" says how much, in a hundred of the bits of the null. A sort that is a control is not of no format: structure is expected there, and what is found is not counted as false.\n"
+            );
+            let _ = writeln!(
+                text,
+                "| Sort | Seen | Not seen | Read | Best is null | Saved, seen | Saved, not seen | False structure | Stopped by | Best candidate | No score |"
+            );
+            let _ = writeln!(text, "|---|---|---|---|---|---|---|---|---|---|---|");
         }
         for one in &self.none {
             let outline = one.outline.as_deref().unwrap_or("");
+            let structure = match (one.control, one.false_structure()) {
+                (true, _) => "control".to_string(),
+                (false, Some(saved)) => format!("saves {}", fine(Some(saved))),
+                (false, None) => "none".to_string(),
+            };
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} |",
                 one.sort,
                 one.seen,
+                one.held,
+                one.held_read,
+                one.held,
                 if one.is_null { "yes" } else { "no" },
-                percent(one.saved_seen),
+                fine(one.saved_seen),
+                fine(one.saved_held),
+                structure,
                 one.stopped,
                 cell(outline),
                 cell(one.no_score.as_deref().unwrap_or("")),
@@ -729,8 +900,9 @@ impl Document {
         for one in &self.none {
             if let Some(why) = &one.no_score {
                 let (sort, seen) = (&one.sort, one.seen);
+                let place = if one.control { "control" } else { "none" };
                 all.push(format!(
-                    "none/{sort}, {seen} seen: the best candidate has no score: {why}"
+                    "{place}/{sort}, {seen} seen: the best candidate has no score: {why}"
                 ));
             }
         }

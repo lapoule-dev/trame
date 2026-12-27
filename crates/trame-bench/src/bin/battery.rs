@@ -16,15 +16,18 @@
 //!
 //! `write` writes a battery under `OUT`: for each format its truth, its
 //! notes, its files in a store with their manifests, what is known of each
-//! byte and its wrong files, and the files of no format. The same call
-//! writes the same bytes.
+//! byte and its wrong files, the files of no format and those of the
+//! control. The same call writes the same bytes.
 //!
 //! `run` reads a battery that was written under `OUT`, runs the search on
 //! the first files seen of each format, for each count that is asked, and
 //! measures its best candidate with the truth beside it: the held files
 //! read, the bits saved of the null description, the boundaries against
 //! those of the truth, the wrong files refused; then, on the files of no
-//! format, whether the search finds nothing. It prints one JSON document,
+//! format, whether the search finds nothing: it sees the first files of a
+//! sort, and what its best candidate saves on the others is false
+//! structure. A control beside them, text in its containers, is where
+//! structure is expected. It prints one JSON document,
 //! or with `--table` the same as a table for people. `table` makes that
 //! table from a document on its standard input. Neither says anything of
 //! the time or of the machine.

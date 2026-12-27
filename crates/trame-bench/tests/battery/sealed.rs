@@ -89,6 +89,7 @@ fn a_document_of_the_sealed_battery_says_that_it_was_opened() {
         formats: Vec::new(),
         none: Vec::new(),
         means: Vec::new(),
+        encoded: Vec::new(),
         failed: Vec::new(),
     };
     let sealed = document(Battery::Sealed);

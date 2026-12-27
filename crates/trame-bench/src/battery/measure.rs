@@ -3,8 +3,11 @@
 //! Each measure is a function of what it is given and nothing else, so that
 //! it is tested on cases written by hand.
 //!
-//! - **Bits**: the share of the bits of the null description that a
-//!   description saves ([`saved`]).
+//! - **Bits**: the share of the bits of the null description that the data
+//!   takes less under a description ([`saved`]), on the files seen and on
+//!   the held files: the same quantity on both, so that the two are
+//!   compared. The bits of the description itself are not in it: they are
+//!   given beside, in bits.
 //! - **Files told apart**: whether a description reads the files of the
 //!   format and refuses the others, in one number that reading everything
 //!   or nothing does not raise ([`told_apart`]).
@@ -18,6 +21,34 @@
 //!   A share of nothing has no value ([`share`]): the precision of a
 //!   candidate that proposes no boundary, the recall where the truth has
 //!   none, the share of no wrong file.
+//!
+//! # What a field is
+//!
+//! One rule, the same for the truth and for a candidate
+//! ([`super::labels::parts`]), so that the same mistake costs the same in
+//! every family:
+//!
+//! - a field is the bytes of one leaf of the description: a number, bytes,
+//!   a text, a constant. A byte that several leaves cover is of the first;
+//! - **an array of plain numbers is one field**, whether the description
+//!   reads it as a column or one number at a time. Under the truth, a
+//!   boundary between two of its numbers is neither asked of a candidate
+//!   nor counted against it; one inside a number is wrong. An array of
+//!   structures, of texts or of bytes is not one: each element has its
+//!   fields;
+//! - **bit fields are one field from a byte boundary to the next byte
+//!   boundary where one of them ends**: `b5` then `b11` is one field of
+//!   two bytes, and `b4`, `b4`, `b8` is two fields of one byte each. A
+//!   candidate is not asked where the bits are cut inside the bytes;
+//! - the body of a field under a `process` or a layer is one field, and no
+//!   boundary inside it is judged;
+//! - bytes that no leaf reads, as what ends a text, are a field.
+//!
+//! A text format of level 2 has for its truth the general grammar of its
+//! syntax, not the schema that its files were drawn from: its fields are
+//! the tokens of the syntax, each string, number and word, with what is
+//! between them, and a candidate is judged on those. That a candidate
+//! found the schema, the same members in every file, is not measured.
 
 use std::collections::BTreeSet;
 use std::num::NonZero;
@@ -78,19 +109,31 @@ fn starts(parts: &[Part]) -> BTreeSet<usize> {
 
 impl Boundaries {
     /// Counts one file: its fields under the truth, and under the
-    /// candidate.
+    /// candidate, which has none in a file that it does not read. A
+    /// boundary of the candidate that the truth does not judge
+    /// ([`Part::unjudged`]) is as if the candidate did not have it: it is
+    /// not counted, and the fields on its two sides are one.
     pub fn add(&mut self, truth: &[Part], candidate: &[Part]) {
-        let (real, proposed) = (starts(truth), starts(candidate));
+        let judged = |at: &usize| !truth.iter().any(|part| part.unjudged(*at));
+        let real = starts(truth);
+        let proposed: BTreeSet<usize> = starts(candidate).into_iter().filter(judged).collect();
         self.proposed += proposed.len() as u64;
         self.real += real.len() as u64;
         self.common += real.intersection(&proposed).count() as u64;
-        let ends = |part: &Part| (part.start, part.end);
-        let found: BTreeSet<(usize, usize)> = candidate.iter().map(ends).collect();
+        // A field of the truth is found when the candidate has both its
+        // ends, the ends of the file among them, and nothing between.
+        let (first, last) = (candidate.first(), candidate.last());
+        let ends = |at: usize| {
+            let of_file = first.is_some_and(|part| part.start == at)
+                || last.is_some_and(|part| part.end == at);
+            of_file || proposed.contains(&at)
+        };
+        let found = |part: &&Part| {
+            let between = (part.start + 1).min(part.end)..part.end;
+            ends(part.start) && ends(part.end) && proposed.range(between).next().is_none()
+        };
         self.fields += truth.len() as u64;
-        self.exact += truth
-            .iter()
-            .filter(|part| found.contains(&ends(part)))
-            .count() as u64;
+        self.exact += truth.iter().filter(found).count() as u64;
     }
 
     /// The share of the boundaries of the candidate that are real: none

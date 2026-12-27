@@ -1,10 +1,15 @@
 //! Files that are of no format, of three sorts: bytes drawn evenly, a
-//! stream that a key makes and that looks as if it were drawn, and text
-//! that was compressed.
+//! stream that a key makes and that looks as if it were drawn, and bytes
+//! from the middle of text that was compressed, with no header at all.
 //!
 //! On such files a search should find nothing: the best description is the
 //! one that says nothing. Their sizes are as those of the files of the
 //! formats.
+//!
+//! A fourth sort is a control, and is not of no format: text that was
+//! compressed, whole, in one of six containers in turn, each with the
+//! header that its container has. There a search may find structure, and
+//! it is right when it does.
 
 use std::collections::BTreeSet;
 
@@ -12,14 +17,16 @@ use serde::Serialize;
 use trame_codec::{Codec, Settings};
 use trame_core::hash::Hash;
 
-use super::format::MAX_FILE;
 use super::rng::{Rng, mix};
 use super::values::words;
 
 /// How many files of no format a battery has.
 pub const FILES: usize = 1000;
 
-/// A sort of files of no format.
+/// How many files the control has.
+pub const CONTROL: usize = 300;
+
+/// A sort of files of no format, or the control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sort {
@@ -27,11 +34,14 @@ pub enum Sort {
     Uniform,
     /// Text under a stream that a key makes.
     Keyed,
-    /// Text that was compressed.
+    /// Bytes from the middle of text that was compressed: no header of a
+    /// container, no table of a block at a known place, no end.
     Packed,
+    /// The control: text that was compressed, whole, in its container.
+    Containers,
 }
 
-/// The codecs that compress the text, in turn.
+/// The containers of the control, in turn.
 pub const CODECS: [Codec; 6] = [
     Codec::Zlib,
     Codec::Gzip,
@@ -42,13 +52,18 @@ pub const CODECS: [Codec; 6] = [
 ];
 
 impl Sort {
-    pub const ALL: [Sort; 3] = [Sort::Uniform, Sort::Keyed, Sort::Packed];
+    /// The sorts of no format, then the control.
+    pub const ALL: [Sort; 4] = [Sort::Uniform, Sort::Keyed, Sort::Packed, Sort::Containers];
+
+    /// The sorts that are of no format.
+    pub const NONE: [Sort; 3] = [Sort::Uniform, Sort::Keyed, Sort::Packed];
 
     pub fn name(self) -> &'static str {
         match self {
             Sort::Uniform => "uniform",
             Sort::Keyed => "keyed",
             Sort::Packed => "packed",
+            Sort::Containers => "containers",
         }
     }
 
@@ -56,10 +71,29 @@ impl Sort {
         Sort::ALL.into_iter().find(|sort| sort.name() == name)
     }
 
-    /// How many of the [`FILES`] are of this sort.
+    /// Whether structure is expected in the files of this sort: they are
+    /// not of no format, and what a search finds in them is not false.
+    pub fn is_control(self) -> bool {
+        self == Sort::Containers
+    }
+
+    /// The directory of its manifest in a battery that was written: `none`
+    /// for a sort of no format, `control` for the control.
+    pub fn place(self) -> &'static str {
+        match self.is_control() {
+            true => "control",
+            false => "none",
+        }
+    }
+
+    /// How many files are of this sort: the [`FILES`] are shared between
+    /// the sorts of no format.
     pub fn count(self) -> usize {
-        let sorts = Sort::ALL.len();
-        FILES / sorts + usize::from((self as usize) < FILES % sorts)
+        let sorts = Sort::NONE.len();
+        match self.is_control() {
+            true => CONTROL,
+            false => FILES / sorts + usize::from((self as usize) < FILES % sorts),
+        }
     }
 }
 
@@ -97,6 +131,14 @@ pub fn stream(key: &[u8], len: usize) -> Vec<u8> {
     (0..len).map(|_| next()).collect()
 }
 
+/// Bytes as a codec that compresses makes them.
+fn packed(codec: Codec, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let encoded = trame_codec::encode(codec, bytes, &Settings::default(), &mut out);
+    encoded.expect("no setting is given");
+    out
+}
+
 /// The file of a sort at a place, drawn for the `again`-th time.
 fn drawn(seed: u64, sort: Sort, index: usize, again: u64) -> Vec<u8> {
     let seed = mix(mix(seed, 0x6e6f_6e65 + sort as u64), index as u64);
@@ -113,15 +155,27 @@ fn drawn(seed: u64, sort: Sort, index: usize, again: u64) -> Vec<u8> {
             under.collect()
         }
         Sort::Packed => {
-            // Text compresses to a third or so: more of it is drawn.
-            let text = words(&mut rng, size * 3);
-            let codec = CODECS[index % CODECS.len()];
-            let mut out = Vec::new();
-            let encoded =
-                trame_codec::encode(codec, text.as_bytes(), &Settings::default(), &mut out);
-            encoded.expect("no setting is given");
-            out.truncate(MAX_FILE);
-            out
+            // Deflate alone, which has no header and no checksum, of text
+            // that is drawn until its stream is twice the size or more.
+            // Its first bytes hold the tables of its first block and its
+            // last the end of its last: the file is the middle.
+            let mut times = 5;
+            let stream = loop {
+                let text = words(&mut rng.fork(), size * times);
+                let stream = packed(Codec::Deflate, text.as_bytes());
+                if stream.len() >= 2 * size {
+                    break stream;
+                }
+                times *= 2;
+            };
+            let start = (stream.len() - size) / 2;
+            stream[start..start + size].to_vec()
+        }
+        Sort::Containers => {
+            // The text has the size that was drawn: no container makes it
+            // much longer, and none is cut.
+            let text = words(&mut rng, size);
+            packed(CODECS[index % CODECS.len()], text.as_bytes())
         }
     }
 }

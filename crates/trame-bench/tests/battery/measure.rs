@@ -7,17 +7,18 @@ use std::process::{Command, Stdio};
 
 use trame_bench::battery::families::Family;
 use trame_bench::battery::format::parser;
-use trame_bench::battery::labels::Part;
+use trame_bench::battery::labels::{Inside, Part};
 use trame_bench::battery::measure::{
     Boundaries, Reach, Searched, TIME_LIMIT, best_of, each, limits, saved, searched, share,
     told_apart,
 };
+use trame_bench::battery::none;
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
-    self, Against, Asked, Document, Failed, Measured, Of, OfNone, Over, Run, mean, means,
+    self, Against, Asked, Document, Failed, Measured, Of, OfNone, Over, Run, bodies, mean, means,
 };
 use trame_bench::battery::say::{constant, named, num, to_end, ty};
-use trame_bench::battery::table::{Battery, DEVELOPMENT};
+use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
 use trame_bench::battery::written;
 use trame_cli::Parser;
 use trame_core::model::{Attr, Library, What};
@@ -34,6 +35,7 @@ fn fields(ends: &[usize]) -> Vec<Part> {
             start,
             end: *end,
             leaf: Some(leaf),
+            inside: Inside::Whole,
         });
         start = *end;
     }
@@ -181,6 +183,105 @@ fn boundaries_that_are_all_elsewhere_are_all_wrong() {
 }
 
 #[test]
+fn no_boundary_is_judged_inside_an_encoded_body() {
+    // Two bytes, a length of two, a body of sixteen under a layer, and
+    // two bytes after it.
+    let mut truth = fields(&[2, 4, 20, 22]);
+    truth[2].inside = Inside::Encoded;
+    assert!(truth[2].unjudged(5) && truth[2].unjudged(19));
+    assert!(!truth[2].unjudged(4) && !truth[2].unjudged(20));
+    assert!(!truth[1].unjudged(3));
+    let all = Boundaries {
+        proposed: 3,
+        real: 3,
+        common: 3,
+        fields: 4,
+        exact: 4,
+    };
+    let counted = |candidate: &[usize]| {
+        let mut counts = Boundaries::default();
+        counts.add(&truth, &fields(candidate));
+        counts
+    };
+    assert_eq!(counted(&[2, 4, 20, 22]), all);
+    // A candidate that cuts the body is not wrong there, and has the body
+    // whole: what it says of the inside is not judged, well or badly.
+    assert_eq!(counted(&[2, 4, 8, 12, 20, 22]), all);
+    // The ends of the body are judged as any other: one that reads the
+    // body with what follows it misses a boundary and two fields.
+    let to_the_end = Boundaries {
+        proposed: 2,
+        common: 2,
+        exact: 2,
+        ..all
+    };
+    assert_eq!(counted(&[2, 4, 22]), to_the_end);
+    // And a cut in a field that is not encoded is wrong as before.
+    let cut = Boundaries {
+        proposed: 4,
+        exact: 3,
+        ..all
+    };
+    assert_eq!(counted(&[1, 2, 4, 9, 20, 22]), cut);
+    // Under a truth with no encoded body, the same cuts are all counted.
+    let plain = fields(&[2, 4, 20, 22]);
+    let mut counts = Boundaries::default();
+    counts.add(&plain, &fields(&[2, 4, 8, 12, 20, 22]));
+    assert_eq!((counts.proposed, counts.exact), (5, 3));
+}
+
+#[test]
+fn a_boundary_between_the_numbers_of_an_array_is_not_judged() {
+    // Two bytes, an array of three numbers of two bytes, and a byte.
+    let mut truth = fields(&[2, 8, 9]);
+    truth[1].inside = Inside::Elements(2);
+    let all = Boundaries {
+        proposed: 2,
+        real: 2,
+        common: 2,
+        fields: 3,
+        exact: 3,
+    };
+    let counted = |candidate: &[usize]| {
+        let mut counts = Boundaries::default();
+        counts.add(&truth, &fields(candidate));
+        counts
+    };
+    assert_eq!(counted(&[2, 8, 9]), all);
+    // A candidate that reads the three numbers as three fields is not
+    // wrong, and has the array: the boundaries between the numbers are
+    // neither asked for nor counted against it.
+    assert_eq!(counted(&[2, 4, 6, 8, 9]), all);
+    assert_eq!(counted(&[2, 6, 8, 9]), all);
+    // One that cuts a number in two is wrong there, and has not the
+    // array.
+    let cut = Boundaries {
+        proposed: 3,
+        exact: 2,
+        ..all
+    };
+    assert_eq!(counted(&[2, 5, 8, 9]), cut);
+    // One that takes the first number with what is before it misses the
+    // start of the array.
+    let merged = Boundaries {
+        proposed: 1,
+        common: 1,
+        exact: 1,
+        ..all
+    };
+    assert_eq!(counted(&[4, 8, 9]), merged);
+    // The other way: where the truth has three fields, a candidate that
+    // reads them as an array of numbers has one field, and misses the
+    // two boundaries, whichever way it reads the array.
+    let apart = fields(&[2, 4, 6, 8, 9]);
+    let mut array = fields(&[2, 8, 9]);
+    array[1].inside = Inside::Elements(2);
+    let mut counts = Boundaries::default();
+    counts.add(&apart, &array);
+    assert_eq!((counts.real, counts.common, counts.exact), (4, 2, 2));
+}
+
+#[test]
 fn boundaries_are_counted_over_files_and_not_averaged_file_by_file() {
     let mut counts = Boundaries::default();
     // Nothing was counted: a share of nothing has no value.
@@ -243,6 +344,7 @@ fn measured(held_read: usize, saved: f64) -> Measured {
     Measured {
         held_read,
         saved_seen: Some(saved),
+        description_bits: Some(1000.0 * saved),
         // A file that is not read saves nothing.
         saved_held: Some(if held_read > 0 { saved / 2.0 } else { 0.0 }),
         wrong_refused: 10,
@@ -281,6 +383,7 @@ fn of(format: &str, family: &str, runs: Vec<Run>) -> Of {
         level: 1,
         held: 100,
         wrong: 40,
+        encoded: false,
         runs,
     }
 }
@@ -311,6 +414,7 @@ fn document() -> Document {
         time_limit_seconds: 1800,
         seen: vec![1, 5],
         means: means(&formats),
+        encoded: Vec::new(),
         formats,
         none: Vec::new(),
         failed: Vec::new(),
@@ -352,6 +456,9 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
     assert_eq!(first.told_apart, both(-0.5));
     assert_eq!(first.truth_saved_seen, both(0.5));
     assert_eq!(first.truth_saved_held, both(0.25));
+    // The bits of the descriptions are a mean of bits, not of shares.
+    assert!(close(first.described.mean.unwrap(), 300.0));
+    assert_eq!(first.truth_described, both(500.0));
     assert_eq!(document.means[1].held_read, both(0.5));
     // A family of three formats, of which two candidates read no held
     // file and the third finds nine boundaries in ten: the mean is over
@@ -397,11 +504,85 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
 }
 
 #[test]
+fn the_boundaries_of_a_format_with_an_encoded_body_are_apart_from_the_means() {
+    let mut formats = vec![
+        of("c_1_1", "c", vec![a_run(1, 100, 0.2, 0.2)]),
+        of("c_2_2", "c", vec![a_run(1, 100, 0.2, 1.0)]),
+        of("d_1_1", "d", vec![a_run(1, 100, 0.2, 0.8)]),
+    ];
+    assert_eq!(bodies(&formats), []);
+    formats[1].encoded = true;
+    formats[2].encoded = true;
+    let over = |mean: Option<f64>, formats: usize| Over { mean, formats };
+    let means = means(&formats);
+    // The mean of the family is of the one format whose boundaries are
+    // all judged, and says so; its other means are over both.
+    assert_eq!((means[0].family.as_str(), means[0].formats), ("c", 2));
+    assert_eq!(means[0].f1, over(Some(0.2), 1));
+    assert_eq!(means[0].exact, over(Some(0.1), 1));
+    assert_eq!(means[0].saved_seen.formats, 2);
+    assert_eq!(means[1].f1, over(None, 0));
+    // Those of the two formats with an encoded body are apart.
+    let apart = bodies(&formats);
+    assert_eq!(apart.len(), 1);
+    assert_eq!((apart[0].seen, apart[0].formats), (1, 2));
+    assert!(close(apart[0].f1.mean.unwrap(), 0.9) && apart[0].f1.formats == 2);
+    assert!(close(apart[0].exact.mean.unwrap(), 0.45));
+    let document = Document {
+        means,
+        encoded: apart,
+        formats,
+        ..document()
+    };
+    let text = serde_json::to_string(&document).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    let table = document.table();
+    // The table names them, says why, and gives their boundaries apart.
+    assert!(table.contains("Formats with an encoded body: c_2_2, d_1_1."));
+    assert!(table.contains("in no mean above"), "{table}");
+    let body = |format: &str| cell_of(&table, "Format", &[format, "1"], "Encoded body");
+    assert_eq!(
+        (body("c_1_1"), body("c_2_2")),
+        (String::new(), "yes".into())
+    );
+    let mean = ["c", "2", "1"];
+    let edges = ["F1", "Fields exact", "Saved, seen"];
+    assert_eq!(
+        cells_of(&table, "Family", &mean, &edges),
+        ["20.0 (1 of 2)", "10.0 (1 of 2)", "20.0"]
+    );
+    assert_eq!(
+        cell_of(&table, "Family", &["d", "1", "1"], "F1"),
+        "- (0 of 1)"
+    );
+    assert_eq!(
+        cells_of(&table, "Seen", &["1", "2"], &["F1", "Fields exact"]),
+        ["90.0", "45.0"]
+    );
+    // A document without such a format says nothing of it.
+    let plain = self::document();
+    assert!(!plain.table().contains("encoded body:"));
+    assert!(!serde_json::to_string(&plain).unwrap().contains("encoded"));
+}
+
+#[test]
 fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     let document = document();
     let text = serde_json::to_string(&document).unwrap();
     assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
     assert!(!text.contains("sealed"));
+    // To the bit, whatever the number: a mean is seldom a round one.
+    let mut thirds = document.clone();
+    for (place, mean) in thirds.means.iter_mut().enumerate() {
+        let third = |of: f64| Over {
+            mean: Some(of / 3.0 + place as f64),
+            formats: 3,
+        };
+        (mean.described, mean.saved_seen) = (third(700.0), third(0.7));
+        (mean.saved_held, mean.f1) = (third(0.1), third(2.0));
+    }
+    let text = serde_json::to_string(&thirds).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), thirds);
     let table = document.table();
     let lines: Vec<&str> = table.lines().collect();
     let of_format = lines
@@ -416,6 +597,8 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     let of_run = |columns: &[&str]| cells_of(&table, "Format", &run, columns);
     assert_eq!(of_run(&read), ["100/100", "10/40", "yes", "nothing left"]);
     assert_eq!(of_run(&bits), ["40.0", "20.0"]);
+    let described = ["Described, bits", "Truth described, bits"];
+    assert_eq!(of_run(&described), ["400", "500"]);
     assert_eq!(of_run(&truth), ["50.0", "25.0", "40/40"]);
     assert_eq!(of_run(&edges), ["100.0", "100.0", "50.0"]);
     assert_eq!(of_run(&["Precision"]), ["100.0"]);
@@ -438,6 +621,10 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     assert_eq!(of_none(&["Told apart"]), ["-75.0"]);
     assert!(table.contains("0 for a candidate that reads every file or none"));
     assert_eq!(of_mean(&bits), ["30.0", "10.0"]);
+    assert_eq!(of_mean(&described), ["300", "500"]);
+    assert!(table.contains("the null saves 0"), "{table}");
+    assert!(table.contains("the numbers of an array of plain numbers are one field"));
+    assert!(table.contains("judged on the tokens of its syntax"));
     assert_eq!(of_mean(&truth[..2]), ["50.0", "25.0"]);
     assert_eq!(of_mean(&edges), ["25.0", "25.0", "12.5"]);
     assert_eq!(of_mean(&["Precision"]), ["100.0 (1 of 2)"]);
@@ -449,33 +636,74 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
 
 #[test]
 fn the_table_says_what_was_found_in_the_files_of_no_format() {
-    let of_none = |sort: &str, saved: f64, outline: Option<&str>| OfNone {
+    let of_none = |sort: &str, saved: (f64, f64), outline: Option<&str>| OfNone {
         sort: sort.into(),
+        control: sort == "containers",
         seen: 20,
+        held: 313,
+        held_read: 313,
         stopped: "nothing left".into(),
         verified: 4,
         is_null: outline.is_none(),
         outline: outline.map(str::to_string),
-        saved_seen: Some(saved),
+        saved_seen: Some(saved.0),
+        saved_held: Some(saved.1),
         no_score: None,
     };
     let found = "f0: u1\nf1: bytes [to the end]\n";
     let document = Document {
         none: vec![
-            of_none("uniform", -0.0002, None),
-            of_none("packed", 0.0111, Some(found)),
+            of_none("uniform", (-0.0002, -0.000002), None),
+            of_none("keyed", (0.0111, -0.004), Some(found)),
+            of_none("packed", (0.0111, 0.00025), Some(found)),
+            of_none("containers", (0.0111, 0.0321), Some(found)),
         ],
         ..document()
     };
     let text = serde_json::to_string(&document).unwrap();
     assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    // False structure is a saving on the files that the search did not
+    // see, in a sort that is of no format.
+    let structure: Vec<Option<f64>> = (document.none.iter())
+        .map(OfNone::false_structure)
+        .collect();
+    assert_eq!(structure, [None, None, Some(0.00025), None]);
     let table = document.table();
-    assert!(table.contains("Files of no format:"));
+    assert!(table.contains("Files of no format."));
+    let columns = [
+        "Not seen",
+        "Read",
+        "Best is null",
+        "Saved, seen",
+        "Saved, not seen",
+        "False structure",
+    ];
+    let of_sort = |sort: &str| cells_of(&table, "Sort", &[sort, "20"], &columns);
     // A share that is nothing at what is shown has no sign.
-    let nothing = "| uniform | 20 | yes | 0.0 | nothing left |  |  |";
-    assert!(table.contains(nothing), "{table}");
-    let structure = "| packed | 20 | no | 1.1 | nothing left | f0: u1; f1: bytes [to the end] |  |";
-    assert!(table.contains(structure), "{table}");
+    assert_eq!(
+        of_sort("uniform"),
+        ["313", "313/313", "yes", "-0.020", "0.000", "none"]
+    );
+    // A candidate that is not the null and saves nothing on the files not
+    // seen found nothing that holds: what it saved on the files seen is
+    // not structure.
+    assert_eq!(
+        of_sort("keyed"),
+        ["313", "313/313", "no", "1.110", "-0.400", "none"]
+    );
+    // One that saves there found false structure, and how much is said.
+    assert_eq!(
+        of_sort("packed"),
+        ["313", "313/313", "no", "1.110", "0.025", "saves 0.025"]
+    );
+    // In the control structure is expected, and is not counted as false.
+    assert_eq!(
+        of_sort("containers"),
+        ["313", "313/313", "no", "1.110", "3.210", "control"]
+    );
+    let outline = cell_of(&table, "Sort", &["packed", "20"], "Best candidate");
+    assert_eq!(outline, "f0: u1; f1: bytes [to the end]");
+    assert!(table.contains("is not counted as false"), "{table}");
     assert!(document.failures().is_empty());
 }
 
@@ -487,6 +715,7 @@ fn unmeasured() -> Document {
     run.truth = Measured {
         saved_seen: None,
         saved_held: None,
+        description_bits: None,
         no_score: Some("no rule: a thing | of b_1_1/field".into()),
         ..run.truth.clone()
     };
@@ -494,17 +723,22 @@ fn unmeasured() -> Document {
     run.candidate = Measured {
         saved_seen: None,
         saved_held: None,
+        description_bits: None,
         no_score: Some("no rule: another".into()),
         ..run.candidate.clone()
     };
     document.none = vec![OfNone {
         sort: "keyed".into(),
+        control: false,
         seen: 20,
+        held: 313,
+        held_read: 313,
         stopped: "budget".into(),
         verified: 9,
         is_null: false,
         outline: Some("f0: u1\n".into()),
         saved_seen: None,
+        saved_held: None,
         no_score: Some("no rule: a third".into()),
     }];
     document.failed = vec![Failed {
@@ -538,6 +772,8 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
     let run = ["b_1_1", "5"];
     assert_eq!(cells_of(&table, "Format", &run, &bits), ["40.0", "20.0"]);
     assert_eq!(cells_of(&table, "Format", &run, &of_truth), ["-", "-"]);
+    let described = ["Described, bits", "Truth described, bits"];
+    assert_eq!(cells_of(&table, "Format", &run, &described), ["400", "-"]);
     let truth = "| the truth: no rule: a thing \\| of b_1_1/field |";
     assert!(table.contains(truth), "{table}");
     let run = ["a_1_1", "1"];
@@ -546,7 +782,17 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
         cell_of(&table, "Format", &run, "No score"),
         "the candidate: no rule: another"
     );
-    assert!(table.contains("| keyed | 20 | no | - | budget | f0: u1 | no rule: a third |"));
+    let keyed = ["keyed", "20"];
+    let columns = [
+        "Saved, seen",
+        "Saved, not seen",
+        "False structure",
+        "No score",
+    ];
+    assert_eq!(
+        cells_of(&table, "Sort", &keyed, &columns),
+        ["-", "-", "none", "no rule: a third"]
+    );
     assert!(table.contains("Searches that gave nothing to measure:"));
     assert!(
         table.contains("| b_2_2 | 5 | no rule: a fourth |"),
@@ -567,6 +813,10 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
     assert_eq!(cells_of(&table, "Family", &line, &bits), ["40.0", "20.0"]);
     let dashes = ["- (0 of 1)", "- (0 of 1)"];
     assert_eq!(cells_of(&table, "Family", &line, &of_truth), dashes);
+    assert_eq!(
+        cells_of(&table, "Family", &line, &described),
+        ["400", "- (0 of 1)"]
+    );
     // A document in which everything has a measure has no such thing.
     let whole = self::document();
     assert!(whole.failures().is_empty());
@@ -681,8 +931,27 @@ fn a_description_is_measured_on_the_held_files_that_it_does_not_refuse() {
     let nothing = run::measured(&null, &reader, &seen, &held, &wrong);
     assert_eq!((nothing.held_read, nothing.wrong_refused), (held.len(), 0));
     assert_eq!(nothing.saved_held, Some(0.0));
-    // Less than nothing on the files seen, where its own bits are counted.
-    assert!(nothing.saved_seen < Some(0.0), "{:?}", nothing.saved_seen);
+    // And nothing on the files seen: its own bits are not counted there,
+    // they are beside. So is the description that a search starts from.
+    assert_eq!(nothing.saved_seen, Some(0.0));
+    assert!(nothing.description_bits > Some(0.0));
+    let start = trame_search::start();
+    let started = run::measured(&start, &parser(&start).unwrap(), &seen, &held, &wrong);
+    assert_eq!(
+        (started.saved_seen, started.saved_held),
+        (Some(0.0), Some(0.0))
+    );
+    // The two are the same quantity: for the truth, the bits of the data
+    // against those of the null, on the files seen as on the held ones.
+    let files = trame_score::Files {
+        seen: &seen,
+        held: &real,
+    };
+    let score = trame_bench::battery::measure::scored(&format.truth, &files).unwrap();
+    let on_seen = (score.null_bits - score.data_bits) / score.null_bits;
+    assert_eq!(truth.saved_seen, Some(on_seen));
+    assert_eq!(truth.description_bits, Some(score.description_bits));
+    assert!(score.description_bits > 0.0 && unscored.description_bits.is_none());
 
     // The fields of the truth against its own: all of them, on the files
     // that it reads.
@@ -926,6 +1195,19 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
         assert_eq!(run.truth.wrong_refused, of.wrong);
         assert!(run.candidate.held_read <= of.held);
         assert!(run.candidate.wrong_refused <= of.wrong);
+        // The null saves nothing, proposes nothing and tells nothing
+        // apart; a candidate that is not the null says something.
+        if run.is_null {
+            let nothing = (Some(0.0), Some(0.0));
+            assert_eq!(
+                (run.candidate.saved_seen, run.candidate.saved_held),
+                nothing
+            );
+            assert_eq!(run::apart(of, &run.candidate), Some(0.0));
+            assert_eq!(run.boundaries.counts.proposed, 0);
+        } else {
+            assert!(run.boundaries.counts.proposed > 0, "{}", run.outline);
+        }
         assert!(run.verified <= 12);
         assert!(["nothing left", "budget"].contains(&run.stopped.as_str()));
         assert_eq!(
@@ -942,15 +1224,41 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
         assert!(edges.counts.fields > 0);
         assert_eq!(edges.counts.fields % of.held as u64, 0);
     }
+    // With five files seen the search finds the constant that the files
+    // start with: its best candidate is not the null, saves bits on the
+    // files that it did not see, refuses wrong files and has a boundary
+    // of the truth. A search that always gave the null would have none
+    // of these.
+    let found = &of.runs[1];
+    assert!(!found.is_null, "{}", found.outline);
+    assert!(found.outline.contains("constant"), "{}", found.outline);
+    assert!(found.candidate.saved_held > Some(0.0));
+    assert!(found.candidate.saved_seen > Some(0.0));
+    assert!(found.candidate.wrong_refused > 0);
+    assert!(run::apart(of, &found.candidate) > Some(0.0));
+    assert!(found.boundaries.counts.common > 0);
+    assert!(found.boundaries.recall > Some(0.0));
     // The files of no format: one search for each sort.
     let sorts: Vec<&str> = document.none.iter().map(|one| one.sort.as_str()).collect();
-    assert_eq!(sorts, ["uniform", "keyed", "packed"]);
-    for one in &document.none {
+    assert_eq!(sorts, ["uniform", "keyed", "packed", "containers"]);
+    for (one, sort) in document.none.iter().zip(none::Sort::ALL) {
+        // The search sees the first files of the sort, and its best
+        // candidate is measured on all the others.
         assert_eq!(one.seen, run::NONE_SEEN);
+        assert_eq!(one.held, sort.count() - run::NONE_SEEN);
         assert_eq!(one.is_null, one.outline.is_none());
+        assert_eq!(one.control, sort.is_control());
+        assert!(one.saved_held.is_some() && one.held_read <= one.held);
+        // The null reads every file and saves nothing on any.
+        if one.is_null {
+            assert_eq!((one.held_read, one.saved_held), (one.held, Some(0.0)));
+        }
     }
-    // In even bytes there is nothing to find.
+    // In even bytes there is nothing to find, and nothing is found: no
+    // false structure. Only the last sort is the control.
     assert!(document.none[0].is_null, "{:?}", document.none[0].outline);
+    assert_eq!(document.none[0].false_structure(), None);
+    assert_eq!(document.none[3].false_structure(), None);
     assert_eq!(document.means.len(), 2);
     // The same again, with another number of searches at the same time.
     let again = run::run(&scratch.0, battery, &asked(&[1, 5], 1, None)).unwrap();
@@ -998,7 +1306,13 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     let partly = partly.unwrap();
     assert!(partly.none.is_empty());
     let of: Vec<&str> = partly.failed.iter().map(|one| one.of.as_str()).collect();
-    assert_eq!(of, ["none/uniform", "none/keyed", "none/packed"]);
+    let sorts = [
+        "none/uniform",
+        "none/keyed",
+        "none/packed",
+        "control/containers",
+    ];
+    assert_eq!(of, sorts);
     assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
     // A truth that does not read the files of its format is none: nothing
     // is measured against it, and why it does not read them is told.
@@ -1016,6 +1330,60 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
         let why = "the truth does not read a file of its format: file 0: ";
         assert!(one.why.starts_with(why), "{}", one.why);
     }
+}
+
+#[tag(slow)]
+#[test]
+fn a_run_says_which_formats_have_an_encoded_body_and_judges_them_apart() {
+    let scratch = Scratch::new();
+    let battery = Battery::Development;
+    let of = |family: Family| {
+        let one = |entry: &&Entry| entry.family == family && entry.level == 1;
+        *DEVELOPMENT.iter().find(one).unwrap()
+    };
+    let entries = [of(Family::Processed), of(Family::Sized)];
+    let threads = NonZero::new(2).unwrap();
+    written::write_entries(&scratch.0, battery, &entries, None, threads).unwrap();
+    let asked = Asked {
+        only: Some(entries[0].name()),
+        ..asked(&[5], 2, None)
+    };
+    let document = run::run(&scratch.0, battery, &asked).unwrap();
+    // The format under a process has an encoded body: its boundaries are
+    // in no mean of its family, and are given apart.
+    assert!(document.formats[0].encoded);
+    let edges = &document.formats[0].runs[0].boundaries;
+    assert!(edges.counts.real > 0 && edges.counts.fields > edges.counts.real);
+    assert_eq!((document.means.len(), document.means[0].formats), (1, 1));
+    let none = Over {
+        mean: None,
+        formats: 0,
+    };
+    assert_eq!(
+        (document.means[0].f1, document.means[0].exact),
+        (none, none)
+    );
+    assert_eq!(document.means[0].held_read.formats, 1);
+    assert_eq!(document.encoded.len(), 1);
+    let apart = &document.encoded[0];
+    assert_eq!((apart.seen, apart.formats), (5, 1));
+    assert_eq!(
+        (apart.recall.mean, apart.exact.mean),
+        (edges.recall, edges.exact)
+    );
+    assert!(
+        document
+            .table()
+            .contains("Formats with an encoded body: processed_1_")
+    );
+    // A format with none says nothing of it.
+    let asked = Asked {
+        only: Some(entries[1].name()),
+        ..asked
+    };
+    let plain = run::run(&scratch.0, battery, &asked).unwrap();
+    assert!(!plain.formats[0].encoded && plain.encoded.is_empty());
+    assert_eq!(plain.means[0].f1.formats, 1);
 }
 
 #[tag(slow)]

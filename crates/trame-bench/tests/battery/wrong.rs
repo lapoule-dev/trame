@@ -11,6 +11,7 @@ use trame_bench::battery::piece::Role;
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::table::DEVELOPMENT;
 use trame_bench::battery::wrong::{Sort, Tags, stepped};
+use trame_codec::Codec;
 use trame_core::prim::Order;
 use trame_testing::tag;
 
@@ -46,7 +47,7 @@ fn differing(one: &[u8], other: &[u8]) -> Vec<usize> {
 
 /// The role and the kind of the leaf that a byte of a file is of.
 fn about(format: &Format, file: &Made, at: usize) -> (Role, Kind) {
-    let labels = format.labels(file.bytes.len(), &file.leaves);
+    let labels = format.labels(&file.bytes, &file.leaves);
     let label = labels
         .iter()
         .find(|label| label.start <= at && at < label.end);
@@ -298,33 +299,123 @@ fn the_files_of_no_format_are_a_thousand_of_three_sorts() {
         .map(|sort| (sort, none::files(7, sort)))
         .collect();
     let counts: Vec<usize> = all.iter().map(|(_, files)| files.len()).collect();
-    assert_eq!(counts, [334, 333, 333]);
-    assert_eq!(counts.iter().sum::<usize>(), none::FILES);
+    // A thousand of no format, and the control beside them.
+    assert_eq!(counts, [334, 333, 333, none::CONTROL]);
+    assert_eq!(counts[..3].iter().sum::<usize>(), none::FILES);
+    assert_eq!(none::Sort::NONE, none::Sort::ALL[..3]);
+    let control: Vec<bool> = (none::Sort::ALL.iter())
+        .map(|sort| sort.is_control())
+        .collect();
+    assert_eq!(control, [false, false, false, true]);
+    let places: Vec<&str> = none::Sort::ALL.iter().map(|sort| sort.place()).collect();
+    assert_eq!(places, ["none", "none", "none", "control"]);
     let every: Vec<&Vec<u8>> = all.iter().flat_map(|(_, files)| files).collect();
     let known: BTreeSet<&Vec<u8>> = every.iter().copied().collect();
-    assert_eq!(known.len(), none::FILES, "no two are the same");
-    // Sizes as those of the files of the formats.
-    assert!(
-        every
+    assert_eq!(known.len(), every.len(), "no two are the same");
+    // Sizes as those of the files of the formats, in each sort.
+    for (sort, files) in &all {
+        assert!(
+            files
+                .iter()
+                .all(|file| !file.is_empty() && file.len() <= MAX_FILE)
+        );
+        let usual = files
             .iter()
-            .all(|file| !file.is_empty() && file.len() <= MAX_FILE)
-    );
-    let usual = every
-        .iter()
-        .filter(|file| (100..=8 << 10).contains(&file.len()));
-    assert!(usual.count() * 10 >= none::FILES * 8);
-    assert!(every.iter().any(|file| file.len() < 100));
-    assert!(every.iter().any(|file| file.len() > 8 << 10));
+            .filter(|file| (100..=8 << 10).contains(&file.len()));
+        assert!(usual.count() * 10 >= files.len() * 8, "{sort:?}");
+        assert!(files.iter().any(|file| file.len() < 100), "{sort:?}");
+        assert!(files.iter().any(|file| file.len() > 8 << 10), "{sort:?}");
+    }
     // The same seed gives the same files, and another seed others.
     for (sort, files) in &all {
         assert_eq!(&none::files(7, *sort), files);
         assert_ne!(&none::files(8, *sort), files);
         assert_eq!(none::Sort::named(sort.name()), Some(*sort));
     }
-    // Bytes drawn evenly and a stream under a key take eight bits a byte,
-    // or nearly.
-    assert!(entropy(&all[0].1) > 7.99, "{}", entropy(&all[0].1));
-    assert!(entropy(&all[1].1) > 7.99, "{}", entropy(&all[1].1));
+    // Bytes drawn evenly, a stream under a key and the middle of
+    // compressed text take eight bits a byte, or nearly.
+    for (sort, files) in &all[..3] {
+        assert!(entropy(files) > 7.99, "{sort:?}: {}", entropy(files));
+    }
+}
+
+/// How many values the first bytes of files take, so many bytes of each.
+fn starts(files: &[Vec<u8>], len: usize) -> usize {
+    let starts: BTreeSet<&[u8]> = (files.iter()).filter_map(|file| file.get(..len)).collect();
+    starts.len()
+}
+
+#[test]
+fn a_packed_file_has_no_header_at_all() {
+    let files = none::files(7, none::Sort::Packed);
+    let even = none::files(7, none::Sort::Uniform);
+    // Its first byte is any byte, as that of bytes drawn evenly is, and
+    // its first two are hardly ever those of another file.
+    assert!(starts(&files, 1) > 150, "{}", starts(&files, 1));
+    assert!(starts(&even, 1) > 150, "{}", starts(&even, 1));
+    assert!(starts(&files, 2) > 320, "{}", starts(&files, 2));
+    // So is its last byte: a stream that ends has bits of nothing there.
+    let last = |file: &Vec<u8>| file[file.len() - 1];
+    let ends: BTreeSet<u8> = files.iter().map(last).collect();
+    assert!(ends.len() > 150, "{}", ends.len());
+    // No bit of its first byte is the same in nearly every file, as the
+    // bits that say what a block of a stream is would be.
+    for bit in 0..8 {
+        let set = files.iter().filter(|file| file[0] >> bit & 1 == 1).count();
+        assert!((120..=213).contains(&set), "bit {bit}: {set} of 333");
+    }
+    // It has the size that was drawn for it, as the other sorts have:
+    // the sizes of the two sorts, drawn alike, are of the same scale.
+    let size = |files: &[Vec<u8>]| files.iter().map(Vec::len).sum::<usize>();
+    assert!(size(&files) * 2 > size(&even) && size(&files) < size(&even) * 2);
+    // It is not a stream that decodes: its start is not there.
+    let decodes = |file: &&Vec<u8>| {
+        let mut text = Vec::new();
+        trame_codec::decode(Codec::Deflate, file, 1 << 20, &mut text) == Ok(file.len())
+    };
+    assert_eq!(files.iter().filter(decodes).count(), 0);
+}
+
+#[test]
+fn the_control_is_text_in_its_containers_each_with_its_header() {
+    let files = none::files(7, none::Sort::Containers);
+    assert_eq!(files.len(), none::CONTROL);
+    // Every file, to the last, is its container whole: it decodes to its
+    // last byte and gives text. None was cut.
+    for (index, file) in files.iter().enumerate() {
+        let codec = none::CODECS[index % none::CODECS.len()];
+        let mut text = Vec::new();
+        let read = trame_codec::decode(codec, file, 1 << 20, &mut text);
+        assert_eq!(read, Ok(file.len()), "{index}: {codec:?}");
+        assert!(!text.is_empty(), "{index}");
+        let letters = |byte: &u8| byte.is_ascii_lowercase() || *byte == b' ';
+        assert!(text.iter().all(letters), "{index}");
+    }
+    // What the files of a container start with: the bytes that its
+    // specification gives it, the same in each. Deflate alone and one
+    // block of Snappy have none.
+    let headers: [&[u8]; 6] = [
+        &[0x78],
+        &[0x1f, 0x8b, 0x08],
+        &[],
+        &[0x04, 0x22, 0x4d, 0x18],
+        &[0x28, 0xb5, 0x2f, 0xfd],
+        &[],
+    ];
+    for (index, file) in files.iter().enumerate() {
+        let header = headers[index % headers.len()];
+        assert!(file.starts_with(header), "{index}: {:02x?}", &file[..4]);
+    }
+    // So the files of the control start in a few ways, where those of no
+    // format start in as many ways as there are files, or nearly.
+    let with_header: Vec<Vec<u8>> = (files.iter().enumerate())
+        .filter(|(index, _)| !headers[index % headers.len()].is_empty())
+        .map(|(_, file)| file.clone())
+        .collect();
+    assert_eq!(with_header.len(), 200);
+    assert!(starts(&with_header, 1) <= 4, "{}", starts(&with_header, 1));
+    // No container makes the text much longer than the size drawn.
+    assert!(files.iter().all(|file| file.len() <= (24 << 10) + 64));
 }
 
 #[test]
@@ -339,24 +430,4 @@ fn the_stream_of_a_key_is_the_same_for_the_same_key_and_no_other() {
     assert!(entropy(&[stream]) > 7.9);
     // No key is a key too, and gives a stream.
     assert_eq!(none::stream(&[], 8).len(), 8);
-}
-
-#[test]
-fn compressed_text_is_text_again_under_each_codec_in_turn() {
-    let files = none::files(7, none::Sort::Packed);
-    for (index, file) in files.iter().enumerate().take(24) {
-        let codec = none::CODECS[index % none::CODECS.len()];
-        let mut text = Vec::new();
-        let read = trame_codec::decode(codec, file, 1 << 20, &mut text);
-        assert_eq!(read, Ok(file.len()), "{index}: {codec:?}");
-        assert!(!text.is_empty(), "{index}");
-        let letters = |byte: &u8| byte.is_ascii_lowercase() || *byte == b' ';
-        assert!(text.iter().all(letters), "{index}");
-    }
-    // Together they are smaller than uniform bytes of the sizes drawn for
-    // them would be: text of three times the size was compressed.
-    let size = |files: &[Vec<u8>]| files.iter().map(Vec::len).sum::<usize>();
-    let even = none::files(7, none::Sort::Uniform);
-    assert!(size(&files) * 10 < size(&even) * 3 * 10, "{}", size(&files));
-    assert!(size(&files) > size(&even) / 4, "{}", size(&files));
 }
