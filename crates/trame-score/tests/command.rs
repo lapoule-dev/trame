@@ -163,28 +163,39 @@ fn what_a_description_says_is_printed_with_its_support_the_most_evidence_first()
     // first: a byte in each file, said in a byte. The number costs more to
     // say than two files show: the value 65 is 13 bits and its sign, after
     // four that say it is a whole number and six of the `valid`.
+    // Two files of three are read: how many of four numbers, and which of
+    // three sets.
+    let which = score["structure"]["which_bits"].as_f64().unwrap();
+    assert!((which - 12f64.log2()).abs() < 1e-9, "{out}");
     let expected = serde_json::json!([
         {
             "path": "said/b", "what": "contents", "files": 2, "views": 2,
             "determined_bits": 16.0, "view_bits": 8.0, "stated_bits": 8.0,
-            "evidence_bits": 8.0,
+            "evidence_bits": 8.0 - which,
         },
         {
             "path": "said/a", "what": "valid", "files": 2, "views": 2,
             "determined_bits": 16.0, "view_bits": 8.0, "stated_bits": 24.0,
-            "evidence_bits": -8.0,
+            "evidence_bits": -8.0 - which,
         },
     ]);
     assert_eq!(score["constructions"], expected, "{out}");
-    // The whole: 32 bits determined, less the bits of the description.
+    // The whole: 32 bits determined, less the bits of the description and
+    // those that say which files it reads.
     let structure = &score["structure"];
     assert_eq!(structure["determined_bits"], 32.0);
     let described = score["description_bits"].as_f64().unwrap();
     let evidence = structure["evidence_bits"].as_f64().unwrap();
-    assert!((evidence - (32.0 - described)).abs() < 1e-9, "{out}");
-    // Of the two files kept out, one is read: 16 bits, less a bit a file.
-    assert_eq!(score["held"]["structure"]["determined_bits"], 16.0);
-    assert_eq!(score["held"]["structure"]["evidence_bits"], 14.0);
+    assert!(
+        (evidence - (32.0 - described - which)).abs() < 1e-9,
+        "{out}"
+    );
+    // Of the two files kept out, one is read: 16 bits, less those of one of
+    // three numbers and of one of two files.
+    let held = &score["held"]["structure"];
+    assert_eq!(held["determined_bits"], 16.0);
+    let evidence = held["evidence_bits"].as_f64().unwrap();
+    assert!((evidence - (16.0 - 6f64.log2())).abs() < 1e-9, "{out}");
     // The null says nothing.
     let args = ["--null", "files.tsv", "3", "held.tsv", "store"];
     let (_, out, _) = printed("said-null", &args);

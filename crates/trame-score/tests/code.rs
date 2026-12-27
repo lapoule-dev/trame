@@ -2,7 +2,7 @@
 //! depend on its order, and the probabilities of all that may come add up
 //! to one.
 
-use trame_score::code::{Bytes, Whole, counted_bits};
+use trame_score::code::{Bytes, Whole, counted_bits, which_bits};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::tag;
 
@@ -110,4 +110,20 @@ fn bytes_cost_what_their_counts_say() {
     let mut one = [0; 256];
     one[7] = 1;
     close(counted_bits(&one), 8.0, "one byte");
+}
+
+/// Which things of some they are is said by a prefix code: over every set,
+/// the parts add up to one.
+#[test]
+fn the_sets_of_some_things_share_one() {
+    for of in 0..12usize {
+        let mut share = 0.0;
+        for set in 0u32..1 << of {
+            share += (-which_bits(set.count_ones() as usize, of)).exp2();
+        }
+        assert!((share - 1.0).abs() < 1e-9, "{of}: {share}");
+    }
+    assert_eq!(which_bits(0, 7), 3.0);
+    assert_eq!(which_bits(7, 7), 3.0);
+    assert!((which_bits(2, 4) - 30f64.log2()).abs() < 1e-12);
 }

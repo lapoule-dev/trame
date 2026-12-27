@@ -44,20 +44,39 @@
 //! The null written as a description says nothing and pays to say so: its
 //! evidence is the opposite of its bits. A file that disobeys makes the
 //! description impossible ([`Impossible`](crate::Impossible)): it has no
-//! score then, and no evidence. The evidence of a score over the files
-//! that are read ([`Partial`](crate::Partial)) is that of these files, as
-//! if they were all the files.
+//! score then, and no evidence.
+//!
+//! # Files that are left out
+//!
+//! A score over the files that are read ([`Partial`](crate::Partial))
+//! leaves out those that are not. Which these are is told by the files
+//! themselves: a description that says that the first byte is 0 reads some
+//! twenty files of 5000 drawn with no structure, and determines 8 bits of
+//! each of them. So which files are read is paid as well, and the evidence
+//! of the description, and that of each thing that it says, are less by it:
+//!
+//! ```text
+//! which_bits = log2(N + 1) + log2 C(N, n)
+//! ```
+//!
+//! where `n` files of `N` are read. It is the length of a prefix code over
+//! the sets of files: how many are read, any number from none to all, and
+//! which among the sets of so many. The bound is the same: over a set of
+//! files, those that a description reads share one at most, so
+//! `2^determined`, counted as nothing where a file of the set is not read,
+//! has a mean of one at most on bytes with no structure; the sum over the
+//! sets of `2^(determined - which_bits)` too, and the files that are read
+//! are one term of it. It is paid when every file is read, since that is one
+//! of the sets: such a score has `log2(N + 1)` bits less than that of a
+//! search, for which a description that leaves a file out has no score.
 //!
 //! # Files kept out
 //!
 //! A description is not chosen with the files kept out in sight, so its
 //! bits are not taken from what it determines of them. It need not read
-//! them all: a bit a file says whether it does. The evidence of the files
-//! kept out is what the description determines of those that it reads,
-//! less one bit for each file kept out. The bound is the same: for one
-//! file drawn with no structure, `2^(determined - 1)` when it is read and
-//! `2^-1` when it is not have a mean of one at most; files drawn so are
-//! independent, the means multiply, and Markov ends it.
+//! them all: which ones it reads is paid, as above. The evidence of the
+//! files kept out is what the description determines of those that it
+//! reads, less `which_bits`, and the bound is the same.
 //!
 //! # The evidence of one thing said
 //!
@@ -81,7 +100,8 @@
 //!   the same size, and the count gives the size of bytes more bits than
 //!   the length of a constant, which is not something that the constant
 //!   says.
-//! - `evidence_bits = determined_bits - stated_bits`.
+//! - `evidence_bits = determined_bits - stated_bits`, less `which_bits`
+//!   where files may be left out.
 //!
 //! In a text, the bytes of a field may tell where it ends, or which
 //! alternative was taken: without what is said there, more could come next
@@ -152,7 +172,8 @@ pub struct Construction {
     pub view_bits: f64,
     /// What saying it costs.
     pub stated_bits: f64,
-    /// `determined_bits - stated_bits`.
+    /// `determined_bits - stated_bits`, less the bits that say which files
+    /// are read ([`Structure::which_bits`](crate::Structure::which_bits)).
     pub evidence_bits: f64,
 }
 
@@ -226,10 +247,11 @@ pub(crate) fn places(
 
 /// What the files show for each place: the bits of each field of the plan
 /// that the description leaves free, and those that it would leave free
-/// without what is said there.
+/// without what is said there. So many bits say which files it reads.
 pub(crate) fn constructions(
     places: &[Place],
     support: &[Support],
+    which_bits: f64,
     free: impl Fn(usize, Option<Pay>) -> f64,
 ) -> Vec<Construction> {
     let construction = |(place, support): (&Place, &Support)| {
@@ -248,7 +270,7 @@ pub(crate) fn constructions(
                 views => determined / views as f64,
             },
             stated_bits: place.stated_bits,
-            evidence_bits: determined - place.stated_bits,
+            evidence_bits: determined - place.stated_bits - which_bits,
         }
     };
     let mut all: Vec<Construction> = places.iter().zip(support).map(construction).collect();

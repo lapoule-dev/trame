@@ -5,6 +5,7 @@ use trame_cli::{Engine, Parser};
 use trame_core::model::Library;
 use trame_score::{
     Files, Score, description_bits, free_bits_parser, leaves_parser, null, score, score_parser,
+    score_where_read,
 };
 use trame_testing::lowering::library;
 
@@ -404,7 +405,8 @@ fn every_engine_gives_the_same_structure() {
         seen: &seen,
         held: &held,
     };
-    let expected = score(&rule, &files).unwrap();
+    let expected = score_where_read(&rule, &files).unwrap().score;
+    assert_eq!(expected.fields, score(&rule, &files).unwrap().fields);
     assert_eq!(expected.structure.determined_bits, 72.0);
     assert_eq!(expected.held.structure.determined_bits, 24.0);
     for engine in Engine::ALL {

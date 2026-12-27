@@ -72,6 +72,17 @@ pub fn length_bits(n: u64) -> f64 {
     f64::from(2 * (u128::from(n) + 1).ilog2() + 1)
 }
 
+/// The bits that say which `some` of `of` things they are, when nothing is
+/// known of it: how many there are, from none to all, and which among the
+/// sets of so many. It is a prefix code over the sets: `2^-bits` add up to
+/// one over all of them.
+pub fn which_bits(some: usize, of: usize) -> f64 {
+    let rest = of.saturating_sub(some);
+    let (few, many) = (some.min(rest), some.max(rest));
+    let ways = (1..=few).map(|one| ((many + one) as f64 / one as f64).log2());
+    ((some + rest) as f64 + 1.0).log2() + ways.sum::<f64>()
+}
+
 /// A coder of bytes, the mean of two codes:
 ///
 /// - one that learns: `P(b) = (seen(b) + 1/2) / (n + 128)`, where `n` bytes

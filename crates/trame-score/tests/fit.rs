@@ -7,7 +7,9 @@ use std::cell::Cell;
 use trame_cli::{Engine, Parser};
 use trame_core::model::Library;
 use trame_score::fit::{Fit, Tail, Takes};
-use trame_score::{Files, Leaf, NoScore, Score, free_bits_parser, leaves, score, score_parser};
+use trame_score::{
+    Files, Leaf, NoScore, Score, free_bits_parser, leaves, score, score_parser, score_where_read,
+};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::library;
 
@@ -487,7 +489,8 @@ fn every_engine_gives_the_same_lengths() {
         seen: &seen,
         held: &seen[..1],
     };
-    let expected = score(&description, &files).unwrap();
+    let expected = score_where_read(&description, &files).unwrap().score;
+    assert_eq!(expected.fields, score(&description, &files).unwrap().fields);
     for engine in Engine::ALL {
         let parser = Parser::new(&description, engine).expect("a parser");
         let partial = score_parser(&parser, &files).expect("a rule for everything");

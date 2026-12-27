@@ -8,7 +8,7 @@
 use trame_cli::{Engine, Parser};
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Extent, Library, Size, Switch, What, known};
-use trame_score::{Files, NoScore, Score, score, score_parser};
+use trame_score::{Files, NoScore, Score, score, score_parser, score_where_read};
 use trame_testing::lowering::library;
 use trame_testing::model::{named, number, ty};
 
@@ -72,11 +72,19 @@ fn the_same_by_every_engine(name: &str, library: &Library, files: &[&[u8]], scor
         seen: files,
         held: &[],
     };
+    // Files may be left out, and none is: which are read is paid.
+    let expected = score_where_read(library, &files).expect("a rule for everything");
+    let expected = expected.score;
+    assert_eq!(
+        (&expected.fields, expected.data_bits),
+        (&score.fields, score.data_bits),
+        "{name}"
+    );
     for engine in Engine::ALL {
         let parser = Parser::new(library, engine).expect("a parser");
         let partial = score_parser(&parser, &files).expect("a rule for everything");
         assert!(partial.not_read.is_empty(), "{name}: {engine:?}");
-        assert_eq!(&partial.score, score, "{name}: {engine:?}");
+        assert_eq!(partial.score, expected, "{name}: {engine:?}");
     }
 }
 
