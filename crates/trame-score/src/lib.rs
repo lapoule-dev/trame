@@ -45,12 +45,20 @@
 //!     integer of any width, bits, a float as its bit pattern, each number
 //!     of an array found as one field;
 //!   - bytes cost what [`code::Bytes`] says of each byte;
+//!   - where the description says something whose end, or whose choice, the
+//!     bytes themselves tell (text, a terminator, a repeat of as many as are
+//!     there), each byte that the run looks at costs what [`code::Among`]
+//!     says of it among those that may come next ([`rules`]), and a leaf
+//!     costs its bytes;
 //! - **each byte of the file is paid once**, by the first leaf of the walk
 //!   that covers it. A leaf with a byte that was paid already pays nothing
 //!   and teaches its coder nothing ([`Score::repeated_leaves`]);
 //! - the bytes that no leaf paid are paid by one coder of bytes, the same
-//!   for all of them ([`Score::gaps`]). The bits that no leaf paid in a byte
-//!   that bits were read from cost one bit each ([`Score::loose_bits`]);
+//!   for all of them ([`Score::gaps`]), but for those that the run looked
+//!   at, as a separator: each costs what may come next there. The bits that
+//!   no leaf paid in a byte that bits were read from cost one bit each, or
+//!   their share of the byte when the run looked at it
+//!   ([`Score::loose_bits`]);
 //! - a leaf whose bytes are not in the file, as those of a stream that was
 //!   decoded or made, is not paid: the bytes it was decoded from are
 //!   ([`Score::outside_leaves`]);
@@ -88,6 +96,11 @@
 //!   is left of its stream ([`fit`]);
 //! - bytes cost 8 bits each, and so do the bytes that no leaf paid; the
 //!   bits that no leaf paid cost one each;
+//! - a byte that the run looks at to know where it goes, in a text, a
+//!   repetition or up to a terminator, is one of the `n` bytes with which
+//!   the run goes on, and costs `log2 n` bits, whichever leaf has it or
+//!   none ([`rules`]). A description that only cuts the bytes goes on with
+//!   any: it determines nothing;
 //! - the length of the file is paid as in the first code, and is not
 //!   counted here.
 //!
@@ -129,8 +142,10 @@
 //! The files that a search never saw are coded after the files seen, one
 //! after the other, by the same coders in the state that the files seen left
 //! them, which go on learning ([`Held`]). One that the description does not
-//! read is counted, and is no error. The coders are exchangeable, so the
-//! bits of these files do not depend on their order.
+//! read is counted, and is no error. The coders of values and of bytes are
+//! exchangeable, so the bits of these files do not depend on their order;
+//! with a description that says what may come next, they do a little, as
+//! those of the files seen ([`code::Among`]).
 //!
 //! # Threads
 //!
@@ -144,6 +159,7 @@ pub mod code;
 mod description;
 pub mod evidence;
 pub mod fit;
+mod next;
 pub mod rules;
 pub mod set;
 
@@ -163,6 +179,7 @@ pub use description::description_bits;
 pub use evidence::Construction;
 use evidence::{Place, Support};
 use fit::{Fit, Hold, Tail};
+use next::{Asks, Key, Machine, Unasked};
 pub use rules::{NoScore, Unscored, ruled};
 use rules::{Pay, Ruled};
 
@@ -190,7 +207,9 @@ pub struct Score {
     /// The bits of the same files under the null.
     pub null_bits: f64,
     /// The bytes that a leaf other than plain bytes paid: a number, a
-    /// constant, text. Bits count for an eighth each, rounded down.
+    /// constant, text; and those that no leaf paid of which the description
+    /// allows some only, as a separator. Bits count for an eighth each,
+    /// rounded down.
     pub explained_bytes: u64,
     /// The size of the description as it is stored
     /// ([`trame_core::model::store`]): a real message, which holds the names.
@@ -253,6 +272,9 @@ pub struct Paid {
     pub bits: f64,
     /// The bits that the null gave the same bytes.
     pub null_bits: f64,
+    /// Their bits under the code of what the description allows: 8 a byte,
+    /// but for those of which it allows some only, as a separator is.
+    pub free_bits: f64,
 }
 
 /// What the files kept out took, coded after the files seen.
@@ -461,11 +483,13 @@ pub fn leaves_parser(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, NoScore>
 }
 
 fn told(parser: &Parser, ruled: Ruled, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
-    let parsed = possible(parser, file).map_err(|why| Impossible { file: Some(0), why })?;
     let lowered = parser.lowered();
+    let reader = Reader::new(parser, &ruled);
+    let read = reader.possible(file);
+    let read = read.map_err(|why| Impossible { file: Some(0), why })?;
     let mut coding = Coding::new(lowered, ruled);
     coding.told = Some(Vec::new());
-    coding.file(file, &parsed, &mut Counts::new(lowered.fields.len()));
+    coding.file(file, &read, &mut Counts::new(lowered.fields.len()));
     let leaf = |told: Told| Leaf {
         start: told.start as u64,
         end: told.end as u64,
@@ -537,11 +561,13 @@ pub fn free_bits_parser(parser: &Parser, files: &[&[u8]]) -> Result<Vec<Option<f
         return Err(Impossible { file: None, why }.into());
     };
     let lowered = parser.lowered();
-    let mut coding = Coding::new(lowered, rules::rules(library, lowered)?);
+    let ruled = rules::rules(library, lowered)?;
+    let reader = Reader::new(parser, &ruled);
+    let mut coding = Coding::new(lowered, ruled);
     let free = |file: &&[u8]| {
-        let parsed = made_again(parser, file).ok()??;
+        let read = reader.made_again(file).ok()??;
         let mut counts = Counts::new(lowered.fields.len());
-        coding.file(file, &parsed, &mut counts);
+        coding.file(file, &read, &mut counts);
         Some(counts.free_bits)
     };
     Ok(files.iter().map(free).collect())
@@ -572,16 +598,60 @@ fn parser(library: &Library) -> Result<Parser, Impossible> {
     })
 }
 
-/// The fields of a file that the description reads to its last byte and
-/// that the writer makes again, or why it has none.
-fn possible(parser: &Parser, input: &[u8]) -> Result<Parsed, Why> {
-    match made_again(parser, input)? {
-        Some(parsed) => Ok(parsed),
-        None => Err(not_read(parser, input)),
+/// What reads the files for the codes.
+struct Reader<'p> {
+    parser: &'p Parser,
+    /// What tells which bytes may come next, for a description that says
+    /// something of them that takes it ([`Ruled::asks`]).
+    machine: Option<Machine<'p>>,
+}
+
+/// A file as the codes need it: what was found in it, and what its run
+/// asked of each byte.
+struct Read {
+    parsed: Parsed,
+    asks: Option<Asks>,
+}
+
+impl<'p> Reader<'p> {
+    fn new(parser: &'p Parser, ruled: &Ruled) -> Reader<'p> {
+        let machine = || Machine::new(parser.lowered(), &ruled.chosen);
+        let machine = ruled.asks.then(machine);
+        Reader { parser, machine }
+    }
+
+    /// A file that the description reads to its last byte and that the
+    /// writer makes again, or why it is not one.
+    fn possible(&self, input: &[u8]) -> Result<Read, Why> {
+        match self.made_again(input)? {
+            Some(read) => Ok(read),
+            None => Err(not_read(self.parser, input)),
+        }
+    }
+
+    /// The same, without what a file that is not read is not: none for
+    /// such a file.
+    fn made_again(&self, input: &[u8]) -> Result<Option<Read>, Why> {
+        let Some(parsed) = made_again(self.parser, input)? else {
+            return Ok(None);
+        };
+        let asks = match &self.machine {
+            None => None,
+            Some(machine) => Some(machine.ask(input).map_err(|why| {
+                debug_assert!(why != Unasked::Refused, "a file that an engine read");
+                let why = match why {
+                    Unasked::TooLong => "what may come next takes too many steps to be found",
+                    Unasked::Refused => "the run that tells what may come next refuses the file",
+                    Unasked::Operation => "the run that tells what may come next lacks a step",
+                };
+                Why::GaveUp(why.into())
+            })?),
+        };
+        Ok(Some(Read { parsed, asks }))
     }
 }
 
-/// [`possible`], without what a file that is not read is not: none for
+/// [`Reader::possible`], without what a file that is not read is not: none for
 /// such a file.
 fn made_again(parser: &Parser, input: &[u8]) -> Result<Option<Parsed>, Why> {
     let parsed = parser.fields(input);
@@ -646,6 +716,7 @@ fn scored(
     all: bool,
 ) -> Partial {
     let lowered = parser.lowered();
+    let reader = Reader::new(parser, &ruled);
     let mut coding = Coding::new(lowered, ruled);
     coding.places = vec![Vec::new(); lowered.fields.len()];
     for (place, said) in places.iter().enumerate() {
@@ -659,10 +730,10 @@ fn scored(
     batch::in_order(
         files.seen.len(),
         threads,
-        |file| possible(parser, files.seen[file]),
+        |file| reader.possible(files.seen[file]),
         |file, read| match read {
-            Ok(parsed) => {
-                coding.file(files.seen[file], &parsed, &mut seen);
+            Ok(read) => {
+                coding.file(files.seen[file], &read, &mut seen);
                 ControlFlow::Continue(())
             }
             Err(why) => {
@@ -682,10 +753,10 @@ fn scored(
         batch::in_order(
             files.held.len(),
             threads,
-            |file| possible(parser, files.held[file]).ok(),
+            |file| reader.possible(files.held[file]).ok(),
             |file, read| {
-                if let Some(parsed) = read {
-                    coding.file(files.held[file], &parsed, &mut held);
+                if let Some(read) = read {
+                    coding.file(files.held[file], &read, &mut held);
                 }
                 ControlFlow::Continue(())
             },
@@ -742,6 +813,9 @@ enum Worth {
     /// Values of so many bits each, paid as another field.
     Wholes(usize, u32, Vec<u64>),
     Bytes,
+    /// Bytes that a run looked at one by one, and what it did not look at
+    /// among them.
+    Asked,
 }
 
 /// The coders, in the state that the files coded so far left them.
@@ -755,6 +829,9 @@ struct Coding {
     /// first pay. They are apart from those of whole values: bytes are
     /// never given to a coder of values, nor a value to a coder of bytes.
     bytes: Vec<Option<Box<code::Bytes>>>,
+    /// The coders of the bytes that a run looks at, one for each place of
+    /// the plan where one is first needed.
+    among: HashMap<Key, Box<code::Among>>,
     /// What pays the bytes that no leaf paid.
     gap: code::Bytes,
     null: code::Bytes,
@@ -762,6 +839,8 @@ struct Coding {
     before: Vec<f64>,
     /// For the file being coded: the bits of each byte that are paid.
     paid: Vec<u8>,
+    /// For the file being coded, when its run was asked what may come.
+    looked: Option<Looked>,
     /// What paid, when it is asked for: each leaf, then each run of bytes
     /// that no leaf paid.
     told: Option<Vec<Told>>,
@@ -769,6 +848,34 @@ struct Coding {
     /// something of it ([`Counts::places`]): empty when they are not
     /// counted.
     places: Vec<Vec<usize>>,
+}
+
+/// What the run of a file said of its bytes when it was asked what may come.
+struct Looked {
+    /// What each byte costs: none for one that the run did not look at.
+    bytes: Vec<Option<Ask>>,
+    /// The numbers and the bits that it took whole, by where they start and
+    /// by their field, in order.
+    wholes: Vec<(usize, u32)>,
+}
+
+/// What a byte costs that a run looked at.
+#[derive(Clone, Copy)]
+struct Ask {
+    /// Its bits that were not known then.
+    fresh: u8,
+    bits: f64,
+    /// The logarithm of how many bytes may come there.
+    free: f64,
+}
+
+impl Ask {
+    /// What some bits of the byte cost, both ways: their share of it.
+    fn share(&self, mask: u8) -> (f64, f64) {
+        let share = f64::from((mask & self.fresh).count_ones());
+        let share = share / f64::from(self.fresh.count_ones().max(1));
+        (share * self.bits, share * self.free)
+    }
 }
 
 /// What holds the fields that follow it in the walk, up to the last of
@@ -837,6 +944,10 @@ struct Tally {
     /// For a number that sizes something: the bits of its values as those
     /// that fit, whatever its `valid` allows.
     fit_bits: f64,
+    /// Of `read_bits` and of `free_bits`, those that were paid byte by
+    /// byte, by what may come next.
+    asked_bits: u64,
+    asked_free: f64,
 }
 
 impl Counts {
@@ -965,7 +1076,9 @@ impl Kinds {
     /// description allows, were it to pay so: nothing when it is fixed,
     /// the logarithm of how many for each value that is one of some, and
     /// the bits that were read for anything else: those of the values that
-    /// fit, for a number that sizes something.
+    /// fit, for a number that sizes something. What was paid byte by byte
+    /// is what it is where the field still says something, and the bits
+    /// that were read where it does not.
     fn free_as(&self, field: usize, pay: &Pay, tally: &Tally) -> f64 {
         let Some(kind) = self.kinds.get(field) else {
             return 0.0;
@@ -976,9 +1089,13 @@ impl Kinds {
             _ => 0,
         };
         match (is_fixed(kind, pay), is_among(kind, pay)) {
-            (true, _) => 0.0,
-            (false, Some(count)) => tally.paid as f64 * code::Whole::among_bits(width, count),
-            (false, None) if matches!(self.fits.get(field), Some(Some(_))) => tally.fit_bits,
+            (true, _) => tally.asked_free,
+            (false, Some(count)) => {
+                tally.paid as f64 * code::Whole::among_bits(width, count) + tally.asked_free
+            }
+            (false, None) if matches!(self.fits.get(field), Some(Some(_))) => {
+                tally.fit_bits + tally.asked_bits as f64
+            }
             (false, None) => tally.read_bits as f64,
         }
     }
@@ -1002,7 +1119,9 @@ impl Kinds {
 }
 
 fn kinds(lowered: &Lowered, ruled: Ruled) -> Kinds {
-    let Ruled { pay, fits, holds } = ruled;
+    let Ruled {
+        pay, fits, holds, ..
+    } = ruled;
     let kind = |reading: &Reading| match reading {
         Reading::Number(prim) => Kind::Number(*prim),
         Reading::Bits {
@@ -1075,6 +1194,21 @@ fn mask_of(place: usize, taken: u8, width: u8, order: Order) -> u8 {
     mask
 }
 
+/// What some bits of a byte cost, both ways, when no coder of bytes takes
+/// them: their share of what the run said of the byte, and one bit for each
+/// that it did not look at.
+fn spread(ask: Option<Ask>, mask: u8) -> (f64, f64) {
+    let (bits, free, fresh) = match ask {
+        None => (0.0, 0.0, 0),
+        Some(ask) => {
+            let (bits, free) = ask.share(mask);
+            (bits, free, ask.fresh)
+        }
+    };
+    let others = f64::from((mask & !fresh).count_ones());
+    (bits + others, free + others)
+}
+
 impl Coding {
     fn new(lowered: &Lowered, ruled: Ruled) -> Coding {
         Coding::of(kinds(lowered, ruled))
@@ -1087,17 +1221,20 @@ impl Coding {
             wholes: HashMap::new(),
             bytes: kinds.kinds.iter().map(|_| None).collect(),
             kinds,
+            among: HashMap::new(),
             gap: code::Bytes::new(),
             null: code::Bytes::new(),
             before: Vec::new(),
             paid: Vec::new(),
+            looked: None,
             told: None,
             places: Vec::new(),
         }
     }
 
     /// Codes one file, and adds what it took.
-    fn file(&mut self, input: &[u8], parsed: &Parsed, to: &mut Counts) {
+    fn file(&mut self, input: &[u8], read: &Read, to: &mut Counts) {
+        let parsed = &read.parsed;
         let length = code::length_bits(input.len() as u64);
         self.before.clear();
         self.before.push(0.0);
@@ -1108,6 +1245,22 @@ impl Coding {
         }
         self.paid.clear();
         self.paid.resize(input.len(), 0);
+        // What the run looked at, in the order in which it did.
+        self.looked = read.asks.as_ref().map(|asks| {
+            let mut bytes = vec![None; input.len()];
+            for ask in &asks.bytes {
+                let byte = input[ask.at];
+                let coder = self.among.entry(ask.key).or_default();
+                bytes[ask.at] = Some(Ask {
+                    fresh: ask.fresh,
+                    bits: coder.take(byte, ask.among.bytes()),
+                    free: f64::from(ask.among.len()).log2(),
+                });
+            }
+            let mut wholes = asks.wholes.clone();
+            wholes.sort_unstable();
+            Looked { bytes, wholes }
+        });
         let mut bits = 0.0;
         // What holds the field being looked at, from the outside in.
         let mut around: Vec<Around> = Vec::new();
@@ -1159,37 +1312,47 @@ impl Coding {
         // What no leaf paid, in the order of the file.
         for (at, byte) in input.iter().enumerate() {
             let null = self.before[at + 1] - self.before[at];
+            let ask = self.looked.as_ref().and_then(|looked| looked.bytes[at]);
             match self.paid[at] {
                 0 => {
-                    let cost = self.gap.take(*byte);
+                    // One of which some bits are in a number that was taken
+                    // whole is paid by that number.
+                    let (cost, free) = match ask {
+                        Some(ask) if ask.fresh == 0xff => (ask.bits, ask.free),
+                        _ => (self.gap.take(*byte), 8.0),
+                    };
+                    if free < 8.0 {
+                        to.explained_bits += 8;
+                    }
                     bits += cost;
-                    to.free_bits += 8.0;
+                    to.free_bits += free;
                     to.gaps.bytes += 1;
                     to.gaps.bits += cost;
                     to.gaps.null_bits += null;
+                    to.gaps.free_bits += free;
                     if let Some(told) = &mut self.told {
                         match told.last_mut() {
                             Some(run) if run.field.is_none() && run.end == at => {
                                 run.end += 1;
                                 run.bits += cost;
-                                run.free += 8.0;
+                                run.free += free;
                             }
                             _ => told.push(Told {
                                 start: at,
                                 end: at + 1,
                                 field: None,
                                 bits: cost,
-                                free: 8.0,
+                                free,
                             }),
                         }
                     }
                 }
                 0xff => {}
                 paid => {
-                    let loose = u64::from(paid.count_zeros());
-                    bits += loose as f64;
-                    to.free_bits += loose as f64;
-                    to.loose_bits += loose;
+                    let (cost, free) = spread(ask, !paid);
+                    bits += cost;
+                    to.free_bits += free;
+                    to.loose_bits += u64::from(paid.count_zeros());
                 }
             }
         }
@@ -1239,7 +1402,17 @@ impl Coding {
         // its field. When they are not, they are left as they are: the
         // coder of the bytes that no leaf paid pays them.
         let fixed = self.kinds.fixed[field];
+        // Where the run was asked what may come, a leaf that it did not take
+        // whole costs what was said of its bytes. One that it did not look
+        // at is what it is anywhere: nothing is said of it.
+        let asked = self.looked.as_ref().is_some_and(|looked| {
+            let plain = !fixed
+                && matches!(self.kinds.among.get(field), None | Some(None))
+                && looked.bytes[start..end].iter().all(Option::is_none);
+            !plain && looked.wholes.binary_search(&(start, span.field)).is_err()
+        });
         let worth = match kind {
+            _ if asked => Some(Worth::Asked),
             _ if fixed => Some(Worth::Fixed),
             Kind::Number(prim) => {
                 let value = prim.read(bytes).filter(|_| bytes.len() == prim.size());
@@ -1274,8 +1447,20 @@ impl Coding {
             return 0.0;
         };
         let (mut read_bits, mut null) = (0, 0.0);
+        // What the bytes cost one by one, when they are paid so.
+        let mut each = (0.0, 0.0);
         for (place, paid) in paid.iter_mut().enumerate() {
             let mask = mask(place);
+            if let (Worth::Asked, Some(looked)) = (&worth, &self.looked) {
+                let (bits, free) = match looked.bytes[start + place] {
+                    None if mask == 0xff => {
+                        let coder = self.bytes[field].get_or_insert_default();
+                        (coder.take(bytes[place]), 8.0)
+                    }
+                    ask => spread(ask, mask),
+                };
+                each = (each.0 + bits, each.1 + free);
+            }
             *paid |= mask;
             let share = f64::from(mask.count_ones()) / 8.0;
             read_bits += u64::from(mask.count_ones());
@@ -1312,9 +1497,11 @@ impl Coding {
             },
             Worth::Wholes(each, width, values) => fresh(*each, *width) * values.len() as f64,
             Worth::Bytes => 8.0 * bytes.len() as f64,
+            Worth::Asked => each.1,
         };
         to.free_bits += free;
         let values = match &worth {
+            Worth::Asked => 0,
             Worth::Wholes(_, _, values) => values.len() as u64,
             Worth::Fixed | Worth::Whole(..) | Worth::Bytes => 1,
         };
@@ -1325,7 +1512,7 @@ impl Coding {
             Kind::Bits { width, .. } => Some(u32::from(width)),
             _ => None,
         };
-        let fit_bits = match (width, fits(false)) {
+        let fit_bits = match (width, fits(false).filter(|_| !asked)) {
             (Some(width), Some(count)) => code::Whole::among_bits(width, count),
             _ => 0.0,
         };
@@ -1342,6 +1529,7 @@ impl Coding {
                 each.sum()
             }
             Worth::Bytes => self.bytes[field].get_or_insert_default().take_all(bytes),
+            Worth::Asked => each.0,
         };
         if fixed || kind != Kind::Bytes {
             to.explained_bits += read_bits;
@@ -1353,6 +1541,10 @@ impl Coding {
             tally.null_bits += null;
             tally.free_bits += free;
             tally.fit_bits += fit_bits;
+            if asked {
+                tally.asked_bits += read_bits;
+                tally.asked_free += free;
+            }
         }
         if let Some(told) = &mut self.told {
             told.push(Told {
@@ -1414,7 +1606,8 @@ mod tests {
             fixed,
             among,
         };
-        Coding::of(kinds).file(input, &parsed, &mut counts);
+        let read = Read { parsed, asks: None };
+        Coding::of(kinds).file(input, &read, &mut counts);
         counts
     }
 
@@ -1594,5 +1787,88 @@ mod tests {
         let values = narrow.take(0x61) + narrow.take(0x61);
         let wide = code::Whole::new(16).take(0x6262);
         close(counts.bits, counts.length_bits + values + wide);
+    }
+
+    /// Where nothing takes what may come next at each byte, asking it all the
+    /// same changes nothing: the rules of values and those of bytes are one
+    /// code.
+    #[test]
+    fn what_may_come_next_agrees_with_the_rules_of_values() {
+        use trame_testing::{descriptions, drawn::drawn};
+        let compared = std::cell::Cell::new([0u64; 3]);
+        drawn(3000, 200, |c| {
+            // Most say something of the bytes and read what is left, so that
+            // more files are read, and determined.
+            let mut drawing = match c.one_in(2) {
+                true => descriptions::Drawing::new(c),
+                false => descriptions::Drawing::default(),
+            };
+            for (at, keys) in [
+                "type: b4",
+                "type: u1, valid: {max: 9}",
+                "size: w1",
+                "type: b12, valid: {any-of: [0, 1, 16, 17, 256, 257]}",
+                "type: u2, valid: {in-enum: true}, enum: kinds",
+                "type: u1, repeat: expr, repeat-expr: 2, valid: {min: 1}",
+                "type: u2le",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if at < 3 || c.one_in(3) {
+                    drawing.then(&format!("w{at}"), keys);
+                }
+            }
+            if !c.one_in(4) {
+                drawing.then("rest", "size-eos: true");
+            }
+            let text = drawing.written();
+            let file = descriptions::file(c, 24);
+            let library = trame_testing::lowering::library(&text);
+            let Ok(said) = rules::Said::of(&library) else {
+                return;
+            };
+            let Ok(parser) = parser(&library) else {
+                return;
+            };
+            let rules = || said.rules(parser.lowered());
+            let (Ok(mut one), Ok(other)) = (rules(), rules()) else {
+                return;
+            };
+            if one.asks || next::lacking(&parser.lowered().plan).is_some() {
+                return;
+            }
+            one.asks = true;
+            let taken = |ruled: Ruled| {
+                let read = Reader::new(&parser, &ruled).possible(&file).ok()?;
+                let mut counts = Counts::new(parser.lowered().fields.len());
+                Coding::new(parser.lowered(), ruled).file(&file, &read, &mut counts);
+                Some((counts, read.asks.map(|asks| asks.wholes.len())))
+            };
+            let (Some((asked, wholes)), Some((ruled, _))) = (taken(one), taken(other)) else {
+                return;
+            };
+            let same = |one: f64, other: f64| (one - other).abs() < 1e-9 * one.max(1.0);
+            assert!(
+                same(asked.free_bits, ruled.free_bits) && same(asked.bits, ruled.bits),
+                "{} and {}, {} and {}: {text}{file:?}",
+                asked.free_bits,
+                ruled.free_bits,
+                asked.bits,
+                ruled.bits
+            );
+            let [files, whole, determined] = compared.get();
+            let given = 8.0 * file.len() as f64 - ruled.free_bits;
+            compared.set([
+                files + 1,
+                whole + wholes.unwrap_or(0) as u64,
+                determined + u64::from(given > 0.0),
+            ]);
+        });
+        let [files, whole, determined] = compared.get();
+        assert!(
+            files > 50 && whole > 100 && determined > 50,
+            "{files} {whole} {determined}"
+        );
     }
 }

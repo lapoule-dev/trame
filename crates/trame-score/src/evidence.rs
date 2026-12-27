@@ -83,6 +83,13 @@
 //!   says.
 //! - `evidence_bits = determined_bits - stated_bits`.
 //!
+//! In a text, the bytes of a field may tell where it ends, or which
+//! alternative was taken: without what is said there, more could come next
+//! at other places too. What is counted for a construction is what its own
+//! bytes cost against what they would cost as plain bytes, and the rest
+//! shows in the evidence of the whole description only. What is said by a
+//! piece of a text that has no name is there only as well.
+//!
 //! Each place that obeys adds exactly what the construction determines
 //! there, and the statement is paid once: the evidence is linear in the
 //! views, those of one file as those of many.
@@ -120,7 +127,7 @@ use serde::Serialize;
 use trame_core::expr::Expr;
 use trame_core::lower::Lowered;
 use trame_core::model::tree::Tree;
-use trame_core::model::{Attr, Extent, Library, Size, What};
+use trame_core::model::{Attr, Extent, Library, Size, Text, What};
 
 use crate::description_bits;
 use crate::rules::{Pay, Said, Says, Stated, Unscored, no};
@@ -207,7 +214,14 @@ pub(crate) fn places(
             stated_bits,
         })
     };
-    said.stated.iter().map(place).collect()
+    let places = said.stated.iter().map(place);
+    // What the plan has no field for, as a piece of text without a name, is
+    // seen in the evidence of the whole description only.
+    let shown = |place: &Result<Place, Unscored>| match place {
+        Ok(place) => !place.fields.is_empty(),
+        Err(_) => true,
+    };
+    places.filter(shown).collect()
 }
 
 /// What the files show for each place: the bits of each field of the plan
@@ -260,7 +274,7 @@ pub fn without(library: &Library, path: &str, what: &str) -> Option<Library> {
 /// The description without one thing that it says.
 fn weaker(library: &Library, tree: &Tree, stated: &Stated) -> Option<Library> {
     let mut weaker = library.clone();
-    let attr = attr_mut(&mut weaker, tree, stated.ty, stated.place)?;
+    let attr = attr_mut(&mut weaker, tree, stated.ty, &stated.place)?;
     match (stated.says, &attr.what) {
         (Says::Valid, _) => attr.valid = None,
         (Says::Contents, What::Magic(bytes)) => {
@@ -278,12 +292,12 @@ fn weaker(library: &Library, tree: &Tree, stated: &Stated) -> Option<Library> {
 }
 
 /// A field of a library, by the type that holds it in the tree of the
-/// same library and by its place there.
+/// same library and by its place there ([`Stated::place`]).
 fn attr_mut<'a>(
     library: &'a mut Library,
     tree: &Tree,
     ty: usize,
-    place: usize,
+    place: &[usize],
 ) -> Option<&'a mut Attr> {
     // The names of the types from the one that holds the field up to the
     // first of its description.
@@ -298,5 +312,13 @@ fn attr_mut<'a>(
     for name in names.iter().rev() {
         found = found.types.iter_mut().find(|one| one.id == *name)?;
     }
-    found.seq.get_mut(place)
+    let (first, inwards) = place.split_first()?;
+    let mut attr = found.seq.get_mut(*first)?;
+    for place in inwards {
+        let What::Text(Text::Choice(alternatives)) = &mut attr.what else {
+            return None;
+        };
+        attr = alternatives.get_mut(*place)?;
+    }
+    Some(attr)
 }

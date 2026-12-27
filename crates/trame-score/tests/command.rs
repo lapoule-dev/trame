@@ -42,7 +42,7 @@ fn printed(test: &str, args: &[&str]) -> (Option<i32>, String, String) {
     files.push(("marked.ksy".into(), description.as_bytes().to_vec()));
     // One that says something for which the scorer has no rule.
     let unruled = "meta: {id: unruled}\nseq:\n  - {id: magic, contents: AB}\n  \
-                   - {id: name, terminator: 0}\n";
+                   - {id: name, size: 2, process: rol(1)}\n";
     files.push(("unruled.ksy".into(), unruled.as_bytes().to_vec()));
     // One that says two things of the bytes: a number that has to be a
     // constant, then a constant.
@@ -231,6 +231,6 @@ fn a_description_that_says_something_without_a_rule_makes_the_command_fail() {
     assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
     assert_eq!(
         err.trim_end(),
-        "the scorer has no rule for a terminator, in unruled/name"
+        "the scorer has no rule for `process: rol`, in unruled/name"
     );
 }
