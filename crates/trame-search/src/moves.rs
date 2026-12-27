@@ -20,10 +20,12 @@
 //! | cut | its first bytes, there when there is room for them, and the rest |
 //! | number | a `u1`, a `u2` or a `u4` |
 //! | whole | the number that is the size of its stream, less a constant |
+//! | bits | two fields of bits, on one byte or two, a number or bits |
 //!
-//! The last depends on what is around the leaf, the stream that holds it:
-//! [`crate::more`] says it, and what it claims. A number that a move made
-//! is a leaf still, for the move that takes one.
+//! The last two depend on what is around the leaf, the stream that holds
+//! it and the fields of bits next to it: [`crate::more`] says them, and
+//! what each claims. A number or bits that a move made is a leaf still,
+//! for the moves that take one: `whole` and `bits`.
 //!
 //! A move claims only what the views show. A chain is proposed only when
 //! the length of its records takes two values at least, all views
@@ -80,7 +82,7 @@ use trame_score::code::Whole;
 use trame_score::description_bits;
 
 use crate::chain::chains;
-use crate::more::{whole, whole_bits};
+use crate::more::{bits, whole, whole_bits};
 use crate::shape::{self, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
 
@@ -122,6 +124,9 @@ pub struct Reached {
     pub cases: u64,
     /// Leaves that no move was proposed for, being [`MAX_DEPTH`] deep.
     pub depth: u64,
+    /// Fields of bits that were not cut again, being in a row of
+    /// [`crate::more::MAX_BITS_ROW`].
+    pub bits: u64,
 }
 
 impl Reached {
@@ -130,6 +135,7 @@ impl Reached {
         self.records += other.records;
         self.cases += other.cases;
         self.depth += other.depth;
+        self.bits += other.bits;
     }
 }
 
@@ -145,6 +151,8 @@ pub enum Kind {
     Number,
     /// The size of the stream, as a number ([`crate::more`]).
     Whole,
+    /// Two fields of bits.
+    Bits,
     /// No move of its own: the kind of the claim of a prefix or of a suffix
     /// that is at an end of the file in every file seen. It is taken as a
     /// rule of the format, and not as a habit of the files seen.
@@ -153,7 +161,7 @@ pub enum Kind {
 
 impl Kind {
     /// The moves.
-    pub const ALL: [Kind; 7] = [
+    pub const ALL: [Kind; 8] = [
         Kind::Prefix,
         Kind::Suffix,
         Kind::Chain,
@@ -161,6 +169,7 @@ impl Kind {
         Kind::Cut,
         Kind::Number,
         Kind::Whole,
+        Kind::Bits,
     ];
 
     pub fn name(self) -> &'static str {
@@ -172,6 +181,7 @@ impl Kind {
             Kind::Cut => "cut",
             Kind::Number => "number",
             Kind::Whole => "whole",
+            Kind::Bits => "bits",
             Kind::Signature => "signature",
         }
     }
@@ -183,7 +193,7 @@ pub(crate) enum Change {
     Parts(Parts),
     /// One case more, for this value of its tag.
     Case(u64),
-    /// These fields in its place, whatever it is: plain bytes, or a number.
+    /// These fields in its place, whatever it is: a number, or bits.
     Fields(Vec<Attr>),
 }
 
@@ -324,7 +334,7 @@ impl Seen<'_, '_> {
     }
 
     /// What the leaf costs now: its bytes by the coder of bytes, or its
-    /// values by the coder of numbers when it is a number.
+    /// values by the coder of numbers when it is a number or bits.
     pub(crate) fn now(&self) -> f64 {
         let leaf = self.leaf;
         let width = leaf.views.first().map_or(0, |view| view.bytes.len());
@@ -611,6 +621,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 drafts.extend(number(&seen));
             }
             drafts.extend(whole(&seen));
+            drafts.extend(bits(&seen, reached));
             drafts
         }
     };

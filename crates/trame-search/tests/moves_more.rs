@@ -1,16 +1,17 @@
-//! What is around a leaf, and the move that depends on it: the size of its
-//! stream as a number. Files where the thing is there, and files where it
-//! is not.
+//! What is around a leaf, and the moves that depend on it: the size of its
+//! stream as a number, and two fields of bits. For each, files where the
+//! thing is there, and files where it is not.
 
 mod common;
 
 use common::{ONE, Random, holds, proposed, record, slices};
-use trame_core::model::Library;
+use trame_core::expr::Expr;
+use trame_core::model::{Attr, Extent, Library, Size, Type, What};
 use trame_core::prim::Prim;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
 use trame_search::views::{Is, Leaf, fields, leaves};
-use trame_search::{outline, start};
+use trame_search::{Limits, outline, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -249,7 +250,8 @@ fn the_size_of_its_stream_is_a_number_that_costs_nothing() {
     let of_number = |one: &&Proposal| one.words.starts_with("null/f0: ");
     let kinds: Vec<Kind> = moves.iter().filter(of_number).map(|one| one.kind).collect();
     assert!(kinds.contains(&Kind::Whole), "{kinds:?}");
-    assert!(kinds.iter().all(|kind| *kind == Kind::Whole), "{kinds:?}");
+    let takes = |kind: &Kind| matches!(kind, Kind::Whole | Kind::Bits);
+    assert!(kinds.iter().all(takes), "{kinds:?}");
     // A number that is the size less a constant, and the lowest byte
     // first.
     let seen = counted(12, false, |size| size - 6);
@@ -342,6 +344,50 @@ fn the_length_of_a_record_that_is_the_size_of_its_stream_keeps_its_name() {
         paid(&whole.library, &seen, "null::t0/length"),
         ("constant".into(), 0.0)
     );
+    // The length is named by the size of the body: it is not cut in bits.
+    // The tag is named by nothing: it may be.
+    let chain = the_moves(&seen, &words[..1]);
+    let bits = of_kind(&chain.library, &seen, Kind::Bits);
+    let of_length = |words: &String| words.starts_with("null::t0/length: ");
+    assert!(!bits.iter().any(of_length), "{bits:?}");
+}
+
+#[test]
+fn the_tag_that_stops_a_chain_keeps_its_place() {
+    // Records until one of the tag 0xee: the tag is named by what stops
+    // the chain, in the type above its own.
+    let seen = common::recorded(&mut Random::new(5), 48, false);
+    let words = "null/f0: after 2 bytes, records of a tag of one byte, a length u2be and \
+                 length - 2 bytes, until the tag 0xee";
+    let chain = the_moves(&seen, &[words]);
+    let fields = trame_search::views::fields(&chain.library, &slices(&seen), ONE).unwrap();
+    let named = |path: &str| {
+        let leaf = fields.iter().find(|leaf| leaf.path == path);
+        leaf.unwrap_or_else(|| panic!("no leaf {path}"))
+            .context
+            .named
+    };
+    assert!(named("null::t1/tag") && named("null::t1/length"));
+    assert!(!named("null::t1/f2") && !named("null/f0"));
+    let moves = proposed(&chain.library, &seen).moves;
+    let of_tag = |one: &Proposal| one.words.starts_with("null::t1/tag: ");
+    assert!(
+        !moves
+            .iter()
+            .any(|one| one.kind == Kind::Bits && of_tag(one))
+    );
+    // In a chain that goes to the end, nothing names the tag.
+    let seen = common::recorded(&mut Random::new(5), 48, false);
+    let ended: Vec<Vec<u8>> = seen
+        .iter()
+        .map(|file| file[2..file.len() - 41].to_vec())
+        .collect();
+    let words =
+        "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, to the end";
+    let chain = the_moves(&ended, &[words]);
+    let fields = trame_search::views::fields(&chain.library, &slices(&ended), ONE).unwrap();
+    let tag = fields.iter().find(|leaf| leaf.path == "null::t0/tag");
+    assert!(!tag.expect("the tag").context.named);
 }
 
 #[test]
@@ -379,4 +425,235 @@ fn the_stream_of_a_number_is_the_structure_that_holds_it() {
         "",
     ];
     assert_eq!(outline(&whole.library), lines.join("\n"));
+}
+
+/// A description of one byte, then bytes to the end: the byte is there
+/// whatever the file.
+fn one_byte() -> Library {
+    let sized = |size: Size| Attr {
+        extent: Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }),
+        ..Attr::new(What::Bytes)
+    };
+    let named = |id: &str, attr: Attr| Attr {
+        id: Some(id.into()),
+        ..attr
+    };
+    let first = Type {
+        id: "null".into(),
+        seq: vec![
+            named("f0", sized(Size::Bytes(Expr::Int(1)))),
+            named("f1", sized(Size::ToEnd)),
+        ],
+        ..Type::default()
+    };
+    Library::alone(first)
+}
+
+/// Files of one byte made of fields of bits, the first highest, and of
+/// bytes of any value: each field has so many bits and takes its values
+/// among these.
+fn of_bits(files: usize, fields: &[(u32, &[u8])]) -> Vec<Vec<u8>> {
+    let mut random = Random::new(33);
+    let file = |random: &mut Random| {
+        let mut byte = 0u16;
+        for (width, values) in fields {
+            byte = byte << width | u16::from(values[random.below(values.len())]);
+        }
+        [&[byte as u8][..], &random.bytes(12)].concat()
+    };
+    (0..files).map(|_| file(&mut random)).collect()
+}
+
+const FIRST_ONE: &str = "null/f0: its first 1 bytes apart";
+
+/// Four bits of four values, then four bits of four others: what one is
+/// says nothing of the other, so the two cost least cut where they meet.
+const TWO_FIELDS: [(u32, &[u8]); 2] = [(4, &[1, 2, 6, 9]), (4, &[3, 5, 10, 12])];
+
+#[test]
+fn a_byte_of_two_fields_is_cut_where_they_cost_least() {
+    let seen = of_bits(300, &TWO_FIELDS);
+    let words = "null/f0: 4 bits and 4 bits";
+    let bits = the_moves(&seen, &[FIRST_ONE, words]);
+    let lines = "f0: 4 bits, when there is room\nf1: 4 bits\nf2: bytes [to the end]\n";
+    assert_eq!(outline(&bits.library), lines);
+    // The byte was there when there was room for it. The second field of
+    // bits cannot say so: the two claim that the byte is there.
+    assert_eq!(
+        (bits.kind, bits.claims, bits.files),
+        (Kind::Bits, Some(Kind::Bits), 300)
+    );
+    let held = [&b"\x23abc"[..], b"\x23", b""].map(<[u8]>::to_vec);
+    assert_eq!(read(&bits.library, &seen, &held), 2);
+    // On a byte that is there whatever the file, they claim nothing.
+    let plain = the_move_on(&one_byte(), &seen, words).expect("bits");
+    holds(&one_byte(), &plain, &seen);
+    assert_eq!((plain.kind, plain.claims), (Kind::Bits, None));
+    let lines = "f0: 4 bits\nf1: 4 bits\nf2: bytes [to the end]\n";
+    assert_eq!(outline(&plain.library), lines);
+    // On the number that the byte was made, they are the same.
+    let number = the_moves(&seen, &[FIRST_ONE, "null/f0: a number, u1", words]);
+    assert_eq!(number.library, bits.library);
+    // A number is changed by the moves that take one, and by no other.
+    let number = the_moves(&seen, &[FIRST_ONE, "null/f0: a number, u1"]);
+    let moves = proposed(&number.library, &seen).moves;
+    let of_number = |one: &&Proposal| one.words.starts_with("null/f0: ");
+    let kinds: Vec<Kind> = moves.iter().filter(of_number).map(|one| one.kind).collect();
+    assert_eq!(kinds, [Kind::Bits]);
+    // One cut is proposed, and no other.
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    assert_eq!(of_kind(&cut.library, &seen, Kind::Bits), [words]);
+}
+
+#[test]
+fn a_field_of_bits_is_cut_again() {
+    // Three bits of three values, two bits of two, three bits of four:
+    // what one is says nothing of the others.
+    let fields: [(u32, &[u8]); 3] = [(3, &[1, 2, 6]), (2, &[0, 3]), (3, &[1, 2, 5, 7])];
+    let seen = of_bits(300, &fields);
+    let first = the_moves(&seen, &[FIRST_ONE]);
+    let mut library = first.library.clone();
+    for _ in 0..2 {
+        let moves = proposed(&library, &seen).moves;
+        let cuts: Vec<&Proposal> = moves.iter().filter(|one| one.kind == Kind::Bits).collect();
+        let [cut] = cuts[..] else {
+            panic!("{} cuts of bits", cuts.len());
+        };
+        holds(&library, cut, &seen);
+        // The second cut is of bits that claimed already that their byte
+        // is there, or that have no condition: it claims nothing.
+        let again = library != first.library;
+        assert_eq!(cut.claims.is_none(), again, "{}", cut.words);
+        library = cut.library.clone();
+    }
+    let lines = "f0: 3 bits, when there is room\nf1: 2 bits\nf2: 3 bits\nf3: bytes [to the end]\n";
+    assert_eq!(outline(&library), lines);
+    // Each is one leaf, in a row of three.
+    let fields = trame_search::views::fields(&library, &slices(&seen), ONE).unwrap();
+    let rows: Vec<(&str, usize, usize)> = fields
+        .iter()
+        .map(|leaf| (leaf.path.as_str(), leaf.context.row, leaf.views.len()))
+        .collect();
+    let leaves = [
+        ("null/f0", 3, 300),
+        ("null/f1", 3, 300),
+        ("null/f2", 3, 300),
+        ("null/f3", 0, 300),
+    ];
+    assert_eq!(rows, leaves);
+    // No field of these costs less in two.
+    assert_eq!(of_kind(&library, &seen, Kind::Bits), [""; 0]);
+}
+
+#[test]
+fn a_byte_that_costs_no_less_in_two_is_not_cut() {
+    // A number that is always the same, and one of two values whose bits
+    // all change together: each half would say what the other says.
+    for values in [&[0x45][..], &[0x00, 0xff]] {
+        let seen = of_bits(200, &[(8, values)]);
+        let number = the_moves(&seen, &[FIRST_ONE, "null/f0: a number, u1"]);
+        assert_eq!(of_kind(&number.library, &seen, Kind::Bits), [""; 0]);
+    }
+    // The same as plain bytes, in files enough for the coder of bytes to
+    // have learnt the two values.
+    let seen = of_bits(1500, &[(8, &[0x00, 0xff])]);
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    assert_eq!(of_kind(&cut.library, &seen, Kind::Bits), [""; 0]);
+    // One byte in every file, of a leaf whose size nothing fixes: no bits.
+    let ones: Vec<Vec<u8>> = of_bits(300, &TWO_FIELDS)
+        .into_iter()
+        .map(|file| file[..1].to_vec())
+        .collect();
+    assert_eq!(of_kind(&start(), &ones, Kind::Bits), [""; 0]);
+    assert_eq!(of_kind(&start(), &ones, Kind::Number).len(), 1);
+    // Bytes of more than two: no bits, even where one byte or two that
+    // are always the same would cost less so.
+    let mut random = Random::new(46);
+    let same: Vec<Vec<u8>> = (0..200)
+        .map(|_| [&[7, 7, 7][..], &random.bytes(12)].concat())
+        .collect();
+    let cut = the_moves(&same, &["null/f0: its first 3 bytes apart"]);
+    assert_eq!(of_kind(&cut.library, &same, Kind::Bits), [""; 0]);
+    let cut = the_moves(&same, &[FIRST_TWO]);
+    assert_eq!(of_kind(&cut.library, &same, Kind::Bits).len(), 1);
+    // Bytes of more than two: no bits, whatever they are.
+    let seen = of_bits(300, &TWO_FIELDS);
+    let cut = the_moves(&seen, &["null/f0: its first 3 bytes apart"]);
+    assert_eq!(of_kind(&cut.library, &seen, Kind::Bits), [""; 0]);
+}
+
+#[test]
+fn bits_that_are_read_at_two_places_of_their_byte_are_no_leaf() {
+    // Three bits that are there when two bytes are left, five bits, and
+    // bytes to the end: in a file of one byte the five bits are the first
+    // of the byte, and in the others they come after the three.
+    let room = trame_core::expr::parse("_io.size - _io.pos >= 2").unwrap();
+    let bits = |id: &str, width: u8| Attr {
+        id: Some(id.into()),
+        ..Attr::new(What::Bits { width, order: None })
+    };
+    let first = Attr {
+        cond: Some(room),
+        ..bits("f0", 3)
+    };
+    let mut library = one_byte();
+    let rest = library.roots[0].seq.pop().expect("the rest");
+    library.roots[0].seq = vec![
+        first,
+        bits("f1", 5),
+        Attr {
+            id: Some("f2".into()),
+            ..rest
+        },
+    ];
+    let files = [&b"\xa5"[..], b"\xa5\x01\x02", b"\x5a\x03"].map(<[u8]>::to_vec);
+    let fields = trame_search::views::fields(&library, &slices(&files), ONE).unwrap();
+    let views: Vec<(&str, usize)> = fields
+        .iter()
+        .map(|leaf| (leaf.path.as_str(), leaf.views.len()))
+        .collect();
+    assert_eq!(views, [("null/f0", 2), ("null/f2", 3)]);
+    // In files that all have two bytes, they are a leaf.
+    let fields = trame_search::views::fields(&library, &slices(&files[1..]), ONE).unwrap();
+    let views: Vec<(&str, usize)> = fields
+        .iter()
+        .map(|leaf| (leaf.path.as_str(), leaf.views.len()))
+        .collect();
+    assert_eq!(views, [("null/f0", 2), ("null/f1", 2), ("null/f2", 2)]);
+}
+
+#[test]
+fn a_search_changes_the_bits_that_its_moves_made() {
+    // Two bytes of three fields of bits: five bits of any value, five
+    // others, and six that are always the same. A field of bits that a
+    // cut made is cut again.
+    let mut random = Random::new(47);
+    let file = |random: &mut Random| {
+        let word = (random.below(32) << 11 | random.below(32) << 6 | 0x2a) as u16;
+        [&word.to_be_bytes()[..], &random.bytes(12)].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..300).map(|_| file(&mut random)).collect();
+    let limits = Limits {
+        budget: 40,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &[], &limits).unwrap();
+    // The bits that a cut of bytes makes are eight or sixteen in all: a
+    // cut of fewer is of a field of bits.
+    let bits_cut = |node: &trame_search::Node| {
+        let (_, said) = node.words.split_once(": ")?;
+        let mut words = said.split(' ');
+        let (first, bits, and, second) =
+            (words.next()?, words.next()?, words.next()?, words.next()?);
+        let all = first.parse::<u32>().ok()? + second.parse::<u32>().ok()?;
+        (bits == "bits" && and == "and").then_some(all)
+    };
+    let cuts: Vec<u32> = found.nodes.iter().filter_map(bits_cut).collect();
+    assert!(cuts.contains(&16), "{cuts:?}");
+    assert!(cuts.iter().any(|all| *all < 16 && *all != 8), "{cuts:?}");
 }

@@ -156,7 +156,7 @@ fn leaf(what: &What) -> String {
         What::Bytes => "bytes".into(),
         What::Number(Number::Exact(prim)) => prim.name().into(),
         What::Number(Number::Default { bytes, .. }) => format!("a number of {bytes} bytes"),
-        What::Bits { width, .. } => format!("b{width}"),
+        What::Bits { width, .. } => format!("{width} bits"),
         What::Str { .. } => "text".into(),
         What::Opaque => "bytes left unexplained".into(),
         _ => "something else".into(),
