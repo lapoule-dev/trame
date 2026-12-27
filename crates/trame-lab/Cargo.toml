@@ -1,0 +1,22 @@
+[package]
+name = "trame-lab"
+version = "0.0.0"
+description = "The instrument of the research: what a description finds in a file, for a notebook to measure"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "trame-lab"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1.0.157"
+trame-cli = { path = "../trame-cli" }
+trame-core = { path = "../trame-core" }
+
+[dev-dependencies]
+trame-ksy = { path = "../trame-ksy" }

@@ -16,6 +16,8 @@ crates/
   trame-relations   exact expression search, checksum search
   trame-search      greedy, beam, MCTS, evolution, bandit, islands
   trame-bench       generator, labels, ground truth, metrics, runner
+  trame-lab         the instrument of the research: what a description
+                    finds in a file, for the notebooks of research/
   trame-cli         parse, analyse, bench, explain, export
 reports/            one dated Markdown report per milestone, with numbers
 ```
