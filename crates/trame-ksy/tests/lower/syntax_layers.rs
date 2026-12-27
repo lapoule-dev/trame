@@ -115,6 +115,68 @@ fn what_reads_bytes_where_a_syntax_gives_a_tree_is_refused_by_name() {
     }
 }
 
+/// A file whose field `d` is a text of JSON: `doc` speaks of its tree, `mid` of
+/// a node there and `low` of one in that, and a leaf of `mid` is read by
+/// `plain`, which speaks of none. `low` or `plain` has this instance.
+fn nested(of: &str, value: &str) -> String {
+    let with = |ty: &str| match ty == of {
+        true => format!("v: {{value: '{value}'}}"),
+        false => "k: {value: 1}".into(),
+    };
+    said(&format!(
+        "seq: [{{id: d, size-eos: true, type: doc, -layers: [json]}}], types: {{
+          doc: {{instances: {{a: {{io: '_io[0]', type: mid}}}}}},
+          mid: {{instances: {{
+            b: {{io: '_io[0]', type: low}},
+            s: {{io: '_io[1]', size-eos: true, type: plain}},
+            n: {{value: _io.size}}}}}},
+          low: {{instances: {{x: {{value: _io.size}}, {}}}}},
+          plain: {{seq: [{{id: y, type: u1}}], instances: {{{}}}}}}}",
+        with("low"),
+        with("plain"),
+    ))
+}
+
+/// Only the type that speaks of a tree knows what it holds. Whatever leads to
+/// a structure of one from elsewhere, its tree is refused; the stream of one
+/// that speaks of none is a stream.
+#[test]
+fn the_tree_of_a_structure_is_not_named_from_another_whatever_leads_there() {
+    let refused = |of: &str| format!("t::{of}: tree/tree named from another type");
+    for of in ["low", "plain"] {
+        for way in [
+            "_parent",
+            "_parent._parent",
+            "_root.d",
+            "_root.d.a",
+            "_root.d.a.b",
+            "_root.d.a.b._parent",
+            "_root.d.a.s._parent",
+            "_root.d.a.s._parent._parent",
+            "_parent.s._parent",
+            "_parent.as<mid>",
+            "_parent._parent.as<doc>",
+            "_parent.as<mid>._parent",
+            "(1 == 1 ? _parent : _root.d.a)",
+        ] {
+            for asked in ["size", "pos", "eof"] {
+                let value = format!("{way}._io.{asked}");
+                assert_eq!(nested(of, &value), refused(of), "{of}: {value}");
+            }
+        }
+        // The file, and the text of a leaf.
+        for way in [
+            "_root",
+            "_parent._parent._parent",
+            "_root.d._parent",
+            "_root.d.a.s",
+        ] {
+            let value = format!("{way}._io.size");
+            assert_eq!(nested(of, &value), "lowered", "{of}: {value}");
+        }
+    }
+}
+
 #[test]
 fn what_no_list_of_a_tree_gives_is_refused_by_name() {
     table(
@@ -195,6 +257,28 @@ fn a_type_that_speaks_of_a_tree_is_read_in_one_way_and_where_there_is_one() {
           => t: tree/tree named from another type
         seq: [{id: d, size-eos: true, type: doc, -layers: [json]}], types: {doc: {instances: {a: {io: '_io[0]', type: row}}}, row: {instances: {x: {value: _parent._io.size}}}}
           => t::row: tree/tree named from another type
+        seq: [{id: d, size: 4, type: doc, -layers: [json], repeat: until, repeat-until: _._io.size == 0}], types: {doc: {instances: {a: {value: _io.size}}}}
+          => t: tree/tree named from another type
+        seq: [{id: d, size: 4, type: doc, -layers: [json], valid: {expr: _._io.size == 0}}], types: {doc: {instances: {a: {value: _io.size}}}}
+          => t: tree/tree named from another type
+        seq: [{id: d, size: 4, type: doc, -layers: [json], repeat: expr, repeat-expr: 2}, {id: e, size: 'd[0]._io.size'}], types: {doc: {instances: {a: {value: _io.size}}}}
+          => t: tree/tree named from another type
+        # Of a structure that may be that of one: nothing says what it is.
+        seq: [{id: d, size: 4, type: doc, -layers: [json]}, {id: e, type: any(d)}], types: {doc: {instances: {a: {value: _io.size}}}, any: {params: [{id: x, type: struct}], instances: {v: {value: x._io.size}}}}
+          => t::any: tree/tree named from another type
+        seq: [{id: d, size: 4, type: doc, -layers: [json]}, {id: e, type: low}], types: {doc: {instances: {a: {io: '_io[0]', type: row}, b: {io: '_io[1]', size-eos: true, type: low}}}, row: {}, low: {seq: [{id: x, type: u1}], instances: {v: {value: _parent._io.size}}}}
+          => t::low: tree/tree named from another type
+        seq: [{id: d, size: 4, type: doc, -layers: [json]}, {id: e, type: any(_root)}], types: {doc: {instances: {a: {value: _io.size}}}, any: {params: [{id: x, type: struct}], instances: {v: {value: x.d._io.size}}}}
+          => t::any: tree/tree named from another type
+        seq: [{id: d, size: 4, type: doc, -layers: [json]}, {id: e, type: any(d)}], types: {doc: {instances: {a: {value: _io.size}}}, any: {params: [{id: x, type: struct}], instances: {v: {value: x._parent._io.size}}}}
+          => t::any: tree/tree named from another type
+        # An element of a list, one of several types and one read in several, none of a tree.
+        seq: [{id: d, size: 4, type: doc, -layers: [json]}, {id: e, type: low, repeat: until, repeat-until: _._io.eof}], types: {doc: {instances: {a: {value: _io.size}}}, low: {seq: [{id: x, type: u1}]}}
+          => lowered
+        seq: [{id: d, size: 4, type: doc, -layers: [json]}, {id: e, type: {switch-on: 1, cases: {1: low, 2: mid}}}], instances: {v: {value: e._io.size}}, types: {doc: {instances: {a: {value: _io.size}}}, low: {seq: [{id: x, type: u1}]}, mid: {seq: [{id: x, type: low}]}}
+          => lowered
+        seq: [{id: d, size: 4, type: doc, -layers: [json]}, {id: e, type: low}, {id: f, type: mid}], types: {doc: {instances: {a: {value: _io.size}}}, low: {seq: [{id: x, type: u1}], instances: {v: {value: _parent._io.size}}}, mid: {seq: [{id: x, type: low}]}}
+          => lowered
         # The stream of another type is its own.
         seq: [{id: n, type: u1}, {id: d, size: _io.size - 1, type: doc, -layers: [json]}], instances: {a: {value: _io.size}}, types: {doc: {instances: {a: {value: _io.size}}}}
           => lowered

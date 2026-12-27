@@ -79,8 +79,10 @@
 //!   nothing is asked, a method that a node does not have, and a type that
 //!   no leaf is asked as;
 //! - a type that speaks of a tree and is read where there is none, or in
-//!   two ways, and the tree of a structure named from another type
-//!   (`document._io`).
+//!   two ways, and the tree of a structure named from another type,
+//!   whatever leads there (`document._io`, `_parent._parent._io`). A
+//!   structure that is handed as any is (`struct`) may be one of a tree, and
+//!   its stream is refused as that is.
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -249,6 +251,32 @@ fn path(expr: &Expr) -> Option<Vec<&Expr>> {
     }
     steps.reverse();
     Some(steps)
+}
+
+/// Whether a field asks for the stream of what it reads: `_._io`.
+fn of_the_element(attr: &Attr) -> bool {
+    let until = match &attr.repeat {
+        Some(Repeat::Until(until)) => Some(until),
+        _ => None,
+    };
+    let valid = attr.valid.as_ref().and_then(|valid| valid.expr.as_ref());
+    let mut left: Vec<&Expr> = until.into_iter().chain(valid).collect();
+    while let Some(part) = left.pop() {
+        let element = |of| matches!(listed(of), Expr::Name(name) if name == "_");
+        if matches!(part, Expr::Member(of, name) if name == "_io" && element(of)) {
+            return true;
+        }
+        left.extend(part.parts());
+    }
+    false
+}
+
+/// The list, or whatever else it is, that this is an element of, or this.
+fn listed(mut expr: &Expr) -> &Expr {
+    while let Expr::Index(of, _) = expr {
+        expr = of;
+    }
+    expr
 }
 
 /// Whether an expression names one of these.
@@ -483,13 +511,23 @@ impl<'a> Spoken<'a> {
     }
 
     /// Refuses the tree of a structure that is named from another type:
-    /// only the type that speaks of a tree knows what it holds.
-    fn check_outside(&mut self, exprs: &[(usize, Vec<&Expr>)]) {
-        // The names of the members that are structures speaking of trees,
-        // whichever type has them.
-        let mut members = BTreeSet::new();
-        // The types that are read by one that speaks of a tree.
-        let mut read_by_one = vec![false; self.speaks.len()];
+    /// only the type that speaks of a tree knows what it holds. `structure`
+    /// is the type of the structure that an expression of a type gives, where
+    /// it is known. Where it is not, one that may speak of a tree is taken for
+    /// one that does: its stream is that of the text, and what is asked of it
+    /// would be answered of that.
+    fn check_outside(
+        &mut self,
+        exprs: &[(usize, Vec<&Expr>)],
+        structure: impl Fn(usize, &Expr) -> Option<usize>,
+    ) {
+        // The names of what types read, and of those that are structures
+        // speaking of trees, whichever type has them.
+        let (mut fields, mut members) = (BTreeSet::new(), BTreeSet::new());
+        // The types that are read by one that speaks of a tree, and those that
+        // ask that of an element which does.
+        let count = self.speaks.len();
+        let (mut read_by_one, mut asks_one) = (vec![false; count], Vec::new());
         for by in 0..self.tree.nodes().len() {
             for (name, attr, _) in read(self.ty(by)) {
                 for named in named_by(&attr.what) {
@@ -498,18 +536,17 @@ impl<'a> Spoken<'a> {
                     };
                     if self.speaks[to].is_some() {
                         members.insert(name.clone());
+                        if of_the_element(attr) {
+                            asks_one.push(by);
+                        }
                     }
                     read_by_one[to] |= self.speaks[by].is_some();
                 }
+                fields.insert(name);
             }
-            for param in &self.ty(by).params {
-                if let Some(ValueType::User(named)) = &param.ty
-                    && let Some(to) = self.tree.find_type(by, named)
-                    && self.speaks[to].is_some()
-                {
-                    members.insert(param.id.clone());
-                }
-            }
+        }
+        for by in asks_one {
+            self.refuse(by, None, FROM_OUTSIDE);
         }
         for (by, exprs) in exprs {
             let mut left: Vec<&Expr> = exprs.clone();
@@ -521,23 +558,18 @@ impl<'a> Spoken<'a> {
                 if name != "_io" {
                     continue;
                 }
-                let mut of = &**of;
-                while let Expr::Index(inner, _) = of {
-                    of = inner;
-                }
-                let speaks = match of {
-                    Expr::Name(name) if name == "_root" => {
-                        let root = self.tree.roots().get(self.tree.nodes()[*by].file);
-                        root.is_some_and(|root| self.speaks[*root].is_some())
+                let speaks = match (structure(*by, of), listed(of)) {
+                    (Some(to), _) => self.speaks.get(to).is_some_and(Option::is_some),
+                    // What a field reads was looked at with the field.
+                    (None, Expr::Name(name)) if name == "_" => false,
+                    (None, Expr::Name(name)) if name == "_parent" => read_by_one[*by],
+                    // By its name, whichever type has it.
+                    (None, Expr::Name(name) | Expr::Member(_, name)) if fields.contains(name) => {
+                        members.contains(name)
                     }
-                    Expr::Name(name) if name == "_parent" => read_by_one[*by],
-                    Expr::Name(name) | Expr::Member(_, name) => members.contains(name.as_str()),
-                    Expr::Cast(_, written) => {
-                        let named: Vec<String> = written.split("::").map(str::to_string).collect();
-                        let to = self.tree.find_type(*by, &named);
-                        to.is_some_and(|to| self.speaks[to].is_some())
-                    }
-                    _ => false,
+                    // One that is handed as any structure is, or that nothing
+                    // says.
+                    (None, _) => true,
                 };
                 if speaks {
                     self.refuse(*by, None, FROM_OUTSIDE);
@@ -603,7 +635,11 @@ impl Writer {
                 // A name that no description can write, and that is not
                 // taken for one of those that the lowering adds elsewhere:
                 // those are made of names and dots, or have `is` in them.
-                let mut id = format!(" {}", said.replace('.', " ").replace(" is ", " is_ "));
+                let mut id = format!(" {}", said.replace('.', " "));
+                // Two may share a space, as in `is is`.
+                while id.contains(" is ") {
+                    id = id.replace(" is ", " is_ ");
+                }
                 while self.added.iter().any(|one| one.id == id) {
                     id.push('\'');
                 }
@@ -870,10 +906,13 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
         (ty, exprs.unwrap_or_default())
     };
     let exprs: Vec<(usize, Vec<&Expr>)> = (0..count).map(exprs).collect();
-    spoken.check_outside(&exprs);
+    let typing = LazyCell::new(|| Typing::of(source.library));
+    spoken.check_outside(&exprs, |by, of| match typing.kind(&Scope::of(by), of) {
+        Ok(Kind::Struct(to)) => Some(to),
+        _ => None,
+    });
     drop(exprs);
 
-    let typing = LazyCell::new(|| Typing::of(source.library));
     let mut written = Rewritten::of(source);
     let mut syntaxes = BTreeSet::new();
     let mut answered = BTreeSet::new();
