@@ -77,7 +77,7 @@ pub(crate) const LAYOUT: u32 = 10;
 /// to the code of a unit: code kept on disk under the version before is then
 /// left aside. Without that, a unit compiled before the change goes on
 /// running as it was.
-pub(crate) const CODE: u32 = 19;
+pub(crate) const CODE: u32 = 20;
 
 /// A number of so many operations is worked out once, where a slot takes it
 /// ([`Emit::now`]).
@@ -204,6 +204,9 @@ pub(crate) mod decoding {
     /// [`FAIL`](super::FAIL) when none does. It takes the steps that
     /// `Opened::find` says.
     pub const AGAIN: i64 = 9;
+    /// All the bytes, through the codec whose number is `a`, or as they
+    /// stand where it is that of none.
+    pub const LAYER: i64 = 10;
 }
 
 /// What a function is handed besides the context: a record, made when a
@@ -1013,6 +1016,7 @@ impl<'a, 'b> Emit<'a, 'b> {
                         let number = self.b.ins().iconst(I64, i64::from(*codec as u8));
                         (decoding::CODEC, number, zero)
                     }
+                    Decoder::Layer(number) => (decoding::LAYER, self.num(number, limit), zero),
                     Decoder::Function { name, args } => {
                         let written = crate::function::written(name, args);
                         let (address, len) = self.function(&written, args, body, inside, limit);

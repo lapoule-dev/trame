@@ -937,6 +937,8 @@ impl<'a> Writer<'_, 'a> {
             Codec::Zstd => 6,
             Codec::Json => 7,
             Codec::Yaml => 8,
+            Codec::Snappy => 9,
+            Codec::Lz4Block => 10,
         });
         if let Codec::Base64(alphabet) = codec {
             self.tag(match alphabet {

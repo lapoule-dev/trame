@@ -1115,7 +1115,7 @@ fn over(codec: Codec, level: Level) -> Vec<Attr> {
 fn a_codec_is_told_what_it_can_be_told() {
     use Knob::*;
     let deflate = [Effort, Window, Memory, Strategy];
-    let table: [(Codec, &[Knob]); 10] = [
+    let table: [(Codec, &[Knob]); 12] = [
         (BASE64, &[Padding, LineWidth, LineEnd]),
         (Codec::Base64(Alphabet::Url), &[Padding, LineWidth, LineEnd]),
         (Codec::Hex, &[LineWidth, LineEnd, Upper]),
@@ -1123,7 +1123,9 @@ fn a_codec_is_told_what_it_can_be_told() {
         (Codec::Gzip, &deflate),
         (Codec::Deflate, &deflate),
         (Codec::Lz4, &[Effort]),
+        (Codec::Lz4Block, &[]),
         (Codec::Zstd, &[Effort, Window]),
+        (Codec::Snappy, &[]),
         (Codec::Json, &[]),
         (Codec::Yaml, &[]),
     ];
@@ -1220,7 +1222,9 @@ fn a_tree_is_kept_of_a_syntax_only() {
         Codec::Gzip,
         Codec::Deflate,
         Codec::Lz4,
+        Codec::Lz4Block,
         Codec::Zstd,
+        Codec::Snappy,
     ] {
         right(of(codec, Level::Frozen));
         let root = of(codec, Level::Tree);

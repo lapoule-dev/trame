@@ -873,6 +873,7 @@ unsafe extern "C" fn decode(
     let how = match kind {
         decoding::XOR => How::Xor(a),
         decoding::ROTATE => How::Rotate(a),
+        decoding::LAYER => How::Layer(a),
         decoding::KEY_AT => How::KeyAt { pos: a, len: b },
         // SAFETY: for this kind generated code hands the address and the
         // length of a constant key, which stands among the tables of its

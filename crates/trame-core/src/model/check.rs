@@ -847,7 +847,7 @@ fn follow_each_other(first: &[Spot], last: &[Spot]) -> Result<(), Wrong> {
         parted = at;
         break;
     }
-    let decoded = |spot: &Spot| spot.attr.process.is_some() || !spot.attr.layers.is_empty();
+    let decoded = |spot: &Spot| spot.attr.is_decoded();
     let through = |way: &[Spot]| way[parted..way.len() - 1].iter().any(decoded);
     match through(first) || through(last) {
         true => Err(Wrong::Apart),
@@ -1113,7 +1113,7 @@ impl<'r, 'a> Reads<'r, 'a> {
             Some(Repeat::Times(times)) => return Is::Known(whole_constant(times) == Some(0)),
             Some(Repeat::ToEnd | Repeat::Until(_)) => return Is::Known(false),
         }
-        if attr.valid.is_some() || attr.process.is_some() || !attr.layers.is_empty() {
+        if attr.valid.is_some() || attr.is_decoded() {
             return Is::Known(false);
         }
         match &attr.extent {

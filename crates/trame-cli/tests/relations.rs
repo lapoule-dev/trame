@@ -94,6 +94,11 @@ fn a_checksum_goes_over_the_bytes_of_its_region() {
         => cbf43926 09 '31zz' =>
             c: what it should be cannot be worked out: invalid bytes that do not decode: a byte that is not a digit, at byte 2
             | n: what it should be cannot be worked out: invalid bytes that do not decode: a byte that is not a digit, at byte 2
+        ## A block of Snappy, and one of LZ4.
+        seq: [{id: n, type: u1, -relation: {len: {field: a, decoded: snappy}}}, {id: a, size-eos: true}] => 04 040c 'warp' => holds
+        => 05 040c 'warp' => n is 5, and should be 4
+        seq: [{id: n, type: u1, -relation: {len: {field: a, decoded: lz4-block}}}, {id: a, size-eos: true}] => 04 40 'warp' => holds
+        => 05 40 'warp' => n is 5, and should be 4
         ## Over bytes that were decoded.
         seq: [{id: a, size: 2, process: xor(0xff), type: a}], types: {a: {seq: [{id: b, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: b}}]}}
           => fefe => holds

@@ -19,9 +19,11 @@
 //! format says where it ends, and one call reads one stream: a member of
 //! gzip, a frame of LZ4 or Zstandard. Bytes after its end are not an error
 //! and are not read: only the caller knows whether something else belongs
-//! there. Files made of several members or frames are read by calling again
-//! on what is left; what they hold is what the calls give, one after the
-//! other. A skippable frame of LZ4 or Zstandard is taken, and gives nothing.
+//! there. A skippable frame of LZ4 or Zstandard is taken, and gives nothing.
+//!
+//! [`decode_all`] is for a caller who knows that nothing else belongs there:
+//! it reads members or frames one after the other up to the end of the
+//! input, and a byte that is in none of them is an error.
 //!
 //! Base64, hex and a block of Snappy or of LZ4 have no end of their own: the
 //! whole input is taken, or it is an error.
@@ -132,6 +134,9 @@ pub enum Wrong {
     TooMuch,
     /// The data needs a dictionary, which nobody gave.
     Dictionary,
+    /// The input goes on after the end of the stream, where [`decode_all`]
+    /// reads. The place is that end.
+    After,
 }
 
 impl fmt::Display for Error {
@@ -146,6 +151,7 @@ impl fmt::Display for Error {
             Wrong::Padding => "wrong padding",
             Wrong::TooMuch => "more data than accepted",
             Wrong::Dictionary => "a dictionary is needed",
+            Wrong::After => "bytes after the end of the stream",
         };
         write!(f, "{what}, at byte {}", self.at)
     }
@@ -180,6 +186,46 @@ pub fn decode(codec: Codec, input: &[u8], max: usize, out: &mut Vec<u8>) -> Resu
         out.clear();
     }
     used
+}
+
+/// Decodes all of `input` into `out`, and gives how many streams it was.
+///
+/// A file of gzip is a series of members (RFC 1952, section 2.2), and frames
+/// of LZ4 or of Zstandard follow one another in the same way (RFC 8878,
+/// section 3): what the file holds is what they give, one after the other.
+/// Of any other codec there is one stream, and what comes after it is
+/// [`Wrong::After`]. An input with no byte is what [`decode`] says of it.
+///
+/// `max` bounds what all of them give together, and `out` is as [`decode`]
+/// leaves it. The place of an error is counted from the start of the input.
+pub fn decode_all(
+    codec: Codec,
+    input: &[u8],
+    max: usize,
+    out: &mut Vec<u8>,
+) -> Result<usize, Error> {
+    let mut at = decode(codec, input, max, out)?;
+    let (mut streams, mut more) = (1, Vec::new());
+    while at < input.len() {
+        let next = match codec {
+            // Each of these starts with bytes that say what it is: a stream
+            // is never empty, and this ends.
+            Codec::Gzip | Codec::Lz4 | Codec::Zstd => {
+                decode(codec, &input[at..], max - out.len(), &mut more)
+            }
+            _ => error(Wrong::After, 0),
+        };
+        match next {
+            Ok(used) => at += used,
+            Err(Error { wrong, at: inside }) => {
+                out.clear();
+                return error(wrong, at + inside);
+            }
+        }
+        out.extend_from_slice(&more);
+        streams += 1;
+    }
+    Ok(streams)
 }
 
 /// Encodes `input` into `out`, which is emptied first. It fails only when it

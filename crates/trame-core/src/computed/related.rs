@@ -323,7 +323,9 @@ impl<'a> Values<'a, Spans<'a>> {
             Codec::Gzip => trame_codec::Codec::Gzip,
             Codec::Deflate => trame_codec::Codec::Deflate,
             Codec::Lz4 => trame_codec::Codec::Lz4,
+            Codec::Lz4Block => trame_codec::Codec::Lz4Block,
             Codec::Zstd => trame_codec::Codec::Zstd,
+            Codec::Snappy => trame_codec::Codec::Snappy,
             Codec::Json | Codec::Yaml => return unsupported("the bytes of a syntax"),
         };
         let input = self.source().range(FIRST).end;

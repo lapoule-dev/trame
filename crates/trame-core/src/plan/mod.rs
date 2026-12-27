@@ -83,13 +83,15 @@
 //!   and the fields it records, whatever the plan and the input.
 //! - **Decoding costs steps as a run of bytes does**: one for the stream,
 //!   one for each [`RUN_STEP`] whole bytes it reads and one for each it
-//!   writes. What a codec writes is not known before it is written, so
-//!   it is paid for before: a codec is given room for what the steps left
-//!   can pay and no more, and a stream that does not fit there ends the run
-//!   as a run of bytes too long does. A codec that fails has cost the room
-//!   it was given, whatever it wrote, and is first given little:
-//!   [`RUN_STEP`] bytes for each byte it reads and [`RUN_STEP`] steps'
-//!   worth more. One that is shown to need more is decoded again with
+//!   writes. Members or frames that follow one another in a layer
+//!   ([`Decoder::Layer`]) cost one more for each after the first. What a
+//!   codec writes is not known before it is written, so it is paid for
+//!   before: a codec is given room for what the steps left can pay and no
+//!   more, and a stream that does not fit there ends the run as a run of
+//!   bytes too long does. A codec that fails has cost the room it was given,
+//!   whatever it wrote, and is first given little: [`RUN_STEP`] bytes for
+//!   each byte it reads and [`RUN_STEP`] steps' worth more. One that is shown
+//!   to need more is decoded again with
 //!   [`RUN_STEP`] times that room, as often as it takes and never with
 //!   more than the streams may still hold: so what a failure costs is in
 //!   proportion to what was written before it. A run that cannot pay for
@@ -208,8 +210,8 @@ pub use run::{
 pub use same::{Opened, Same};
 pub(crate) use stream::stream_at;
 pub use stream::{
-    Around, Codec, Decoder, How, MAX_KEY, Over, Stream, Streams, Typed, Undecoded, bytes_at,
-    most_decoded,
+    Around, Codec, Decoder, How, MAX_KEY, NO_LAYER, Over, Stream, Streams, Typed, Undecoded,
+    bytes_at, most_decoded,
 };
 pub use unit::Unit;
 

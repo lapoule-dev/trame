@@ -267,6 +267,19 @@ impl Attr {
             evidence: None,
         }
     }
+
+    /// Whether its bytes are decoded before anything is read of them, by a
+    /// `process` or by a layer: what it reads is then in a stream of its
+    /// own.
+    pub fn is_decoded(&self) -> bool {
+        self.process.is_some() || self.is_layered()
+    }
+
+    /// Whether its bytes are those of a layer: whatever it holds, numbers
+    /// and strings too, is read in what comes out of the last.
+    pub fn is_layered(&self) -> bool {
+        !self.layers.is_empty()
+    }
 }
 
 /// What stands in the bytes of a field.

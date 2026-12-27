@@ -331,6 +331,9 @@ fn words(lowered: &Lowered, why: &Reason, at: usize, read: &Read) -> String {
         Reason::Undecoded(Undecoded::Codec(error)) => {
             format!("what follows cannot be decoded: {error} of it")
         }
+        Reason::Undecoded(Undecoded::NoCodec(number)) => {
+            format!("what follows is in no codec that is known: its number is {number}")
+        }
         Reason::Undecoded(Undecoded::Key { len, .. }) => {
             format!("what follows is decoded with a key of {len} bytes, which is none")
         }

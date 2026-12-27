@@ -1247,6 +1247,7 @@ impl<W: Watch> Machine<'_, W> {
             },
             Decoder::Rotate(by) => How::Rotate(num(by)),
             Decoder::Codec(codec) => How::Codec(*codec),
+            Decoder::Layer(number) => How::Layer(num(number)),
             Decoder::Function { name, args: given } => {
                 args = given.iter().map(|arg| arg.worked_out(num)).collect();
                 How::Function {

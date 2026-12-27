@@ -307,7 +307,9 @@ fn layers_are_kept_and_count_in_the_hash() {
         Codec::Gzip,
         Codec::Deflate,
         Codec::Lz4,
+        Codec::Lz4Block,
         Codec::Zstd,
+        Codec::Snappy,
         Codec::Json,
         Codec::Yaml,
     ];
