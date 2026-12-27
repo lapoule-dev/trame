@@ -100,7 +100,7 @@ fn composites_and_the_texts_in_a_file_are_written_from_their_values() {
         json of composites => {body: {a: [1, {b: c}], d: []}, count: "0", after: 0} => 001a7b2261223a5b312c7b2262223a2263227d5d2c2264223a5b5d7d303b00
         yaml => {body: {a: [1, {b: c}], d: e}, count: "0", after: 0} => 0013613a0a2d20310a2d20623a20630a643a20650a303b00
         lines => {body: {lines: [{line: ab}, {line: ""}], line: c}, count: "0", after: 0} => 000561620a0a63303b00
-        => {body: {lines: [{line: "a\nb"}], line: c}, count: "0", after: 0} => body: the description has no way to write it
+        => {body: {lines: [{line: "a\nb"}], line: c}, count: "0", after: 0} => body.lines[0].line: the description has no way to write it
         "#;
     table(lines, |cells| {
         let [name, values] = cells else {
@@ -223,7 +223,7 @@ fn what_is_not_given_and_follows_is_worked_out() {
         seq: [{id: m, contents: MZ}, {id: v, type: u1, valid: 5}, {id: w, type: u1, valid: {any-of: [1, 2]}}] => {w: 2} => 4d5a0502
         => {w: 3} => with these values the file would not be what the description says: at byte 4, after w: a check does not hold
         => {m: 4d5a, v: 5, w: 2} => 4d5a0502
-        => {m: 4d5b, w: 2} => with these values the file would not be what the description says: at byte 0, in m: expected the bytes 4d 5a ("MZ"), found 4d 5b ("M[")
+        => {m: 4d5b, w: 2} => m: it is always "MZ"
         => {v: 4, w: 2} => with these values the file would not be what the description says: at byte 3, after v: a check does not hold
         seq: [{id: p, type: u1}, {id: n, type: u1}], instances: {b: {pos: p, size: n}} => {b: abcd} => 0202abcd
         => {p: 4, b: abcd} => 04020000abcd (2 unsaid from 2)

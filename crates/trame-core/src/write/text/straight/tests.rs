@@ -335,6 +335,43 @@ fn a_text_that_has_too_many_states_is_read_piece_by_piece() {
     );
 }
 
+/// So it is of a structure, whether or not its constant is given, and where
+/// there is nothing in a list.
+#[test]
+fn a_structure_is_written_at_once_by_its_names() {
+    let named = |id: &str, attr| Attr {
+        id: Some(id.into()),
+        ..attr
+    };
+    let types = || {
+        let word = means(run(LETTERS, 1, None), Meaning::Text);
+        let kind = named("kind", lit("a"));
+        let words = named("words", many(user("word", &[])));
+        vec![
+            ty("whole", vec![kind, words, lit(";")]),
+            ty("word", vec![lit(","), word]),
+        ]
+    };
+    let words = |all: &[&str]| {
+        let all: Vec<Put> = all.iter().map(|one| Put::Str((*one).into())).collect();
+        ("words", Put::List(all.into()))
+    };
+    let kind = |is: &str| ("kind", Put::Str(is.into()));
+    let made = |all: &[(&str, Put)]| {
+        let all = all.iter().map(|(name, is)| (name.to_string(), is.clone()));
+        let (way, text) = both(types(), &Put::Map(all.collect()));
+        (way, String::from_utf8(text.unwrap_or_default()).unwrap())
+    };
+    let at_once = |text: &str| ("at once", text.to_string());
+    assert_eq!(made(&[]), at_once("a;"));
+    assert_eq!(made(&[kind("a")]), at_once("a;"));
+    assert_eq!(made(&[words(&[])]), at_once("a;"));
+    assert_eq!(made(&[words(&["b", "c"]), kind("a")]), at_once("a,b,c;"));
+    let refused = ("refused", String::new());
+    assert_eq!(made(&[kind("b")]), refused);
+    assert_eq!(made(&[kind("a"), ("other", words(&[]).1)]), refused);
+}
+
 /// What is written quickly up to a bound is written by the printer past it,
 /// and is the same.
 #[test]

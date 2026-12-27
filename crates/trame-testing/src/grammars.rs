@@ -99,17 +99,23 @@ pub fn grammar(c: &mut Choices) -> Library {
     let value = drawing.ty("value", vec![value]);
     let mut seq = drawing.idle();
     match drawing.c.below(5) {
-        // A structure, by its names.
+        // A structure, by its names, or one of two.
         0 => {
             let name = named("some", value);
-            seq.push(match drawing.c.one_in(2) {
+            let name = match drawing.c.one_in(2) {
                 true => many(0, name),
                 false => name,
-            });
-            seq.extend(drawing.idle());
-            let word = drawing.word();
-            let word = drawing.ty("word", vec![Attr::new(word)]);
-            seq.push(named("last", word));
+            };
+            match drawing.c.one_in(3) {
+                true => {
+                    let all = STRUCTURES.map(|id| {
+                        let fields = drawing.structure(name.clone());
+                        Attr::new(drawing.ty(id, fields))
+                    });
+                    seq.push(Attr::new(choice(all.into())));
+                }
+                false => seq.extend(drawing.structure(name)),
+            }
         }
         _ => seq.push(Attr::new(value)),
     }
@@ -124,6 +130,25 @@ pub fn grammar(c: &mut Choices) -> Library {
         ..ty("drawn", seq)
     };
     library
+}
+
+/// The names of the fields of a structure that is drawn. One of them may be
+/// there, and is always the same.
+pub const FIELDS: [&str; 3] = ["some", "last", KIND];
+pub const KIND: &str = "kind";
+
+/// The two that a text may be one of.
+const STRUCTURES: [&str; 2] = ["one", "two"];
+
+/// The field `some` of a description that is drawn, when it has fields.
+pub fn some(library: &Library) -> Option<&Attr> {
+    let root = &library.roots[0];
+    let one = root.types.iter().find(|of| of.id == STRUCTURES[0]);
+    let mut all = root
+        .seq
+        .iter()
+        .chain(one.into_iter().flat_map(|of| &of.seq));
+    all.find(|attr| attr.id.as_deref() == Some("some"))
 }
 
 /// A file that is no text and holds two of them, `some` after its length and
@@ -158,6 +183,21 @@ impl Drawing<'_> {
     fn ty(&mut self, id: &str, seq: Vec<Attr>) -> What {
         self.types.push(ty(id, seq));
         user(id)
+    }
+
+    /// The fields of a structure, of which one may be always the same.
+    fn structure(&mut self, some: Attr) -> Vec<Attr> {
+        let mut all = vec![some];
+        all.extend(self.idle());
+        let word = self.word();
+        let id = format!("word_{}", self.types.len());
+        let word = self.ty(&id, vec![Attr::new(word)]);
+        all.push(named("last", word));
+        if self.c.one_in(3) {
+            let kind = named(KIND, lit(self.c.pick(BYTES)));
+            all.insert(self.c.below(all.len() + 1), kind);
+        }
+        all
     }
 
     /// Something that means nothing.
@@ -523,10 +563,12 @@ pub fn value(c: &mut Choices, deep: usize) -> Put {
 /// The values of a structure of [`grammar`].
 pub fn fields(c: &mut Choices) -> Put {
     let some = value(c, 2);
-    Put::Map(vec![
-        ("some".into(), some),
-        ("last".into(), Put::Str(word(c))),
-    ])
+    let mut all = vec![("some".into(), some), ("last".into(), Put::Str(word(c)))];
+    if c.one_in(4) {
+        // There may be none, or it may be another.
+        all.push((KIND.into(), Put::Str(c.pick(BYTES).into())));
+    }
+    Put::Map(all)
 }
 
 /// A text made of the bytes that descriptions are made of.

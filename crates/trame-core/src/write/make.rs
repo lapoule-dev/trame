@@ -1748,7 +1748,12 @@ impl<'m, 'a> Maker<'m, 'a> {
         holder: usize,
     ) -> Result<(Cow<'m, Put>, bool), Refused> {
         match value.and_then(|at| self.values.source().get(at)) {
-            Some(value) => Ok((Cow::Borrowed(value), false)),
+            Some(value) => match what {
+                What::Magic(is) if leaf::bytes_in(value).as_deref() != Some(&is[..]) => {
+                    self.no(holder, slot, leaf::always(is))
+                }
+                _ => Ok((Cow::Borrowed(value), false)),
+            },
             None => match self.missing(slot, what) {
                 Some((value, is_free)) => Ok((Cow::Owned(value), is_free)),
                 None => self.no(holder, slot, "it is not given"),

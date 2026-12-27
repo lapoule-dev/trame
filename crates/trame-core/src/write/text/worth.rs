@@ -1,11 +1,13 @@
 //! What a piece of text is to be worth, and what a value is written as.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::{self, Write};
 
 use super::super::given::DEEPEST;
 use super::super::same::{Other, short};
 use super::super::{Put, leaf, make::join};
+use super::Fields;
 use crate::contents::{Item, Kind, key, name_of, print};
 use crate::model::Constant;
 
@@ -277,22 +279,29 @@ fn is_decimal(text: &str) -> bool {
     is_power && !(whole.is_empty() && part.is_empty()) && digits(whole) && digits(part)
 }
 
-/// How many values the names of a structure have: those of a list one by one.
+/// How much there is to take of all that the names of a structure have.
 pub(super) fn named(items: &[(String, Put)]) -> usize {
-    let count = |value: &Put| match value {
-        Put::List(items) => items.len(),
-        Put::Null => 0,
-        _ => 1,
-    };
-    items.iter().map(|(_, value)| count(value)).sum()
+    items.iter().map(|(_, value)| taken_of(value)).sum()
 }
 
-/// The next value of a name that has given so many.
-pub(super) fn next_of(value: &Put, done: usize) -> Option<&Put> {
+/// How much there is to take of what a name has: the values of a list one by
+/// one, and that there are none of one that is empty, so that a name that no
+/// field has is seen. What is null is as good as not given.
+pub(super) fn taken_of(value: &Put) -> usize {
     match value {
-        Put::List(items) => items.get(done),
-        Put::Null => None,
-        value => (done == 0).then_some(value),
+        Put::List(items) => items.len().max(1),
+        Put::Null => 0,
+        _ => 1,
+    }
+}
+
+/// What a field is worth next where so much of what its name has is taken,
+/// and how much it takes: an element when it is repeated, else all there is.
+pub(super) fn next_of(value: &Put, done: usize, is_repeated: bool) -> Option<(&Put, usize)> {
+    match value {
+        Put::List(items) if is_repeated => items.get(done).map(|item| (item, 1)),
+        Put::Null if is_repeated => None,
+        value => (done == 0).then(|| (value, taken_of(value))),
     }
 }
 
@@ -410,8 +419,18 @@ pub fn printed(value: &Put) -> Put {
 /// The first value of a text, once it is read, that is not the one that it
 /// was made from. Nothing is worked out in a text: each has to be there, as
 /// what it is, a text no number and a number no text.
-pub(in crate::write) fn other(given: &Put, read: Item<'_>) -> Option<Box<Other>> {
-    differs(given, read, &mut Vec::new()).err()
+///
+/// The fields of the description are read in its order, whatever the order
+/// they are given in, and those that are always the same are read whether they
+/// are given or not.
+pub(in crate::write) fn other(given: &Put, read: Item<'_>, fields: &Fields) -> Option<Box<Other>> {
+    let mut at = Vec::new();
+    Held { fields }.differs(given, read, &mut at).err()
+}
+
+/// What a value is held to.
+struct Held<'c> {
+    fields: &'c Fields,
 }
 
 /// What leads from a value to one in it.
@@ -427,49 +446,111 @@ fn path(at: &[Step]) -> String {
     })
 }
 
-/// `at` is what leads here. A path is written for a value that differs, and
-/// for no other.
-fn differs<'v>(given: &'v Put, read: Item<'_>, at: &mut Vec<Step<'v>>) -> Result<(), Box<Other>> {
-    let differ = |path, given, is| Err(Box::new(Other { path, given, is }));
-    let here = |at: &[Step]| differ(path(at), short(given), short(&Put::from(read)));
-    if at.len() > DEEPEST {
-        return here(at);
+fn differ(at: &[Step], given: String, is: String) -> Result<(), Box<Other>> {
+    let path = path(at);
+    Err(Box::new(Other { path, given, is }))
+}
+
+impl Held<'_> {
+    /// `at` is what leads here. A path is written for a value that differs, and
+    /// for no other.
+    fn differs<'v>(
+        &self,
+        given: &'v Put,
+        read: Item<'_>,
+        at: &mut Vec<Step<'v>>,
+    ) -> Result<(), Box<Other>> {
+        let here = |at: &[Step]| differ(at, short(given), short(&Put::from(read)));
+        if at.len() > DEEPEST {
+            return here(at);
+        }
+        let is_same = match (given, read.kind()) {
+            (Put::List(items), Kind::List(list)) if items.len() == list.len() => {
+                for (index, (one, item)) in items.iter().zip(list).enumerate() {
+                    at.push(Step::Element(index));
+                    self.differs(one, item, at)?;
+                    at.pop();
+                }
+                return Ok(());
+            }
+            (Put::Map(items), Kind::Map(all)) => {
+                let mut left = all.map(|(name, item)| (key(name.kind()), item));
+                for (place, (name, one)) in items.iter().enumerate() {
+                    match left.next() {
+                        Some((is, item)) if is == *name => {
+                            at.push(Step::Name(name));
+                            self.differs(one, item, at)?;
+                            at.pop();
+                        }
+                        next => {
+                            let left = next.into_iter().chain(left).collect();
+                            return self.differs_by_name(&items[place..], left, at);
+                        }
+                    }
+                }
+                return self.differs_by_name(&[], left.collect(), at);
+            }
+            (given, kind) => is_worth(given, kind),
+        };
+        match is_same {
+            true => Ok(()),
+            false => here(at),
+        }
     }
-    let is_same = match (given, read.kind()) {
-        (Put::List(items), Kind::List(list)) if items.len() == list.len() => {
-            for (index, (one, item)) in items.iter().zip(list).enumerate() {
-                at.push(Step::Element(index));
-                differs(one, item, at)?;
-                at.pop();
-            }
-            return Ok(());
+
+    /// The same for what is left of two that have names, once these are not the
+    /// same or not in the same order.
+    fn differs_by_name<'v>(
+        &self,
+        items: &'v [(String, Put)],
+        all: Vec<(Cow<'_, str>, Item<'_>)>,
+        at: &mut Vec<Step<'v>>,
+    ) -> Result<(), Box<Other>> {
+        let is_structure = all
+            .iter()
+            .all(|(name, _)| self.fields.contains_key(&name[..]));
+        let mut taken = 0;
+        let mut left: HashMap<&str, VecDeque<usize>> = HashMap::new();
+        for (place, (name, _)) in all.iter().enumerate() {
+            left.entry(name).or_default().push_back(place);
         }
-        (Put::Map(items), Kind::Map(all)) => {
-            // What is null may be a field that is not there.
-            let mut left = all.map(|(name, item)| (key(name.kind()), item)).peekable();
-            for (name, one) in items {
-                let next = left.next_if(|(is, _)| is == name);
-                at.push(Step::Name(name));
-                match next {
-                    Some((_, item)) => differs(one, item, at)?,
-                    None if matches!(Is::of(one), Is::Null) => {}
-                    None => return differ(path(at), short(one), "nothing".into()),
+        for (name, one) in items {
+            let next = left.get_mut(&name[..]);
+            let next = next.filter(|next| is_structure || next.front() == Some(&taken));
+            at.push(Step::Name(name));
+            match next.and_then(VecDeque::pop_front) {
+                Some(place) => {
+                    self.differs(one, all[place].1, at)?;
+                    taken += 1;
                 }
-                at.pop();
+                // What is null may be a field that is not there.
+                None if matches!(Is::of(one), Is::Null) => {}
+                None => return differ(at, short(one), "nothing".into()),
             }
-            return match left.next() {
-                Some((name, item)) => {
-                    let path = join(&path(at), &name);
-                    differ(path, "nothing".into(), short(&Put::from(item)))
-                }
-                None => Ok(()),
-            };
+            at.pop();
         }
-        (given, kind) => is_worth(given, kind),
-    };
-    match is_same {
-        true => Ok(()),
-        false => here(at),
+        let mut left: Vec<usize> = left.into_values().flatten().collect();
+        left.sort_unstable();
+        let mut left = left.into_iter().map(|place| &all[place]);
+        match left.find(|(name, item)| !self.is_constant(name, *item)) {
+            Some((name, item)) => {
+                let (path, given) = (join(&path(at), name), "nothing".into());
+                let is = short(&Put::from(*item));
+                Err(Box::new(Other { path, given, is }))
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn is_constant(&self, name: &str, read: Item<'_>) -> bool {
+        let constants = self.fields.get(name);
+        constants
+            .into_iter()
+            .flatten()
+            .any(|is| match (is, read.kind()) {
+                (Put::Bytes(is), Kind::Bytes(read)) => is == read,
+                (is, read) => is_worth(is, read),
+            })
     }
 }
 
