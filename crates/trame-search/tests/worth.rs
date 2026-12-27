@@ -3,6 +3,7 @@
 //! description grows by to say it, a number put where no size is said
 //! claims the width, and a claim that gains less than it risks is left
 //! behind. What every file shows and a candidate does not claim is told.
+//! What every file starts with, or ends with, is taken as its signature.
 
 mod common;
 
@@ -11,7 +12,7 @@ use serde_json::json;
 use trame_core::model::Library;
 use trame_score::{Files, description_bits, score};
 use trame_search::moves::{Kind, Proposal};
-use trame_search::{Always, Limits, outline, outline_with, predicted_read, search, start};
+use trame_search::{Always, Limits, Signed, outline, outline_with, predicted_read, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -124,7 +125,7 @@ fn a_number_put_where_no_size_is_said_claims_the_width() {
     );
     assert_eq!(
         (number.kind, number.claims, number.files),
-        (Kind::Number, true, 30)
+        (Kind::Number, Some(Kind::Number), 30)
     );
     holds(&magic.library, &number, &seen);
     // Files never seen with two bytes there, with three and with one: the
@@ -142,27 +143,32 @@ fn a_number_put_on_bytes_of_a_fixed_size_claims_nothing() {
     let cut = the_move(&seen, "null/f0: its first 2 bytes apart").expect("a cut");
     let number = the_move_on(&cut.library, &seen, "null/f0: a number, u2be");
     let number = number.expect("a number");
-    assert_eq!((number.kind, number.claims), (Kind::Number, false));
+    assert_eq!((number.kind, number.claims), (Kind::Number, None));
     let held = [&b"MAGIC\x01\x02"[..], b"MAGIC\x01\x02\x03", b"M", b""].map(<[u8]>::to_vec);
     assert_eq!(read(&cut.library, &seen, &held), 4);
     assert_eq!(read(&number.library, &seen, &held), 4);
     // Of the other moves, a constant and a chain are claims, and a cut is
-    // not.
-    assert!(the_move(&seen, MAGIC).expect("a prefix").claims);
-    assert!(!cut.claims);
+    // not. A constant at an end of the file is a signature.
+    let prefix = the_move(&seen, MAGIC).expect("a prefix");
+    assert_eq!(
+        (prefix.kind, prefix.claims),
+        (Kind::Prefix, Some(Kind::Signature))
+    );
+    assert_eq!(cut.claims, None);
     let ended: Vec<Vec<u8>> = seen
         .iter()
         .map(|file| [&file[5..], b"END."].concat())
         .collect();
     let suffix = the_move(&ended, "null/f0: ends with the 4 bytes 45 4e 44 2e");
-    assert!(suffix.expect("a suffix").claims);
+    let suffix = suffix.expect("a suffix");
+    assert_eq!(
+        (suffix.kind, suffix.claims),
+        (Kind::Suffix, Some(Kind::Signature))
+    );
     let chain = "null/f0: records of a tag of one byte, a length u1 and length bytes, \
                  until the tag 0x0";
-    assert!(
-        the_move(&two_records(1, 60, false), chain)
-            .expect("a chain")
-            .claims
-    );
+    let chain = the_move(&two_records(1, 60, false), chain).expect("a chain");
+    assert_eq!(chain.claims, Some(Kind::Chain));
 }
 
 #[test]
@@ -185,10 +191,12 @@ fn a_search_counts_a_number_that_claims_the_width_with_its_files() {
         .iter()
         .map(|claim| (claim.kind, claim.words.as_str(), claim.files))
         .collect();
-    assert_eq!(told, [(Kind::Prefix, MAGIC, 30), (Kind::Number, words, 30)]);
-    // Two claims that the thirty files show: 1 - 31 / (32 * 32) each.
+    let claims = [(Kind::Signature, MAGIC, 30), (Kind::Number, words, 30)];
+    assert_eq!(told, claims);
+    // Two claims that the thirty files show. The first is a signature,
+    // which is not counted: 1 - 31 / (32 * 32) for the number alone.
     let each = 1.0 - 31.0 / 1024.0;
-    assert!((number.predicted_read - each * each).abs() < 1e-12);
+    assert!((number.predicted_read - each).abs() < 1e-12);
     assert_eq!(number.predicted_read, predicted_read(&number.claims, 30));
     let printed = json!(found);
     let second = json!({"kind": "number", "move": words, "files": 30});
@@ -308,7 +316,10 @@ fn what_every_file_shows_is_told_and_not_claimed() {
     assert_eq!(null.always, [told]);
     // It is what the outline of the description says with them.
     let library = &found.nodes[0].library;
-    assert_eq!(null.outline, outline_with(library, &null.always));
+    assert_eq!(
+        null.outline,
+        outline_with(library, &null.always, Signed::default())
+    );
     assert_eq!(outline(library), "f0: bytes [to the end]\n");
     // It costs nothing and refuses no file: the score is that of the
     // start, which reads the three files never seen.
@@ -335,14 +346,14 @@ fn what_every_file_shows_is_told_and_not_claimed() {
         same.kept[0].outline,
         "f0: bytes [to the end], always 48 44 52 21\n"
     );
-    // A candidate that claims the start says the end only.
+    // A candidate that claims the start, as a signature, says the end only.
     let found = searched(&seen, &held, 1);
     let prefix = &found.kept[0];
     let words = "null/f0: starts with the 4 bytes 48 44 52 21";
     assert_eq!(found.nodes[prefix.id].words, words);
     assert_eq!(
         prefix.outline,
-        "f0: constant 48 44 52 21\nf1: bytes [to the end], always ends with 45 4e 44 2e\n"
+        "f0: signature 48 44 52 21\nf1: bytes [to the end], always ends with 45 4e 44 2e\n"
     );
     assert_eq!(prefix.score.held.possible, 1);
 }
@@ -380,4 +391,240 @@ fn what_the_bodies_of_records_all_show_is_told() {
     assert_eq!(told.starts_with.as_deref(), Some("49 44"));
     // The claims are those of the records alone.
     assert_eq!(chain.claims.len(), 1);
+}
+
+/// Files of five times eight bytes of two values, then thirty bytes of any
+/// value, and two bytes that are always the same: before them all, or
+/// between the forty and the thirty.
+fn marked(files: usize, first: bool) -> Vec<Vec<u8>> {
+    let mut random = Random::new(21);
+    let file = |random: &mut Random| {
+        let pairs: [&[u8]; 5] = [&[0, 1], &[2, 3], &[4, 5], &[6, 7], &[8, 9]];
+        let twos = pairs.map(|pair| random.among(pair, 8)).concat();
+        let any = random.bytes(30);
+        match first {
+            true => [b"SG", &twos[..], &any].concat(),
+            false => [&twos[..], b"SG", &any].concat(),
+        }
+    };
+    (0..files).map(|_| file(&mut random)).collect()
+}
+
+/// The claims of a candidate: the kind of each, its words and its files.
+fn claims_of(node: &trame_search::Node) -> Vec<(Kind, &str, usize)> {
+    let claims = node.claims.iter();
+    claims
+        .map(|claim| (claim.kind, claim.words.as_str(), claim.files))
+        .collect()
+}
+
+/// The candidate of the least `data_bits + description_bits`.
+fn least(found: &trame_search::Found) -> &trame_search::Node {
+    let by_sum =
+        |one: &&trame_search::Node, other: &&trame_search::Node| one.sum.total_cmp(&other.sum);
+    found.nodes.iter().min_by(by_sum).unwrap()
+}
+
+#[test]
+fn what_every_file_starts_with_is_claimed_as_its_signature() {
+    // Forty-eight files that all start with the same two bytes.
+    let seen = marked(48, true);
+    let found = searched(&seen, &[], 100);
+    let best = &found.nodes[found.kept[0].id];
+    // The best candidate says them, as a signature, with the files that
+    // show it. It is not counted in the share of new files read: the
+    // candidate is expected to save all that it saves.
+    let words = "null/f0: starts with the 2 bytes 53 47";
+    assert_eq!(claims_of(best), [(Kind::Signature, words, 48)]);
+    assert_eq!(best.predicted_read, 1.0);
+    assert_eq!(best.expected_saving_bits, found.nodes[0].sum - best.sum);
+    assert_eq!(best.id, least(&found).id);
+    let said = &found.kept[0].outline;
+    assert!(
+        said.starts_with("f0: signature 53 47\nf1: bytes ["),
+        "{said}"
+    );
+    assert!(!said.contains("constant"), "{said}");
+    let printed = json!(found);
+    let claim = json!({"kind": "signature", "move": words, "files": 48});
+    assert_eq!(printed["kept"][0]["claims"], json!([claim]));
+    // The move is a prefix as another, and its claim a signature.
+    let is = |node: &&trame_search::Node| node.words == words;
+    let signature = found.nodes.iter().find(is).expect("the signature");
+    assert_eq!(signature.kind, "prefix");
+    // It refuses a file that starts otherwise, as any constant does.
+    let held = [&seen[0][..], b"sG and more"].map(<[u8]>::to_vec);
+    assert_eq!(read(&best.library, &seen, &held), 1);
+}
+
+#[test]
+fn the_same_bytes_inside_the_file_are_a_plain_claim_and_are_left_behind() {
+    // The same files, with the two bytes after the forty: they are no
+    // more at an end of the file. As a claim like another they gain less
+    // than they risk, and the best candidate does not claim them.
+    let seen = marked(48, false);
+    let found = searched(&seen, &[], 100);
+    let best = &found.nodes[found.kept[0].id];
+    assert_eq!(claims_of(best), []);
+    let said = &found.kept[0].outline;
+    assert!(said.contains("f5: u2be, when there is room\n"), "{said}");
+    assert!(
+        !said.contains("signature") && !said.contains("constant"),
+        "{said}"
+    );
+    // The candidate that says them saves more bits on the files seen,
+    // and is expected to save fewer: its claim is counted with its risk.
+    let least = least(&found);
+    let words = "null/f5: starts with the 2 bytes 53 47";
+    assert_eq!(claims_of(least), [(Kind::Prefix, words, 48)]);
+    assert!(outline(&least.library).contains("f5: constant 53 47\n"));
+    assert!(least.sum < best.sum);
+    assert!(least.expected_saving_bits < best.expected_saving_bits);
+    assert!((least.predicted_read - (1.0 - 49.0 / 2500.0)).abs() < 1e-12);
+    // No candidate has a signature.
+    let plain = |node: &trame_search::Node| {
+        let mut claims = node.claims.iter();
+        claims.all(|claim| claim.kind != Kind::Signature)
+    };
+    assert!(found.nodes.iter().all(plain));
+}
+
+#[test]
+fn what_every_file_ends_with_is_claimed_as_its_signature() {
+    // Files that start with four bytes that are always the same, and end
+    // with four others.
+    let mut random = Random::new(8);
+    let file = |random: &mut Random| {
+        let len = 20 + random.below(20);
+        [&b"HDR!"[..], &random.bytes(len), b"END."].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..6).map(|_| file(&mut random)).collect();
+    let found = searched(&seen, &[], 4);
+    let best = &found.nodes[found.kept[0].id];
+    // Both are signatures, whichever was said first: the second is said
+    // of a leaf that the description reads once, at an end of the file.
+    let claims = claims_of(best);
+    let [(Kind::Signature, one, 6), (Kind::Signature, other, 6)] = claims[..] else {
+        panic!("{claims:?}");
+    };
+    let (start, end) = match one.contains("starts") {
+        true => (one, other),
+        false => (other, one),
+    };
+    assert!(
+        start.ends_with(": starts with the 4 bytes 48 44 52 21"),
+        "{start}"
+    );
+    assert!(
+        end.ends_with(": ends with the 4 bytes 45 4e 44 2e"),
+        "{end}"
+    );
+    assert_eq!(best.predicted_read, 1.0);
+    let said = &found.kept[0].outline;
+    assert!(said.contains("f0: signature 48 44 52 21\n"), "{said}");
+    assert!(said.ends_with(": signature 45 4e 44 2e\n"), "{said}");
+    assert_eq!(said.matches("signature").count(), 2);
+    assert!(!said.contains("constant"), "{said}");
+    // It refuses the files that start otherwise, or end otherwise.
+    let held = [&b"HDR!...END."[..], b"hdr!...END.", b"HDR!...end."].map(<[u8]>::to_vec);
+    assert_eq!(read(&best.library, &seen, &held), 1);
+    // Files that only end with the same bytes: one signature, the last
+    // that is read.
+    let ended: Vec<Vec<u8>> = seen.iter().map(|file| file[4..].to_vec()).collect();
+    let found = searched(&ended, &[], 1);
+    let best = &found.nodes[found.kept[0].id];
+    let end = "null/f0: ends with the 4 bytes 45 4e 44 2e";
+    assert_eq!(claims_of(best), [(Kind::Signature, end, 6)]);
+    let lines = "f0: bytes [_io.size - _io.pos - 4]\nf1: signature 45 4e 44 2e\n";
+    assert_eq!(found.kept[0].outline, lines);
+    // Files that only start with the same bytes: one signature, the first.
+    let started: Vec<Vec<u8>> = seen
+        .iter()
+        .map(|file| file[..file.len() - 4].to_vec())
+        .collect();
+    let found = searched(&started, &[], 1);
+    let lines = "f0: signature 48 44 52 21\nf1: bytes [to the end]\n";
+    assert_eq!(found.kept[0].outline, lines);
+}
+
+#[test]
+fn one_file_shows_no_signature_and_an_inner_body_has_none() {
+    // One file: nothing is always so, and no move claims anything.
+    let seen = marked(1, true);
+    let moves = proposed(&start(), &seen).moves;
+    assert!(moves.iter().all(|one| one.claims.is_none()));
+    let found = searched(&seen, &[], 20);
+    let none = |node: &trame_search::Node| node.claims.is_empty();
+    assert!(found.nodes.iter().all(none));
+    assert!(
+        found
+            .kept
+            .iter()
+            .all(|kept| !kept.outline.contains("signature"))
+    );
+    // Two files: what both start with and end with is a signature.
+    let mut seen = marked(2, true);
+    seen.iter_mut().for_each(|file| file.extend(b"END."));
+    let moves = proposed(&start(), &seen).moves;
+    let claim = |kind: Kind| {
+        let mut moves = moves.iter().filter(|one| one.kind == kind);
+        let (Some(one), None) = (moves.next(), moves.next()) else {
+            panic!("one {kind:?}");
+        };
+        (one.claims, one.files)
+    };
+    assert_eq!(claim(Kind::Prefix), (Some(Kind::Signature), 2));
+    assert_eq!(claim(Kind::Suffix), (Some(Kind::Signature), 2));
+    // The bodies of records that all start with the same bytes: the bytes
+    // are at the start of a body, not of the file, and are a plain claim.
+    // So is what the rest of a file starts with after its first bytes.
+    let mut random = Random::new(9);
+    let file = |random: &mut Random| {
+        let bodies = [9, 14, 11, 9].map(|len| [&b"ID"[..], &random.bytes(len)].concat());
+        let records = [0xa0, 0xa1, 0xa0, 0xa2].iter().zip(&bodies);
+        records
+            .flat_map(|(tag, body)| record(*tag, body))
+            .collect::<Vec<u8>>()
+    };
+    let seen: Vec<Vec<u8>> = (0..32).map(|_| file(&mut random)).collect();
+    let records = "null/f0: records of a tag of one byte, a length u2be and length - 2 \
+                   bytes, to the end";
+    let chain = the_move(&seen, records).expect("the records");
+    let ident = "null::t0/f2: starts with the 2 bytes 49 44";
+    let ident = the_move_on(&chain.library, &seen, ident).expect("a prefix");
+    assert_eq!(
+        (ident.kind, ident.claims),
+        (Kind::Prefix, Some(Kind::Prefix))
+    );
+    // Files of one record each, whose body ends with the same bytes: they
+    // are at the last byte of every file seen, in a body that a file may
+    // have many of. The claim is of every body, not of the end of a file.
+    let mut random = Random::new(10);
+    let file = |random: &mut Random| {
+        let len = 20 + random.below(20);
+        record(0xa0, &[&random.bytes(len)[..], b"ZZ"].concat())
+    };
+    let seen: Vec<Vec<u8>> = (0..64).map(|_| file(&mut random)).collect();
+    let chain = the_move(&seen, records).expect("the records");
+    let end = "null::t0/f2: ends with the 2 bytes 5a 5a";
+    let end = the_move_on(&chain.library, &seen, end).expect("a suffix");
+    assert_eq!(
+        (end.kind, end.claims, end.files),
+        (Kind::Suffix, Some(Kind::Suffix), 64)
+    );
+    let seen = marked(32, true);
+    let cut = the_move(&seen, "null/f0: its first 1 bytes apart").expect("a cut");
+    let after = the_move_on(&cut.library, &seen, "null/f1: starts with the 1 bytes 47");
+    let after = after.expect("a prefix");
+    assert_eq!(
+        (after.kind, after.claims),
+        (Kind::Prefix, Some(Kind::Prefix))
+    );
+    // The first byte, cut apart, is still at the start of every file.
+    let first = the_move_on(&cut.library, &seen, "null/f0: starts with the 1 bytes 53");
+    let first = first.expect("a prefix");
+    assert_eq!(
+        (first.kind, first.claims),
+        (Kind::Prefix, Some(Kind::Signature))
+    );
 }

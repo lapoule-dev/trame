@@ -4,7 +4,9 @@
 //! wrote, a line for each field, the fields of a type under the field that
 //! reads it. The outline of a candidate that is kept says more: after a
 //! leaf of plain bytes, what its views all show in the files seen, which
-//! the description does not claim ([`crate::Always`]).
+//! the description does not claim ([`crate::Always`]); and of a constant
+//! at an end of the file that it is a signature, when the candidate claims
+//! it as one ([`Signed`]).
 
 use std::fmt::Write;
 
@@ -18,18 +20,32 @@ use crate::shape::has_room;
 /// How deep types are told one inside the other.
 const DEEPEST: usize = 64;
 
-/// The first description of a library, in lines.
-pub fn outline(library: &Library) -> String {
-    outline_with(library, &[])
+/// The ends of the file where a candidate claims a signature: a constant
+/// that every file seen starts with at its first byte, or ends with at its
+/// last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signed {
+    pub start: bool,
+    pub end: bool,
 }
 
-/// The same, with what the views of its leaves of plain bytes all show:
-/// each is told at the end of the line of its leaf.
-pub fn outline_with(library: &Library, always: &[Always]) -> String {
+/// The first description of a library, in lines.
+pub fn outline(library: &Library) -> String {
+    outline_with(library, &[], Signed::default())
+}
+
+/// The same, with what a candidate says beside its description: what the
+/// views of its leaves of plain bytes all show, each at the end of the line
+/// of its leaf, and `signature` in the place of `constant` for the constant
+/// that is read first or last, when the candidate claims it as one.
+pub fn outline_with(library: &Library, always: &[Always], signed: Signed) -> String {
     let mut lines = String::new();
     if let Some(first) = library.roots.first() {
+        let start = signed.start.then(|| edge(first, |seq| seq.first()));
+        let end = signed.end.then(|| edge(first, |seq| seq.last()));
         let told = Told {
             always,
+            signatures: [start.flatten(), end.flatten()],
             types: first.id.clone(),
         };
         fields(first, 0, &told, &mut lines);
@@ -37,10 +53,31 @@ pub fn outline_with(library: &Library, always: &[Always]) -> String {
     lines
 }
 
+/// The constant that a description reads first, or last, when a constant
+/// is what it reads there: the first field of the first type, or of the
+/// type that this field reads once, and so on.
+fn edge<'a>(first: &'a Type, of: fn(&'a [Attr]) -> Option<&'a Attr>) -> Option<&'a Attr> {
+    let mut ty = first;
+    for _ in 0..DEEPEST {
+        let attr = of(&ty.seq)?;
+        match &attr.what {
+            What::Magic(_) => return Some(attr),
+            What::User { path, .. } if attr.repeat.is_none() => {
+                let id = path.first()?;
+                ty = ty.types.iter().find(|one| one.id == *id)?;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// What is told beside the description, and where the fields being told
 /// are: the types that hold them, `first::nested`.
 struct Told<'a> {
     always: &'a [Always],
+    /// The constants that are signatures: at the start, and at the end.
+    signatures: [Option<&'a Attr>; 2],
     types: String,
 }
 
@@ -52,6 +89,15 @@ impl Told<'_> {
         let path = format!("{}/{name}", self.types);
         let always = self.always.iter().find(|one| one.path == path);
         always.map(Always::words).unwrap_or_default()
+    }
+
+    /// What a constant is called: a signature, when it is one.
+    fn constant(&self, attr: &Attr) -> &'static str {
+        let signatures = self.signatures.iter().flatten();
+        match signatures.into_iter().any(|one| std::ptr::eq(*one, attr)) {
+            true => "signature",
+            false => "constant",
+        }
     }
 }
 
@@ -132,6 +178,7 @@ fn under(ty: &Type, what: &What, indent: usize, told: &Told, lines: &mut String)
         Some(nested) => {
             let told = Told {
                 always: told.always,
+                signatures: told.signatures,
                 types: format!("{}::{}", told.types, nested.id),
             };
             fields(nested, indent, &told, lines);
@@ -174,6 +221,10 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
             What::Bytes => {
                 let _ = writeln!(lines, "{pad}{name}: bytes{}{}", reach(attr), told.of(attr));
             }
+            What::Magic(bytes) => {
+                let constant = told.constant(attr);
+                let _ = writeln!(lines, "{pad}{name}: {constant} {}", hex(bytes));
+            }
             what => {
                 let _ = writeln!(lines, "{pad}{name}: {}{}", leaf(what), reach(attr));
             }
@@ -188,6 +239,61 @@ mod tests {
 
     use super::*;
     use crate::shape::{self, Parts, bytes, constant, to_end, when_room};
+
+    #[test]
+    fn a_constant_at_an_end_is_called_a_signature_when_it_is_claimed_as_one() {
+        // A constant, bytes, a constant, bytes that are a structure of
+        // their own, which ends with a constant.
+        let inner = Parts {
+            seq: vec![to_end(), constant(b"yz")],
+            types: Vec::new(),
+        };
+        let last = Attr {
+            what: shape::user("t3"),
+            ..to_end()
+        };
+        let parts = Parts {
+            seq: vec![constant(b"ab"), bytes(2), constant(b"mn"), last],
+            types: vec![shape::ty("t3", inner)],
+        };
+        let mut library = Library::alone(shape::ty("null", parts));
+        shape::name(&mut library);
+        let lines = |start: &str, end: &str| {
+            let lines = [
+                &format!("f0: {start} 61 62"),
+                "f1: bytes [2]",
+                "f2: constant 6d 6e",
+                "f3: structure [to the end]",
+                "  f0: bytes [to the end]",
+                &format!("  f1: {end} 79 7a"),
+                "",
+            ];
+            lines.join("\n")
+        };
+        let said = |start: bool, end: bool| outline_with(&library, &[], Signed { start, end });
+        assert_eq!(said(false, false), lines("constant", "constant"));
+        assert_eq!(said(true, false), lines("signature", "constant"));
+        assert_eq!(said(false, true), lines("constant", "signature"));
+        assert_eq!(said(true, true), lines("signature", "signature"));
+        assert_eq!(outline(&library), lines("constant", "constant"));
+        // A structure that is read many times has no end of the file.
+        let Some(root) = library.roots.first_mut() else {
+            panic!("no type");
+        };
+        root.seq[3].repeat = Some(Repeat::ToEnd);
+        let many = outline_with(
+            &library,
+            &[],
+            Signed {
+                start: true,
+                end: true,
+            },
+        );
+        assert!(
+            many.contains("f0: signature 61 62\n") && many.contains("  f1: constant 79 7a\n"),
+            "{many}"
+        );
+    }
 
     #[test]
     fn what_the_views_of_a_leaf_all_show_is_told_on_its_line() {
@@ -239,7 +345,15 @@ mod tests {
             "  else: bytes, always starts with ff",
             "",
         ];
-        assert_eq!(outline_with(&library, &told), lines.join("\n"));
+        let said = outline_with(&library, &told, Signed::default());
+        assert_eq!(said, lines.join("\n"));
+        // The constant is no signature, whatever the candidate claims: it
+        // is not what the description reads first, nor last.
+        let both = Signed {
+            start: true,
+            end: true,
+        };
+        assert_eq!(outline_with(&library, &told, both), said);
         // Without them, the outline is that of the description alone.
         let plain = lines.join("\n").replace(", always 01 02 03", "");
         let plain = plain.replace(", always starts with ee", "");

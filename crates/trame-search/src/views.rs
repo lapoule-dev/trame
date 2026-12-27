@@ -86,9 +86,21 @@ const STEP: usize = 4096;
 #[derive(Clone, Debug, Default)]
 pub struct Sums {
     files: Vec<Vec<[u64; 256]>>,
+    /// How many bytes each file has.
+    lens: Vec<usize>,
 }
 
 impl Sums {
+    /// How many files there are.
+    pub fn files(&self) -> usize {
+        self.lens.len()
+    }
+
+    /// How many bytes a file has, when it is one of them.
+    pub fn len(&self, file: usize) -> Option<usize> {
+        self.lens.get(file).copied()
+    }
+
     pub fn of(files: &[&[u8]]) -> Sums {
         let sums = |file: &&[u8]| {
             let mut so_far = Counts::default();
@@ -101,6 +113,7 @@ impl Sums {
         };
         Sums {
             files: files.iter().map(sums).collect(),
+            lens: files.iter().map(|file| file.len()).collect(),
         }
     }
 

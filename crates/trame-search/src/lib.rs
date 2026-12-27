@@ -53,7 +53,11 @@
 //! the moves that led to it, each with how many of the files seen had the
 //! place it speaks of ([`Claim`]). A file never seen that has other bytes
 //! where a constant is said, whose records do not walk, or that has fewer
-//! bytes than a number where no size was said, is refused. The
+//! bytes than a number where no size was said, is refused. A constant that
+//! every file seen starts with at its first byte, or ends with at its
+//! last, is a claim of its own kind, a **signature**: it is taken as a rule
+//! of the format and not as a habit of the files seen, so that its risk is
+//! not counted ([`predicted_read`]). The
 //! share of new files that a candidate is expected to read follows from
 //! its claims ([`predicted_read`]), and its value from that share.
 //!
@@ -97,7 +101,7 @@ use trame_score::{Files, Impossible, Leaf, Score, Why};
 
 pub use always::Always;
 pub use moves::{Kind, Proposal, Proposed, Reached};
-pub use outline::{outline, outline_with};
+pub use outline::{Signed, outline, outline_with};
 pub use shape::{Place, Reach};
 
 /// How far a search goes.
@@ -182,10 +186,14 @@ pub struct Ledger {
 /// What a candidate claims of every file, by one of the moves that led to
 /// it: bytes that are always the same, records that walk, or the width of a
 /// number put on a leaf whose size the description does not fix. A file
-/// where this does not hold is refused.
+/// where this does not hold is refused. A signature is a claim too: bytes
+/// that every file seen starts with at its first byte, or ends with at its
+/// last.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Claim {
-    /// The move: a prefix, a suffix, a chain, or a number.
+    /// The kind of the claim: that of its move, a prefix, a suffix, a
+    /// chain or a number, or a signature, for a prefix or a suffix at an
+    /// end of the file ([`Kind::Signature`]).
     pub kind: Kind,
     /// The leaf, and what the move did to it, in words.
     #[serde(rename = "move")]
@@ -204,13 +212,23 @@ pub struct Claim {
 /// the chance that a new file has one is taken as `(F + 1) / (n + 2)`. The
 /// claim held in each of the `F`: the chance that it breaks in one more is
 /// taken as `1 / (F + 2)`. The claims are taken as independent.
+///
+/// A signature is not counted: its factor is 1. The rule of succession
+/// takes a claim as a habit of the files seen, which one more file may
+/// break. A constant at the first byte of every file seen, or at the last,
+/// is taken as a rule of the format instead, by a prior on formats in
+/// general: most formats start with fixed bytes, and it is right to refuse
+/// a file that does not. So the value of a candidate does not hold the
+/// risk of its signature against it. This prior is to confirm: nothing
+/// here measured it.
 pub fn predicted_read(claims: &[Claim], seen: usize) -> f64 {
     let n = seen as f64;
     let holds = |claim: &Claim| {
         let f = claim.files as f64;
         1.0 - (f + 1.0) / ((n + 2.0) * (f + 2.0))
     };
-    claims.iter().map(holds).product()
+    let counted = claims.iter().filter(|claim| claim.kind != Kind::Signature);
+    counted.map(holds).product()
 }
 
 /// What a candidate is expected to save on a file never seen, in the bits
@@ -254,6 +272,9 @@ pub struct Node {
     pub expected_saving_bits: f64,
     #[serde(skip)]
     pub library: Library,
+    /// The ends of the file where it claims a signature.
+    #[serde(skip)]
+    pub signed: Signed,
     /// `data_bits + description_bits`.
     #[serde(skip)]
     pub sum: f64,
@@ -448,6 +469,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         predicted_read: predicted_read(&[], seen.len()),
         expected_saving_bits: 0.0,
         library: start.clone(),
+        signed: Signed::default(),
         gains: true,
     }];
     let null_sum = nodes[0].sum;
@@ -506,12 +528,17 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                     ledger.possible += 1;
                     let sum = score.data_bits + score.description_bits;
                     let mut claims = nodes[next].claims.clone();
-                    if proposal.claims {
+                    if let Some(kind) = proposal.claims {
                         claims.push(Claim {
-                            kind: proposal.kind,
+                            kind,
                             words: proposal.words.clone(),
                             files: proposal.files,
                         });
+                    }
+                    let mut signed = nodes[next].signed;
+                    if proposal.claims == Some(Kind::Signature) {
+                        signed.start |= proposal.kind == Kind::Prefix;
+                        signed.end |= proposal.kind == Kind::Suffix;
                     }
                     let predicted = predicted_read(&claims, seen.len());
                     nodes.push(Node {
@@ -528,6 +555,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                         claims,
                         gains: sum < nodes[next].sum,
                         sum,
+                        signed,
                         library: proposal.library,
                     });
                 }
@@ -558,7 +586,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         let always = always::always(&leaves, &mut reached);
         Some(Kept {
             id: *id,
-            outline: outline_with(library, &always),
+            outline: outline_with(library, &always, nodes[*id].signed),
             always,
             claims: nodes[*id].claims.clone(),
             predicted_read: nodes[*id].predicted_read,
@@ -614,6 +642,7 @@ mod tests {
             predicted_read: 1.0,
             expected_saving_bits: expected_saving_bits(1.0, NULL, data + described),
             library: Library::default(),
+            signed: Signed::default(),
             sum: data + described,
             gains: true,
         }

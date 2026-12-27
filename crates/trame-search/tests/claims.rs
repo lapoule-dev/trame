@@ -368,7 +368,9 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     assert_eq!((start.claims.len(), start.predicted_read), (0, 1.0));
     // A candidate has the claims of the one it was made from, and one more
     // when its move is a prefix, a suffix or a chain. The files that count
-    // are the twenty-four seen, not the two that are kept out.
+    // are the twenty-four seen, not the two that are kept out. The claim
+    // is of the kind of the move, but for a constant at the first byte of
+    // every file, which is a signature.
     let mut claiming = 0;
     for node in &found.nodes[1..] {
         let parent = &found.nodes[node.parent.unwrap()];
@@ -376,7 +378,11 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         let (before, last) = node.claims.split_at(node.claims.len() - usize::from(own));
         assert_eq!(before, parent.claims, "{}", node.words);
         for claim in last {
-            assert_eq!((claim.kind.name(), &claim.words), (node.kind, &node.words));
+            let kind = match node.words.starts_with("null/f0: starts with") {
+                true => "signature",
+                false => node.kind,
+            };
+            assert_eq!((claim.kind.name(), &claim.words), (kind, &node.words));
             claiming += 1;
         }
         assert_eq!(node.predicted_read, predicted_read(&node.claims, 24));
@@ -399,9 +405,10 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     let chain = made(0, records);
     let case = made(chain, "null::t1/f2: the bodies of the tag 0xb0 apart");
     let last = &found.nodes[made(made(case, ident), magic)];
-    // The files seen all start with the constant and have the records.
-    // Twelve of them have bodies of the tag 0xb0, three each: the files
-    // count, not the views. The case is no claim.
+    // The files seen all start with the constant, which is their
+    // signature, and have the records. Twelve of them have bodies of the
+    // tag 0xb0, three each: the files count, not the views. The case is no
+    // claim.
     let claims = &last.claims;
     let told: Vec<(Kind, &str, usize)> = claims
         .iter()
@@ -410,16 +417,16 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     let expected = [
         (Kind::Chain, records, 24),
         (Kind::Prefix, ident, 12),
-        (Kind::Prefix, magic, 24),
+        (Kind::Signature, magic, 24),
     ];
     assert_eq!(told, expected);
     assert_eq!(found.nodes[case].claims, found.nodes[chain].claims);
     // With n = 24 files seen, a claim that all show holds in a new file
     // with 1 - (24 + 1) / ((24 + 2) * (24 + 2)) = 651 / 676, and one that
     // twelve show with 1 - (12 + 1) / ((24 + 2) * (12 + 2)) = 27 / 28.
-    // 651 / 676 * 651 / 676 * 27 / 28 is about 0.8943.
+    // The signature is not counted: 651 / 676 * 27 / 28 is about 0.9286.
     let all = 651.0 / 676.0;
-    assert!((last.predicted_read - all * all * 27.0 / 28.0).abs() < 1e-12);
+    assert!((last.predicted_read - all * 27.0 / 28.0).abs() < 1e-12);
     assert!((found.nodes[chain].predicted_read - all).abs() < 1e-12);
     // What is kept tells the same, and so does what is printed.
     let printed = json!(found);
