@@ -15,12 +15,14 @@
 //! from JSON, are not in a time.
 //!
 //! What each side does is written next to its name: not all do the same. The
-//! formats and their inputs are those of the bench `values`, with one that is
-//! described here and that no crate writes: columns of numbers of several
-//! types in structures, beside the loop that one would write by hand. Times are
-//! taken as it takes them: `TRAME_BENCH_MS`, `TRAME_BENCH_SAMPLES` and
-//! `TRAME_BENCH_ONLY` mean the same here. Words after `--` name the formats
-//! that are timed, by a part of their title: all are when there is none.
+//! formats and their inputs are those of the bench `values`, with two that no
+//! crate writes: columns of numbers of several types in structures, described
+//! here beside the loop that one would write by hand, and a syntax of this
+//! repository, which no writer was made for but a loop beside its description
+//! ([`settings`]). Times are taken as `values` takes them: `TRAME_BENCH_MS`,
+//! `TRAME_BENCH_SAMPLES` and `TRAME_BENCH_ONLY` mean the same here. Words after
+//! `--` name the formats that are timed, by a part of their title: all are
+//! when there is none.
 //!
 //! [`Parser::make`]: trame_cli::Parser::make
 
@@ -36,6 +38,7 @@ use trame_core::write::Writer;
 use trame_core::write::writing::Writing;
 use trame_jit::Units;
 use trame_ksy::import::import;
+use trame_testing::settings;
 
 #[allow(dead_code)]
 mod formats;
@@ -47,6 +50,7 @@ mod table;
 #[path = "../../trame-jit/benches/timer/mod.rs"]
 mod timer;
 use formats::Format;
+use inputs::sizes;
 use table::Table;
 use timer::Timer;
 
@@ -113,8 +117,8 @@ fn file_of(tracks: &[Track]) -> Vec<u8> {
 }
 
 /// The lines of the other writers of a format, each given what its own
-/// parser found in the same file.
-fn others<'a>(table: &mut Table<'a>, format: &'a Format) {
+/// parser found in the same file, or `data`, which ours did.
+fn others<'a>(table: &mut Table<'a>, format: &'a Format, data: &'a Put) {
     let input = &format.input[..];
     let shared = Bytes::copy_from_slice(input);
     let title = format.title;
@@ -193,6 +197,12 @@ fn others<'a>(table: &mut Table<'a>, format: &'a Format) {
         table.row("std, `join`", "the lines, not checked", move || {
             lines.join("\n")
         });
+    } else if title.starts_with("Settings") {
+        table.row(
+            "a loop made for this syntax",
+            "the same values, not checked",
+            || settings::printed(data),
+        );
     } else {
         let bytes = base64_simd::STANDARD.decode_to_vec(input).unwrap();
         table.row(
@@ -219,6 +229,13 @@ fn main() {
     ));
     let gives = "each track; every number of its columns";
     formats.push(Format::new("Tracks, described here", library, file, gives));
+    let sections = settings::sections(sizes(timer.quick).0);
+    formats.push(Format::new(
+        "Settings in sections",
+        settings::settings(),
+        settings::printed(&sections),
+        "the tree: numbers converted, escapes resolved",
+    ));
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&String> = words.iter().filter(|word| !word.starts_with('-')).collect();
     let is_asked =
@@ -269,7 +286,7 @@ fn main() {
             "the same, with no code",
             || alone(&writer),
         );
-        others(&mut table, format);
+        others(&mut table, format, data);
         table.print();
     }
 }
