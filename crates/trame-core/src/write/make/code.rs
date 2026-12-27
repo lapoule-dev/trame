@@ -162,6 +162,10 @@ pub trait Host {
 
     fn page(&mut self, window: usize) -> Page<'_>;
 
+    /// Says that so many bytes were written where the page had some that no
+    /// value said.
+    fn is_said(&mut self, count: usize);
+
     /// How many fields were written.
     fn nodes(&self) -> usize;
 
@@ -311,6 +315,10 @@ impl Host for Maker<'_, '_> {
     fn page(&mut self, window: usize) -> Page<'_> {
         let long = self.values.source().left(window, 0);
         self.windows.page(window, long)
+    }
+
+    fn is_said(&mut self, count: usize) {
+        self.room = self.room.saturating_add(count);
     }
 
     fn nodes(&self) -> usize {

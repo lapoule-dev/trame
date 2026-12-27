@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::Refused;
-use super::make::ROOM;
 use crate::hash::Hash;
 use crate::lower::{Lowered, Reading};
 use crate::model::Meaning;
@@ -153,15 +152,15 @@ impl Rest {
     /// The file, from what its values make. It is refused when they are
     /// others, and when the length that is said for it is not one that it can
     /// have: shorter than what they make, where no piece says which bytes go,
-    /// longer by more than [`ROOM`] zeros that nothing says, or another than
-    /// the pieces make it where they say which bytes go and come. Where no
-    /// piece is given nothing is added: it is the length of what they make.
-    pub(super) fn put_in(&self, made: Vec<u8>) -> Result<Vec<u8>, Refused> {
-        self.put_within(made, ROOM)
-    }
-
-    /// The same, with so many zeros at most that nothing says.
-    fn put_within(&self, mut made: Vec<u8>, room: usize) -> Result<Vec<u8>, Refused> {
+    /// longer by more zeros that nothing says than there is `room` for, or
+    /// another than the pieces make it where they say which bytes go and
+    /// come. Where no piece is given nothing is added: it is the length of
+    /// what they make.
+    ///
+    /// `room` is how many bytes that no value says may still be made once
+    /// the values have made the file: the zeros that are added here are of
+    /// the same count as those that are in it already.
+    pub(super) fn put_in(&self, mut made: Vec<u8>, room: usize) -> Result<Vec<u8>, Refused> {
         let Some((of, bytes)) = &self.other else {
             // The file is what was made, which is as long as is said.
             return match self.long.filter(|long| *long != made.len()) {
@@ -180,7 +179,11 @@ impl Rest {
         if let (true, Some(long)) = (is_in_place, self.long) {
             // Where the end of the file is said, it is made that long. What
             // is added is given by a piece, or is a zero.
-            let given: usize = bytes.iter().map(|one| one.bytes.len()).sum();
+            let past = |one: &Piece| {
+                let end = one.at.saturating_add(one.bytes.len());
+                end.saturating_sub(one.at.max(made.len()))
+            };
+            let given = bytes.iter().map(past).fold(0, usize::saturating_add);
             let most = made.len().saturating_add(given).saturating_add(room);
             if long < made.len() || long > most {
                 return Err(Refused::Length {
@@ -328,6 +331,7 @@ fn values(lowered: &Lowered, spans: &[Span]) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::write::make::ROOM;
 
     fn piece(at: usize, over: usize, bytes: &[u8]) -> Piece {
         let bytes = bytes.to_vec();
@@ -346,7 +350,7 @@ mod tests {
     #[test]
     fn bytes_are_put_in_the_place_of_others() {
         let made = b"abcdef";
-        let put = |long, pieces: Vec<Piece>| rest(made, long, pieces).put_in(made.to_vec());
+        let put = |long, pieces: Vec<Piece>| rest(made, long, pieces).put_in(made.to_vec(), ROOM);
         assert_eq!(put(6, vec![]).unwrap(), made);
         // In place, the file ends where it is said to.
         assert_eq!(put(8, vec![piece(1, 1, b"X")]).unwrap(), b"aXcdef\0\0");
@@ -364,7 +368,10 @@ mod tests {
         assert_eq!(put(6, vec![piece(usize::MAX, 1, b"X")]), other);
         assert_eq!(put(6, vec![piece(2, usize::MAX, b"X")]), other);
         // What other values make.
-        assert_eq!(rest(made, 6, vec![]).put_in(b"abcdeg".to_vec()), other);
+        assert_eq!(
+            rest(made, 6, vec![]).put_in(b"abcdeg".to_vec(), ROOM),
+            other
+        );
     }
 
     /// The length that is said cuts nothing of what was made, and adds no
@@ -372,14 +379,14 @@ mod tests {
     #[test]
     fn the_length_of_a_file_is_one_that_it_can_have() {
         let made = b"abcdef";
-        let put = |long, pieces: Vec<Piece>| rest(made, long, pieces).put_within(made.to_vec(), 4);
+        let put = |long, pieces: Vec<Piece>| rest(made, long, pieces).put_in(made.to_vec(), 4);
         let refused = |given, most| {
             let made = made.len();
             Err(Refused::Length { given, made, most })
         };
         // Shorter: bytes that values say would go, and nothing says which.
         assert_eq!(put(3, vec![]), refused(3, 10));
-        assert_eq!(put(5, vec![piece(1, 1, b"X")]), refused(5, 11));
+        assert_eq!(put(5, vec![piece(1, 1, b"X")]), refused(5, 10));
         // A piece says which.
         assert_eq!(put(3, vec![piece(3, 3, b"")]).unwrap(), b"abc");
         // Longer by so many zeros at most: what a piece gives is none.
@@ -388,8 +395,24 @@ mod tests {
         let given = || vec![piece(8, 2, b"XY")];
         assert_eq!(put(12, given()).unwrap(), b"abcdef\0\0XY\0\0");
         assert_eq!(put(13, given()), refused(13, 12));
+        // Of a piece, only what it gives past the end of what was made: what
+        // it gives before is where other bytes were.
+        let inside = || vec![piece(1, 2, b"XY")];
+        assert_eq!(put(10, inside()).unwrap(), b"aXYdef\0\0\0\0");
+        assert_eq!(put(11, inside()), refused(11, 10));
+        let across = || vec![piece(5, 3, b"XYZ")];
+        assert_eq!(put(12, across()).unwrap(), b"abcdeXYZ\0\0\0\0");
+        assert_eq!(put(13, across()), refused(13, 12));
+        let far_piece = || vec![piece(usize::MAX, 2, b"XY")];
+        assert_eq!(put(11, far_piece()), refused(11, 10));
+        // The room is what making the file left: none adds nothing.
+        let left = |room, long| rest(made, long, vec![]).put_in(made.to_vec(), room);
+        assert_eq!(left(0, 6).unwrap(), made);
+        assert_eq!(left(0, 7), refused(7, 6));
+        assert_eq!(left(1, 7).unwrap(), b"abcdef\0");
+        assert_eq!(left(1, 8), refused(8, 7));
         // The bound that is stated: nothing is made that long first.
-        let far = |long| rest(made, long, vec![]).put_in(made.to_vec());
+        let far = |long| rest(made, long, vec![]).put_in(made.to_vec(), ROOM);
         let most = made.len() + ROOM;
         assert_eq!(far(most + 1), refused(most + 1, most));
         assert_eq!(far(usize::MAX), refused(usize::MAX, most));
@@ -408,7 +431,7 @@ mod tests {
                 other,
                 ..rest(made, 0, vec![])
             };
-            alone.put_in(made.to_vec())
+            alone.put_in(made.to_vec(), ROOM)
         };
         let refused = |given| {
             let (made, most) = (made.len(), made.len());
@@ -425,7 +448,7 @@ mod tests {
                 long,
                 ..rest(made, 0, bytes)
             };
-            pieces.put_in(made.to_vec())
+            pieces.put_in(made.to_vec(), ROOM)
         };
         assert_eq!(with(vec![piece(1, 1, b"X")]).unwrap(), b"aXcdef");
         let two = vec![piece(0, 0, b"__"), piece(2, 3, b"X")];
@@ -466,7 +489,10 @@ mod tests {
         let found = others(&made, &file);
         let places: Vec<_> = found.iter().map(|one| (one.at, one.over)).collect();
         assert_eq!(places, [(3, 20), (40, 1), (65, 1)]);
-        assert_eq!(rest(&made, 70, found).put_in(made.to_vec()).unwrap(), file);
+        assert_eq!(
+            rest(&made, 70, found).put_in(made.to_vec(), ROOM).unwrap(),
+            file
+        );
     }
 
     #[test]
@@ -474,7 +500,10 @@ mod tests {
         let (made, file) = (b"abcdef", b"aXc");
         let found = others(made, file);
         assert_eq!(found, [piece(1, 1, b"X"), piece(3, 3, b"")]);
-        assert_eq!(rest(made, 3, found).put_in(made.to_vec()).unwrap(), file);
+        assert_eq!(
+            rest(made, 3, found).put_in(made.to_vec(), ROOM).unwrap(),
+            file
+        );
         // Nothing goes of what is no longer than the file.
         assert_eq!(others(file, file), []);
         assert_eq!(others(file, made), [piece(1, 5, b"bcdef")]);

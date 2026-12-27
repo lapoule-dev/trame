@@ -44,8 +44,16 @@ use unplaced::is_unplaced;
 use window::Windows;
 
 /// How many bytes of a file may be said by no value: the room that a size or
-/// a position leaves, with the padding that the description fills it with,
-/// and the zeros up to the length that is given for a file ([`Rest::long`]).
+/// a position leaves, in the file or in what is decoded, with the padding
+/// that the description fills it with, and the zeros up to the length that is
+/// given for a file ([`Rest::long`]). What is given for such bytes beside the
+/// values ([`Rest::left`]) leaves them said by none.
+///
+/// It is one count for a file. Each such byte is taken from it before it is
+/// made, and a zero that a value says later is given back, once. What is left
+/// when the values have made the file ([`Made::room`]) is all that
+/// [`Rest::put_in`] may add to it. What comes in a file that is there
+/// already ([`placed`]) has a count of its own each time.
 pub(super) const ROOM: usize = 1 << 28;
 
 /// Why so many bytes more that no value says are not made, where there is
@@ -83,6 +91,8 @@ pub(super) struct Made {
     pub dropped: Vec<Dropped>,
     /// What no value says, when it is looked for in another file.
     pub found: Left,
+    /// How many bytes that no value says may still be made, of [`ROOM`].
+    pub room: usize,
 }
 
 /// Where instances are, from their start to their end, by what holds each and
@@ -192,6 +202,7 @@ struct Maker<'m, 'a> {
     holders: HashMap<At, usize>,
     /// The place of the next thing that was not given.
     next: At,
+    /// How many bytes that no value says may still be made, of [`ROOM`].
     room: usize,
     with: With<'m>,
     /// The instances that are put after all the rest, as in
@@ -649,6 +660,21 @@ impl<'m, 'a> Maker<'m, 'a> {
         })
     }
 
+    /// Of so many bytes that a value says at a place of a window, or of those
+    /// that its mask says, how many none said before.
+    fn new_in(&self, window: usize, at: usize, long: usize, mask: Option<&[u8]>) -> usize {
+        let said = self.windows.said(window).get(at..).unwrap_or_default();
+        let is_said = |mask: &&u8| **mask != 0;
+        let Some(mask) = mask else {
+            return long - said.iter().take(long).filter(is_said).count();
+        };
+        let old = said
+            .iter()
+            .zip(mask)
+            .filter(|(said, mask)| **said != 0 && **mask != 0);
+        mask.iter().filter(is_said).count() - old.count()
+    }
+
     /// Writes bytes in a window, and in those that have it in them already.
     fn put(
         &mut self,
@@ -662,7 +688,8 @@ impl<'m, 'a> Maker<'m, 'a> {
             Ok(end) => end,
             Err(why) => return self.at(node, "", why),
         };
-        self.room = self.room.saturating_add(bytes.len());
+        let new = self.new_in(window, at, bytes.len(), mask);
+        self.room = self.room.saturating_add(new);
         if self.run.is_some() && self.windows.goes_on(window, at) {
             // Nothing is there: it is not made of zeros first.
             self.has_room(window, end, node)?;
@@ -690,7 +717,11 @@ impl<'m, 'a> Maker<'m, 'a> {
         }
         match (one.stands, &one.undo) {
             (_, Some(_)) => self.at(node, "", "it stands in bytes that are encoded already"),
-            (Some((window, from)), None) => self.put(window, from + at, bytes, mask, node),
+            (Some((window, from)), None) => {
+                // Its bytes are those of that window now: they count there.
+                self.room = self.room.saturating_sub(new);
+                self.put(window, from + at, bytes, mask, node)
+            }
             (None, None) => Ok(()),
         }
     }
@@ -738,6 +769,9 @@ impl<'m, 'a> Maker<'m, 'a> {
             Err(why) => return self.at(node, "", why),
         };
         self.windows[into].held.push(at..end);
+        // Those that no value says are counted where they are put.
+        let left = mask.iter().flatten().filter(|mask| **mask == 0).count();
+        self.room = self.room.saturating_add(left);
         self.put(into, at, &bytes, mask.as_deref(), node)?;
         if mask.is_some() {
             self.put_beside(into, at, &bytes);
@@ -2016,6 +2050,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             unsaid,
             dropped: self.dropped,
             found,
+            room: self.room,
         })
     }
 }
