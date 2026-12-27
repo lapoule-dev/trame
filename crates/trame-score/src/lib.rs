@@ -96,6 +96,7 @@
 
 pub mod code;
 mod description;
+pub mod rules;
 pub mod set;
 
 use std::collections::HashMap;
@@ -112,6 +113,7 @@ use trame_core::plan::{Parsed, Span};
 use trame_core::prim::{Order, Prim};
 
 pub use description::description_bits;
+pub use rules::{Unscored, ruled};
 
 /// The files a description is scored on.
 #[derive(Clone, Copy, Debug)]

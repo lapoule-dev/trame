@@ -366,3 +366,53 @@ fn what_no_description_of_kaitai_says_is_held() {
     let score = scored(&known::part_known(), &part).unwrap();
     assert_eq!(left(&score), (0, 0, 0));
 }
+
+/// What the rules say of a description, without any file.
+fn rule(text: &str) -> Result<(), String> {
+    trame_score::ruled(&described(text)).map_err(|why| why.to_string())
+}
+
+#[test]
+fn what_has_no_rule_is_named_with_the_field_where_it_stands() {
+    // Everything here has a rule.
+    let ruled = "seq:\n  - {id: magic, contents: AB}\n  - {id: n, type: u1, valid: 7}\n  - {id: m, type: u1, valid: {eq: n + 1}}\n  - {id: body, type: sub(n), repeat: expr, repeat-expr: n, if: n > 0}\n  - {id: rest, size-eos: true}\ntypes:\n  sub:\n    params:\n      - {id: len, type: u1}\n    seq:\n      - {id: body, size: len}\ninstances:\n  twice:\n    value: n * 2";
+    assert_eq!(rule(ruled), Ok(()));
+    // What is said without a rule, and where.
+    let named = |text: &str, construct: &str, at: &str| {
+        let why = rule(text).expect_err(construct);
+        let words = format!("the scorer has no rule for {construct}, in {at}");
+        assert_eq!(why, words, "{text}");
+    };
+    named(
+        "seq:\n  - {id: n, type: u1, valid: {min: 2}}",
+        "`valid/min`",
+        "t/n",
+    );
+    named(
+        "seq:\n  - {id: a, type: sub}\ntypes:\n  sub:\n    seq:\n      - {id: s, terminator: 0}",
+        "a terminator",
+        "t::sub/s",
+    );
+    named(
+        "seq:\n  - {id: n, type: u1}\ninstances:\n  far:\n    pos: 0\n    type: u1",
+        "an instance that is read at a position (`pos`)",
+        "t/far",
+    );
+    named(
+        "seq:\n  - {id: a, type: u1}\n  - {id: n, type: u1, valid: {eq: 'a == 2 ? 2 : 3'}}",
+        "`valid/eq` with a choice (`?:`)",
+        "t/n",
+    );
+    named(
+        "seq:\n  - {id: n, type: f4le, valid: {eq: 0.0}}",
+        "`valid/eq` on a float",
+        "t/n",
+    );
+    // A type that nothing reaches is not read, and says nothing.
+    let unused =
+        "seq:\n  - {id: n, type: u1}\ntypes:\n  unused:\n    seq:\n      - {id: s, terminator: 0}";
+    assert_eq!(rule(unused), Ok(()));
+    // A description without a parser is said to be impossible elsewhere.
+    let unread = "seq:\n  - {id: n, type: u2}";
+    assert_eq!(rule(unread), Ok(()));
+}

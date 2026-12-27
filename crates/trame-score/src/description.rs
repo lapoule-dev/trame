@@ -333,9 +333,16 @@ fn value_type(ty: &ValueType) -> f64 {
             ValueType::Number(number) => 1.0 + number_bits(number),
             ValueType::Bits(width) => whole(u64::from(*width)),
             ValueType::Array(of) => value_type(of),
+            // Which of the ten it is says it all.
+            ValueType::Bool
+            | ValueType::Str
+            | ValueType::Bytes
+            | ValueType::Struct
+            | ValueType::Io
+            | ValueType::Any => 0.0,
             // A type by its name, as free as the name of an enum on a field:
             // nothing is read with it.
-            _ => 0.0,
+            ValueType::User(_) => 0.0,
         }
 }
 
