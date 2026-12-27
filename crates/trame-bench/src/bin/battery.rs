@@ -37,8 +37,11 @@
 //! place: the other runs are done, each is named on standard error, and
 //! the command ends with a failure.
 //!
-//! The sealed battery is drawn, written and measured only when it is asked
-//! for by name, and the output then says that it was opened.
+//! The sealed battery is written and measured only when it is asked for by
+//! name, and the output then says that it was opened. It is not listed.
+//! Writing it tells counts; measuring it gives the means over all its
+//! formats and nothing of any one: no line of a format, no candidate, no
+//! name, and one format of it cannot be asked for.
 
 #![forbid(unsafe_code)]
 
@@ -56,6 +59,9 @@ const USAGE: &str = "usage: battery list [--battery development|sealed] [--only 
        battery write OUT [--battery development|sealed] [--only NAME]
        battery run OUT [--battery development|sealed] [--only NAME] [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
        battery table < DOCUMENT";
+
+/// Why the sealed battery is not listed.
+const SEALED_LIST: &str = "the sealed battery is not listed: its formats are told to nobody, and it is measured only by its means";
 
 /// How many files a search sees when nothing says it.
 const SEEN: [usize; 4] = [1, 5, 20, 200];
@@ -131,9 +137,6 @@ fn asked(args: &[String]) -> Result<Asked, String> {
 fn list(battery: Battery, only: Option<&str>, files: usize) -> String {
     let entries: Vec<Entry> = battery.entries();
     let mut lines = Vec::new();
-    if battery == Battery::Sealed {
-        lines.push("The sealed battery was opened.\n".to_string());
-    }
     lines.push(
         "| Format | Family | Level | Seed | Files | Bytes, least | median | most | Faults | Rare | Made of |"
             .to_string(),
@@ -197,6 +200,7 @@ fn run(args: &[String]) -> Result<Told, String> {
     let battery = asked.battery.unwrap_or(Battery::Development);
     let only = asked.only.as_deref();
     match (asked.command.as_str(), &asked.out) {
+        ("list", None) if battery == Battery::Sealed => Err(SEALED_LIST.into()),
         ("list", None) => Ok((list(battery, only, asked.files), Vec::new())),
         ("write", Some(out)) => {
             let written = written::write(Path::new(out), battery, only, batch::cores())?;
@@ -224,6 +228,12 @@ fn run(args: &[String]) -> Result<Told, String> {
             read.map_err(|error| format!("standard input: {error}"))?;
             let document: Document =
                 serde_json::from_str(&text).map_err(|error| format!("not a document: {error}"))?;
+            // Whatever a document of the sealed battery holds, no format
+            // of it is told.
+            let document = match document.sealed_opened {
+                true => document.sealed(),
+                false => document,
+            };
             Ok((document.table(), document.failures()))
         }
         _ => Err(USAGE.to_string()),

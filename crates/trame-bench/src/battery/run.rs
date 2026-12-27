@@ -173,10 +173,25 @@ impl OfNone {
 /// scorer under it failed. The other runs are done all the same.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failed {
-    /// The format, or `none/` and the sort of files of no format.
+    /// The format, or `none/` and the sort of files of no format, or
+    /// `control/` and the sort of the control.
     pub of: String,
     pub seen: usize,
+    /// What happened, then a colon and the words of what failed.
     pub why: String,
+}
+
+/// What is said first of a search that failed.
+pub const FAILED: &str = "the search failed";
+
+/// A search that failed, with its words.
+fn failed(why: String) -> String {
+    format!("{FAILED}: {why}")
+}
+
+/// A best candidate that gives no parser, with why.
+fn unparsed(why: impl std::fmt::Display) -> String {
+    format!("the best candidate gives no parser: {why}")
 }
 
 /// A mean over the formats that have a value, and how many they are: where
@@ -379,7 +394,7 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
     // does not, what reads says why in its own words, as the scorer does
     // of a construct that it has no rule for, and nothing is measured
     // against a truth that is none.
-    let truth = parser(&files.truth).map_err(|why| why.to_string())?;
+    let truth = parser(&files.truth).map_err(|why| format!("the truth gives no parser: {why}"))?;
     if let Some(why) = held.iter().find_map(|file| read(&truth, file).err()) {
         return Err(format!(
             "the truth does not read a file of its format: {why}"
@@ -391,8 +406,8 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
         stopped,
         verified,
         possible,
-    } = search(seen_files, reach)?;
-    let candidate = parser(&best).map_err(|why| why.to_string())?;
+    } = search(seen_files, reach).map_err(failed)?;
+    let candidate = parser(&best).map_err(unparsed)?;
     Ok(Run {
         seen,
         stopped: stopped.into(),
@@ -422,8 +437,8 @@ fn none_of(
         "{} files are of the sort, and {NONE_SEEN} are seen",
         all.len()
     ))?;
-    let found = search(seen, reach)?;
-    let candidate = parser(&found.best).map_err(|why| why.to_string())?;
+    let found = search(seen, reach).map_err(failed)?;
+    let candidate = parser(&found.best).map_err(unparsed)?;
     let measured = measured(&found.best, &candidate, seen, held, &[]);
     Ok(OfNone {
         sort: sort.name().into(),
@@ -479,6 +494,9 @@ pub fn run_with(
     asked: &Asked,
     search: Search<'_>,
 ) -> Result<Document, String> {
+    if battery == Battery::Sealed && asked.only.is_some() {
+        return Err(SEALED_WHOLE.into());
+    }
     let mut formats = formats(out, battery)?;
     if let Some(only) = &asked.only {
         formats.retain(|(name, ..)| name == only);
@@ -491,13 +509,20 @@ pub fn run_with(
         budget: asked.budget,
         threads: NonZero::<usize>::MIN,
     };
+    // What cannot be read of the sealed battery is told without the name
+    // of a format, which the place of its files has.
+    let unread = |why: String| match battery {
+        Battery::Sealed => format!("{SEALED_FORMAT} is not read as it was written"),
+        Battery::Development => why,
+    };
     let mut of: Vec<Of> = Vec::new();
     for (name, family, level) in &formats {
-        let files = files_of(out, battery, name)?;
+        let files = files_of(out, battery, name).map_err(unread)?;
         let (seen, most) = (files.seen.files.len(), asked.seen.iter().max());
         if let Some(most) = most.filter(|most| **most > seen) {
+            // No name here: the count is the same for every format.
             return Err(format!(
-                "{name}: {seen} files are seen, and {most} are asked for"
+                "{seen} files of a format are seen, and {most} are asked for"
             ));
         }
         // A truth that gives no parser is told when its searches are run.
@@ -533,7 +558,7 @@ pub fn run_with(
             }
             (format, None) => {
                 let name = &formats[format].0;
-                let files = files_of(out, battery, name)?;
+                let files = files_of(out, battery, name).map_err(unread)?;
                 let seen = count_of(at);
                 let run = run_of(&files, seen, &reach, search);
                 Ok(run.map_or_else(
@@ -559,7 +584,7 @@ pub fn run_with(
     if let Some(why) = unread {
         return Err(why);
     }
-    Ok(Document {
+    let document = Document {
         battery: battery.name().into(),
         sealed_opened: battery == Battery::Sealed,
         budget: asked.budget,
@@ -571,8 +596,22 @@ pub fn run_with(
         formats: of,
         none,
         failed,
+    };
+    Ok(match battery {
+        Battery::Sealed => document.sealed(),
+        Battery::Development => document,
     })
 }
+
+/// Why one format of the sealed battery is not measured alone.
+pub const SEALED_WHOLE: &str =
+    "the sealed battery is measured whole: no format of it is asked for by name";
+
+/// What a format of the sealed battery is called where it has no measure.
+pub const SEALED_FORMAT: &str = "a format of the sealed battery";
+
+/// The name of the means over all the formats, whatever their family.
+pub const ALL: &str = "all";
 
 /// How well a description tells the files of a format from the others
 /// ([`told_apart`]).
@@ -588,7 +627,8 @@ pub fn mean(all: &[f64]) -> Option<f64> {
 }
 
 /// The means of the runs by family and by count of files seen, the
-/// families in the order of the formats.
+/// families in the order of the formats, then of all the formats together
+/// under the name [`ALL`].
 pub fn means(formats: &[Of]) -> Vec<Mean> {
     let mut families: Vec<&str> = Vec::new();
     for of in formats {
@@ -602,12 +642,14 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
         .collect();
     counts.sort_unstable();
     counts.dedup();
+    // After the families, all the formats together.
+    families.push(ALL);
     let mut means = Vec::new();
     for family in families {
         for seen in &counts {
             let runs: Vec<(&Of, &Run)> = formats
                 .iter()
-                .filter(|of| of.family == family)
+                .filter(|of| family == ALL || of.family == family)
                 .flat_map(|of| of.runs.iter().map(move |run| (of, run)))
                 .filter(|(_, run)| run.seen == *seen)
                 .collect();
@@ -716,6 +758,51 @@ fn in_a_hundred(share: Option<f64>, digits: usize) -> String {
 }
 
 impl Document {
+    /// What is told of the sealed battery: the means over all its formats,
+    /// and nothing of any one. No line of a format, no candidate, no name
+    /// and no family: a mean of a family of one format would be that
+    /// format. What could not be measured is counted, without its words,
+    /// which may name a field. The boundaries of the formats with an
+    /// encoded body stay apart when they are those of several formats.
+    pub fn sealed(mut self) -> Document {
+        let unnamed = |seen: usize, why: &str| Failed {
+            of: SEALED_FORMAT.into(),
+            seen,
+            why: why.into(),
+        };
+        let mut failed = Vec::new();
+        for of in &self.formats {
+            for run in &of.runs {
+                let unscored = [
+                    ("the truth has no score", &run.truth),
+                    ("the best candidate has no score", &run.candidate),
+                ];
+                for (why, one) in unscored {
+                    if one.no_score.is_some() {
+                        failed.push(unnamed(run.seen, why));
+                    }
+                }
+            }
+        }
+        for one in &mut self.failed {
+            if !one.of.contains('/') {
+                // The first words say what failed; the rest may say where.
+                let why = one.why.split(':').next().unwrap_or_default();
+                *one = unnamed(one.seen, why);
+            }
+        }
+        failed.append(&mut self.failed);
+        self.failed = failed;
+        self.formats.clear();
+        self.means.retain(|mean| mean.family == ALL);
+        self.encoded.retain(|bodies| bodies.formats > 1);
+        for one in &mut self.none {
+            one.outline = None;
+        }
+        self.sealed_opened = true;
+        self
+    }
+
     /// The document as a table for people: a line for each format and
     /// count of files seen, the means by family, and the files of no
     /// format.
@@ -731,11 +818,13 @@ impl Document {
         );
         let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Described, bits | Truth saved, seen | Truth saved, held | Truth described, bits | Precision | Recall | F1 | Fields exact";
         let rule = "---|---|---|---|---|---|---|---|---|---|---|---|---|---";
-        let _ = writeln!(
-            text,
-            "| Format | {head} | Encoded body | Truth refuses | Best is null | Stopped by | No score |"
-        );
-        let _ = writeln!(text, "|---|{rule}|---|---|---|---|---|");
+        if !self.formats.is_empty() {
+            let _ = writeln!(
+                text,
+                "| Format | {head} | Encoded body | Truth refuses | Best is null | Stopped by | No score |"
+            );
+            let _ = writeln!(text, "|---|{rule}|---|---|---|---|---|");
+        }
         for of in &self.formats {
             for run in &of.runs {
                 let (found, truth) = (&run.candidate, &run.truth);
@@ -773,7 +862,13 @@ impl Document {
                 );
             }
         }
-        let _ = writeln!(text, "\nMeans by family:\n");
+        let _ = match self.sealed_opened {
+            true => writeln!(
+                text,
+                "Means over all the formats: of the sealed battery nothing is told of any one format.\n"
+            ),
+            false => writeln!(text, "\nMeans by family, then over all the formats:\n"),
+        };
         let _ = writeln!(text, "| Family | Formats | {head} |");
         let _ = writeln!(text, "|---|---|{rule}|");
         for mean in &self.means {
@@ -806,10 +901,14 @@ impl Document {
         if !self.encoded.is_empty() {
             let named = self.formats.iter().filter(|of| of.encoded);
             let named: Vec<&str> = named.map(|of| of.format.as_str()).collect();
+            let named = match self.sealed_opened {
+                true => "not named".to_string(),
+                false => named.join(", "),
+            };
             let _ = writeln!(
                 text,
                 "\nFormats with an encoded body: {}. The body of a field under a process or a layer is one field of the truth, and no boundary inside it is judged: what the truth reads there is in the stream that is decoded, not in the file. A candidate that says a length and then bytes has every boundary of such a format without finding what the body is, so their boundaries and fields are in no mean above. They are here, apart:\n",
-                named.join(", ")
+                named
             );
             let _ = writeln!(
                 text,
@@ -866,7 +965,7 @@ impl Document {
             );
         }
         if !self.failed.is_empty() {
-            let _ = writeln!(text, "\nSearches that gave nothing to measure:\n");
+            let _ = writeln!(text, "\nWhat gave nothing to measure:\n");
             let _ = writeln!(text, "| Of | Seen | Why |");
             let _ = writeln!(text, "|---|---|---|");
         }
@@ -908,7 +1007,7 @@ impl Document {
         }
         for one in &self.failed {
             let (of, seen, why) = (&one.of, one.seen, &one.why);
-            all.push(format!("{of}, {seen} seen: the search failed: {why}"));
+            all.push(format!("{of}, {seen} seen: {why}"));
         }
         all
     }
