@@ -49,8 +49,9 @@ fn bytes_that_never_change_are_not_cheaper_cut_in_two_fields() {
     // Two fields of bits are two numbers of as many bits.
     assert_eq!(values(&scored(TWO_OF_BITS, &files)), two);
     assert!(one < values(&scored(UNEVEN_BITS, &files)));
-    // One number of two bytes: its 16 bits once, then nearly nothing.
-    assert!(one < 16.0 + 2000f64.log2() + 1.0, "{one}");
+    // One number of two bytes: its 16 bits once, then nearly nothing, and
+    // what the mean of three codes costs at most.
+    assert!(one < 16.0 + 2000f64.log2() + 3f64.log2(), "{one}");
     // Bytes of which nothing is said cost far more, and a constant nothing.
     let bytes = values(&scored("  - {id: a, size: 2}", &files));
     assert!(bytes > 100.0 * two, "{bytes}");
@@ -58,33 +59,39 @@ fn bytes_that_never_change_are_not_cheaper_cut_in_two_fields() {
     assert_eq!(values(&constant), 0.0);
 }
 
-/// A limit of the code of numbers, held as it is: all the values of a field
-/// that were never seen share `1 / (n + 1)`, so a new value costs its width
-/// and `log2(n + 1)`. A field whose values are nearly all new, as a
-/// checksum, is paid more than its width, and less when it is cut in two
-/// narrower fields, which run out of new values, although cutting says
-/// nothing of the values.
+/// The code of numbers gives a value that was never seen its width at
+/// most: a field whose values are nearly all new, as a checksum, costs its
+/// bits, and no fewer when it is cut in two narrower fields. Before the
+/// coder had a code that learns nothing, a new value cost its width and
+/// `log2(n + 1)`, and cutting the field gained thousands of bits although
+/// it says nothing of the values.
 #[test]
-fn values_that_are_all_new_cost_more_than_their_width_and_less_cut_in_two() {
+fn values_that_are_all_new_cost_their_width_cut_in_two_or_not() {
     // 2000 values of 16 bits that are all different, of which each half
     // takes every value of a byte many times.
     let values_of: Vec<[u8; 2]> = (0..2000u32)
         .map(|at| ((at * 40503) as u16).to_be_bytes())
         .collect();
     let files: Vec<&[u8]> = values_of.iter().map(|value| &value[..]).collect();
+    let plain = 16.0 * 2000.0;
+    // One number: its width each time, and two bits at most in all.
     let one = values(&scored(ONE, &files));
-    let two = values(&scored(TWO, &files));
-    // One number: its width and `log2(n + 1)`, each time.
-    let all: f64 = (1..=2000u32)
-        .map(|seen| 16.0 + f64::from(seen).log2())
-        .sum();
-    assert!((one - all).abs() < 1e-6, "{one} and {all}");
-    assert!(one > 16.0 * 2000.0 + 19_000.0, "{one}");
-    // Two numbers of a byte: thousands of bits fewer.
-    assert!(two < one - 10_000.0, "{two}");
-    assert_eq!(values(&scored(TWO_OF_BITS, &files)), two);
-    // Bytes of which nothing is said cost less than the number too.
-    assert!(values(&scored("  - {id: a, size: 2}", &files)) < one);
+    assert!(
+        one > plain - 200.0 && one <= plain + 3f64.log2() + 1e-6,
+        "{one}"
+    );
+    // Two numbers of a byte, or two fields of bits: the same, to what the
+    // coders of the halves learn of them, which is little.
+    for cut in [TWO, TWO_OF_BITS, UNEVEN_BITS] {
+        let two = values(&scored(cut, &files));
+        assert!(
+            two > plain - 200.0 && two <= plain + 2.0 * 3f64.log2() + 1e-6,
+            "{two}"
+        );
+    }
+    // Bytes of which nothing is said cost no less.
+    let bytes = values(&scored("  - {id: a, size: 2}", &files));
+    assert!(bytes > plain - 200.0 && bytes <= plain + 1.0, "{bytes}");
 }
 
 #[test]
