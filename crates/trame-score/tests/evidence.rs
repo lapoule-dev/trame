@@ -2,7 +2,8 @@
 //! it says: what is determined, less what saying it costs.
 
 use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
+use trame_core::expr::Expr;
+use trame_core::model::{Attr, Library, Repeat, Type, Valid, What};
 use trame_score::evidence::without;
 use trame_score::{
     Construction, Files, NoScore, Score, description_bits, null, score, score_parser,
@@ -10,6 +11,7 @@ use trame_score::{
 };
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::library;
+use trame_testing::model::{named, number, user};
 
 const REST: &str = "{id: rest, size-eos: true}";
 
@@ -253,6 +255,73 @@ fn the_evidence_is_against_the_description_that_does_not_say_it() {
     assert!(without(&library, "t/free", "valid").is_none());
     assert!(without(&library, "t/kind", "contents").is_none());
     assert!(without(&library, "t/nowhere", "valid").is_none());
+}
+
+/// The same four fields, in a type of the description and in a composite,
+/// which is used by the hash of what it holds, one in another: what is said
+/// of a field states as much, wherever the field is.
+#[test]
+fn what_is_said_in_a_composite_states_what_it_does_elsewhere() {
+    let row = |id: &str, fields: Vec<Attr>| Type {
+        id: id.into(),
+        seq: fields,
+        ..Type::default()
+    };
+    let below = |most: i128| Attr {
+        valid: Some(Valid {
+            max: Some(Expr::Int(most)),
+            ..Valid::default()
+        }),
+        ..named("level", number("u1"))
+    };
+    let fields = || {
+        vec![
+            below(7),
+            named("a", number("u1")),
+            named("b", number("u2le")),
+        ]
+    };
+    let rows = |what: What| Attr {
+        repeat: Some(Repeat::ToEnd),
+        ..named("rows", what)
+    };
+    let mut nested = Library::alone(row("t", vec![rows(user("outer"))]));
+    nested.roots[0].types = vec![
+        row("outer", vec![named("in", user("inner"))]),
+        row("inner", fields()),
+    ];
+    let mut apart = Library::alone(row("t", Vec::new()));
+    let composite = |hash| What::Composite {
+        hash,
+        args: Vec::new(),
+        types: Vec::new(),
+    };
+    let inner = apart.define(row("inner", fields()));
+    let outer = apart.define(row("outer", vec![named("in", composite(inner))]));
+    apart.roots[0].seq = vec![rows(composite(outer))];
+    let files: Vec<Vec<u8>> = (0..5u8)
+        .map(|at| [[at, 9, 8, 7], [7 - at, 1, 2, 3]].concat())
+        .collect();
+    let [nested, apart] =
+        [(nested, "t::inner/level"), (apart, "inner/level")].map(|(library, path)| {
+            let score = scored(&library, &files);
+            let weaker = without(&library, path, "valid").expect("a weaker description");
+            // It is a description, which reads the same files and determines
+            // less.
+            let less = scored(&weaker, &files);
+            assert_eq!(less.structure.determined_bits, 0.0);
+            let level = said(&score, path, "valid").clone();
+            close(
+                level.stated_bits,
+                score.description_bits - less.description_bits,
+            );
+            level
+        });
+    assert_eq!((nested.views, apart.views), (10, 10));
+    assert_eq!(nested.determined_bits, apart.determined_bits);
+    close(nested.stated_bits, apart.stated_bits);
+    close(nested.evidence_bits, apart.evidence_bits);
+    assert!(apart.evidence_bits > 0.0);
 }
 
 #[test]

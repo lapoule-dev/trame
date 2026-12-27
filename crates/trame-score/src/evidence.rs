@@ -143,11 +143,15 @@
 //! fields. The evidence of the whole is so that of its constructions, more
 //! what the sizes determine, less the bits that say none of them.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use trame_core::expr::Expr;
+use trame_core::hash::Hash;
 use trame_core::lower::Lowered;
+use trame_core::model::hash::Hashes;
 use trame_core::model::tree::Tree;
-use trame_core::model::{Attr, Extent, Library, Size, Text, What};
+use trame_core::model::{Attr, Extent, InstanceBody, Library, Size, Text, What};
 
 use crate::description_bits;
 use crate::rules::{Pay, Said, Says, Stated, Unscored, no};
@@ -293,7 +297,8 @@ pub fn without(library: &Library, path: &str, what: &str) -> Option<Library> {
     weaker(library, &Tree::new(library), stated)
 }
 
-/// The description without one thing that it says.
+/// The description without one thing that it says. A composite that says
+/// one thing less has another hash, which is put where it is used.
 fn weaker(library: &Library, tree: &Tree, stated: &Stated) -> Option<Library> {
     let mut weaker = library.clone();
     let attr = attr_mut(&mut weaker, tree, stated.ty, &stated.place)?;
@@ -310,7 +315,81 @@ fn weaker(library: &Library, tree: &Tree, stated: &Stated) -> Option<Library> {
         }
         (Says::Contents, _) => return None,
     }
+    named_again(&mut weaker, tree);
     Some(weaker)
+}
+
+/// Puts the hash that each composite of a library has where it is used,
+/// when some of them have changed since `before`, where they were used by
+/// the hash that they had. One that uses another changes with it: none uses
+/// itself, so there is an end, after as many rounds as there are
+/// descriptions at most.
+fn named_again(library: &mut Library, before: &Tree) {
+    let hashes = |tree: &Tree| -> Vec<Hash> {
+        let hashes = Hashes::of(tree);
+        tree.roots().iter().map(|&root| hashes.get(root)).collect()
+    };
+    if library.roots.len() < 2 {
+        return;
+    }
+    let mut used_by = hashes(before);
+    for _ in 0..library.roots.len() {
+        let now = hashes(&Tree::new(library));
+        // The first of a hash is the one that is used by it.
+        let mut changed = HashMap::new();
+        for (old, new) in used_by.iter().zip(&now) {
+            changed.entry(*old).or_insert(*new);
+        }
+        changed.retain(|old, new| old != new);
+        if changed.is_empty() {
+            return;
+        }
+        used_by = now;
+        for root in &mut library.roots {
+            let mut types = vec![root];
+            while let Some(ty) = types.pop() {
+                for attr in &mut ty.seq {
+                    named_as(&mut attr.what, &changed);
+                }
+                for instance in &mut ty.instances {
+                    if let InstanceBody::Read { attr, .. } = &mut instance.body {
+                        named_as(&mut attr.what, &changed);
+                    }
+                }
+                types.extend(&mut ty.types);
+            }
+        }
+    }
+}
+
+/// The same for what a field is, and for what it holds.
+fn named_as(what: &mut What, changed: &HashMap<Hash, Hash>) {
+    match what {
+        What::Composite { hash, types, .. } => {
+            if let Some(new) = changed.get(hash) {
+                *hash = *new;
+            }
+            types.iter_mut().for_each(|one| named_as(one, changed));
+        }
+        What::Switch(switch) => {
+            let cases = switch.cases.iter_mut();
+            cases.for_each(|(_, one)| named_as(one, changed));
+        }
+        What::Text(Text::Choice(alternatives)) => {
+            let alternatives = alternatives.iter_mut();
+            alternatives.for_each(|one| named_as(&mut one.what, changed));
+        }
+        What::Text(Text::Ahead(one) | Text::Not(one)) => named_as(one, changed),
+        What::Text(Text::Run { .. })
+        | What::Magic(_)
+        | What::Bytes
+        | What::Str { .. }
+        | What::Number(_)
+        | What::Bits { .. }
+        | What::User { .. }
+        | What::TypeParam(_)
+        | What::Opaque => {}
+    }
 }
 
 /// A field of a library, by the type that holds it in the tree of the
