@@ -24,7 +24,10 @@
 //! In such a type `_io` is the tree, and this is what may be said of it:
 //!
 //! - `_io["key"]` is the member of a map, `_io[2]` the element of a list,
-//!   and so on from there, to any depth: `_io["a"][0]["b"]`;
+//!   and so on from there, to any depth: `_io["a"][0]["b"]`. A key and a
+//!   number are any expression of that type, worked out as any other is: a
+//!   constant, a field of the file (`_io[_root.name]`), a parameter, another
+//!   leaf (`_io[_io["key"].as<str>]`), or what is made of these;
 //! - `node.size` is how many members a map has, or elements a list;
 //! - `node.has("key")` is whether a map has that key, and `node.has(2)`
 //!   whether a list has an element of that number;
@@ -63,8 +66,9 @@
 //!   instance that reads there without saying of which node;
 //! - a position or a size in a node, a `process` there, and a repetition
 //!   that is not a count of elements;
-//! - a step of a path that follows `_index`, and a value asked with
-//!   `_index` or `_`: it is asked in the type of the element;
+//! - a step of a path that follows `_index`, a key that `_index` gives
+//!   (`_io[names[_index]]`), and a value asked with `_index` or `_`: it is
+//!   asked in the type of the element;
 //! - where the tree stands or ends (`_io.pos`, `_io.eof`), a node of which
 //!   nothing is asked, a method that a node does not have, and a type that
 //!   no leaf is asked as;
@@ -72,6 +76,7 @@
 //!   two ways, and the tree of a structure named from another type
 //!   (`document._io`).
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::expr::{BinOp, Expr};
@@ -82,6 +87,7 @@ use crate::model::{
 };
 use crate::plan::nodes;
 use crate::prim::Prim;
+use crate::typing::{Kind, Scope, Typing};
 
 use super::given::each_of;
 use super::simpler::to_copy;
@@ -116,6 +122,7 @@ pub(super) const SIZE: &str = "tree/size in a tree";
 pub(super) const PROCESS: &str = "tree/process on a node";
 pub(super) const REPEAT: &str = "tree/repetition that is not a count of elements";
 pub(super) const AFTER_ELEMENT: &str = "tree/step after an element of a repetition";
+pub(super) const KEY_OF_EACH: &str = "tree/key that differs for each element";
 pub(super) const EACH: &str = "tree/value asked for each element";
 pub(super) const NOTHING_ASKED: &str = "tree/node that nothing is asked of";
 pub(super) const NO_METHOD: &str = "tree/method that a node does not have";
@@ -794,6 +801,7 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
     spoken.check_outside(&exprs);
     drop(exprs);
 
+    let typing = LazyCell::new(|| Typing::of(source.library));
     let mut written = Rewritten::of(source);
     let mut syntaxes = BTreeSet::new();
     let mut answered = BTreeSet::new();
@@ -867,6 +875,16 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
         for index in 0..ty.instances.len() {
             let one = &ty.instances[index];
             let id = one.id.clone();
+            // The elements of a list are found by their numbers.
+            let by_a_text = |last: &Expr| {
+                let kind = typing.kind(&Scope::of(by), last);
+                names(last, &MOVING) && matches!(kind, Ok(Kind::Str))
+            };
+            if let InstanceBody::Read { io: Some(io), .. } = &one.body
+                && path(io).is_some_and(|steps| steps.last().is_some_and(|last| by_a_text(last)))
+            {
+                refused.push(unsupported(&at(Some(&id)), KEY_OF_EACH));
+            }
             let part = match &one.body {
                 InstanceBody::Read {
                     io: Some(io), attr, ..

@@ -6,7 +6,7 @@
 //! above.
 
 use super::function::{
-    Broken, Functions, Given, Handed, Not, RECORD, SoFar, Unhanded, handed, numbers,
+    Broken, Functions, Given, Handed, Not, RECORD, SoFar, Unhanded, handed, numbers, with_texts,
 };
 use super::make::{DIGITS, Part, Turn, Unmade, decimal};
 use super::nodes::{self, Answer, Unanswered};
@@ -410,7 +410,11 @@ impl Streams {
                     called_for,
                 };
                 if nodes::is_own(name) {
-                    let asked = nodes::asked(run, functions.trees(), name, args, left);
+                    let args = match with_texts(run, functions, args, left) {
+                        Ok(args) => args,
+                        Err(not) => return not_handed(not, name, left),
+                    };
+                    let asked = nodes::asked(run, functions.trees(), name, &args, left);
                     let Answer { bytes, from } = match asked {
                         Ok(answer) => answer,
                         Err(Unanswered::Steps) => return Err(no_step(left)),

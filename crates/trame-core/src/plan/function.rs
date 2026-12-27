@@ -434,6 +434,36 @@ pub(super) fn handed<'a>(
     Ok(found)
 }
 
+/// What the run answers itself is handed ([`nodes`](super::nodes)): a text
+/// that stands in the run is looked for as for any other function, so that a
+/// key is what it is whether the plan writes it or the file does. The rest is
+/// as it was: a structure is told there by its place.
+pub(super) fn with_texts<'a>(
+    run: SoFar<'a>,
+    functions: &'a Functions,
+    args: &[Handed<'a>],
+    left: &mut u64,
+) -> Result<Vec<Handed<'a>>, Not> {
+    let text = Held {
+        lists: 0,
+        each: Each::Str,
+    };
+    let mut found = Vec::with_capacity(args.len());
+    for (place, arg) in args.iter().enumerate() {
+        if !matches!(arg, Handed::Held { of, .. } if *of == text) {
+            found.push(arg.clone());
+            continue;
+        }
+        let one = handed(run, functions, std::slice::from_ref(arg), left);
+        let one = one.map_err(|not| match not {
+            Not::There(_, why) => Not::There(place, why),
+            not => not,
+        })?;
+        found.extend(one.into_iter().map(Handed::Known));
+    }
+    Ok(found)
+}
+
 /// Takes steps, when there are as many left.
 fn take(left: &mut u64, steps: u64) -> Result<(), NotOne> {
     *left = left.checked_sub(steps).ok_or(NotOne::Steps)?;

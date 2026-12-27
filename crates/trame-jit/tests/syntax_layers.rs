@@ -96,6 +96,7 @@ types:
       count: {value: _io.size}
       name: {value: '_io["name"].as<str>'}
       n: {value: '_io["n"].as<s2>'}
+      named: {value: '_io[_io["key"].as<str>].as<s2>'}
       f: {value: '_io["f"].as<f8>'}
       ok: {value: '_io["ok"].as<bool>'}
       has: {value: '_io.has("none") and not _io.has("nope")'}
@@ -112,14 +113,14 @@ types:
       - {id: b, type: u1}
 "#;
 
-const JSON: &str = r#"{"name": "a\"b\u00e9", "n": -300, "f": 1.5, "ok": true, "none": null,
+const JSON: &str = r#"{"name": "a\"b\u00e9", "key": "n", "n": -300, "f": 1.5, "ok": true, "none": null,
  "blob": "Bwk=", "rows": [{"id": 1, "tag": "x"}, {"id": 2, "tag": ""}]}"#;
 
-const YAML: &str = "name: \"a\\\"b\\u00e9\"\nn: -300\nf: 1.5\nok: true\nnone: null\n\
+const YAML: &str = "name: \"a\\\"b\\u00e9\"\nkey: n\nn: -300\nf: 1.5\nok: true\nnone: null\n\
                     blob: Bwk=\nrows:\n- id: 1\n  tag: x\n- id: 2\n  tag: ''\n";
 
 const DATA: &str = concat!(
-    r#"{"d":{"count":7,"name":"a\"bé","n":-300,"f":1.5,"ok":true,"has":true,"#,
+    r#"{"d":{"count":8,"name":"a\"bé","n":-300,"named":-300,"f":1.5,"ok":true,"has":true,"#,
     r#""blob":{"a":7,"b":9},"rows":[{"id":1,"tag":"x"},{"id":2,"tag":""}],"#,
     r#""first":{"id":1,"tag":"x"}}}"#
 );
