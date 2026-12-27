@@ -6,7 +6,7 @@ use std::num::NonZero;
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Enum, Evidence, Instance, InstanceBody, Library, Type, Valid, What};
 use trame_core::prim::Order;
-use trame_score::code::{Bytes, length_bits};
+use trame_score::code::{Bytes, Whole, length_bits};
 use trame_score::{
     Files, Impossible, NoScore, Score, Why, description_bits, null, score, score_on,
 };
@@ -21,6 +21,13 @@ fn impossible(why: NoScore) -> Impossible {
         NoScore::Impossible(why) => why,
         NoScore::Unscored(why) => panic!("{why}"),
     }
+}
+
+/// What the coder of numbers of a width says of these values, one after the
+/// other: its formula is held by its own tests.
+fn whole(width: u32, values: &[u64]) -> f64 {
+    let mut coder = Whole::new(width);
+    values.iter().map(|value| coder.take(*value)).sum()
 }
 
 fn close(one: f64, other: f64) {
@@ -148,14 +155,14 @@ fn constants_cost_nothing_and_a_number_costs_what_the_formula_says() {
         (magic.what.as_str(), magic.found, magic.bytes, magic.bits),
         ("constant", 3, 6, 0.0)
     );
-    // 5 costs its eight bits, then (1 + 1/256) / 2, and 7 is new among three.
+    // 5 costs its eight bits, then it comes back, and 7 is new among three.
     let n = field(&score, "marked/n");
-    let by_hand = 8.0 + (2.0f64 / (1.0 + 1.0 / 256.0)).log2() + (3.0f64.log2() + 8.0);
+    let by_hand = whole(8, &[5, 5, 7]);
     assert_eq!((n.what.as_str(), n.found, n.bytes), ("u1", 3, 3));
     close(n.bits, by_hand);
-    // x, y, z and z: 1/256, (1/2)/129, (1/2)/130 and (3/2)/131.
+    // x, y, z and z, by a coder of bytes of their own.
     let rest = field(&score, "marked/rest");
-    let bytes = 8.0 + 258.0f64.log2() + 260.0f64.log2() + (131.0f64 / 1.5).log2();
+    let bytes = Bytes::new().take_all(b"xyzz");
     assert_eq!(
         (rest.what.as_str(), rest.found, rest.bytes),
         ("bytes", 3, 4)
@@ -252,8 +259,11 @@ fn bits_are_paid(order: Option<Order>, files: [&[u8]; 2]) {
     let bits = |id: &str, width| named(id, What::Bits { width, order });
     let library = Library::alone(ty("t", vec![bits("high", 3), bits("low", 6), rest()]));
     let score = score(&library, &seen(&files)).unwrap();
-    let high = 3.0 + (2.0f64 / 1.125).log2();
-    let low = 6.0 + (1.0 + 6.0);
+    let high = whole(3, &[5, 5]);
+    let low = match order {
+        None => whole(6, &[0b001011, 0b001010]),
+        Some(_) => whole(6, &[0b110100, 0b010100]),
+    };
     let (found_high, found_low) = (field(&score, "t/high"), field(&score, "t/low"));
     assert_eq!(
         (found_high.what.as_str(), found_low.what.as_str()),
@@ -263,7 +273,7 @@ fn bits_are_paid(order: Option<Order>, files: [&[u8]; 2]) {
     close(found_low.bits, low);
     // Seven bits of the second byte are read by no field, in each file.
     assert_eq!((score.loose_bits, score.gaps.bytes), (14, 0));
-    let z = 8.0 + (129.0f64 / 1.5).log2();
+    let z = Bytes::new().take_all(b"zz");
     close(score.data_bits, score.length_bits + high + low + 14.0 + z);
     // Nine bits are explained in each file: two bytes and a quarter in all.
     assert_eq!(score.explained_bytes, 2);
@@ -292,8 +302,9 @@ fn a_file_kept_out_that_is_not_read_is_counted_and_is_no_error() {
     // Coded after them, by the coders as the files seen left them: the two
     // lengths, 1 seen once among two, z after x and y, and 3 that is new.
     let lengths = length_bits(4) + length_bits(3);
-    let numbers = (3.0f64 / (1.0 + 1.0 / 256.0)).log2() + (4.0f64.log2() + 8.0);
-    close(score.held.bits, lengths + numbers + 260.0f64.log2());
+    let numbers = whole(8, &[1, 2, 1, 3]) - whole(8, &[1, 2]);
+    let last = Bytes::new().take_all(b"xyz") - Bytes::new().take_all(b"xy");
+    close(score.held.bits, lengths + numbers + last);
     let mut null = Bytes::new();
     null.take_all(b"AB\x01xAB\x02y");
     close(
