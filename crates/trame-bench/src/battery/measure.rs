@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use trame_core::model::Library;
 use trame_score::{Files, Score};
-use trame_search::{Limits, Stopped};
+use trame_search::{Found, Limits, Node, Stopped};
 
 use super::labels::Part;
 
@@ -141,8 +141,7 @@ pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, String> {
 /// What a search found on files seen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Searched {
-    /// Its best candidate: the one that takes the fewest bits in all, the
-    /// first that was verified among those that take as few.
+    /// Its best candidate, as the search itself names it ([`best_of`]).
     pub best: Library,
     /// Whether the best candidate is the description that a search starts
     /// from: one field of bytes to the end of the file.
@@ -154,30 +153,46 @@ pub struct Searched {
     pub possible: u64,
 }
 
-/// Searches a description of files. Nothing else in the battery calls the
-/// search: a change of its interface is a change here.
-pub fn searched(seen: &[&[u8]], reach: &Reach) -> Result<Searched, String> {
-    let limits = Limits {
+/// The candidate that a search names its best: the first of those that it
+/// kept, which it puts in its own order. The battery ranks nothing: a
+/// search that ranks its candidates otherwise is measured on another
+/// candidate.
+pub fn best_of(found: &Found) -> Option<&Node> {
+    let best = found.kept.first()?;
+    found.nodes.iter().find(|node| node.id == best.id)
+}
+
+impl Searched {
+    /// What is measured of what a search found.
+    pub fn of(found: &Found) -> Result<Searched, String> {
+        let best = best_of(found).ok_or("the search names no best candidate")?;
+        Ok(Searched {
+            best: best.library.clone(),
+            is_null: best.id == 0,
+            stopped: match found.stopped {
+                Stopped::NothingLeft => "nothing left",
+                Stopped::Budget => "budget",
+                Stopped::Time => "time",
+            },
+            verified: found.ledger.verified,
+            possible: found.ledger.possible,
+        })
+    }
+}
+
+/// What a search of the battery is given, but for the files.
+pub fn limits(reach: &Reach) -> Limits {
+    Limits {
         budget: reach.budget,
         time: TIME_LIMIT,
         each: each(),
         threads: reach.threads,
-    };
-    let found = trame_search::search(seen, &[], &limits).map_err(|why| why.to_string())?;
-    let least = |one: &&trame_search::Node, other: &&trame_search::Node| {
-        one.sum.total_cmp(&other.sum).then(one.id.cmp(&other.id))
-    };
-    let best = found.nodes.iter().min_by(least);
-    let best = best.ok_or("the search gave no candidate")?;
-    Ok(Searched {
-        best: best.library.clone(),
-        is_null: best.id == 0,
-        stopped: match found.stopped {
-            Stopped::NothingLeft => "nothing left",
-            Stopped::Budget => "budget",
-            Stopped::Time => "time",
-        },
-        verified: found.ledger.verified,
-        possible: found.ledger.possible,
-    })
+    }
+}
+
+/// Searches a description of files. Nothing else in the battery calls the
+/// search: a change of its interface is a change here.
+pub fn searched(seen: &[&[u8]], reach: &Reach) -> Result<Searched, String> {
+    let found = trame_search::search(seen, &[], &limits(reach)).map_err(|why| why.to_string())?;
+    Searched::of(&found)
 }

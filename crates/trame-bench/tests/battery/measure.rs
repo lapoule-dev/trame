@@ -8,7 +8,9 @@ use std::process::{Command, Stdio};
 use trame_bench::battery::families::Family;
 use trame_bench::battery::format::parser;
 use trame_bench::battery::labels::Part;
-use trame_bench::battery::measure::{Boundaries, Reach, TIME_LIMIT, each, saved, searched};
+use trame_bench::battery::measure::{
+    Boundaries, Reach, Searched, TIME_LIMIT, best_of, each, limits, saved, searched,
+};
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
     self, Against, Asked, Document, Failed, Measured, Of, OfNone, Run, mean, means,
@@ -564,6 +566,45 @@ fn a_search_gives_its_best_candidate_and_says_what_stopped_it() {
     // The limit of a search that would not end is stated, and is long.
     assert!(TIME_LIMIT.as_secs() >= 600);
     assert_eq!(each(), trame_search::Limits::default().each);
+}
+
+#[test]
+fn the_best_candidate_is_the_one_that_the_search_names() {
+    let mut rng = Rng::new(5);
+    let files: Vec<Vec<u8>> = (0..6)
+        .map(|_| [&b"\x89same start\x00"[..], &rng.bytes(40)].concat())
+        .collect();
+    let seen: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let mut found = trame_search::search(&seen, &[], &limits(&reach(40))).unwrap();
+    // The search keeps its candidates in its own order, the best first.
+    let first = found.kept[0].id;
+    assert_eq!(best_of(&found).unwrap().id, first);
+    let named = Searched::of(&found).unwrap();
+    assert_eq!(named.best, found.nodes[first].library);
+    assert_eq!(named, searched(&seen, &reach(40)).unwrap());
+    // A search that ranks otherwise: the null comes first. The battery
+    // takes it, though another candidate takes fewer bits, and the
+    // measure moves with the ranking.
+    let null = found.kept.iter().position(|kept| kept.id == 0).unwrap();
+    assert_ne!(null, 0);
+    found.kept.swap(0, null);
+    let least = |one: &&trame_search::Node, other: &&trame_search::Node| {
+        one.sum.total_cmp(&other.sum).then(one.id.cmp(&other.id))
+    };
+    assert_ne!(found.nodes.iter().min_by(least).unwrap().id, 0);
+    let moved = Searched::of(&found).unwrap();
+    assert!(moved.is_null && !named.is_null);
+    assert_eq!(moved.best, trame_search::start());
+    let measure = |best: &trame_core::model::Library| {
+        run::measured(best, &parser(best).unwrap(), &seen, &seen, &[])
+    };
+    assert_ne!(measure(&moved.best), measure(&named.best));
+    // A search that keeps nothing names no best, and nothing is measured.
+    found.kept.clear();
+    assert_eq!(
+        Searched::of(&found).unwrap_err(),
+        "the search names no best candidate"
+    );
 }
 
 fn asked(seen: &[usize], jobs: usize, only: Option<&str>) -> Asked {
