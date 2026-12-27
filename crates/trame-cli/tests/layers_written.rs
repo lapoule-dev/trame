@@ -444,6 +444,26 @@ fn a_number_under_a_layer_is_written_under_it() {
 }
 
 #[test]
+fn what_follows_a_number_under_its_layer_stays() {
+    // The number is the first of the bytes that the layer holds, and
+    // nothing reads the others.
+    let library = library(
+        "{meta: {id: t, endian: le}, seq: [\
+         {id: a, size: 6, type: u2, -layers: [hex]}, \
+         {id: b, size: 4, type: u1, -layers: [hex], repeat: expr, repeat-expr: 2}]}",
+    );
+    let input = b"01020301020304".to_vec();
+    for (engine, parser) in engines(&library) {
+        let values = parser.data(&input).unwrap().unwrap().json;
+        assert_eq!(values, r#"{"a":513,"b":[1,3]}"#, "{engine}");
+        let written = set(&parser, &input, "a", "1027");
+        assert_eq!(written.bytes, b"03040301020304", "{engine}");
+        let written = set(&parser, &input, "b[0]", "9");
+        assert_eq!(written.bytes, b"01020309020304", "{engine}");
+    }
+}
+
+#[test]
 fn the_command_tells_a_layer_that_is_not_encoded_as_it_was() {
     let source = "{meta: {id: t, endian: le}, seq: [{id: n, type: u4}, \
          {id: a, size: n, type: p, -layers: [zlib]}, {id: z, type: u1}], \

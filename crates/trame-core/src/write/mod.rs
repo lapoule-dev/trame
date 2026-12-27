@@ -1656,6 +1656,11 @@ impl<'a> Writer<'a> {
             };
             let old = parsed.bytes(input, &span).unwrap_or_default();
             let of = &self.lowered.fields[of as usize];
+            // Others may follow a number, in a stream that it has for itself.
+            let old = match &of.reading {
+                Reading::Number(prim) => &old[..old.len().min(prim.size())],
+                _ => old,
+            };
             let (bytes, mask) = leaf::bytes(self.lowered, of, old, &edit.to).map_err(refused)?;
             let at = span.start..span.start + old.len() as u64;
             layout::put(parsed, &mut patches, at, (bytes, mask), *field);
