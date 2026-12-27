@@ -21,10 +21,12 @@
 //!      the addresses of the bytes it was decoded from (`read`);
 //!    - `fields`: for each number that a field has in the plan, the `path`
 //!      of the first one found, without the numbers of the elements
-//!      (`chunks[].len`), and its `reading`: what the lowering says it is,
-//!      a structure, a number of some type, text, bytes. A type that is
-//!      used in two places has the same fields in both. Numbers of one
-//!      type that follow one another are one field, a column.
+//!      (`chunks[].len`), its `paths`, that of every place where one was
+//!      found, and its `reading`: what the lowering says it is, a
+//!      structure, a number of some type, text, bytes. A type that is used
+//!      in two places has the same fields in both, and each has two paths.
+//!      Numbers of one type that follow one another are one field, a
+//!      column.
 //! 2. the fields, [`SPAN`] bytes each, in the order of a walk from the
 //!    root, the numbers little-endian: where it starts and where it ends,
 //!    eight bytes each, then its number in the plan and how many of the
@@ -35,12 +37,23 @@
 //! An address below `len` is in the file. Any other is in the stream that
 //! starts at or before it.
 
+//!
+//! # What follows
+//!
+//! [`follows`] gives, for one file, the values that can be left out of it:
+//! the writer works them out again from the rest ([`follows`](mod@follows)).
+
 #![forbid(unsafe_code)]
+
+pub mod follows;
 
 use std::collections::BTreeMap;
 
+pub use follows::follows;
+
 use serde_json::{Map, Value, json};
 use trame_cli::Parser;
+use trame_core::plan::Parsed;
 
 /// How many bytes a field takes in a record.
 pub const SPAN: usize = 24;
@@ -58,6 +71,39 @@ fn class(path: &str) -> String {
         rest = &rest[open + close + 1..];
     }
     out + rest
+}
+
+/// The path of each field that was found, without the numbers of the
+/// elements it is in.
+///
+/// The path of a field is asked once for each number that a field has in
+/// the plan, where the first is found: what it adds to the path of the field
+/// it is in is what any other of that number adds, wherever it is.
+fn paths(parser: &Parser, parsed: &Parsed) -> Vec<String> {
+    let mut adds: BTreeMap<u32, String> = BTreeMap::new();
+    // The fields that the one at hand is in: where each ends, and its path.
+    let mut around: Vec<(usize, String)> = Vec::new();
+    let mut all = Vec::with_capacity(parsed.spans.len());
+    for (index, span) in parsed.spans.iter().enumerate() {
+        while around.last().is_some_and(|(end, _)| *end <= index) {
+            around.pop();
+        }
+        let above = around.last().map_or("", |(_, path)| path.as_str());
+        let path = match adds.get(&span.field) {
+            Some(added) => format!("{above}{added}"),
+            None => {
+                let path = class(&parser.path_of(parsed, index));
+                let added = path.strip_prefix(above).unwrap_or(&path);
+                adds.insert(span.field, added.to_string());
+                path
+            }
+        };
+        if span.inside > 0 {
+            around.push((index + 1 + span.inside as usize, path.clone()));
+        }
+        all.push(path);
+    }
+    all
 }
 
 /// What the description finds in a file: see the [crate] documentation.
@@ -78,14 +124,17 @@ pub fn record(parser: &Parser, file: &str, input: &[u8]) -> Vec<u8> {
     if let Some(parsed) = &parsed {
         let mut fields = BTreeMap::new();
         let said = &parser.lowered().fields;
-        for (index, span) in parsed.spans.iter().enumerate() {
-            fields.entry(span.field).or_insert_with(|| {
+        for (index, path) in paths(parser, parsed).into_iter().enumerate() {
+            let span = &parsed.spans[index];
+            let told = fields.entry(span.field).or_insert_with(|| {
                 let reading = said.get(span.field as usize).map(|field| &field.reading);
-                json!({
-                    "path": class(&parser.path_of(parsed, index)),
-                    "reading": serde_json::to_value(reading).unwrap_or(Value::Null),
-                })
+                let reading = serde_json::to_value(reading).unwrap_or(Value::Null);
+                json!({"path": path, "paths": [], "reading": reading})
             });
+            let all = told["paths"].as_array_mut().expect("a list, just above");
+            if !all.iter().any(|one| *one == json!(path)) {
+                all.push(json!(path));
+            }
             body.extend(span.start.to_le_bytes());
             body.extend(span.end.to_le_bytes());
             body.extend(span.field.to_le_bytes());
@@ -153,6 +202,33 @@ mod tests {
 meta: {id: t, encoding: ASCII}
 seq: [{id: size, type: u1}, {id: name, type: str, size: size}]
 ";
+
+    const TWO_PLACES: &str = "
+meta: {id: t, encoding: ASCII}
+seq:
+  - {id: first, type: row}
+  - {id: count, type: u1}
+  - {id: rows, type: row, repeat: expr, repeat-expr: count}
+types:
+  row:
+    seq: [{id: size, type: u1}, {id: name, type: str, size: size}]
+";
+
+    #[test]
+    fn a_type_used_in_two_places_has_the_paths_of_both() {
+        let parser = parser(TWO_PLACES);
+        let input = b"\x01a\x02\x02bc\x01d";
+        let parsed = parser.fields(input).unwrap().unwrap();
+        // The path of each field is what the parser says of it.
+        let said = (0..parsed.spans.len()).map(|at| class(&parser.path_of(&parsed, at)));
+        assert_eq!(paths(&parser, &parsed), said.collect::<Vec<_>>());
+        let (head, _, _) = read(&record(&parser, "one", input));
+        let fields = head["fields"].as_object().unwrap();
+        let of = |path: &str| fields.values().find(|told| told["path"] == json!(path));
+        let size = of("first.size").expect("the size of the first row");
+        assert_eq!(size["paths"], json!(["first.size", "rows[].size"]));
+        assert_eq!(of("count").unwrap()["paths"], json!(["count"]));
+    }
 
     #[test]
     fn a_record_says_where_each_field_is() {
