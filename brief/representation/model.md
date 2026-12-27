@@ -91,7 +91,8 @@ has the hash it had. The lowering refuses each by a name of its own
 (`enrich/relation`, `enrich/checksum`, `enrich/opaque`,
 `enrich/text`, `enrich/layer`, `enrich/composite`): nothing of them
 was read then, which is step 4. Text and composites are read since
-(point 53); the four others are still refused by name. Readings:
+(point 53), relations and checksums since (point 120), layers and
+opaque regions since (point 127). Readings:
 - **Relations and checksums.** A relation stands on the field whose
   value follows from the structure. It says what is measured (the
   length of a region, the count of a repeated field, the offset of a

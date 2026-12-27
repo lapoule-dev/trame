@@ -45,8 +45,8 @@ The interface is the crate `trame-codec`: a codec is a number, bytes go in,
 a buffer of the caller comes out with a bound on what it may hold, and an
 error is a kind and a place. The first measure kept a proven crate for each
 codec (report of 2026-12-22 on the codecs; point 47). Both
-engines call it to decode the bytes of Kaitai's `process` (point 57); layers, which are step 4 of 11.1, are to be decoded the same
-way.
+engines call it to decode the bytes of Kaitai's `process` (point 57), and
+those of layers the same way (point 127).
 
 ## Point 47. Codecs (5.6)
 
@@ -146,3 +146,80 @@ Found on the way, and not changed:
 - at effort 0 with gzip, the room made first counts the wrapper of
   zlib and may not hold everything: no difference was seen on 114
   calls, a third of them gzip.
+
+## Point 127. Layers, unexplained bytes and joined streams, read (5.6, step 4 of 11.1, points 40 and 57)
+
+Both engines read a field that has layers, to any depth: each layer is
+undone by `trame-codec` into a stream, the outer one first, and what
+the field is reads the last. A layer covers all the bytes of its field;
+several members of gzip, frames of LZ4 or of Zstandard that follow one
+another are one stream (`decode_all`). What comes out is bounded as the
+bytes of a `process` are. Blocks of LZ4 and of Snappy are codecs too.
+
+- **A codec chosen by a value.** A layer may say its codec by a value
+  of the file, as `switch-on` chooses a type, with "no layer" as a case.
+  It is in the model, stored, hashed and checked.
+- **Bytes that nothing explains.** An opaque region is read as bytes by
+  both engines, shown as bytes in the data, and told on standard error:
+  one line for a file, one for each region with `--each`.
+- **A stream of several fields.** An instance may join the bytes that
+  each element of a list of its structure holds, and read them as one
+  stream: the compressed data of a PNG, cut over several chunks.
+- **In a description**, by keys that start with `-`, which a compiler
+  of Kaitai passes over: `-layers: [gzip]`,
+  `-layers: [{codec: base64, padding: false}]`,
+  `-layers: [{switch-on: codec, cases: {0: none, 1: snappy}}]`,
+  `-opaque: true`, `-join: {of, each, if}` or `-join: parts`.
+
+Shown by tests on bytes that the tests make or that the repository
+holds: a PNG read down to its pixels through chunks that are joined,
+base64 over gzip over a structure, blocks of Avro whose codec is a
+value of the metadata, pages under none, Snappy, gzip or Zstandard in
+one file, and the structures of `model::known`, by every engine and
+written back to the last byte. The gate of step 4 holds for reading.
+
+**Not done.** A value under a layer, or among bytes that are joined, is
+not written: changing one is refused, and a file is written back only
+with the bytes that it had. The three levels of 5.6 are in the model
+and in no engine. JSON and YAML as layers are refused by name
+(`enrich/layer that is json`). What the reading keeps for writing is
+the decoded bytes of each stream and the addresses of the encoded
+ones; it does not keep where members or frames were cut, which codec a
+value chose, or which element gave which byte of a joined stream.
+
+Refused by name in the lowering: a layer over bits, a layer on a field
+with no size, a join outside an instance, a join by an instance with
+no position or that names a stream, a join of what is no list of the
+same structure, of a list of as many as there are, or by more than the
+element.
+
+Readings of the worker, to confirm:
+
+1. bytes left after the stream of a layer make the file no match, with
+   the reason and the place, unless they are further members or frames;
+2. a `process` on the same field is undone before its layers; size,
+   terminator and padding are those of the bytes in the file;
+3. the settings of a layer are for writing and do not change what is
+   read; a codec written as a bare name is at the level frozen, one
+   with settings at the level exact;
+4. a codec chosen by a value with no case for it, and no `_`, is no
+   match;
+5. a key one letter away from one of ours is refused, and so is one of
+   ours where it is not read;
+6. an instance whose layers do not decode is left out and told, as any
+   instance is;
+7. a region of no byte is not told;
+8. a join goes on an instance only, with no `io`; its `pos` is among
+   the joined bytes, 0 when it is not given; `each` and `if` name only
+   the element (`_`); an element without these bytes leaves the
+   instance out, unless `if` says that it has none.
+
+The stored form of the model keeps its version line: what was added to
+it (a codec that is chosen, a join) changes the writing of no model
+that was stored before. The stored lowering is version 5 and the code
+of compiled units 21. To confirm: that a writing which only adds takes
+no new line.
+
+One break that no test sees: the count of a joined list set back to
+zero before its first element. No description was found that reads a
+list twice in one rule.
