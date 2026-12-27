@@ -10,11 +10,11 @@
 
 use std::cell::Cell;
 
-use trame_core::contents::contents;
+use trame_core::contents::{Item, contents};
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::{Attr, Constant, Library, Meaning, Param, Repeat, Text, Type, What, known};
 use trame_core::plan::{ByteSet, Error, run};
-use trame_core::write::{Made, Put, Writer};
+use trame_core::write::{Made, Put, Refused, Writer};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::model::{expr, literal, lowered, named, number, ty, user};
 use trame_testing::{grammars, settings, tag, values};
@@ -112,7 +112,7 @@ impl<'a> Both<'a> {
                         assert_eq!(read.as_bytes(), Some(&one[..]), "{}", shown());
                         Ok(())
                     }
-                    one => same(&self.text, one, read).map(|_| ()),
+                    one => same(&self.text, &as_read(one, read), read).map(|_| ()),
                 }
             }),
             data => same(made, data, read.root()).map(|_| ()),
@@ -120,6 +120,33 @@ impl<'a> Both<'a> {
         assert!(same.is_ok(), "{}: {same:?}", shown());
         Ok(())
     }
+}
+
+/// The fields of a structure that is drawn, in the order that they are read
+/// in, and with the one that is always the same: a file that is no text does
+/// not say of a text in it which these are.
+fn as_read(given: &Put, read: Item<'_>) -> Put {
+    let (Put::Map(fields), Some(read)) = (given, read.as_map()) else {
+        return given.clone();
+    };
+    let mut left = fields.clone();
+    if !left
+        .iter()
+        .all(|(name, _)| grammars::FIELDS.contains(&&name[..]))
+    {
+        return given.clone();
+    }
+    let mut all = Vec::new();
+    for (name, item) in read {
+        let name = name.as_str().expect("the name of a field");
+        match left.iter().position(|(is, _)| is == name) {
+            Some(place) => all.push(left.remove(place)),
+            None if name == grammars::KIND => all.push((name.into(), Put::from(item))),
+            None => {}
+        }
+    }
+    all.extend(left);
+    Put::Map(all)
 }
 
 /// Why the reader refuses a text that is written.
@@ -240,7 +267,7 @@ fn any_description_is_written_as_the_reference_does() {
             true => library,
             false => grammars::altered(c, &library),
         };
-        let some = library.roots[0].seq.iter().find(|attr| attr.id.is_some());
+        let some = grammars::some(&library);
         let is_many = some.is_some_and(|some| some.repeat.is_some());
         let has_names = some.is_some();
         let value = |c: &mut Choices| match has_names {
@@ -502,6 +529,56 @@ fn first_told(types: Vec<Type>, data: Put) -> String {
     String::from_utf8(made.unwrap()).unwrap()
 }
 
+/// A field takes all that its name has: a list is one value, but where the
+/// field is repeated.
+#[test]
+fn a_field_that_is_not_repeated_may_be_worth_a_list() {
+    let library = holding(known::json(), |value| {
+        vec![literal(">"), named("some", value)]
+    });
+    let lowered = lowered(&library);
+    let both = Both::new(&library, &lowered);
+    let list = |all: &[i64]| {
+        let all: Vec<Put> = all.iter().map(|one| Put::Int((*one).into())).collect();
+        Put::List(all.into())
+    };
+    let of = [
+        (Put::Int(1), ">1"),
+        (Put::Null, ">null"),
+        (list(&[]), ">[]"),
+        (list(&[1]), ">[1]"),
+        (list(&[1, 2]), ">[1,2]"),
+    ];
+    for (given, text) in of {
+        let made = both.made(&Put::Map(vec![("some".into(), given)]));
+        assert_eq!(made.unwrap(), text.as_bytes());
+    }
+    let none = both.made(&Put::Map(Vec::new()));
+    let (path, why) = ("some".into(), "it is not given".into());
+    assert_eq!(none, Err(format!("{:?}", Refused::Given { path, why })));
+
+    // A list with nothing in it is all taken by one that is repeated.
+    let mut library = library.clone();
+    let whole = &mut library.roots[0];
+    let value = whole.seq.pop().unwrap();
+    let many = Attr {
+        id: value.id.clone(),
+        ..many(Attr::new(user("word")))
+    };
+    whole.types = vec![
+        ty("word", vec![word()]),
+        ty("each", vec![many]),
+        ty("whole", vec![literal("..."), value]),
+    ];
+    whole.seq.push(choice(vec![
+        Attr::new(user("each")),
+        Attr::new(user("whole")),
+    ]));
+    let lowered = trame_testing::model::lowered(&library);
+    let made = Both::new(&library, &lowered).made(&Put::Map(vec![("some".into(), list(&[]))]));
+    assert_eq!(made.unwrap(), b">");
+}
+
 /// A name that starts as a document does and has the mark of a comment is
 /// written between quotes, here as where it is the whole file.
 #[test]
@@ -520,6 +597,145 @@ fn a_text_in_a_file_that_is_none_is_written_both_ways() {
     };
     assert_eq!(of("a").unwrap(), b"\x01a: []\n");
     assert_eq!(of("--- #").unwrap(), b"\x01'--- #': []\n");
+}
+
+/// A constant is what the description says, whether it has a name or not and
+/// whether it is given or not, in a text as in what is none. What is given for
+/// it and differs is refused, and so is what no field takes: by its name.
+#[test]
+fn a_constant_is_written_whether_it_is_given_or_not() {
+    let magic = || literal("#a\n");
+    let is_text = |first: Attr| {
+        let word = Attr {
+            id: Some("word".into()),
+            ..word()
+        };
+        Library::alone(ty("root", vec![first, word, literal("\n")]))
+    };
+    let is_none = |first: Attr| Library::alone(ty("root", vec![first, named("n", number("u1"))]));
+    let within = |of: Library| {
+        let inner = of.roots.into_iter().next().unwrap();
+        Library::alone(Type {
+            types: vec![inner],
+            ..ty("whole", vec![named("root", user("root"))])
+        })
+    };
+    let is = Attr {
+        means: Some(Meaning::Is(Constant::Bool(true))),
+        ..named("magic", choice(vec![literal("yes "), literal("no ")]).what)
+    };
+    let word = ("word", Put::Str("abc".into()));
+    let n = ("n", Put::Int(7));
+    let text = |is: &str| ("magic", Put::Str(is.into()));
+    let bytes = |is: &str| ("magic", Put::Bytes(is.into()));
+    let map = |all: &[&(&str, Put)]| {
+        let all = all.iter().map(|(name, is)| (name.to_string(), is.clone()));
+        Put::Map(all.collect())
+    };
+    let made = |library: Library, data: Put| {
+        let lowered = lowered(&library);
+        Both::new(&library, &lowered).made(&data)
+    };
+    let refused = |path: &str, why: &str| {
+        let (path, why) = (path.into(), why.into());
+        Err(format!("{:?}", Refused::Given { path, why }))
+    };
+    let with_name = || named("magic", magic().what);
+    let other = "it is always \"#a\\n\"";
+    let no_field = "the description has no such field";
+
+    let written = Ok(b"#a\nabc\n".to_vec());
+    assert_eq!(made(is_text(magic()), map(&[&word])), written);
+    assert_eq!(made(is_text(with_name()), map(&[&word])), written);
+    assert_eq!(
+        made(is_text(with_name()), map(&[&text("#a\n"), &word])),
+        written
+    );
+    let another = made(is_text(with_name()), map(&[&text("#b\n"), &word]));
+    assert_eq!(another, refused("magic", other));
+    let unnamed = made(is_text(magic()), map(&[&text("#a\n"), &word]));
+    assert_eq!(unnamed, refused("magic", no_field));
+
+    let written = Ok(b"#a\n\x07".to_vec());
+    assert_eq!(made(is_none(magic()), map(&[&n])), written);
+    assert_eq!(made(is_none(with_name()), map(&[&n])), written);
+    assert_eq!(
+        made(is_none(with_name()), map(&[&bytes("#a\n"), &n])),
+        written
+    );
+    let another = made(is_none(with_name()), map(&[&bytes("#b\n"), &n]));
+    assert_eq!(another, refused("magic", other));
+    let unnamed = made(is_none(magic()), map(&[&bytes("#a\n"), &n]));
+    assert_eq!(unnamed, refused("magic", no_field));
+
+    // That there are none is a value like another, in both.
+    let none = |name| (name, Put::List(Vec::new().into()));
+    let (of, no_word) = (["foo", "magic", "word"], "it is not given");
+    for (name, why) in of.into_iter().zip([no_field, other, NO_WAY]) {
+        let given = match name {
+            "word" => map(&[&none(name)]),
+            name => map(&[&none(name), &word]),
+        };
+        assert_eq!(made(is_text(with_name()), given), refused(name, why));
+    }
+    let nothing = made(is_text(with_name()), map(&[]));
+    assert_eq!(nothing, refused("word", no_word));
+    for (name, why) in [("foo", no_field), ("magic", other)] {
+        let given = map(&[&none(name), &n]);
+        assert_eq!(made(is_none(with_name()), given), refused(name, why));
+    }
+
+    // What a field is worth may be always the same too.
+    let written = Ok(b"no abc\n".to_vec());
+    assert_eq!(made(is_text(is.clone()), map(&[&word])), written);
+    let truth = |is| ("magic", Put::Bool(is));
+    assert_eq!(
+        made(is_text(is.clone()), map(&[&truth(true), &word])),
+        written
+    );
+    let another = made(is_text(is), map(&[&truth(false), &word]));
+    assert_eq!(another, refused("magic", "it is always true"));
+
+    // The names that lead there are told, in both.
+    let root = |all: &[&(&str, Put)]| map(&[&("root", map(all))]);
+    let another = made(within(is_text(with_name())), root(&[&text("#b\n"), &word]));
+    assert_eq!(another, refused("root.magic", other));
+    let another = made(within(is_none(with_name())), root(&[&bytes("#b\n"), &n]));
+    assert_eq!(another, refused("root.magic", other));
+    let nothing = made(within(is_text(with_name())), root(&[&text("#a\n")]));
+    assert_eq!(nothing, refused("root.word", "it is not given"));
+}
+
+/// The constant that is given is the one of the alternative that is taken.
+#[test]
+fn a_constant_that_is_given_says_the_alternative() {
+    let word = || Attr {
+        id: Some("word".into()),
+        ..word()
+    };
+    let one = |id: &str, is: &str, mark: &str| {
+        let kind = named("kind", literal(is).what);
+        ty(id, vec![kind, literal(mark), word()])
+    };
+    // The last one has none, and is longer than the others.
+    let none = ty("none", vec![literal("..."), word()]);
+    let all = ["one", "two", "none"].map(|id| Attr::new(user(id)));
+    let library = Library::alone(Type {
+        types: vec![one("one", "a", ":"), one("two", "b", "="), none],
+        ..ty("root", vec![choice(all.into())])
+    });
+    let lowered = lowered(&library);
+    let both = Both::new(&library, &lowered);
+    let made = |kind: Option<&str>| {
+        let kind = kind.map(|kind| ("kind".into(), Put::Str(kind.into())));
+        let word = ("word".into(), Put::Str("xyz".into()));
+        both.made(&Put::Map(kind.into_iter().chain([word]).collect()))
+    };
+    assert_eq!(made(Some("a")), Ok(b"a:xyz".to_vec()));
+    assert_eq!(made(Some("b")), Ok(b"b=xyz".to_vec()));
+    assert_eq!(made(None), Ok(b"a:xyz".to_vec()));
+    let neither = made(Some("c")).unwrap_err();
+    assert!(neither.contains("kind"), "{neither}");
 }
 
 /// A map is written the same whatever it is in: from some depth on, the

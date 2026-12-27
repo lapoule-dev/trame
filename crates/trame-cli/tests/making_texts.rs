@@ -9,7 +9,7 @@ use trame_core::model::{Attr, Library, Text, What, known};
 use trame_core::plan::{ByteSet, run};
 use trame_core::write::Writer;
 use trame_testing::drawn::drawn;
-use trame_testing::model::{literal, named, ty, user};
+use trame_testing::model::{literal, named, number, ty, user};
 use trame_testing::settings;
 use trame_testing::tables::table;
 use trame_testing::texts;
@@ -150,12 +150,12 @@ fn lines_are_written() {
         {lines: []} => ``
         {lines: [{line: a}]} => `a\n`
         {lines: [{line: a}, {line: ""}, {line: "b c"}]} => `a\n\nb c\n`
-        {lines: [{line: "a\nb"}]} => the description has no way to write it
-        {lines: [{line: é}]} => the description has no way to write it
-        {lines: [{line: 1}]} => the description has no way to write it
-        {lines: [{line: a, other: b}]} => the description has no way to write it
-        {lines: [{}]} => the description has no way to write it
-        {lines: a} => the description has no way to write it
+        {lines: [{line: "a\nb"}]} => lines[0].line: the description has no way to write it
+        {lines: [{line: é}]} => lines[0].line: the description has no way to write it
+        {lines: [{line: 1}]} => lines[0].line: the description has no way to write it
+        {lines: [{line: a, other: b}]} => lines[0].other: the description has no such field
+        {lines: [{}]} => lines[0].line: it is not given
+        {lines: a} => lines[0]: the description has no way to write it
         {} => lines: nothing is given, and 0 elements follows from the rest
         [a] => its fields are given by their names
         "#,
@@ -176,6 +176,7 @@ fn the_first_value_that_differs_is_told_by_its_path() {
         {a: [1, 2]} => {"a":[1]} => a: 2 elements, is 1 elements
         {a: 1, b: {}} => {"a":1,"b":{"c":0}} => b.c: nothing, is 0
         {a: 1, b: 2} => {"a":1} => b: 2, is nothing
+        {a: 1, b: 2} => {"b":2,"a":1} => a: 1, is nothing
         [{a: x}, {a: y}] => [{"a":"x"},{"b":"y"}] => [1].a: y, is nothing
     "#;
     table(lines, |cells| {
@@ -193,8 +194,6 @@ fn the_first_value_that_differs_is_told_by_its_path() {
     });
 }
 
-/// A text is the same to the last byte with what its values do not say, and
-/// another that is worth the same without.
 /// A word with no `;` after it is written as it is. What did not do in one
 /// alternative, where a `;` comes, may do in the next one.
 #[test]
@@ -225,6 +224,61 @@ fn what_was_wrong_in_an_alternative_is_tried_again_in_another() {
     );
 }
 
+/// A constant is what the description says, whether it has a name or not and
+/// whether it is given or not. Another is refused by its name. This is the
+/// same of a text and of what is none, whoever writes it.
+#[test]
+fn a_constant_is_written_whether_it_is_given_or_not() {
+    let letters = What::Text(Text::Run {
+        set: ByteSet::span(b'a', b'z'),
+        min: 1,
+        max: None,
+    });
+    let of = |first: Attr| {
+        let text = vec![first.clone(), named("w", letters.clone()), literal("\n")];
+        let none = vec![first, named("w", number("u1"))];
+        [text, none].map(|seq| Library::alone(ty("t", seq)))
+    };
+    let [text, none] = of(named("m", literal("#a\n").what));
+    let [text_unnamed, none_unnamed] = of(literal("#a\n"));
+    let of = [
+        ("text", text),
+        ("text, no name", text_unnamed),
+        ("none", none),
+        ("none, no name", none_unnamed),
+    ];
+    let engines = [Engine::Reference, Engine::Compiled];
+    let of = of.map(|(of, library)| {
+        let parsers = engines.map(|engine| Parser::new(&library, engine).unwrap());
+        (of, parsers)
+    });
+    table(
+        r##"
+        text => {w: ab} => `#a\nab\n`
+        => {m: "#a\n", w: ab} => `#a\nab\n`
+        => {w: ab, m: "#a\n"} => `#a\nab\n`
+        => {m: "#b\n", w: ab} => m: it is always "#a\n"
+        => {m: "#a\n"} => w: it is not given
+        text, no name => {w: ab} => `#a\nab\n`
+        => {m: "#a\n", w: ab} => m: the description has no such field
+        none => {w: 97} => `#a\na`
+        => {m: 23610a, w: 97} => `#a\na`
+        => {w: 97, m: 23610a} => `#a\na`
+        => {m: 23620a, w: 97} => m: it is always "#a\n"
+        none, no name => {w: 97} => `#a\na`
+        => {m: 23610a, w: 97} => m: the description has no such field
+        "##,
+        |cells| {
+            let (_, parsers) = of.iter().find(|(name, _)| *name == cells[0]).unwrap();
+            let [one, other] = parsers.each_ref().map(|parser| made(parser, cells[1]));
+            assert_eq!(one, other, "{cells:?}");
+            one
+        },
+    );
+}
+
+/// A text is the same to the last byte with what its values do not say, and
+/// another that is worth the same without.
 #[test]
 fn a_text_that_is_read_is_written_again() {
     let of = [

@@ -157,6 +157,17 @@ pub(super) fn undecoded_in(value: &Put) -> Option<Cow<'_, [u8]>> {
     bytes_in(part(value, "bytes")?)
 }
 
+/// Why bytes that are always these are no others.
+pub(super) fn always(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => format!("it is always {text:?}"),
+        Err(_) => {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("it is always {hex}")
+        }
+    }
+}
+
 /// A value as bytes.
 pub(super) fn as_bytes(value: &Put) -> Option<Vec<u8>> {
     bytes_in(value).map(Cow::into_owned)

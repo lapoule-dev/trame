@@ -372,8 +372,8 @@ pub struct Made {
     /// The values that are not what their relation says, for an array which of
     /// its numbers, with what each is and should be.
     unheld: Vec<(At, Option<usize>, (String, String))>,
-    /// Whether it is a text: no field is said of it.
-    is_text: bool,
+    /// Of a text, of which no field is said: those of its description.
+    text: Option<Arc<text::Fields>>,
     /// Whether its bytes are those that its values make, and no others were
     /// put in them.
     is_whole: bool,
@@ -423,8 +423,8 @@ impl Made {
     /// was made from: the first that is not. Those that follow from others
     /// and are not what was given are told apart.
     pub fn same(&self, data: &Put, read: Item<'_>) -> Result<Vec<Other>, Box<Other>> {
-        if self.is_text {
-            return text::other(data, read).map_or(Ok(Vec::new()), Err);
+        if let Some(fields) = &self.text {
+            return text::other(data, read, fields).map_or(Ok(Vec::new()), Err);
         }
         let given = given::Given::new(data).expect("values that a file was made from");
         let mut same = same::Same {
@@ -972,7 +972,7 @@ impl<'a> Writer<'a> {
                 dropped: Vec::new(),
                 follow: HashSet::new(),
                 unheld: Vec::new(),
-                is_text: true,
+                text: Some(Arc::clone(types.fields())),
                 is_whole: true,
                 room: make::ROOM,
             });
@@ -1024,7 +1024,7 @@ impl<'a> Writer<'a> {
                 true => unheld,
                 false => Vec::new(),
             },
-            is_text: false,
+            text: None,
             is_whole: true,
             room: made.room,
         })

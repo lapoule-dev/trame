@@ -725,17 +725,32 @@ impl Writer<'_, '_> {
         };
         let mut count = 0;
         while is_repeated || count == 0 {
-            let next = place.and_then(|place| {
-                let done = self.named.last_mut()?.get_mut(place)?;
-                let next = worth::next_of(&items[place].1, *done)?;
-                *done += 1;
-                Some(next)
-            });
-            let Some(next) = next else {
-                break;
+            let mut next = None;
+            if let (Some(place), Some(named)) = (place, self.named.last_mut()) {
+                let (value, done) = (&items[place].1, &mut named[place]);
+                next = worth::next_of(value, *done, is_repeated);
+                let taken = match next {
+                    Some((_, taken)) => taken,
+                    // That there are none is taken too.
+                    None => worth::taken_of(value).saturating_sub(*done),
+                };
+                *done += taken;
+                values.done += taken;
+            }
+            let next = match (next, &piece.what, piece.means) {
+                // A constant is what it is, whether it is given or not.
+                (None | Some((Put::Null, _)), What::Lit(bytes), None) if !is_repeated => {
+                    self.go(self.program.costs.own[id], scope, 0)?;
+                    return self.put(bytes);
+                }
+                (None | Some((Put::Null, _)), _, Some(Meaning::Is(_))) if !is_repeated => {
+                    return Err(Stop::Unsure);
+                }
+                (Some((next, _)), ..) => next,
+                (None, ..) if is_repeated => break,
+                (None, ..) => return Err(Stop::No),
             };
             count += 1;
-            values.done += 1;
             let long = Is::of(next).text().map_or(0, |text| text.len());
             self.go(self.program.costs.own[id], scope, 0)?;
             self.spend(self.program.costs.each[id].saturating_mul(long as u64))?;
