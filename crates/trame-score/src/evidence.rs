@@ -154,9 +154,13 @@
 //!   `files` the files that have one: the support. `view_bits` is what one
 //!   place gives.
 //! - `stated_bits`: what saying it costs, the bytes being cut the same
-//!   way. For a `valid`, the bits that the description is longer by than
-//!   the weaker one: the count is not a sum there, since the values of an
-//!   enum are paid once something names them, so the difference is taken.
+//!   way, **when it is said alone**. For a `valid`, the bits that the count
+//!   of a description gives to it with all that it names: the values of an
+//!   enum, or what a name after a dot is, are in it whole, whether or not
+//!   something else names them too. In the count of the description they
+//!   are paid once, by the first that names them; were they left out here
+//!   for that, two fields that name one enum would each be ahead of what
+//!   they say, by values that neither pays.
 //!   For a constant, 8 bits a byte: the weaker description reads bytes of
 //!   the same size, and the count gives the size of bytes more bits than
 //!   the length of a constant, which is not something that the constant
@@ -201,8 +205,12 @@
 //! description, less those of the numbers that size what follows them
 //! ([`fit`](crate::fit)), when no two say the same thing. The statements do
 //! not add up to its bits: a description also pays to cut the bytes into
-//! fields. The evidence of the whole is so that of its constructions, more
-//! what the sizes determine, less the bits that say none of them.
+//! fields, and pays once what several of them share, which each of them
+//! states here. With `which_bits` taken once, the evidence of the whole is
+//! so the sum of those of its constructions, more what the sizes determine
+//! and what is stated more than once, less the bits that say none of them.
+//! The sum of the entries is never a figure of the whole: that is its own
+//! entry.
 
 use std::collections::HashMap;
 
@@ -214,8 +222,8 @@ use trame_core::model::hash::Hashes;
 use trame_core::model::tree::Tree;
 use trame_core::model::{Attr, Extent, InstanceBody, Library, Size, Text, What};
 
-use crate::description_bits;
-use crate::rules::{Pay, Said, Says, Stated, Unscored, no};
+use crate::description::valid_bits;
+use crate::rules::{Pay, Said, Says, Stated, Unscored};
 
 /// One thing that a description says of the bytes of a field, and what
 /// the files seen show for it: see the module.
@@ -289,16 +297,12 @@ pub(crate) fn places(
     if said.stated.is_empty() {
         return Ok(Vec::new());
     }
-    let tree = Tree::new(library);
-    let described = description_bits(library);
-    let place = |(path, stated): &(String, Stated)| {
+    let fields = said.stated.iter().map(|(_, one)| (one.ty, one.attr));
+    let valid = valid_bits(library, &fields.collect::<Vec<_>>());
+    let place = |((path, stated), valid): (&(String, Stated), f64)| {
         let stated_bits = match (stated.says, &stated.attr.what) {
             (Says::Contents, What::Magic(bytes)) => 8.0 * bytes.len() as f64,
-            _ => {
-                let weaker = weaker(library, &tree, stated);
-                let weaker = weaker.ok_or_else(|| no("a field that is not found again", path))?;
-                described - description_bits(&weaker)
-            }
+            _ => valid,
         };
         Ok(Place {
             path: path.clone(),
@@ -307,7 +311,7 @@ pub(crate) fn places(
             stated_bits,
         })
     };
-    let places = said.stated.iter().map(place);
+    let places = said.stated.iter().zip(valid).map(place);
     // What the plan has no field for, as a piece of text without a name, is
     // seen in the evidence of the whole description only.
     let shown = |place: &Result<Place, Unscored>| match place {

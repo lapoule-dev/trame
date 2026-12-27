@@ -354,9 +354,9 @@ fn the_constructions_add_up_to_what_is_determined_and_not_to_the_description() {
 }
 
 #[test]
-fn what_two_statements_share_is_in_neither() {
-    // Two numbers that have to be values of one enum: the values of the
-    // enum are paid once, as soon as one `valid` is `in-enum`.
+fn what_two_statements_share_is_in_each() {
+    // Two numbers that have to be values of one enum: the description pays
+    // the values of the enum once, as soon as one `valid` is `in-enum`.
     let source = |first: &str, second: &str| {
         format!(
             "meta: {{id: t}}\nseq:\n  - {{id: a, type: u1, enum: kind{first}}}\n  - {{id: b, type: u1, enum: kind{second}}}\nenums:\n  kind:\n    1: one\n    2: two\n    3: three\n    4: four\n"
@@ -371,11 +371,6 @@ fn what_two_statements_share_is_in_neither() {
     let (a, b) = (said(&score, "t/a", "valid"), said(&score, "t/b", "valid"));
     // Each says that its number is one of four: six bits a view.
     assert_eq!((a.view_bits, b.view_bits), (6.0, 6.0));
-    // Without one, the other still pays the values: each states the six
-    // things of its `valid`, and that the enum is the one that the other
-    // names and not a new one, and no value.
-    close(a.stated_bits, 7.0);
-    close(b.stated_bits, 7.0);
     // The values are in the description of both, and in that of one alone.
     let values = description_bits(&one) - description_bits(&neither) - 6.0;
     assert!(values > 10.0, "{values}");
@@ -383,9 +378,48 @@ fn what_two_statements_share_is_in_neither() {
         description_bits(&both) - description_bits(&neither),
         13.0 + values,
     );
-    // Alone, a `valid` states them.
+    // Each states the six things of its `valid` and the values, as it does
+    // alone: neither is ahead because the other one pays.
     let alone = scored(&one, &files);
-    close(said(&alone, "t/a", "valid").stated_bits, 6.0 + values);
+    for one in [a, b, said(&alone, "t/a", "valid")] {
+        close(one.stated_bits, 6.0 + values);
+    }
+}
+
+/// An enum made of the values that a field has in the files is no evidence
+/// for the field, though another one names the enum too, that may never be
+/// read.
+#[test]
+fn an_enum_made_from_the_files_is_paid_by_each_that_names_it() {
+    let mut state = 7u64;
+    let mut byte = || {
+        state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        (state >> 56) as u8
+    };
+    let files: Vec<Vec<u8>> = (0..100).map(|_| (0..4).map(|_| byte()).collect()).collect();
+    let mut values: Vec<u16> = files
+        .iter()
+        .map(|file| u16::from_le_bytes([file[0], file[1]]))
+        .collect();
+    values.sort_unstable();
+    values.dedup();
+    let values: Vec<String> = values
+        .iter()
+        .map(|value| format!("{value}: v{value}"))
+        .collect();
+    let values = values.join(", ");
+    for other in [
+        "",
+        "  - {id: c, type: u2le, enum: e, valid: {in-enum: true}, if: _io.size == 0}\n",
+    ] {
+        let described = library(&format!(
+            "meta: {{id: t}}\nseq:\n  - {{id: a, type: u2le, enum: e, valid: {{in-enum: true}}}}\n  - {{id: b, type: u2le}}\n{other}enums:\n  e: {{{values}}}\n"
+        ));
+        let score = scored(&described, &files);
+        let a = said(&score, "t/a", "valid");
+        assert!(a.determined_bits > 900.0, "{a:?}");
+        assert!(a.evidence_bits < -1000.0, "{a:?}");
+    }
 }
 
 #[test]

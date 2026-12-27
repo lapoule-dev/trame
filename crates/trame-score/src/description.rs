@@ -91,7 +91,7 @@
 //! description that holds one has no score, and its bits are worth
 //! nothing.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 
 use trame_core::expr::{BinOp, Expr, UnOp};
@@ -182,41 +182,8 @@ fn tell(library: &Library, to: &mut dyn FnMut(Told)) {
         return;
     };
     let nodes = tree.nodes();
-    let mut counted = Deps::of(&tree).reachable(first);
-    counted.retain(|&ty| ty != first);
-    counted.insert(0, first);
-    // The fields, instances and parameters of all the types, by their
-    // names, and the type parameters.
-    let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
-    let (mut all, mut type_params) = (0, Vec::new());
-    for &ty in &counted {
-        for name in names(nodes[ty].ty) {
-            if let Some(name) = name {
-                members.entry(name).or_default().push(all);
-            }
-            all += 1;
-        }
-        let params = nodes[ty].ty.type_params.iter();
-        type_params.extend(params.map(|name| (ty, name.as_str())));
-    }
-    let places = counted.iter().enumerate();
-    let mut teller = Teller {
-        places: places.map(|(place, &ty)| (ty, place)).collect(),
-        tree: &tree,
-        hashes: OnceCell::new(),
-        members,
-        all,
-        type_params,
-        to,
-        ty: first,
-        names: HashMap::new(),
-        enums: Vec::new(),
-        after_dots: HashMap::new(),
-        encodings: Vec::new(),
-        choices: HashSet::new(),
-        takes: Takes::default(),
-        rooted: false,
-    };
+    let counted = counted(&tree, first);
+    let mut teller = Teller::new(&tree, &counted, to);
     // One type at least.
     teller.whole(counted.len() as u128 - 1);
     for &ty in &counted {
@@ -229,6 +196,41 @@ fn tell(library: &Library, to: &mut dyn FnMut(Told)) {
     for &ty in &counted {
         teller.of(ty);
     }
+}
+
+/// The types that count: the first, then those that it reaches.
+fn counted(tree: &Tree, first: usize) -> Vec<usize> {
+    let mut counted = Deps::of(tree).reachable(first);
+    counted.retain(|&ty| ty != first);
+    counted.insert(0, first);
+    counted
+}
+
+/// The bits that the `valid` of each of these fields takes when it is told
+/// alone: what it shares with the rest of the description, as an enum that
+/// others name, is told again. Each field is given with the type that holds
+/// it, as the tree numbers it.
+pub(crate) fn valid_bits(library: &Library, fields: &[(usize, &Attr)]) -> Vec<f64> {
+    let tree = Tree::new(library);
+    let Some(&first) = tree.roots().first() else {
+        return vec![0.0; fields.len()];
+    };
+    let counted = counted(&tree, first);
+    let bits = Cell::new(0.0);
+    let mut add = |told: Told| bits.set(bits.get() + told.bits());
+    let mut teller = Teller::new(&tree, &counted, &mut add);
+    let mut each = Vec::with_capacity(fields.len());
+    for &(ty, attr) in fields {
+        teller.forget();
+        teller.stand_in(ty);
+        teller.rooted = ty == first;
+        bits.set(0.0);
+        if let Some(valid) = &attr.valid {
+            teller.valid(valid, attr);
+        }
+        each.push(bits.get());
+    }
+    each
 }
 
 /// The names of the fields of a type, of its instances and of its
@@ -277,7 +279,51 @@ struct Teller<'t, 'a> {
     rooted: bool,
 }
 
-impl<'a> Teller<'_, 'a> {
+impl<'t, 'a> Teller<'t, 'a> {
+    fn new(tree: &'t Tree<'a>, counted: &[usize], to: &'t mut dyn FnMut(Told)) -> Teller<'t, 'a> {
+        let nodes = tree.nodes();
+        // The fields, instances and parameters of all the types, by their
+        // names, and the type parameters.
+        let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
+        let (mut all, mut type_params) = (0, Vec::new());
+        for &ty in counted {
+            for name in names(nodes[ty].ty) {
+                if let Some(name) = name {
+                    members.entry(name).or_default().push(all);
+                }
+                all += 1;
+            }
+            let params = nodes[ty].ty.type_params.iter();
+            type_params.extend(params.map(|name| (ty, name.as_str())));
+        }
+        let places = counted.iter().enumerate();
+        Teller {
+            places: places.map(|(place, &ty)| (ty, place)).collect(),
+            tree,
+            hashes: OnceCell::new(),
+            members,
+            all,
+            type_params,
+            to,
+            ty: tree.roots()[0],
+            names: HashMap::new(),
+            enums: Vec::new(),
+            after_dots: HashMap::new(),
+            encodings: Vec::new(),
+            choices: HashSet::new(),
+            takes: Takes::default(),
+            rooted: false,
+        }
+    }
+
+    /// Nothing was told yet.
+    fn forget(&mut self) {
+        self.enums.clear();
+        self.after_dots.clear();
+        self.encodings.clear();
+        self.choices.clear();
+    }
+
     fn one(&mut self, which: usize, of: usize) {
         (self.to)(Told::One { which, of });
     }
