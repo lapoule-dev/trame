@@ -14,9 +14,14 @@
 //! the 64 bits that the engine counts in, seen or not.
 //!
 //! It holds in every view seen, and a relation needs something that
-//! varies: a number that takes one value is the size of nothing. Nothing
-//! here knows a format: the move looks at the fields that the moves before
-//! it made, whatever they are.
+//! varies: a number that takes one value is the size of nothing. And it has
+//! to be shown (`shows`): a small number is followed by as many bytes as it
+//! says wherever it stands, and where those bytes are like the ones after
+//! them, or are told apart as well by a cut at one place for all, nothing
+//! says that they go together. The gate asks that of every size
+//! ([`Proposed::withheld`](crate::Proposed::withheld)). Nothing here knows
+//! a format: the move looks at the fields that the moves before it made,
+//! whatever they are.
 
 use trame_core::expr::{BinOp, Expr};
 use trame_score::code::Whole;
@@ -34,6 +39,11 @@ pub const TIMES: [u64; 4] = [1, 2, 4, 8];
 /// that cost least. [`Reached`] counts, as `sized`, the leaves that more
 /// sizes held for.
 pub const SIZED_AT_ONCE: usize = 4;
+
+/// How many cuts at one place for all views a size is held against: at so
+/// many of the lengths that it gives, evenly among them in their order, the
+/// least and the greatest being two of them.
+const CUTS: usize = 16;
 
 pub(crate) const SIZED: Bound = Bound {
     name: "sized_at_once",
@@ -116,6 +126,50 @@ fn determines(seen: &Seen, before: &Before, (times, less): (u64, u64)) -> f64 {
     bits.sum::<f64>() - lost
 }
 
+/// What the views show of the relation between the number and how many
+/// bytes are apart, in bits, against the best that is said without it. Two
+/// things show it, and they add up:
+///
+/// - the values. Without the relation they are between the least and the
+///   greatest seen, in any view alike. With it they are also those that
+///   fit in the view: `log2` of how many the first allows over how many
+///   both do, for each view. It is nothing when every value fits in every
+///   view: that a number is small does not show that it is a size;
+/// - the bytes: what they cost cut where the number says, less than cut at
+///   one place for all views, whichever of the lengths that the number
+///   gives is best. It is nothing or less when they are alike on both
+///   sides.
+fn shows(seen: &Seen, values: &[u64], lens: &[usize], (times, less): (u64, u64), cut: f64) -> f64 {
+    let (Some(least), Some(most)) = (values.iter().min(), values.iter().max()) else {
+        return 0.0;
+    };
+    let free = ((most - least) as f64 + 1.0).log2();
+    let fit = |view: &View| {
+        let from = less.div_ceil(times).max(*least);
+        let to = ((view.bytes.len() as u64 + less) / times).min(*most);
+        free - ((to.saturating_sub(from)) as f64 + 1.0).log2()
+    };
+    let by_values: f64 = seen.leaf.views.iter().map(fit).sum();
+    let mut places = lens.to_vec();
+    places.sort_unstable();
+    places.dedup();
+    let last = places.len() - 1;
+    let evenly = (0..CUTS).map(|at| places[at * last / (CUTS - 1)]);
+    let at_one_place = evenly.map(|place| {
+        let counts = firsts(seen, &vec![place; lens.len()]);
+        counts.bits() + seen.bits_without(&counts)
+    });
+    let mut best = f64::INFINITY;
+    for bits in at_one_place {
+        best = best.min(bits);
+        // It shows nothing: the other cuts can only show less.
+        if by_values + best <= cut {
+            break;
+        }
+    }
+    by_values + best - cut
+}
+
 /// The first `a * N + b` bytes of the leaf, as a leaf of their own: the
 /// sizes that cost least, [`SIZED_AT_ONCE`] at most.
 fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
@@ -167,6 +221,7 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                     continue;
                 }
                 let counts = firsts(seen, &lens);
+                let cut = counts.bits() + seen.bits_without(&counts);
                 let name = Expr::Name(before.name.clone());
                 let size = match times {
                     1 => name,
@@ -180,6 +235,7 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                 drafts.push(Draft {
                     determines: determines(seen, before, (times, less)),
                     claims: Some(Says::There),
+                    shown: Some(shows(seen, &number.values, &lens, (times, less), cut)),
                     ..Draft::new(
                         format!(
                             "its first {} bytes apart{}",
@@ -190,7 +246,7 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                             size,
                             number: number.change(),
                         },
-                        counts.bits() + seen.bits_without(&counts) + number.more,
+                        cut + number.more,
                     )
                 });
             }

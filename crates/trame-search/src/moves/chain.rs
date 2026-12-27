@@ -420,12 +420,13 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                 }
                 let known = places.take().filter(|(of, _)| *of == length);
                 let known = known.unwrap_or_else(|| (length, Places::of(views, length)));
-                let shown = surprise(seen, &chain, &walks, &known.1);
+                let surprise = surprise(seen, &chain, &walks, &known.1);
                 places = Some(known);
+                let determines = determines(seen, &chain, &walks);
                 drafts.push(Draft {
-                    determines: determines(seen, &chain, &walks),
+                    determines,
                     claims: Some(Says::Always),
-                    shown: Some(shown),
+                    shown: Some(surprise.min(determines)),
                     at: usize::from(from > 0),
                     ..Draft::new(
                         words(from, &chain),

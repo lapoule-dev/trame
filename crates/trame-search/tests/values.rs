@@ -525,17 +525,16 @@ fn a_claim_of_a_number_that_sizes_a_part_counts_what_it_adds() {
         let words = "null/f1: its first f0 - 2 bytes apart";
         moves.find(|one| one.words == words).expect("a part")
     };
-    let few = files(4);
+    let (few, many) = (files(4), files(60));
     let determined = |one: Option<Proposal>| {
         let claim = one.and_then(|one| one.claim);
         claim.map(|claim| claim.determined_bits_a_file)
     };
     assert_eq!(determined(whole(&library, &few)), Some(16.0));
-    let part = sizes(&few).library;
+    let part = sizes(&many).library;
     assert_eq!(determined(whole(&part, &few)), None);
     assert_eq!(withheld(&part, &few, Kind::Whole), 1);
-    let many = files(60);
-    let added = determined(whole(&sizes(&many).library, &many)).expect("the size");
+    let added = determined(whole(&part, &many)).expect("the size");
     assert!(added > 5.0 && added < 6.5, "{added}");
 }
 
