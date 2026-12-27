@@ -6,7 +6,9 @@ mod common;
 
 use common::{ONE, Random, holds, proposed, record, slices};
 use trame_core::expr::Expr;
-use trame_core::model::{Attr, Extent, Instance, InstanceBody, Library, Number, Size, Type, What};
+use trame_core::model::{
+    Attr, Extent, Instance, InstanceBody, Library, Number, Size, Switch, Type, What,
+};
 use trame_core::prim::Prim;
 use trame_search::moves::{Kind, Proposal, proposals};
 use trame_search::views::{Sums, fields, leaves};
@@ -432,4 +434,99 @@ fn a_change_that_the_shapes_refuse_is_counted_apart_and_is_no_move() {
         *drafts.entry(*kind).or_default() += count;
     }
     assert_eq!(refused.refused, drafts);
+}
+
+/// A description of a number of one byte, one byte, then bytes to the end.
+/// The byte is read by the number when `read_by` says so: a structure of
+/// its own when the number is 7, plain bytes otherwise.
+fn a_byte_after_a_number(read_by: bool) -> Library {
+    let sized = |size: Size| Attr {
+        extent: Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }),
+        ..Attr::new(What::Bytes)
+    };
+    let named = |id: &str, attr: Attr| Attr {
+        id: Some(id.into()),
+        ..attr
+    };
+    let number = Attr::new(What::Number(Number::Exact(Prim::from_name("u1").unwrap())));
+    let mut byte = sized(Size::Bytes(Expr::Int(1)));
+    let mut types = Vec::new();
+    if read_by {
+        let of_seven = What::User {
+            path: vec!["t1_7".into()],
+            args: Vec::new(),
+        };
+        byte.what = What::Switch(Switch {
+            on: Expr::Name("f0".into()),
+            cases: vec![(Some(Expr::Int(7)), of_seven), (None, What::Bytes)],
+        });
+        types.push(Type {
+            id: "t1_7".into(),
+            seq: vec![named("f0", sized(Size::ToEnd))],
+            ..Type::default()
+        });
+    }
+    let first = Type {
+        id: "null".into(),
+        seq: vec![
+            named("f0", number),
+            named("f1", byte),
+            named("f2", sized(Size::ToEnd)),
+        ],
+        types,
+        ..Type::default()
+    };
+    Library::alone(first)
+}
+
+#[test]
+fn a_leaf_that_a_field_reads_is_not_made_a_number_or_bits() {
+    let mut random = Random::new(103);
+    // A number of three values, a byte of two fields of four bits, each
+    // of four values, then bytes of any value.
+    let highs = [1u8, 2, 6, 9];
+    let lows = [3u8, 5, 10, 12];
+    let two_fields = |random: &mut Random| {
+        let byte = highs[random.below(4)] << 4 | lows[random.below(4)];
+        [vec![[7u8, 3, 5][random.below(3)], byte], random.bytes(12)].concat()
+    };
+    let of_bits: Vec<Vec<u8>> = (0..300).map(|_| two_fields(&mut random)).collect();
+    // The same number, a byte that says how many bytes the file has, then
+    // bytes of any value.
+    let sized = |random: &mut Random| {
+        let more = 4 + random.below(40);
+        let first = [7u8, 3, 5][random.below(3)];
+        [vec![first, more as u8 + 2], random.bytes(more)].concat()
+    };
+    let of_size: Vec<Vec<u8>> = (0..60).map(|_| sized(&mut random)).collect();
+    let on_byte = |library: &Library, seen: &[Vec<u8>], kind: Kind| {
+        let proposed = proposed(library, seen);
+        let of_byte = |one: &&Proposal| one.kind == kind && one.words.starts_with("null/f1: ");
+        let moves = proposed.moves.iter().filter(of_byte);
+        let words: Vec<String> = moves.map(|one| one.words.clone()).collect();
+        (words, proposed.refused)
+    };
+    // A plain byte: two fields of bits, and the size of its stream.
+    let plain = a_byte_after_a_number(false);
+    let (bits, refused) = on_byte(&plain, &of_bits, Kind::Bits);
+    assert_eq!(bits, ["null/f1: 4 bits and 4 bits"]);
+    assert!(refused.is_empty());
+    let (whole, refused) = on_byte(&plain, &of_size, Kind::Whole);
+    assert_eq!(whole, ["null/f1: the size of its stream, u1"]);
+    assert!(refused.is_empty());
+    // The same byte, read by the number before it: what no case takes is
+    // not one field that a number or bits can take the place of. Nothing
+    // is drafted, so that the shapes refuse nothing.
+    let read_by = a_byte_after_a_number(true);
+    let (bits, refused) = on_byte(&read_by, &of_bits, Kind::Bits);
+    assert_eq!((bits.len(), refused), (0, Default::default()));
+    let (whole, refused) = on_byte(&read_by, &of_size, Kind::Whole);
+    assert_eq!((whole.len(), refused), (0, Default::default()));
+    // It has its leaf all the same, which a case more may be put on.
+    let cases = proposed(&read_by, &of_bits).moves;
+    assert!(cases.iter().any(|one| one.kind == Kind::Case));
 }

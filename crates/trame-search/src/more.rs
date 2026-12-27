@@ -30,6 +30,9 @@
 //!   there only when there is room for it: the leaf cannot be read by a
 //!   field that is absent, so it claims that `T` is there.
 //!
+//! `whole` and `bits` put fields in the place of a leaf: they leave a leaf
+//! that a field reads as it is, as `sized` and `switch` do.
+//!
 //! Each holds in every view seen, and a relation needs something that
 //! varies: a number that takes one value is the size of nothing, and tells
 //! no bytes apart. Nothing here knows a format: a move looks at the fields
@@ -88,9 +91,14 @@ fn prims(width: usize) -> &'static [&'static str] {
 }
 
 /// The number that says how many bytes the stream of the leaf has, less a
-/// constant: on a leaf of one, two or four bytes in every view.
+/// constant: on a leaf of one, two or four bytes in every view. Not on a
+/// leaf that a field reads: what no case takes is not one field that a
+/// number can take the place of.
 pub(crate) fn whole(seen: &Seen) -> Vec<Draft> {
     let leaf = seen.leaf;
+    if leaf.cases > 0 {
+        return Vec::new();
+    }
     let width = leaf.views.first().map_or(0, |view| view.bytes.len());
     let same = leaf.views.iter().all(|view| view.bytes.len() == width);
     let prims: Vec<Prim> = match leaf.context.is {
@@ -151,9 +159,12 @@ pub(crate) fn whole(seen: &Seen) -> Vec<Draft> {
 
 /// Two fields of bits in the place of a leaf of one byte or two, or of a
 /// field of bits: cut where the two cost least, when that is less than the
-/// leaf costs now.
+/// leaf costs now. Not on a leaf that a field reads, as for [`whole`].
 pub(crate) fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
+    if leaf.cases > 0 {
+        return Vec::new();
+    }
     let width = leaf.views.first().map_or(0, |view| view.bytes.len());
     let same = leaf.views.iter().all(|view| view.bytes.len() == width);
     let small = same && matches!(width, 1 | 2);
