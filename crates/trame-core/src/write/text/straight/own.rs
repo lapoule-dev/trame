@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use super::ahead::{Ahead, Has};
 use super::choices::Choice;
+use super::follow::Next;
 use super::program::{Id, Often, Program, Run, Scope, What};
 use crate::plan::ByteSet;
 
@@ -18,6 +19,13 @@ use crate::plan::ByteSet;
 pub(super) struct Rest {
     pub has: Has,
     pub doubt: bool,
+}
+
+impl Rest {
+    /// How many pieces are looked at to see it from a byte.
+    pub fn reads(&self, program: &Program) -> u64 {
+        program.costs.reads[self.has.piece()]
+    }
 }
 
 /// The same for a place in a text that stays as it is.
@@ -32,35 +40,36 @@ pub(super) struct Owed {
 /// How a text is read by the piece that writes it as it is.
 pub(super) struct Own {
     pub piece: Id,
+    /// What may come after the text.
+    next: Next,
     machine: OnceLock<Option<Machine>>,
 }
 
 impl Own {
-    pub fn new(piece: Id) -> Own {
+    pub fn new(piece: Id, next: Next) -> Own {
         Own {
             piece,
+            next,
             machine: OnceLock::new(),
         }
     }
 
-    /// Whether a text is read whole, when that is not too long to tell, and
-    /// how many pieces the printer looks at ahead in it if it writes each byte
-    /// once. What it owes to what follows is added.
-    pub fn reads(
-        &self,
-        program: &Program,
-        text: &[u8],
-        owed: &mut Vec<Owed>,
-    ) -> (Option<bool>, u64) {
-        if let Some(rests) = self.states(program).and_then(|states| states.end(text)) {
-            owed.extend(rests.iter().map(|(rest, is_inside)| Owed {
+    /// Whether a text is read whole, when that is not too long to tell. What
+    /// it owes to what follows is added.
+    pub fn reads(&self, program: &Program, text: &[u8], owed: &mut Vec<Owed>) -> Read {
+        if let Some(end) = self.states(program).and_then(|states| states.end(text)) {
+            owed.extend(end.owed.iter().map(|(rest, is_inside)| Owed {
                 rest: *rest,
                 at: text.len(),
                 is_inside: *is_inside,
             }));
             // The next byte says all that it looks at: that is counted with
             // what it costs to write a byte.
-            return (Some(true), 0);
+            return Read {
+                is_read: Some(true),
+                looked: 0,
+                settled: end.settled,
+            };
         }
         let ahead = Ahead::new(program, text, false);
         let mut reader = Reader {
@@ -74,14 +83,28 @@ impl Own {
         };
         let end = reader.piece(self.piece, 0, false);
         let is_read = (reader.left > 0).then_some(end == Some(text.len()));
-        (is_read, reader.looked)
+        Read {
+            is_read,
+            looked: reader.looked,
+            settled: 0,
+        }
     }
 
     /// The states that it goes through, when there are few enough.
     pub fn states(&self, program: &Program) -> Option<&Machine> {
-        let machine = || Machine::new(program, self.piece);
+        let machine = || Machine::new(program, self.piece, &self.next);
         self.machine.get_or_init(machine).as_ref()
     }
+}
+
+/// How a text is read by a piece.
+pub(super) struct Read {
+    pub is_read: Option<bool>,
+    /// How many pieces the printer looks at ahead in it if it writes each byte
+    /// once.
+    pub looked: u64,
+    /// How many it looks at after it for what the next byte settles.
+    pub settled: u64,
 }
 
 /// How many states a machine has at the most, and how many steps are taken
@@ -102,7 +125,15 @@ pub(super) struct Machine {
     /// For each state and byte, the next state.
     next: Vec<[u8; 256]>,
     /// What each state owes when the text ends there, when it may.
-    ends: Vec<Option<Vec<(Rest, bool)>>>,
+    ends: Vec<Option<End>>,
+}
+
+/// What a text owes to what follows it.
+pub(super) struct End {
+    owed: Vec<(Rest, bool)>,
+    /// How many pieces are looked at for the rest of it, which the next byte
+    /// settles.
+    settled: u64,
 }
 
 /// No state: another way of reading may do.
@@ -137,7 +168,7 @@ enum After {
 }
 
 impl Machine {
-    fn new(program: &Program, piece: Id) -> Option<Machine> {
+    fn new(program: &Program, piece: Id, following: &Next) -> Option<Machine> {
         let (class, classes) = classes(program, piece);
         let first = State {
             left: vec![Left::Piece(piece, false)],
@@ -172,7 +203,15 @@ impl Machine {
             let next = class.map(|class| by_class[usize::from(class)]);
             machine.next.push(next);
             machine.ends.push(match after(program, state, None) {
-                Some(After::End(owed)) => Some(owed),
+                Some(After::End(owed)) => {
+                    let is_settled = |(rest, _): &_| following.settles(program, rest);
+                    let (settled, owed): (Vec<_>, _) = owed.into_iter().partition(is_settled);
+                    let reads = settled.iter().map(|(rest, _)| rest.reads(program));
+                    Some(End {
+                        owed,
+                        settled: reads.fold(0, u64::saturating_add),
+                    })
+                }
                 _ => None,
             });
         }
@@ -180,12 +219,12 @@ impl Machine {
     }
 
     /// What a text owes that ends there, when its bytes say that it may.
-    pub fn end(&self, text: &[u8]) -> Option<&[(Rest, bool)]> {
+    pub fn end(&self, text: &[u8]) -> Option<&End> {
         let mut state = 0;
         for byte in text {
             state = self.next.get(usize::from(state))?[usize::from(*byte)];
         }
-        self.ends.get(usize::from(state))?.as_deref()
+        self.ends.get(usize::from(state))?.as_ref()
     }
 }
 

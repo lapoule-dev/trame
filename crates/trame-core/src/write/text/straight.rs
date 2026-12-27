@@ -32,6 +32,7 @@ use crate::plan::ByteSet;
 mod ahead;
 mod choices;
 mod costs;
+mod follow;
 mod own;
 mod program;
 mod steps;
@@ -43,7 +44,7 @@ use choices::{Least, Tried};
 use costs::Cost;
 use own::{Owed, Own, Rest};
 use program::{Id, Often, Program, Scope, What};
-use steps::{Block, Named, Pick, Step, Steps, Text, Unit, Units};
+use steps::{Block, Named, Past, Pick, Step, Steps, Text, Unit, Units};
 
 /// Why it is not written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +110,32 @@ impl Late {
     fn waits(&mut self, now: usize, taken: u32) {
         self.next = now + (now - self.at).max(1);
         (self.seen, self.taken) = (now, taken);
+    }
+}
+
+/// What waits for the next bytes and is settled, whichever they are: the
+/// printer looks at it all the same.
+#[derive(Clone, Copy, Default)]
+struct Settled {
+    /// How many pieces it looks at each time that it puts bytes.
+    reads: u64,
+    /// What was left to count when there was last more of it, and how many
+    /// pieces had been looked at then.
+    left: u64,
+    looked: u64,
+}
+
+impl Settled {
+    fn add(&mut self, reads: u64, left: u64) {
+        self.looked = self.looked(left);
+        self.reads = self.reads.saturating_add(reads);
+        self.left = left;
+    }
+
+    /// How many pieces were looked at, now that this is left to count.
+    fn looked(&self, left: u64) -> u64 {
+        let times = self.left.saturating_sub(left);
+        self.looked.saturating_add(self.reads.saturating_mul(times))
     }
 }
 
@@ -205,6 +232,7 @@ struct Writer<'p, 'a> {
     dues: Vec<Due>,
     /// Those that were due where something goes back to.
     saved: Vec<Due>,
+    settled: Settled,
     late: Vec<Late>,
     /// How many of them there were where the innermost choice goes back to.
     kept: usize,
@@ -257,6 +285,7 @@ impl<'a> Straight<'a> {
             out: Vec::new(),
             dues: Vec::new(),
             saved: Vec::new(),
+            settled: Settled::default(),
             late: Vec::new(),
             kept: 0,
             soon: usize::MAX,
@@ -314,7 +343,8 @@ impl Writer<'_, '_> {
         let dues = self.saved[mark.dues..].iter().map(reads);
         let late = self.late[..mark.late].iter();
         let late = late.filter(|late| late.held.is_none_or(|made| made >= mark.made));
-        let all = dues.chain(late.map(|late| late.looked));
+        let settled = [mark.settled.reads].into_iter();
+        let all = dues.chain(late.map(|late| late.looked)).chain(settled);
         let all = all.fold(0, u64::saturating_add);
         self.looked(all.saturating_mul(before - self.work))
     }
@@ -329,10 +359,23 @@ impl Writer<'_, '_> {
 
     fn put(&mut self, bytes: &[u8]) -> Done {
         self.out.extend_from_slice(bytes);
-        let is_due = !self.dues.is_empty() || self.out.len() >= self.soon;
-        match is_due && !bytes.is_empty() {
-            true => self.look(bytes.len()),
-            false => Ok(()),
+        self.has_put(bytes.len())
+    }
+
+    /// Looks at what waits for more bytes, so many of which were just put.
+    fn has_put(&mut self, long: usize) -> Done {
+        if long == 0 {
+            return Ok(());
+        }
+        if self.settled.reads > 0 {
+            let settled = std::mem::take(&mut self.settled);
+            // Where it was asked for too.
+            let looked = settled.looked(self.work).saturating_add(settled.reads);
+            self.looked(looked)?;
+        }
+        match self.dues.is_empty() && self.out.len() < self.soon {
+            true => Ok(()),
+            false => self.look(long),
         }
     }
 
@@ -597,6 +640,7 @@ impl Writer<'_, '_> {
                 Step::Put(bytes) => self.put(bytes)?,
                 Step::Rest(rest) => self.rest(*rest, scope)?,
                 Step::Past(rest) => self.due_by(steps.rests[*rest], OVER),
+                Step::Settled(reads) => self.settled.add(*reads, self.work),
                 Step::Pick(pick) => self.pick(&steps.picks[*pick], values, scope)?,
                 Step::Least(first, block, pick) => match self.is_free(*first) {
                     true => self.steps(*block, values, scope)?,
@@ -620,10 +664,7 @@ impl Writer<'_, '_> {
                     let held = held(&is, means).ok_or(Stop::No)?;
                     self.whole(*block, held, scope)?;
                 }
-                Step::Many(piece, block, rest) => {
-                    self.many(*piece, *block, values, scope)?;
-                    self.rest(*rest, scope)?;
-                }
+                Step::Many(piece, block) => self.many(*piece, *block, values, scope)?,
                 Step::Named(piece, how) => self.by_name(*piece, *how, values, scope)?,
                 Step::Same(piece, block) => self.inside(*piece, *block, values, scope)?,
                 Step::Alone(piece, block) => {
@@ -649,9 +690,7 @@ impl Writer<'_, '_> {
                             self.spend(times.saturating_mul(each) / 16)?;
                             let at = self.out.len();
                             (0..times).for_each(|_| self.out.extend_from_slice(bytes));
-                            if self.out.len() > at {
-                                self.look(self.out.len() - at)?;
-                            }
+                            self.has_put(self.out.len() - at)?;
                         }
                         Err(block) => {
                             for _ in 0..times {
@@ -768,20 +807,10 @@ impl Writer<'_, '_> {
                 }
             }
         }
-        if count < min {
-            return Err(Stop::No);
+        match count < min {
+            true => Err(Stop::No),
+            false => Ok(()),
         }
-        if is_repeated {
-            let (has, doubt) = (Has::NoMore(id), false);
-            return match piece.is_fixed {
-                true => {
-                    self.due(Rest { has, doubt });
-                    Ok(())
-                }
-                false => self.wait(Asks::Has(has), scope, self.out.len(), doubt),
-            };
-        }
-        Ok(())
     }
 
     fn many(&mut self, id: Id, block: Block, values: &mut Values, scope: &Rc<Scope>) -> Done {
@@ -906,6 +935,7 @@ impl Writer<'_, '_> {
         Mark {
             out: self.out.len(),
             dues,
+            settled: self.settled,
             late: self.late.len(),
             kept: std::mem::replace(&mut self.kept, self.late.len()),
             made: self.made,
@@ -921,6 +951,7 @@ impl Writer<'_, '_> {
         self.out.truncate(mark.out);
         self.dues.clear();
         self.dues.extend_from_slice(&self.saved[mark.dues..]);
+        self.settled = mark.settled;
         self.late.truncate(mark.late);
         self.soon = usize::MAX;
         for late in &mut self.late {
@@ -1058,6 +1089,7 @@ impl Writer<'_, '_> {
                             rank,
                             bytes: self.out.split_off(mark.out),
                             dues: std::mem::take(&mut self.dues),
+                            settled: self.settled,
                             late: self.late.split_off(mark.late),
                             based: self.based,
                             done: values.done,
@@ -1080,6 +1112,7 @@ impl Writer<'_, '_> {
         };
         self.out.extend(best.bytes);
         self.dues = best.dues;
+        self.settled = best.settled;
         self.late.extend(best.late);
         self.based = best.based;
         (values.done, values.form) = (best.done, None);
@@ -1182,8 +1215,8 @@ impl Writer<'_, '_> {
                     let long = units.set.run_of(&text[at..]);
                     self.put(&text[at..at + long])?;
                     at += long;
-                    if let Some(rest) = units.past_run {
-                        self.due(rest);
+                    if let Some(past) = units.past_run {
+                        self.past(past);
                     }
                 }
                 Unit::Fixed(bytes) => {
@@ -1216,16 +1249,24 @@ impl Writer<'_, '_> {
         if count < units.min {
             return Err(Stop::No);
         }
-        self.due(units.no_more);
+        self.past(units.no_more);
         Ok(())
+    }
+
+    fn past(&mut self, past: Past) {
+        match past {
+            Past::Rest(rest) => self.due(rest),
+            Past::Settled(reads) => self.settled.add(reads, self.work),
+        }
     }
 
     /// Writes a text as it is, when a piece reads it so.
     fn own(&mut self, own: &Own, text: &[u8]) -> Done {
         self.owed.clear();
-        let (is_read, looked) = own.reads(self.program, text, &mut self.owed);
-        self.looked(looked.saturating_mul(self.program.costs.each[own.piece]))?;
-        match is_read {
+        let read = own.reads(self.program, text, &mut self.owed);
+        let each = self.program.costs.each[own.piece];
+        self.looked(read.looked.saturating_mul(each))?;
+        match read.is_read {
             Some(true) => {}
             Some(false) => {
                 // The printer writes it as far as it is read.
@@ -1238,6 +1279,7 @@ impl Writer<'_, '_> {
         }
         let start = self.out.len();
         self.put(text)?;
+        self.settled.add(read.settled, self.work);
         let by = self.active.last().copied().unwrap_or(0);
         for Owed {
             rest,
@@ -1350,6 +1392,7 @@ type Rank = (bool, bool, usize, usize);
 struct Mark {
     out: usize,
     dues: usize,
+    settled: Settled,
     late: usize,
     kept: usize,
     made: u32,
@@ -1364,6 +1407,7 @@ struct Best {
     rank: (Rank, usize),
     bytes: Vec<u8>,
     dues: Vec<Due>,
+    settled: Settled,
     late: Vec<Late>,
     based: usize,
     done: usize,

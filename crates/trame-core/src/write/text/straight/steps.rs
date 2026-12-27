@@ -13,6 +13,7 @@ use super::super::{LEVELS, Sort, TYPES};
 use super::ahead::{Ahead, Has};
 use super::choices::{Choice, Facts, LONGEST, Tried, starts_with};
 use super::costs::Cost;
+use super::follow::{self, Next};
 use super::own::{Own, Rest};
 use super::program::{Id, Inside, Often, Program, Scope, Start, What};
 use crate::model::{Constant, Meaning};
@@ -52,6 +53,9 @@ pub(super) enum Step {
     Rest(usize),
     /// The same for what was written in a choice that is over.
     Past(usize),
+    /// The same where the next byte settles it, whichever it is: how many
+    /// pieces the printer looks at for it.
+    Settled(u64),
     /// The same steps, or the same bytes, as many times as a piece says.
     Times(Id, Result<Box<[u8]>, Block>),
     /// When the condition of a piece holds.
@@ -73,7 +77,7 @@ pub(super) enum Step {
     Meant(Id, Block),
     /// The same for one that is written as a text.
     Text(Id, usize),
-    Many(Id, Block, usize),
+    Many(Id, Block),
     /// What is given by its name in a structure, each one that is left when
     /// it is repeated.
     Named(Id, Named),
@@ -91,7 +95,7 @@ pub(super) enum Named {
 
 /// A choice.
 pub(super) struct Pick {
-    piece: Id,
+    pub piece: Id,
     pub all: Vec<Alternative>,
     /// Which are tried for each form of value.
     pub of: [u8; FORMS],
@@ -137,8 +141,16 @@ pub(super) struct Units {
     pub of: [u16; 256],
     pub all: Vec<Unit>,
     /// What rests on what follows a run, and all of them.
-    pub past_run: Option<Rest>,
-    pub no_more: Rest,
+    pub past_run: Option<Past>,
+    pub no_more: Past,
+}
+
+/// What has to hold of what follows, or how many pieces the printer looks at
+/// for it when the next byte settles it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Past {
+    Rest(Rest),
+    Settled(u64),
 }
 
 #[derive(Clone, PartialEq)]
@@ -170,6 +182,11 @@ struct Maker<'p, 'a> {
 
 impl Steps {
     pub fn new(program: &Program) -> Steps {
+        follow::settled(program, &Steps::all(program))
+    }
+
+    /// The steps with all that rests on what follows.
+    fn all(program: &Program) -> Steps {
         let count = program.bodies.len();
         let mut maker = Maker {
             program,
@@ -380,6 +397,11 @@ impl Maker<'_, '_> {
         }
     }
 
+    /// What is repeated is not read once more.
+    fn no_more(&mut self, id: Id) -> Step {
+        Step::Rest(self.number(Has::NoMore(id), false))
+    }
+
     fn number(&mut self, has: Has, doubt: bool) -> usize {
         let rest = Rest { has, doubt };
         let rests = &mut self.made.rests;
@@ -394,7 +416,10 @@ impl Maker<'_, '_> {
     fn piece(&mut self, id: Id) -> Vec<Step> {
         let piece = &self.program.pieces[id];
         if let Some(sort) = piece.named {
-            return vec![self.named(id, sort)];
+            let named = self.named(id, sort);
+            let is_repeated = matches!(&named, Step::Named(..)) && !matches!(piece.often, Often::Once);
+            let no_more = is_repeated.then(|| self.no_more(id));
+            return [named].into_iter().chain(no_more).collect();
         }
         let is_known = match piece.inside {
             Inside::Values => true,
@@ -421,7 +446,7 @@ impl Maker<'_, '_> {
         let how = match (sort, piece.means) {
             (Sort::Bytes, _) if !is_once || !self.is_own(id, false) => return Step::Unsure,
             (Sort::Bytes, _) => {
-                self.made.texts.push(Text::Own(Own::new(id)));
+                self.made.texts.push(Text::Own(Own::new(id, Next::ANY)));
                 Named::Bytes(self.made.texts.len() - 1)
             }
             // A text that is repeated is read once each time.
@@ -480,8 +505,7 @@ impl Maker<'_, '_> {
             Often::Many(_) | Often::ToEnd if !piece.element.stops => {
                 let steps = self.once(id);
                 let block = self.block(steps);
-                let rest = self.number(Has::NoMore(id), false);
-                vec![Step::Many(id, block, rest)]
+                vec![Step::Many(id, block), self.no_more(id)]
             }
             _ => vec![Step::Unsure],
         }
@@ -658,7 +682,7 @@ impl Maker<'_, '_> {
     /// How a text is written, or a number once its digits are known.
     fn text(&mut self, id: Id) -> Text {
         if self.is_own(id, false) {
-            return Text::Own(Own::new(id));
+            return Text::Own(Own::new(id, Next::ANY));
         }
         let piece = &self.program.pieces[id];
         let min = match &piece.often {
@@ -678,18 +702,18 @@ impl Maker<'_, '_> {
             of: [0; 256],
             all: vec![Unit::None],
             past_run: None,
-            no_more: Rest {
+            no_more: Past::Rest(Rest {
                 has: Has::NoMore(id),
                 doubt: false,
-            },
+            }),
         };
         for byte in 0..=255 {
             let unit = self.unit(choice, byte, &mut Vec::new(), 0);
             if let Unit::Own { run, set } = unit {
-                let rest = Rest {
+                let rest = Past::Rest(Rest {
                     has: Has::NoneOf(run),
                     doubt: false,
-                };
+                });
                 if units.past_run.is_some_and(|before| before != rest) {
                     return Text::Unsure;
                 }
