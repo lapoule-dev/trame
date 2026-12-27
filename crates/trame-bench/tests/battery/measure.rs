@@ -571,6 +571,18 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     let text = serde_json::to_string(&document).unwrap();
     assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
     assert!(!text.contains("sealed"));
+    // To the bit, whatever the number: a mean is seldom a round one.
+    let mut thirds = document.clone();
+    for (place, mean) in thirds.means.iter_mut().enumerate() {
+        let third = |of: f64| Over {
+            mean: Some(of / 3.0 + place as f64),
+            formats: 3,
+        };
+        (mean.described, mean.saved_seen) = (third(700.0), third(0.7));
+        (mean.saved_held, mean.f1) = (third(0.1), third(2.0));
+    }
+    let text = serde_json::to_string(&thirds).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), thirds);
     let table = document.table();
     let lines: Vec<&str> = table.lines().collect();
     let of_format = lines
