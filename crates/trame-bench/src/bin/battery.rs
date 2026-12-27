@@ -108,6 +108,9 @@ fn asked(args: &[String]) -> Result<Asked, String> {
                 if counts.is_empty() || counts.contains(&0) {
                     return Err("--seen: a search sees a file at least".into());
                 }
+                if run::twice(&counts).is_some() {
+                    return Err(format!("--seen: {}", run::TWICE));
+                }
                 asked.seen = Some(counts);
             }
             "--budget" => {

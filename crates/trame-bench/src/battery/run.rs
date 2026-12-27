@@ -527,6 +527,9 @@ pub fn run_with(
     if battery == Battery::Sealed && asked.only.is_some() {
         return Err(SEALED_WHOLE.into());
     }
+    if twice(&asked.seen).is_some() {
+        return Err(TWICE.into());
+    }
     let mut formats = formats(out, battery)?;
     if let Some(only) = &asked.only {
         formats.retain(|(name, ..)| name == only);
@@ -631,6 +634,16 @@ pub fn run_with(
         Battery::Sealed => document.sealed(),
         Battery::Development => document,
     })
+}
+
+/// Why a count of files seen is not asked for twice.
+pub const TWICE: &str =
+    "a count of files seen is given once: each format would be in its mean twice";
+
+/// A count of files seen that is asked for more than once.
+pub fn twice(seen: &[usize]) -> Option<usize> {
+    let again = |(at, count): (usize, &usize)| seen[..at].contains(count).then_some(*count);
+    seen.iter().enumerate().find_map(again)
 }
 
 /// Why one format of the sealed battery is not measured alone.

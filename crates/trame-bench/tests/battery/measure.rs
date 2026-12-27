@@ -1429,6 +1429,35 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     }
 }
 
+#[test]
+fn a_count_of_files_seen_is_asked_for_once() {
+    assert_eq!(run::twice(&[1, 5, 20, 200]), None);
+    assert_eq!(run::twice(&[5]), None);
+    assert_eq!(run::twice(&[]), None);
+    assert_eq!(run::twice(&[5, 5]), Some(5));
+    assert_eq!(run::twice(&[1, 5, 20, 5, 1]), Some(5));
+    // A run is refused before anything is read: each format would have
+    // two lines and be twice in its mean.
+    let nowhere = std::path::Path::new("no such directory");
+    let refused = run::run(nowhere, Battery::Development, &asked(&[5, 1, 5], 1, None));
+    assert_eq!(refused, Err(run::TWICE.to_string()));
+    let once = run::run(nowhere, Battery::Development, &asked(&[5, 1], 1, None));
+    assert!(once.unwrap_err().contains("formats.tsv"));
+    // And by the command, with how it is used.
+    let (out, error, code) = battery(&["run", "no such directory", "--seen", "5,5"]);
+    assert_eq!((out.as_str(), code), ("", Some(2)));
+    assert!(
+        error.starts_with(&format!("--seen: {}\nusage: ", run::TWICE)),
+        "{error}"
+    );
+    let (_, error, code) = battery(&["run", "no such directory", "--seen", "5,1"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        error.contains("formats.tsv") && !error.contains("--seen: "),
+        "{error}"
+    );
+}
+
 #[tag(slow)]
 #[test]
 fn nothing_is_measured_against_a_truth_that_reads_a_file_and_refuses_it() {
