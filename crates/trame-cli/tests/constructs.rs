@@ -28,6 +28,7 @@ use trame_cli::{Arg, Engine, Functions, Parser};
 use trame_core::lower::lower;
 use trame_core::model::Library;
 use trame_ksy::import::import;
+use trame_testing::looked::{Looked, alike};
 use trame_testing::tag;
 
 /// What the descriptions read: `AbcA`, four bytes, the float 1.5, `1234`,
@@ -99,6 +100,11 @@ fn given(description: &str, input: &[u8], (field, value): (&str, &str)) -> Resul
     let run = |engine| {
         let parser = Parser::new_with(&library, &[], engine, &functions);
         let parser = parser.map_err(|error| error.to_string())?;
+        if engine == Engine::Reference {
+            let mut looked = Looked::default();
+            alike(&parser, &library, &functions, input, &mut looked);
+            assert!(looked.files > input.len(), "{description}");
+        }
         let data = parser.data(input).map_err(|error| error.to_string())?;
         data.map(|data| data.json).ok_or("no match".to_string())
     };

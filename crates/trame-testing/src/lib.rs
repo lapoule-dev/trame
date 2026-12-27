@@ -15,6 +15,8 @@
 //! - [`files`]: the samples of the repository, and those of Kaitai Struct.
 //! - [`inputs`]: many small inputs.
 //! - [`libraries`]: libraries drawn at random, of all that the model says.
+//! - `looked` (feature `engines`): what a file says of itself, looked for in
+//!   two ways.
 //! - [`plans`]: plans drawn at random, and inputs for them.
 //! - [`tables`]: cases written as text, one line for each.
 //! - [`texts`]: texts of JSON, of YAML and of lines.
@@ -35,6 +37,8 @@ pub mod engines;
 pub mod files;
 pub mod inputs;
 pub mod libraries;
+#[cfg(feature = "engines")]
+pub mod looked;
 #[cfg(feature = "ksy")]
 pub mod lowering;
 pub mod model;

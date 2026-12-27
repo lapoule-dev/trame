@@ -51,8 +51,8 @@ use std::sync::Arc;
 
 pub use crate::computed::Among;
 use crate::computed::{
-    ALL, At, Becomes, HeldBits, Known, Leaf, Numbers, Of, Place, Reads, Short, Spans, Truth,
-    Turned, Unturned, Values, Worked,
+    ALL, At, Becomes, HeldBits, Known, Leaf, Looked, Numbers, Of, Place, Reads, Short, Spans,
+    Truth, Turned, Unturned, Values, Worked,
 };
 use crate::contents::Item;
 use crate::expr::{Expr, Value};
@@ -435,6 +435,8 @@ pub struct Writer<'a> {
     functions: Functions,
     /// What makes the files, when it is not this.
     code: Option<&'a dyn code::Code>,
+    /// Whether all that a file says of itself is worked out by the evaluator.
+    by_evaluator: bool,
 }
 
 /// Why a field has other bytes.
@@ -676,6 +678,17 @@ impl<'a> Writer<'a> {
             kept,
             functions: Functions::new(),
             code: None,
+            by_evaluator: false,
+        }
+    }
+
+    /// The same, with all that a file says of itself worked out by the
+    /// evaluator, and not by what is made ready of the description: what is
+    /// written and what is told are the same, and take longer.
+    pub fn by_evaluator(self) -> Writer<'a> {
+        Writer {
+            by_evaluator: true,
+            ..self
         }
     }
 
@@ -729,9 +742,8 @@ impl<'a> Writer<'a> {
     /// What this says of a file as it is and is not so: it is no business of
     /// a change.
     fn was(&self, input: &[u8], parsed: &Parsed) -> Was {
-        let seen = self.seen((input, parsed));
-        let wrong = seen.rules().iter().filter(|rule| rule.is_wrong());
-        let wrong = wrong.map(|one| (one.of, one.said));
+        let seen = self.seen((input, parsed), Looked::ALL);
+        let wrong = seen.wrong().iter().map(|one| (one.of, one.said));
         let not_held = seen.not_held().1;
         Was {
             wrong: wrong.collect(),
@@ -1052,22 +1064,27 @@ impl<'a> Writer<'a> {
         let mut now: Option<File> = None;
         let mut rounds = 0;
         while rounds < ROUNDS {
-            let seen = self.seen(match &now {
+            let of = match &now {
                 Some((bytes, fields)) => (&bytes[..], fields),
                 None => file,
-            });
+            };
+            let seen = self.seen(of, Looked::ALL);
             let new = self.keys(parsed, &seen);
             let is_same = now.is_none() || new == keys;
             keys = new;
             // The first look is at what is changed: nothing may have to be.
             if now.is_some() || (edits.is_empty() && self.is_encoded(input, parsed, &keys)?) {
                 rounds += 1;
-                let is_known = |one: &Rule| was.wrong.contains(&(one.of, one.said));
-                let is_asked = |one: &&Rule| !one.is_only_told && (one.must || !must);
-                let rules = seen.rules().iter().filter(is_asked);
-                let rules: Vec<&Rule> = rules.filter(|one| !is_known(one)).collect();
-                let is_same = is_same && !rules.iter().any(|one| one.is_wrong());
-                self.follow((input, parsed), &seen, &rules, &mut edits, kept)?;
+                let is_asked = |one: &&Rule| {
+                    let is_known = || was.wrong.contains(&(one.of, one.said));
+                    !one.is_only_told && (one.must || !must) && !is_known()
+                };
+                let is_right = !seen.wrong().iter().any(|one| is_asked(&one));
+                if !is_right {
+                    let rules: Vec<&Rule> = seen.rules().iter().filter(is_asked).collect();
+                    self.follow((input, parsed), &seen, &rules, &mut edits, kept)?;
+                }
+                let is_same = is_same && is_right;
                 related = self.relate(&seen, was, is_same, &mut edits)?;
                 if is_same && related.is_none() {
                     let mut told = self.told((input, parsed), &edits, &seen, was, must);
@@ -1131,8 +1148,7 @@ impl<'a> Writer<'a> {
             None => seen.not_held().1,
             Some(not_held) => not_held.clone(),
         };
-        let wrong = seen.rules().iter().filter(|rule| rule.is_wrong());
-        let not_so = wrong.filter_map(|rule| {
+        let not_so = seen.wrong().iter().filter_map(|rule| {
             Some(NotSo {
                 field: rule.field().filter(|_| !rule.said.is_truth())?,
                 of: rule.said,
@@ -1309,8 +1325,9 @@ impl<'a> Writer<'a> {
         // The list whose elements say too small a number together.
         let list = |short: Short| {
             let has = |at: usize| at + parsed.spans[at].inside as usize >= short.field;
-            let before = seen.reads.partition_point(|one| one.index < short.field);
-            let mut lists = seen.reads[..before].iter().rev();
+            let reads = seen.reads();
+            let before = reads.partition_point(|one| one.index < short.field);
+            let mut lists = reads[..before].iter().rev();
             let list = lists.find(|one| one.read.array && has(one.index))?;
             let repeat = &list.read.attr().repeat;
             let is_open = matches!(repeat, Some(Repeat::Until(_))) && !kept(list.index);
@@ -1591,7 +1608,7 @@ impl<'a> Writer<'a> {
     fn keys_of(&self, input: &[u8], parsed: &Parsed) -> Vec<Option<(usize, Undo)>> {
         match parsed.streams.is_empty() {
             true => Vec::new(),
-            false => self.keys(parsed, &self.seen((input, parsed))),
+            false => self.keys(parsed, &self.seen((input, parsed), Looked::KEYS)),
         }
     }
 
@@ -1603,7 +1620,7 @@ impl<'a> Writer<'a> {
         if keys.is_empty() {
             return keys;
         }
-        for one in seen.reads.iter().filter(|one| !one.read.array) {
+        for one in seen.decoded().iter().filter(|one| !one.read.array) {
             let (index, read) = (one.index, &one.read);
             let Some(process) = &read.attr().process else {
                 continue;

@@ -17,7 +17,7 @@ use super::{
     Change, Dropped, Edit, File, Free, Left, Other, Put, Refused, Step, Unmade, Unsaid, Writer,
     Written, given_unheld, layout, steps, sums,
 };
-use crate::computed::{At, FIRST, Leaf, Read};
+use crate::computed::{At, FIRST, Leaf, Looked, Read};
 use crate::contents::{Item, bits};
 use crate::lower::{Lowered, Reading, ender_width};
 use crate::model::{Attr, Extent, What};
@@ -501,7 +501,7 @@ impl Writer<'_> {
             None => (input, parsed),
         };
         if !now.unheld.is_empty() {
-            let mut all = self.seen((bytes, fields)).not_held().1;
+            let mut all = self.seen((bytes, fields), Looked::RELATED).not_held().1;
             all.retain(|(one, _)| {
                 let known = now.unheld.get(&(one.field, one.number));
                 let is = |put: &Result<Put, String>| put.as_ref().ok().map(sums::said);

@@ -930,7 +930,7 @@ fn is_number(reading: &Reading) -> bool {
 
 /// Whether a field that a choice took is read as its bytes stand, though
 /// something decodes them: a number or a string.
-fn is_undecoded(reading: &Reading) -> bool {
+pub(super) fn is_undecoded(reading: &Reading) -> bool {
     is_number(reading) || matches!(reading, Reading::Text { .. })
 }
 

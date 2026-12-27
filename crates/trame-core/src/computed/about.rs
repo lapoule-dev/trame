@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::names::{self, Naming, Table};
+use super::ready::Ready;
 use crate::lower::{OfTypes, Sizes};
 use crate::model::Library;
 use crate::model::hash::Hashes;
@@ -38,6 +39,9 @@ pub(super) struct About {
     asked_with: Each<(usize, usize), HashSet<String>>,
     /// The first type of each description, by its hash.
     hashes: OnceLock<Hashes>,
+    /// What is said of the fields, once a file was gone along for it: nothing
+    /// where only the evaluator says it.
+    ready: OnceLock<Option<Ready>>,
     works: AtomicUsize,
     lowerings: AtomicUsize,
 }
@@ -144,6 +148,11 @@ impl About {
         of: impl FnOnce() -> HashSet<String>,
     ) -> Arc<HashSet<String>> {
         self.asked_with.get(array, || self.work(of))
+    }
+
+    /// What a description says of its fields.
+    pub(super) fn ready(&self, of: impl FnOnce() -> Option<Ready>) -> Option<&Ready> {
+        self.ready.get_or_init(|| self.work(of)).as_ref()
     }
 
     pub(super) fn hashes(&self, tree: &Tree<'_>) -> &Hashes {
