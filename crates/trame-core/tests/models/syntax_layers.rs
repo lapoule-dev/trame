@@ -2,18 +2,22 @@
 //! answers of the tree, the bounds that it keeps to, and what the lowering
 //! refuses of a model that no description gives.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use trame_core::contents::Shown;
 use trame_core::expr::Expr;
 use trame_core::json::json;
-use trame_core::lower::{Lowered, lower};
+use trame_core::lower::{Lowered, Reading, lower};
 use trame_core::model::store::MAX_TYPE_DEPTH;
 use trame_core::model::{
-    Alphabet, Attr, Codec, Extent, Instance, InstanceBody, Layer, Level, Library, Size, Switch,
-    Text, Type, What, known,
+    Alphabet, Attr, Codec, Extent, Instance, InstanceBody, Layer, Level, Library, Meaning, Size,
+    Switch, Text, Type, What, known,
 };
 use trame_core::plan::{self, Error, Functions, Parsed, most_steps};
+use trame_testing::drawn::drawn;
+use trame_testing::tag;
+use trame_testing::texts::{JSON, YAML};
 
 /// The plan of the record in JSON of the model, and what tells a run what
 /// its fields are.
@@ -292,4 +296,58 @@ fn a_syntax_and_what_speaks_of_one_are_found_in_the_alternatives_of_a_text() {
         "{said:?}"
     );
     assert!(!said.iter().any(|one| one.contains("tree/")), "{said:?}");
+}
+
+/// What a node holds is told by the fields inside its own: the elements of a
+/// list, or the keys and the values of a map, in turn. All that the structure
+/// of a syntax records there is one of these: nothing that the lowering adds,
+/// leaves out or works out, which is no node, stands between them.
+#[tag(drawn)]
+#[test]
+fn what_a_node_of_a_tree_holds_is_nodes() {
+    for (codec, syntax) in [(Codec::Json, &JSON), (Codec::Yaml, &YAML)] {
+        let library = Library::alone(Type {
+            id: "t".into(),
+            seq: vec![under(&[codec], user("any"))],
+            types: vec![Type {
+                id: "any".into(),
+                ..Type::default()
+            }],
+            ..Type::default()
+        });
+        let lowered = lower(&library).unwrap();
+        let means = |field: u32| match &lowered.fields[field as usize].reading {
+            Reading::Means(meaning) => Some(meaning),
+            _ => None,
+        };
+        let (maps, lists) = (Cell::new(0), Cell::new(0));
+        let look = |input: &[u8]| {
+            let Some(parsed) = plan::run(&lowered.plan, input).unwrap() else {
+                return;
+            };
+            for (at, span) in parsed.spans.iter().enumerate() {
+                let count = match means(span.field) {
+                    Some(Meaning::Map) => &maps,
+                    Some(Meaning::List) => &lists,
+                    _ => continue,
+                };
+                let inside = &parsed.spans[at + 1..][..span.inside as usize];
+                let (mut held, mut next) = (0, 0);
+                while let Some(one) = inside.get(next) {
+                    let said = String::from_utf8_lossy(input);
+                    let is_text = matches!(means(one.field), Some(Meaning::Text | Meaning::Is(_)));
+                    assert!(means(one.field).is_some(), "{said}");
+                    // A key is a text, or in YAML what is written as one.
+                    let is_key = std::ptr::eq(count, &maps) && held % 2 == 0;
+                    assert!(!is_key || is_text || codec == Codec::Yaml, "{said}");
+                    (held, next) = (held + 1, next + 1 + one.inside as usize);
+                }
+                assert!(std::ptr::eq(count, &lists) || held % 2 == 0);
+                count.set(count.get() + held);
+            }
+        };
+        syntax.known().iter().for_each(|input| look(input));
+        drawn(300, 200, |c| look(&syntax.near(c)));
+        assert!(maps.get() > 200 && lists.get() > 200, "{maps:?} {lists:?}");
+    }
 }

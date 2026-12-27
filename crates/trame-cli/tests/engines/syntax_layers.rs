@@ -619,6 +619,44 @@ fn a_key_that_has_no_value_hides_none_of_the_others() {
     }
 }
 
+/// What is added for a thing that is asked is named by it, and what the
+/// lowering adds elsewhere has `is` in its name: whatever a key is, neither is
+/// taken for the other, and two keys have two names.
+#[test]
+fn a_key_is_named_whatever_words_it_has() {
+    for (syntax, text) in [("json", "{KEYS}"), ("yaml", "KEYS\n")] {
+        for (key, other) in [
+            ("a is b", "a is_ b"),
+            ("a is is b", "a is_ is_ b"),
+            (" is ", ".is."),
+            ("is is is", "is.is.is"),
+            ("a.is.is.is.b", "a is is is b"),
+            ("whether there is a", "whether this was read"),
+        ] {
+            let instances = [
+                format!(r#"one: {{value: '_io["{key}"].as<u1>'}}"#),
+                format!(r#"two: {{value: '_io["{other}"].as<u1>'}}"#),
+                format!(r#"has: {{value: '_io.has("{key}") and _io.has("{other}")'}}"#),
+                r#"sum: {value: one + two}"#.into(),
+            ];
+            let source = speaking(syntax, &instances.each_ref().map(|one| one.as_str()), "");
+            let separator = if syntax == "json" { ", " } else { "\n" };
+            let keys = format!(r#""{key}": 1{separator}"{other}": 2"#);
+            let data = read(&source, text.replace("KEYS", &keys).as_bytes());
+            let expected = r#"{"d":{"one":1,"two":2,"has":true,"sum":3}}"#;
+            assert_eq!(data, expected, "{syntax}: {key} {other}");
+            // What is left out is told by a name that is of none of those.
+            let empty = if syntax == "json" { "{}" } else { "z: 1\n" };
+            for (path, _) in left_out(&source, empty.as_bytes()) {
+                assert!(
+                    path.starts_with("d/ _io[") && !path.contains(" is "),
+                    "{path}"
+                );
+            }
+        }
+    }
+}
+
 /// What is counted of a map is what may be asked of it: the keys that lead to
 /// a member. The first of those written for one key is that member, and no
 /// path leads to the others.
@@ -966,6 +1004,50 @@ fn a_type_reads_itself_in_a_leaf_of_its_tree_as_deep_as_the_file_goes() {
         assert!(text.len() >> depth > 0, "{depth}: {}", text.len());
         assert_eq!(read(&source, text.as_bytes()), data(depth), "{depth}");
     }
+}
+
+#[test]
+fn a_type_that_reads_itself_at_the_same_node_ends() {
+    let doc = r#"a: {io: '_io["a"]', type: row}"#;
+    let text = br#"{"a": [1, 2]}"#;
+    // It is the structure that is being read, as for any instance that would
+    // read one again: by itself, by another type, and however often.
+    for (row, data) in [
+        ("again: {io: _io, type: row}", r#""again":{"path":"d/a"}"#),
+        (
+            "o: {io: _io, type: other}",
+            r#""o":{"back":{"path":"d/a"},"n":2}"#,
+        ),
+        (
+            "again: {io: _io, type: row}, one: {io: _io, type: row}",
+            r#""again":{"path":"d/a"},"one":{"path":"d/a"}"#,
+        ),
+    ] {
+        let other = match row.contains("other") {
+            true => "  other: {instances: {back: {io: _io, type: row}, n: {value: _io.size}}}\n",
+            false => "",
+        };
+        let more = format!("  row: {{instances: {{{row}, n: {{value: _io.size}}}}}}\n{other}");
+        let source = speaking("json", &[doc], &more);
+        let expected = format!(r#"{{"d":{{"a":{{{data},"n":2}}}}}}"#);
+        assert_eq!(read(&source, text), expected, "{row}");
+        assert_eq!(left_out(&source, text), [], "{row}");
+    }
+    // One that is handed another number each time is another structure each
+    // time, and is read as deep as a run goes: the deepest is left out for
+    // that, with nothing around it lost.
+    let row = "  row:
+    params: [{id: k, type: s4}]
+    instances: {again: {io: _io, type: row(k + 1)}, n: {value: _io.size}}
+";
+    let source = speaking("json", &[r#"a: {io: '_io["a"]', type: row(0)}"#], row);
+    let data = read(&source, text);
+    let deep = data.matches("again").count();
+    assert!((100..=1024).contains(&deep), "{deep}");
+    assert!(data.ends_with(r#","n":2},"n":2}}}"#), "{deep}");
+    let left = left_out(&source, text);
+    let expected = format!("d/a{}", "/again".repeat(deep + 1));
+    assert_eq!(left, [(expected, Missing::TooDeep)], "{deep}");
 }
 
 #[test]
