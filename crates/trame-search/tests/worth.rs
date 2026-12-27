@@ -137,6 +137,24 @@ fn a_length_that_any_value_fits_shows_no_chain() {
     assert!(the_move(&files(0, &mut random), words).is_some());
 }
 
+#[test]
+fn a_length_that_most_values_fit_shows_no_chain_however_rare_they_are_there() {
+    // One file of thirty records of a tag, a length of two bytes and some
+    // thousand letters. Letters read as a length are too long, so that a
+    // place where one fits is rare: against the bytes of the file, the thirty
+    // lengths surprise by more than it takes to say the chain. Against any
+    // value they do not, and the scorer would find the chain worth less
+    // than nothing: the gate takes the least of the two.
+    let mut random = Random::new(5);
+    let one = |at: usize| {
+        let body = random.among(b"etaoin shrdlu", 985 + at);
+        record(0xa0 + (at % 3) as u8, &body)
+    };
+    let file = (0..30).flat_map(one).collect::<Vec<u8>>();
+    let (drafted, withheld) = chains(&[file]);
+    assert!(drafted == 0 && withheld > 0, "{drafted} and {withheld}");
+}
+
 const MAGIC: &str = "null/f0: starts with the 5 bytes 4d 41 47 49 43";
 
 /// Files that are `MAGIC` and two bytes, of three values.

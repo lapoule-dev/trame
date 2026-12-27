@@ -472,6 +472,43 @@ fn what_follows_a_part_is_not_for_the_part() {
 }
 
 #[test]
+fn a_claim_of_a_number_that_sizes_a_part_counts_what_it_adds() {
+    // A number that says how many bytes follow it. Four files show it.
+    // Where the number sizes a part already, it had to fit: the claim adds
+    // less, not enough of it in four files, and enough in many.
+    let files = |count: usize| {
+        let mut random = Random::new(47);
+        let file = |at: usize| {
+            let number = 40 + 3 * (at % 9);
+            [&(number as u16).to_be_bytes()[..], &random.bytes(number)].concat()
+        };
+        (0..count).map(file).collect::<Vec<_>>()
+    };
+    let whole = |library: &Library, seen: &[Vec<u8>]| {
+        let whole = of_field(library, seen, "null/f0", Kind::Whole);
+        whole.inspect(|one| holds(library, one, seen))
+    };
+    let library = layout(&[Is::Number("u2be")]);
+    let sizes = |seen: &[Vec<u8>]| {
+        let mut moves = proposed(&library, seen).moves.into_iter();
+        let words = "null/f1: its first f0 - 2 bytes apart";
+        moves.find(|one| one.words == words).expect("a part")
+    };
+    let few = files(4);
+    let determined = |one: Option<Proposal>| {
+        let claim = one.and_then(|one| one.claim);
+        claim.map(|claim| claim.determined_bits_a_file)
+    };
+    assert_eq!(determined(whole(&library, &few)), Some(16.0));
+    let part = sizes(&few).library;
+    assert_eq!(determined(whole(&part, &few)), None);
+    assert_eq!(withheld(&part, &few, Kind::Whole), 1);
+    let many = files(60);
+    let added = determined(whole(&sizes(&many).library, &many)).expect("the size");
+    assert!(added > 5.0 && added < 6.5, "{added}");
+}
+
+#[test]
 fn a_size_is_never_less_than_nothing() {
     // A number of one byte that counts itself and two bytes more, and a
     // part of as many bytes as it says without them. It is worth 3 at least
