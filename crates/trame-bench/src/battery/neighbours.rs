@@ -196,6 +196,27 @@ fn is(neighbour: &Neighbour, truth: &Figures, files: &Files<'_>) -> Is {
     let Ok(with) = parser(&neighbour.library) else {
         return Is::NoDescription;
     };
+    // The scorer reads each file as the engine does and makes it again, and
+    // stops at the first one seen that is not so: the files are read a
+    // second time only for what it does not tell.
+    let score = scored(&neighbour.library, files);
+    let near = |held_read: usize, held_gave_up: usize| Near {
+        change: neighbour.change.name().into(),
+        at: neighbour.at.clone(),
+        held_read,
+        held_gave_up,
+        // Every file kept out is in the score, those it does not read too.
+        ahead: (score.as_ref())
+            .map(|score| truth.ahead_of(&Figures::of(score, 0)))
+            .unwrap_or_default(),
+        lack: score.as_ref().err().map(|no| no.lack),
+        no_score: score.as_ref().err().map(|no| no.why.clone()),
+    };
+    match &score {
+        Ok(score) => return Is::Near(near(score.held.possible, score.held.gave_up)),
+        Err(no) if no.lack == Lack::File => return Is::NotRead,
+        Err(_) => {}
+    }
     let mut gave_up = false;
     for file in files.seen {
         match found(&with, file) {
@@ -207,7 +228,6 @@ fn is(neighbour: &Neighbour, truth: &Figures, files: &Files<'_>) -> Is {
     if gave_up {
         return Is::GaveUp;
     }
-    let score = scored(&neighbour.library, files);
     let (mut held_read, mut held_gave_up) = (0, 0);
     for file in files.held {
         match found(&with, file) {
@@ -216,21 +236,7 @@ fn is(neighbour: &Neighbour, truth: &Figures, files: &Files<'_>) -> Is {
             Err(Unread::GaveUp(_)) => held_gave_up += 1,
         }
     }
-    Is::Near(Near {
-        change: neighbour.change.name().into(),
-        at: neighbour.at.clone(),
-        held_read,
-        // The scorer gives up on what the engine does, and on more.
-        held_gave_up: score
-            .as_ref()
-            .map_or(held_gave_up, |score| score.held.gave_up),
-        // Every file kept out is in the score, those it refuses too.
-        ahead: (score.as_ref())
-            .map(|score| truth.ahead_of(&Figures::of(score, 0)))
-            .unwrap_or_default(),
-        lack: score.as_ref().err().map(|no| no.lack),
-        no_score: score.err().map(|no| no.why),
-    })
+    Is::Near(near(held_read, held_gave_up))
 }
 
 /// What one count of files seen of a format gives.
