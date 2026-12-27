@@ -81,10 +81,13 @@
 //! threads, unless time stops the search.
 //!
 //! What a search may not exceed is stated, and reaching it is told in what
-//! it found ([`Bounds`]): the length of a constant, the records of a walk,
-//! the cases of a `switch-on`, the depth of the types, the fields of bits
-//! in a row, the sizes and the fields proposed for one leaf, the fields
-//! before a leaf that are looked at, the candidates verified, the time.
+//! it found ([`Bounds`]): the candidates verified, the time, and the
+//! bounds of the moves ([`moves::bounds`]), which are those that each move
+//! says and those of the walk over the leaves. The length of a constant,
+//! the bytes of a cut, the records of a walk and the tags that end one,
+//! the cases of a `switch-on` and the values tried at one time, the depth
+//! of the types, the fields of bits in a row, the sizes and the fields
+//! proposed for one leaf, the fields before a leaf that are looked at.
 //!
 //! Nothing here knows a format. A search builds descriptions with the types
 //! of the model and has them read by a parser: it reads no description that

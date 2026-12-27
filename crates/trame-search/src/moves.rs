@@ -611,7 +611,7 @@ pub struct Proposed {
     pub refused: BTreeMap<Kind, u64>,
     /// How many more each engine would have proposed, that were withheld:
     /// what the views show was not worth the bits that say it
-    /// ([`Draft::shown`]).
+    /// (the surprise of a chain, in [`chain`]).
     pub withheld: BTreeMap<Kind, u64>,
     pub reached: Reached,
 }
