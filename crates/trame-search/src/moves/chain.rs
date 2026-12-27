@@ -20,7 +20,7 @@
 //! Bytes that have no such structure walk too, now and then: a walk is read
 //! from them as from any others, and it ends somewhere. The **surprise** of
 //! the walks of a shape is the sum, over the views, of `-log2` of the chance
-//! that a walk over such bytes ends as this one does ([`surprise`]):
+//! that a walk over such bytes ends as this one does (`surprise`):
 //!
 //! - for records that stop at a tag `X`, `min(1, R * f)`: the walk read `R`
 //!   records in the view, and `f` is the share of the places of the bytes of
@@ -32,7 +32,7 @@
 //!
 //! A view where no record is read shows nothing. The shape is proposed when
 //! the surprise is more than the bits that the description grows by to say
-//! it ([`Draft::shown`]). This null model is a first one, to confirm: it
+//! it (`Draft::shown`). This null model is a first one, to confirm: it
 //! takes the views as independent, a tag as no likelier at the start of a
 //! record than anywhere, and a record as likely to end on any byte.
 
@@ -41,10 +41,50 @@ use std::collections::BTreeMap;
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{Change, Draft, Kind, MAX_RECORDS, RECORDS, Reached, STOPPED, STOPS, Seen};
+use crate::moves::{Bound, Change, Draft, Kind, MAX_CUT, Move, Reached, Seen};
 use crate::outline::Signed;
 use crate::shape::{self, Chain, Parts, Reach};
 use crate::views::{Counts, View};
+
+/// The most records that a chain is walked for in one view. A view that has
+/// more is of no chain: [`Reached`] counts, as `records`, the shapes of
+/// chain given up there.
+pub const MAX_RECORDS: usize = 1 << 16;
+
+pub(crate) const RECORDS: Bound = Bound {
+    name: "max_records",
+    most: MAX_RECORDS,
+    reached: "records",
+};
+
+/// How many tag values are tried as the last of a chain: those that the
+/// walks meet latest. [`Reached`] counts, as `stops`, the shapes of chain
+/// from one offset whose walks all meet more tags.
+pub const STOPS: usize = 6;
+
+pub(crate) const STOPPED: Bound = Bound {
+    name: "stops",
+    most: STOPS,
+    reached: "stops",
+};
+
+/// The move, as the table of the moves has it.
+pub(crate) struct Engine;
+
+impl Move for Engine {
+    /// The shapes of chain from each offset are a part of their own.
+    fn parts(&self) -> usize {
+        MAX_CUT + 1
+    }
+
+    fn bounds(&self) -> &'static [Bound] {
+        &[RECORDS, STOPPED]
+    }
+
+    fn drafts(&self, seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
+        chains(seen, from, reached)
+    }
+}
 
 /// One record of a walk.
 #[derive(Clone, Copy)]
@@ -245,7 +285,7 @@ fn words(from: usize, chain: &Chain) -> String {
 /// The chains that the views of a leaf are from one offset, of all the
 /// shapes: on a leaf that goes to the end of its stream, or whose size is
 /// worked out.
-pub(crate) fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
+fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
     let views = &seen.leaf.views;
     let fits = views.iter().all(|view| view.bytes.len() >= from);
     if matches!(seen.leaf.reach, Reach::Fixed(_)) || !fits {
@@ -284,7 +324,6 @@ pub(crate) fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Dra
                     continue;
                 }
                 drafts.push(Draft {
-                    kind: Kind::Chain,
                     words: words(from, &chain),
                     change: Change::Parts(parts(from, &chain)),
                     after: after(seen, from, &chain, &walks),

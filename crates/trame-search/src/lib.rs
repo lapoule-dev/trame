@@ -7,8 +7,8 @@
 //! bytes to the end of the file.
 //!
 //! A **move** changes one leaf of a candidate into something that says more
-//! ([`moves`], [`more`]): a leaf of plain bytes, or a number or bits that a
-//! move made of one. It is proposed from the bytes that the leaf covers in
+//! ([`moves`]): a leaf of plain bytes, or a number or bits that a move made
+//! of one. It is proposed from the bytes that the leaf covers in
 //! every file ([`views`]), and from what is around it there, the stream
 //! that holds it and the fields read before it, with an estimate of the
 //! bits it would gain in all. The best few are then **verified**: the
@@ -93,8 +93,6 @@
 #![forbid(unsafe_code)]
 
 mod always;
-mod chain;
-pub mod more;
 pub mod moves;
 mod outline;
 mod shape;
@@ -231,10 +229,9 @@ pub struct Ledger {
 /// last.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Claim {
-    /// The kind of the claim: that of its move, a prefix, a suffix, a
-    /// chain, a number, or one of the moves of [`more`], or a signature,
-    /// for a constant at an end of the file, whichever move finds it
-    /// ([`Kind::Signature`]).
+    /// The kind of the claim: that of its move ([`moves`]), or a
+    /// signature, for a constant at an end of the file, whichever move
+    /// finds it ([`Kind::Signature`]).
     pub kind: Kind,
     /// The leaf, and what the move did to it, in words.
     #[serde(rename = "move")]

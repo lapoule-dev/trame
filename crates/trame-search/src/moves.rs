@@ -25,9 +25,20 @@
 //! | switch | bytes read by the value of a field before it: one value apart |
 //!
 //! The last four depend on what is around the leaf, the stream that holds
-//! it and the fields read before it in its sequence: [`crate::more`] says
-//! them, and what each claims. A number or bits that a move made is a leaf
-//! still, for the moves that take one: `whole` and `bits`.
+//! it and the fields read before it in its sequence. A number or bits that
+//! a move made is a leaf still, for the moves that take one: `whole` and
+//! `bits`.
+//!
+//! Each move is a module of its own, which says what it does and what it
+//! claims, behind one interface, the trait `Move`: from a leaf with its
+//! views and what is around it, the drafts that it proposes, each with
+//! what the bytes of the leaf would cost, whether it is a claim and of
+//! which kind, the words that tell it in the ledger and in the claims,
+//! and the ends of the file that the outline marks as a signature. The
+//! moves are in one table, which gives each its kind and its name, and
+//! which the search walks for every leaf: a move more is a file more and
+//! a line more in the table. The ledger, the bounds of the report and the
+//! outline read what the table and the drafts say, and name no move.
 //!
 //! A move claims only what the views show. A chain is proposed only when
 //! the length of its records takes two values at least, all views
@@ -77,7 +88,7 @@ use std::collections::BTreeMap;
 use std::num::NonZero;
 use std::ops::ControlFlow;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use trame_cli::batch;
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Library};
@@ -85,11 +96,119 @@ use trame_core::prim::Prim;
 use trame_score::code::Whole;
 use trame_score::description_bits;
 
-use crate::chain::chains;
-use crate::more::{bits, sized, switch, whole, whole_bits};
 use crate::outline::Signed;
 use crate::shape::{self, NoRule, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
+
+mod before;
+pub mod bits;
+pub mod case;
+pub mod chain;
+pub mod cut;
+pub mod number;
+pub mod prefix;
+pub mod sized;
+pub mod suffix;
+pub mod switch;
+pub mod whole;
+
+/// The table of the moves: one line for each, the name of its kind and the
+/// module that holds it. The lines are in the order that two moves which
+/// gain as much are told apart by.
+///
+/// It makes the kinds ([`Kind`]), with a last one that is the kind of a
+/// claim and of no move, and the table that a search walks ([`MOVES`]):
+/// each kind with the engine of its module. The name that a move is told
+/// by, in the ledger and the claims, is that of its module.
+macro_rules! moves {
+    ($($(#[$about:meta])* $kind:ident => $module:ident,)+) => {
+        /// Which move, and which kind of claim.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Kind {
+            $($(#[$about])* $kind,)+
+            /// No move of its own: the kind of the claim of a constant
+            /// that is at an end of the file in every file seen,
+            /// whichever move finds it. It is taken as a rule of the
+            /// format, and not as a habit of the files seen.
+            Signature,
+        }
+
+        impl Kind {
+            /// The moves.
+            pub const ALL: [Kind; [$(Kind::$kind),+].len()] = [$(Kind::$kind),+];
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Kind::$kind => stringify!($module),)+
+                    Kind::Signature => "signature",
+                }
+            }
+        }
+
+        /// The moves, each with its kind: what a search walks for every
+        /// leaf.
+        pub(crate) static MOVES: [(Kind, &dyn Move); Kind::ALL.len()] =
+            [$((Kind::$kind, &$module::Engine)),+];
+    };
+}
+
+moves! {
+    /// The bytes that every view starts with, as a constant.
+    Prefix => prefix,
+    /// The bytes that every view ends with, as a constant.
+    Suffix => suffix,
+    /// Records of a tag, a length and a body.
+    Chain => chain,
+    /// The bytes of one value of a tag, as a type of their own.
+    Case => case,
+    /// The first bytes apart.
+    Cut => cut,
+    /// A number of one, two or four bytes.
+    Number => number,
+    /// The size of the stream, as a number.
+    Whole => whole,
+    /// Two fields of bits.
+    Bits => bits,
+    /// The first bytes apart, as many as a field before says.
+    Sized => sized,
+    /// Read by the value of a field before.
+    Switch => switch,
+}
+
+impl Serialize for Kind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+/// A move: an engine of proposal, as a search knows it. A search knows no
+/// more of a move than this, and what its drafts say ([`Draft`]).
+pub(crate) trait Move: Sync {
+    /// Whether the move takes a leaf that is this: plain bytes, a number
+    /// or bits. Plain bytes only, unless the move says more.
+    fn takes(&self, is: Is) -> bool {
+        is == Is::Bytes
+    }
+
+    /// The bounds of the move: the report tells each, with the times that
+    /// it was reached.
+    fn bounds(&self) -> &'static [Bound] {
+        &[]
+    }
+
+    /// In how many parts the work of the move on one leaf is done: one,
+    /// unless the move says more. Each part of a move that has more is
+    /// done apart, on a thread of its own when there is one.
+    fn parts(&self) -> usize {
+        1
+    }
+
+    /// What the move proposes for a leaf, from its views and what is
+    /// around it, in one part of its work: each draft with what the leaf
+    /// becomes, what its bytes would cost, whether it is a claim and of
+    /// which kind, and how it is told. A bound that is reached is counted.
+    fn drafts(&self, seen: &Seen, part: usize, reached: &mut Reached) -> Vec<Draft>;
+}
 
 /// A bound of the moves: what a search does not exceed, by the name that
 /// it is told under, and the name of the count of the times that it was
@@ -108,19 +227,22 @@ pub struct Bound {
 /// candidate kept all show, when they are told.
 pub const MAX_CONSTANT: usize = 1024;
 
-/// The most records that a chain is walked for in one view. A view that has
-/// more is of no chain: [`Reached`] counts, as `records`, the shapes of
-/// chain given up there.
-pub const MAX_RECORDS: usize = 1 << 16;
-
-/// The most cases that a `switch-on` gets: [`Reached`] counts, as `cases`,
-/// the leaves that got no case more, having as many.
-pub const MAX_CASES: usize = 64;
+pub(crate) const CONSTANT: Bound = Bound {
+    name: "max_constant",
+    most: MAX_CONSTANT,
+    reached: "constant",
+};
 
 /// How deep a type that a move changes may be nested in the first type:
 /// [`Reached`] counts, as `depth`, the leaves that no move was proposed
 /// for, being as deep.
 pub const MAX_DEPTH: usize = 8;
+
+pub(crate) const DEPTH: Bound = Bound {
+    name: "max_depth",
+    most: MAX_DEPTH,
+    reached: "depth",
+};
 
 /// The most bytes that a cut takes off the start of a leaf, that a chain
 /// leaves before its first record, and that are left out of a leaf read by
@@ -129,10 +251,11 @@ pub const MAX_DEPTH: usize = 8;
 /// starts further in was not looked for either.
 pub const MAX_CUT: usize = 8;
 
-/// How many tag values are tried as the last of a chain: those that the
-/// walks meet latest. [`Reached`] counts, as `stops`, the shapes of chain
-/// from one offset whose walks all meet more tags.
-pub const STOPS: usize = 6;
+pub(crate) const CUT: Bound = Bound {
+    name: "max_cut",
+    most: MAX_CUT,
+    reached: "cut",
+};
 
 /// How many values of a field are tried at one time for the bytes of a
 /// leaf: a case is proposed for those that hold the most bytes, and a
@@ -140,46 +263,10 @@ pub const STOPS: usize = 6;
 /// [`Reached`] counts, as `values`, the times that more values held bytes.
 pub const CASES_AT_ONCE: usize = 16;
 
-pub(crate) const CONSTANT: Bound = Bound {
-    name: "max_constant",
-    most: MAX_CONSTANT,
-    reached: "constant",
-};
-
-pub(crate) const RECORDS: Bound = Bound {
-    name: "max_records",
-    most: MAX_RECORDS,
-    reached: "records",
-};
-
-pub(crate) const CASES: Bound = Bound {
-    name: "max_cases",
-    most: MAX_CASES,
-    reached: "cases",
-};
-
 pub(crate) const VALUES: Bound = Bound {
     name: "cases_at_once",
     most: CASES_AT_ONCE,
     reached: "values",
-};
-
-pub(crate) const CUT: Bound = Bound {
-    name: "max_cut",
-    most: MAX_CUT,
-    reached: "cut",
-};
-
-pub(crate) const STOPPED: Bound = Bound {
-    name: "stops",
-    most: STOPS,
-    reached: "stops",
-};
-
-pub(crate) const DEPTH: Bound = Bound {
-    name: "max_depth",
-    most: MAX_DEPTH,
-    reached: "depth",
 };
 
 /// The fields before a leaf that are looked at
@@ -192,12 +279,16 @@ pub(crate) const BEFORE: Bound = Bound {
     reached: "before",
 };
 
-/// The bounds of the moves.
+/// The bounds of the moves: those of the walk over the leaves, and those
+/// of each move of the table, each once.
 pub fn bounds() -> Vec<Bound> {
-    use crate::more::{ROW, SIZED, SWITCHED};
-    vec![
-        CONSTANT, RECORDS, STOPPED, CASES, VALUES, CUT, DEPTH, ROW, SIZED, SWITCHED, BEFORE,
-    ]
+    let mut bounds = vec![DEPTH, BEFORE];
+    for bound in MOVES.iter().flat_map(|(_, engine)| engine.bounds()) {
+        if !bounds.contains(bound) {
+            bounds.push(*bound);
+        }
+    }
+    bounds
 }
 
 /// How many times each bound was reached, while proposing: by the name of
@@ -229,63 +320,6 @@ impl Reached {
     }
 }
 
-/// Which move, and which kind of claim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Prefix,
-    Suffix,
-    Chain,
-    Case,
-    Cut,
-    Number,
-    /// The size of the stream, as a number ([`crate::more`]).
-    Whole,
-    /// Two fields of bits.
-    Bits,
-    /// The first bytes apart, as many as a field before says.
-    Sized,
-    /// Read by the value of a field before.
-    Switch,
-    /// No move of its own: the kind of the claim of a constant that is at
-    /// an end of the file in every file seen, whichever move finds it. It
-    /// is taken as a rule of the format, and not as a habit of the files
-    /// seen.
-    Signature,
-}
-
-impl Kind {
-    /// The moves.
-    pub const ALL: [Kind; 10] = [
-        Kind::Prefix,
-        Kind::Suffix,
-        Kind::Chain,
-        Kind::Case,
-        Kind::Cut,
-        Kind::Number,
-        Kind::Whole,
-        Kind::Bits,
-        Kind::Sized,
-        Kind::Switch,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Kind::Prefix => "prefix",
-            Kind::Suffix => "suffix",
-            Kind::Chain => "chain",
-            Kind::Case => "case",
-            Kind::Cut => "cut",
-            Kind::Number => "number",
-            Kind::Whole => "whole",
-            Kind::Bits => "bits",
-            Kind::Sized => "sized",
-            Kind::Switch => "switch",
-            Kind::Signature => "signature",
-        }
-    }
-}
-
 /// What a leaf would become.
 pub(crate) enum Change {
     /// These fields, in its place.
@@ -311,10 +345,11 @@ pub(crate) enum Change {
     },
 }
 
-/// What an engine proposes for a leaf.
+/// What an engine proposes for a leaf. Its move is the one whose engine
+/// gave it: the table says which.
 pub(crate) struct Draft {
-    pub kind: Kind,
-    /// What it does, in words.
+    /// What it does, in words: the leaf is named before them, and they
+    /// tell the move in the ledger of a search and in the claims.
     pub words: String,
     pub change: Change,
     /// The bits that the bytes of the leaf would take.
@@ -534,159 +569,10 @@ pub(crate) fn shared(leaf: &Leaf, same: fn(&[u8], &[u8]) -> usize, reached: &mut
     shared.min(MAX_CONSTANT)
 }
 
-/// The longest run of bytes that every view starts with, as a constant. At
-/// the first byte of the file in every file seen, it is a signature. So it
-/// is when it is the whole of a leaf that ends at the last byte of the
-/// file in every file seen: the constant is then at that end, though it is
-/// found as what the leaf starts with.
-pub(crate) fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
-    let leaf = seen.leaf;
-    let shared = shared(leaf, starts, reached);
-    let Some(first) = leaf.views.first().filter(|_| shared > 0) else {
-        return Vec::new();
-    };
-    let constant = &first.bytes[..shared];
-    let whole = leaf.views.iter().all(|view| view.bytes.len() == shared);
-    let signed = Signed {
-        start: seen.at_start(),
-        end: whole && seen.at_end(),
-    };
-    vec![Draft {
-        kind: Kind::Prefix,
-        words: format!("starts with the {shared} bytes {}", hex(constant)),
-        change: Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
-        after: seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
-        claims: seen.constant(Kind::Prefix, signed),
-        signed,
-        shown: None,
-    }]
-}
-
 /// `_io.size - _io.pos - count`: what is left of the stream, but its last
 /// bytes.
 pub(crate) fn all_but(count: usize) -> Expr {
     shape::less(shape::left(), count as u64)
-}
-
-/// The longest run of bytes that every view ends with, as a constant, on a
-/// leaf that goes to the end of its stream. What comes before it is given
-/// the size that leaves it room. At the last byte of the file in every file
-/// seen, it is a signature.
-pub(crate) fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
-    let leaf = seen.leaf;
-    if matches!(leaf.reach, Reach::Fixed(_)) {
-        return Vec::new();
-    }
-    let shared = shared(leaf, ends, reached);
-    // A leaf that is this run and no more starts with it: the prefix says
-    // so.
-    let more = leaf.views.iter().any(|view| view.bytes.len() > shared);
-    let Some(first) = leaf.views.first().filter(|_| shared > 0 && more) else {
-        return Vec::new();
-    };
-    let constant = &first.bytes[first.bytes.len() - shared..];
-    let parts = Parts {
-        seq: vec![shape::worked(all_but(shared)), shape::constant(constant)],
-        types: Vec::new(),
-    };
-    // Something comes before it in one view at least: it is not at the
-    // first byte of every file.
-    let signed = Signed {
-        start: false,
-        end: seen.at_end(),
-    };
-    vec![Draft {
-        kind: Kind::Suffix,
-        words: format!("ends with the {shared} bytes {}", hex(constant)),
-        change: Change::Parts(parts),
-        after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
-        claims: seen.constant(Kind::Suffix, signed),
-        signed,
-        shown: None,
-    }]
-}
-
-/// The first bytes of the leaf, as a leaf of their own. In a leaf whose
-/// size the description does not fix, they are there when there is room
-/// for them: the views all have as many, and nothing says that a leaf is
-/// never shorter. [`MAX_CUT`] bytes at most.
-pub(crate) fn cut(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
-    let leaf = seen.leaf;
-    let shortest = leaf.views.iter().map(|view| view.bytes.len()).min();
-    let longest = leaf.views.iter().map(|view| view.bytes.len()).max();
-    // Something is left after the cut, in one view at least.
-    let room = shortest.unwrap_or(0);
-    let room = room.min(longest.unwrap_or(0).saturating_sub(1));
-    if room > MAX_CUT {
-        reached.at(&CUT);
-    }
-    let most = room.min(MAX_CUT);
-    let fixed = matches!(leaf.reach, Reach::Fixed(_));
-    let draft = |first: usize| {
-        let firsts = seen.counts(|bytes| &bytes[..first]);
-        let apart = shape::bytes(first as u64);
-        let apart = match fixed {
-            true => keeps(leaf, apart, first as u64),
-            false => shape::when_room(apart, first as u64),
-        };
-        Draft {
-            kind: Kind::Cut,
-            words: format!("its first {first} bytes apart"),
-            change: Change::Parts(then_rest(leaf, vec![apart], first)),
-            after: firsts.bits() + seen.bits_without(&firsts),
-            claims: None,
-            signed: Signed::default(),
-            shown: None,
-        }
-    };
-    (1..=most).map(draft).collect()
-}
-
-/// The number that a leaf of one, two or four bytes in every view is: of
-/// the two orders, the one that costs less, and the first byte highest when
-/// they cost the same. On a field that is there when there is room for it,
-/// the number is there when there is room too. On a leaf whose size the
-/// description does not fix, it is a claim: it claims the width.
-pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
-    let leaf = seen.leaf;
-    let width = leaf.views.first().map_or(0, |view| view.bytes.len());
-    let names: &[&str] = match width {
-        1 => &["u1"],
-        2 => &["u2be", "u2le"],
-        4 => &["u4be", "u4le"],
-        _ => return Vec::new(),
-    };
-    if leaf.views.iter().any(|view| view.bytes.len() != width) {
-        return Vec::new();
-    }
-    let cost = |prim: Prim| {
-        let mut coder = Whole::new(8 * width as u32);
-        let values = leaf.views.iter().filter_map(|view| prim.read(view.bytes));
-        (prim, values.map(|value| coder.take(value)).sum::<f64>())
-    };
-    let costs = names
-        .iter()
-        .filter_map(|name| Prim::from_name(name))
-        .map(cost);
-    let least = costs.reduce(|best, one| match one.1 < best.1 {
-        true => one,
-        false => best,
-    });
-    let draft = |(prim, after): (Prim, f64)| Draft {
-        kind: Kind::Number,
-        words: format!("a number, {}", prim.name()),
-        change: Change::Parts(Parts {
-            seq: vec![keeps(leaf, shape::number(prim), width as u64)],
-            types: Vec::new(),
-        }),
-        after,
-        // Nothing but the views says that the leaf has so many bytes, when
-        // the description does not fix its size: the number claims it.
-        claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Kind::Number),
-        signed: Signed::default(),
-        shown: None,
-    };
-    least.map(draft).into_iter().collect()
 }
 
 /// Whether a leaf is the body of a record: bytes of a size that is worked
@@ -695,58 +581,18 @@ pub(crate) fn is_body(leaf: &Leaf) -> bool {
     leaf.tag.is_some() && matches!(leaf.reach, Reach::Worked(_))
 }
 
-/// The bytes of one value more, as a type of their own: the bodies of one
-/// tag value, on the body of a record that has a tag, and the bytes of one
-/// value of the field that the leaf is read by, on a leaf that a move made
-/// so ([`crate::more`]). One draft for each value, those that hold the most
-/// bytes first, [`CASES_AT_ONCE`] at most.
-pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
-    let leaf = seen.leaf;
-    let body = is_body(leaf);
-    // The field that the leaf is read by already. The body of a record is
-    // read by its tag: so is its first case, and the others when it is.
-    let read_by = leaf.context.on.and_then(|on| leaf.context.before.get(on));
-    let read_by = read_by.filter(|_| leaf.cases > 0);
-    let on = read_by.filter(|on| !body || on.name != shape::TAG);
-    let by_tag = body && on.is_none() && (leaf.cases == 0 || read_by.is_some());
-    if !by_tag && on.is_none() {
-        return Vec::new();
-    }
-    if leaf.cases >= MAX_CASES {
-        reached.at(&CASES);
-        return Vec::new();
-    }
-    let mut held = BTreeMap::<u64, (usize, Counts)>::new();
-    for (at, view) in leaf.views.iter().enumerate() {
-        let value = match on {
-            Some(on) => on.at.get(at).copied().flatten().map(|at| at.0),
-            None => view.tag,
-        };
-        if let Some(value) = value {
-            let (bytes, counts) = held.entry(value).or_default();
-            *bytes += view.bytes.len();
-            counts.add(&seen.sums.all(view));
-        }
-    }
-    let mut values: Vec<(u64, (usize, Counts))> = held.into_iter().collect();
-    values.sort_by_key(|(value, (bytes, _))| (std::cmp::Reverse(*bytes), *value));
-    let words = |value: u64| match on {
-        Some(on) => format!("the bytes of {} {value:#x} apart", on.name),
-        None => format!("the bodies of the tag {value:#x} apart"),
-    };
-    let draft = |(value, (_, counts)): &(u64, (usize, Counts))| Draft {
-        kind: Kind::Case,
-        words: words(*value),
-        change: Change::Case(*value),
-        after: counts.bits() + seen.bits_without(counts),
-        claims: None,
-        signed: Signed::default(),
-        shown: None,
-    };
-    if values.len() > CASES_AT_ONCE {
-        reached.at(&VALUES);
-    }
-    values.iter().take(CASES_AT_ONCE).map(draft).collect()
+/// What numbers cost the coder of numbers of the scorer, one after the
+/// other, when each is read from so many bits.
+pub(crate) fn whole_bits(values: impl Iterator<Item = u64>, width: u32) -> f64 {
+    let mut coder = Whole::new(width);
+    values.map(|value| coder.take(value)).sum()
+}
+
+/// Whether numbers take two values at least.
+fn varies(values: &[u64]) -> bool {
+    values
+        .first()
+        .is_some_and(|first| values.iter().any(|value| value != first))
 }
 
 /// What the engines made of the leaves of a candidate.
@@ -770,12 +616,13 @@ pub struct Proposed {
     pub reached: Reached,
 }
 
-/// A part of the work on one leaf: the shapes of chain from one offset, or
-/// every other move.
+/// A part of the work on one leaf: the moves that work in one part, all
+/// together, or one part of a move that works in more, which is a line of
+/// the table.
 #[derive(Clone, Copy)]
 enum Part {
-    Chains(usize),
-    Others,
+    Together,
+    Of(usize, usize),
 }
 
 /// The proposals of a part of the work on one leaf, in no order.
@@ -793,39 +640,38 @@ fn of_leaf(
     let mut proposed = Proposed::default();
     let reached = &mut proposed.reached;
     if leaf.place.types.len() >= MAX_DEPTH {
-        if matches!(part, Part::Others) {
+        if matches!(part, Part::Together) {
             reached.at(&DEPTH);
         }
         return Ok(proposed);
     }
     let mut seen = Seen::new(leaf, sums);
     seen.once = shape::once(library, &leaf.place);
-    let plain = leaf.context.is == Is::Bytes;
-    let drafts = match part {
-        Part::Chains(from) if plain => chains(&seen, from, reached),
-        Part::Chains(_) => Vec::new(),
-        Part::Others => {
-            let mut drafts = Vec::new();
-            if plain {
-                drafts.extend(prefix(&seen, reached));
-                drafts.extend(suffix(&seen, reached));
-                drafts.extend(case(&seen, reached));
-                drafts.extend(cut(&seen, reached));
-                drafts.extend(number(&seen));
-                drafts.extend(sized(&seen, reached));
-                drafts.extend(switch(&seen, reached));
-                if leaf.context.more_before {
-                    reached.at(&BEFORE);
-                }
-            }
-            drafts.extend(whole(&seen));
-            drafts.extend(bits(&seen, reached));
-            drafts
+    let is = leaf.context.is;
+    // The drafts of one part of a move of the table, when the move takes
+    // such a leaf: each is of the kind that the table gives the move.
+    let mut drafts = Vec::new();
+    let mut draft = |(kind, engine): &(Kind, &dyn Move), part: usize, reached: &mut Reached| {
+        if engine.takes(is) {
+            let of_move = engine.drafts(&seen, part, reached);
+            drafts.extend(of_move.into_iter().map(|draft| (*kind, draft)));
         }
     };
+    match part {
+        Part::Together => {
+            let together = |(_, engine): &&(Kind, &dyn Move)| engine.parts() == 1;
+            for line in MOVES.iter().filter(together) {
+                draft(line, 0, reached);
+            }
+            if is == Is::Bytes && leaf.context.more_before {
+                reached.at(&BEFORE);
+            }
+        }
+        Part::Of(line, part) => draft(&MOVES[line], part, reached),
+    }
     let before = seen.now();
     let files = leaf.files();
-    for draft in drafts {
+    for (kind, draft) in drafts {
         let place = &leaf.place;
         let library = match draft.change {
             Change::Parts(parts) => shape::put(library, place, parts),
@@ -841,18 +687,18 @@ fn of_leaf(
         }?;
         // The shapes refuse the change: there is nothing to verify.
         let Some(library) = library else {
-            *proposed.refused.entry(draft.kind).or_default() += 1;
+            *proposed.refused.entry(kind).or_default() += 1;
             continue;
         };
         let grown = description_bits(&library) - described;
         // What the views show is not worth saying.
         if draft.shown.is_some_and(|shown| shown <= grown) {
-            *proposed.withheld.entry(draft.kind).or_default() += 1;
+            *proposed.withheld.entry(kind).or_default() += 1;
             continue;
         }
-        *proposed.drafted.entry(draft.kind).or_default() += 1;
+        *proposed.drafted.entry(kind).or_default() += 1;
         proposed.moves.push(Proposal {
-            kind: draft.kind,
+            kind,
             words: format!("{}: {}", leaf.path, draft.words),
             estimate: before - draft.after - grown,
             library,
@@ -879,9 +725,15 @@ pub fn proposals(
     let described = description_bits(library);
     let mut work = Vec::new();
     for leaf in leaves.iter().filter(|leaf| !leaf.views.is_empty()) {
-        work.push((leaf, Part::Others));
-        if leaf.context.is == Is::Bytes {
-            work.extend((0..=MAX_CUT).map(|from| (leaf, Part::Chains(from))));
+        work.push((leaf, Part::Together));
+        for (line, (_, engine)) in MOVES.iter().enumerate() {
+            let parts = match engine.takes(leaf.context.is) {
+                true => engine.parts(),
+                false => 0,
+            };
+            if parts > 1 {
+                work.extend((0..parts).map(|part| (leaf, Part::Of(line, part))));
+            }
         }
     }
     let mut all = Proposed::default();
@@ -924,17 +776,18 @@ pub fn proposals(
     Ok(all)
 }
 
+/// Leaves made by hand, for the tests of the moves.
 #[cfg(test)]
-mod tests {
-    use trame_core::model::Type;
+pub(crate) mod testing {
+    use trame_core::expr::Expr;
+    use trame_core::prim::Prim;
 
-    use super::*;
-    use crate::shape::Place;
-    use crate::views::{Before, Context, Tag};
+    use crate::shape::{self, Place, Reach};
+    use crate::views::{Before, Context, Is, Leaf, Tag, View};
 
     /// A number of one byte read before a leaf, and what it is worth in
     /// each view of the leaf.
-    fn before(attr: usize, name: &str, values: &[u64]) -> Before {
+    pub(crate) fn before(attr: usize, name: &str, values: &[u64]) -> Before {
         Before {
             attr,
             name: name.into(),
@@ -946,7 +799,7 @@ mod tests {
     }
 
     /// The body of a record, found once: its tag is 7, and its length 9.
-    fn body(bytes: &[u8]) -> Leaf<'_> {
+    pub(crate) fn body(bytes: &[u8]) -> Leaf<'_> {
         let view = View {
             file: 0,
             start: 0,
@@ -971,6 +824,16 @@ mod tests {
             views: vec![view],
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use trame_core::model::Type;
+
+    use super::testing::body;
+    use super::*;
+    use crate::shape::Place;
+    use crate::views::Context;
 
     /// A leaf of the first type, found in these files: where each view
     /// starts, and how many bytes it has.
@@ -1059,84 +922,80 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_with_as_many_cases_as_the_bound_gets_no_more() {
-        let bytes = *b"abcabc";
-        let sums = Sums::of(&[&bytes[..]]);
-        let mut leaf = body(&bytes);
-        let mut reached = Reached::default();
-        let cases =
-            |leaf: &Leaf, reached: &mut Reached| case(&Seen::new(leaf, &sums), reached).len();
-        // It is read by its tag.
-        leaf.context.on = Some(0);
-        leaf.cases = MAX_CASES - 1;
-        assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (1, 0));
-        leaf.cases = MAX_CASES;
-        assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (0, 1));
-        // The same for a leaf that is read by another field.
-        leaf.context.on = Some(1);
-        assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (0, 2));
+    fn the_table_has_each_move_once_under_the_name_of_its_module() {
+        let kinds: Vec<Kind> = MOVES.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, Kind::ALL);
+        let names: Vec<&str> = Kind::ALL.iter().map(|kind| kind.name()).collect();
+        let expected = [
+            "prefix", "suffix", "chain", "case", "cut", "number", "whole", "bits", "sized",
+            "switch",
+        ];
+        assert_eq!(names, expected);
+        // A kind is told by its name, and the kinds are in the order of
+        // the table: the signature, which is no move, after the moves.
+        for kind in Kind::ALL.into_iter().chain([Kind::Signature]) {
+            assert_eq!(serde_json::json!(kind), kind.name());
+            assert_eq!(format!("{kind:?}").to_lowercase(), kind.name());
+        }
+        assert!(Kind::ALL.is_sorted() && Kind::ALL.iter().all(|kind| *kind < Kind::Signature));
+        // The moves that take a leaf which is a number or bits, and the
+        // parts that the work of each is done in.
+        let takes = |is: Is| -> Vec<&str> {
+            let takes = MOVES.iter().filter(|(_, engine)| engine.takes(is));
+            takes.map(|(kind, _)| kind.name()).collect()
+        };
+        assert_eq!(takes(Is::Bytes), expected);
+        let number = Is::Number(Prim::from_name("u1").unwrap());
+        assert_eq!(takes(number), ["whole", "bits"]);
+        assert_eq!(takes(Is::Bits { taken: 0, width: 4 }), ["whole", "bits"]);
+        let parts: Vec<usize> = MOVES.iter().map(|(_, engine)| engine.parts()).collect();
+        assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1]);
     }
 
     #[test]
-    fn a_case_is_a_value_of_the_field_that_the_leaf_is_read_by() {
-        let bytes = *b"abcabc";
+    fn a_part_of_the_work_is_of_the_moves_that_take_the_leaf_each_once() {
+        // Two records of a tag of one byte, a length of one byte and as
+        // many bytes: a chain from the first byte.
+        let bytes = [1u8, 2, 9, 9, 2, 3, 9, 9, 9];
         let sums = Sums::of(&[&bytes[..]]);
+        // The description has no such place: the shapes refuse each
+        // draft, which says what was drafted, by move.
+        let library = Library::alone(Type::default());
         let mut leaf = body(&bytes);
-        let words = |leaf: &Leaf| {
-            let drafts = case(&Seen::new(leaf, &sums), &mut Reached::default());
-            let value = |draft: Draft| match draft.change {
-                Change::Case(value) => (draft.words, value),
-                _ => panic!("no case"),
-            };
-            drafts
-                .into_iter()
-                .map(value)
-                .collect::<Vec<(String, u64)>>()
+        let drafted = |leaf: &Leaf, part: Part| {
+            let proposed = of_leaf(&library, 0.0, leaf, &sums, part).unwrap();
+            assert!(proposed.moves.is_empty() && proposed.drafted.is_empty());
+            proposed.refused
         };
-        // The body of a record that is read by nothing yet, then by its
-        // tag: a value of the tag.
-        let by_tag = [("the bodies of the tag 0x7 apart".to_string(), 7)];
-        assert_eq!(words(&leaf), by_tag);
-        (leaf.cases, leaf.context.on) = (1, Some(0));
-        assert_eq!(words(&leaf), by_tag);
-        // Read by another field: a value of that field, and not of the
-        // tag.
-        leaf.context.on = Some(1);
-        let by_field = [("the bytes of length 0x9 apart".to_string(), 9)];
-        assert_eq!(words(&leaf), by_field);
-        // Read by something that is no field before it: no case.
-        leaf.context.on = None;
-        assert_eq!(words(&leaf), []);
-        leaf.context.on = Some(2);
-        assert_eq!(words(&leaf), []);
-        // A leaf that is no body of a record: by the field that it is read
-        // by, and nothing before it is.
-        (leaf.tag, leaf.context.on) = (None, Some(0));
-        let by_field = [("the bytes of tag 0x7 apart".to_string(), 7)];
-        assert_eq!(words(&leaf), by_field);
-        leaf.cases = 0;
-        assert_eq!(words(&leaf), []);
-        // A view where the field was not read holds no case.
-        (leaf.cases, leaf.context.before[0].at) = (1, vec![None]);
-        assert_eq!(words(&leaf), []);
-    }
-
-    #[test]
-    fn a_cut_that_could_be_made_further_in_than_the_bound_is_counted() {
-        let sums = Sums::of(&[]);
-        let cuts = |bytes: &[u8]| {
-            let mut leaf = body(bytes);
-            leaf.reach = Reach::ToEnd;
-            let mut reached = Reached::default();
-            let drafts = cut(&Seen::new(&leaf, &sums), &mut reached);
-            (drafts.len(), reached.of("cut"))
-        };
-        // One byte is left after the last cut: no cut is left out.
-        assert_eq!(cuts(&[0; 4]), (3, 0));
-        assert_eq!(cuts(&[0; MAX_CUT + 1]), (MAX_CUT, 0));
-        // One cut more could be made.
-        assert_eq!(cuts(&[0; MAX_CUT + 2]), (MAX_CUT, 1));
-        assert_eq!(cuts(&[0; 300]), (MAX_CUT, 1));
+        let chain = Kind::ALL.iter().position(|kind| *kind == Kind::Chain);
+        let chain = chain.unwrap();
+        // The moves that work in one part, together: the chain is not
+        // among them.
+        let together = drafted(&leaf, Part::Together);
+        let kinds: Vec<Kind> = together.keys().copied().collect();
+        assert_eq!(kinds, [Kind::Case, Kind::Cut]);
+        // Each part of the chain, apart: nothing but chains.
+        let parts: Vec<u64> = (0..=MAX_CUT)
+            .map(|from| {
+                let of_part = drafted(&leaf, Part::Of(chain, from));
+                assert!(of_part.keys().all(|kind| *kind == Kind::Chain));
+                of_part.values().sum()
+            })
+            .collect();
+        assert!(parts[0] >= 1, "{parts:?}");
+        // All the work on the leaf: each draft once.
+        let threads = NonZero::new(2).unwrap();
+        let all = proposals(&library, std::slice::from_ref(&leaf), &sums, threads).unwrap();
+        let mut expected = together.clone();
+        expected.insert(Kind::Chain, parts.iter().sum());
+        assert_eq!(all.refused, expected);
+        // A leaf that is a number: the moves that take plain bytes only
+        // draft nothing, whichever part of the work asks.
+        leaf.context.is = Is::Number(Prim::from_name("u1").unwrap());
+        assert!(drafted(&leaf, Part::Together).is_empty());
+        assert!(drafted(&leaf, Part::Of(chain, 0)).is_empty());
+        let all = proposals(&library, std::slice::from_ref(&leaf), &sums, threads).unwrap();
+        assert!(all.refused.is_empty());
     }
 
     #[test]
@@ -1151,18 +1010,18 @@ mod tests {
         let mut reached = Reached::none(&bounds);
         assert!(bounds.iter().all(|one| reached.of(one.reached) == 0));
         assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 11);
-        reached.at(&CASES);
-        reached.at(&CASES);
+        reached.at(&VALUES);
+        reached.at(&VALUES);
         reached.at(&DEPTH);
         let mut all = Reached::default();
         all.at(&DEPTH);
         all.add(&reached);
         all.add(&reached);
         assert_eq!(
-            (all.of("cases"), all.of("depth"), all.of("values")),
+            (all.of("values"), all.of("depth"), all.of("cases")),
             (4, 3, 0)
         );
-        assert_eq!(reached.of("cases"), 2);
+        assert_eq!(reached.of("values"), 2);
     }
 
     #[test]
@@ -1172,19 +1031,19 @@ mod tests {
         let library = Library::alone(Type::default());
         let mut leaf = body(&bytes);
         leaf.place.types = vec!["t1".to_string(); MAX_DEPTH];
-        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others).unwrap();
+        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Together).unwrap();
         assert_eq!(
             (proposed.drafted.len(), proposed.reached.of("depth")),
             (0, 1)
         );
         // The shapes of chain of the same leaf do not count it again.
-        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Chains(0)).unwrap();
+        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Of(2, 0)).unwrap();
         assert_eq!(
             (proposed.drafted.len(), proposed.reached.of("depth")),
             (0, 0)
         );
         leaf.place.types.pop();
-        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others).unwrap();
+        let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Together).unwrap();
         assert_eq!(proposed.reached.of("depth"), 0);
         // Its moves are drafted. The description has no such place: the
         // shapes refuse each, which is counted apart, and none is a move
