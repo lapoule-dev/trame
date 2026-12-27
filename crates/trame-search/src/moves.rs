@@ -23,7 +23,7 @@
 //! | case | the bodies of one tag value, as a type of their own |
 //! | cut | its first bytes, there when there is room for them, and the rest |
 //! | number | a `u1`, a `u2` or a `u4` |
-//! | whole | the number that is the size of its stream, less a constant |
+//! | whole | the number that is the size of its stream, less a constant; near the start of a leaf, some bytes, that number and the rest |
 //! | bits | two fields of bits, on one byte or two, a number or bits |
 //! | sized | its first bytes, as many as a field before it says, and the rest |
 //! | switch | bytes read by the value of a field before it: one value apart |

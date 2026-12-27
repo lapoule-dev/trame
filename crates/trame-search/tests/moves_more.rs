@@ -316,10 +316,73 @@ fn a_number_that_is_not_the_size_of_its_stream_is_no_whole() {
     let cut = the_moves(&two, &[FIRST_TWO]);
     assert_eq!(of_kind(&cut.library, &two[..1], Kind::Whole), [""; 0]);
     // A leaf that is two bytes in one file and more in the others is no
-    // number, whatever its first bytes say.
+    // number: it starts with one, whose first byte is always nothing.
     let mut longer = counted(12, false, |size| size);
     longer[0] = vec![0, 2];
-    assert_eq!(of_kind(&start(), &longer, Kind::Whole), [""; 0]);
+    let starts = "null/f0: starts with the size of its stream, u2be";
+    let second = "null/f0: after 1 bytes, the size of its stream, u1";
+    assert_eq!(of_kind(&start(), &longer, Kind::Whole), [starts, second]);
+}
+
+#[test]
+fn the_size_of_a_stream_is_found_near_the_start_of_a_leaf() {
+    // So many bytes of any value, the size of the file less three, and
+    // bytes of any value. The number takes many values: cut out alone it
+    // gains nothing.
+    let after = |before: usize, width: usize| {
+        let mut random = Random::new(52);
+        let file = |random: &mut Random| {
+            let len = 10 + random.below(200);
+            let number = (before + width + len - 3) as u32;
+            let number = &number.to_le_bytes()[..width];
+            [&random.bytes(before), number, &random.bytes(len)].concat()
+        };
+        let files: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
+        files
+    };
+    let seen = after(0, 1);
+    let words = "null/f0: starts with the size of its stream less 3, u1";
+    assert_eq!(of_kind(&start(), &seen, Kind::Whole), [words]);
+    let whole = the_moves(&seen, &[words]);
+    let lines = "f0: u1, the size of its stream less 3\nf1: bytes [to the end]\n";
+    assert_eq!(outline(&whole.library), lines);
+    // After as many bytes as a cut takes at most, and no further.
+    let seen = after(8, 2);
+    let words = "null/f0: after 8 bytes, the size of its stream less 3, u2le";
+    let whole = the_moves(&seen, &[words]);
+    let lines = "f0: bytes [8]\nf1: u2le, the size of its stream less 3\nf2: bytes [to the end]\n";
+    assert_eq!(outline(&whole.library), lines);
+    let claim = whole.claim.as_ref().expect("a claim");
+    assert_eq!((claim.kind, claim.field.as_str()), (Kind::Whole, "null/f1"));
+    assert_eq!(claim.determined_bits_a_file, 16.0);
+    assert_eq!(of_kind(&start(), &after(9, 2), Kind::Whole), [""; 0]);
+    // A file too short for the number, or whose number says otherwise, is
+    // refused.
+    let mut held = vec![seen[0].clone(), seen[1].clone(), seen[2][..9].to_vec()];
+    held[1].push(0);
+    assert_eq!(read(&whole.library, &seen, &held), 1);
+    // The size is that of the stream, not of the file: the body of a record
+    // is a leaf of a size, and what a tag says of it a stream of its own.
+    let mut random = Random::new(53);
+    let file = |random: &mut Random| {
+        let one = |random: &mut Random| {
+            let tag = [0xa0, 0xa1][random.below(2)];
+            let len = 6 + random.below(30);
+            let body = match tag {
+                0xa0 => [&[len as u8 + 1][..], &random.bytes(len)].concat(),
+                _ => random.bytes(len),
+            };
+            record(tag, &body)
+        };
+        (0..4).map(|_| one(random)).collect::<Vec<_>>().concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let words = [
+        "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, to the end",
+        "null::t0/f2: the bodies of the tag 0xa0 apart",
+        "null::t0::t2_160/f0: starts with the size of its stream, u1",
+    ];
+    the_moves(&seen, &words);
 }
 
 #[test]
