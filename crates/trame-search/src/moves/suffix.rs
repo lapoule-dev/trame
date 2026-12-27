@@ -7,7 +7,7 @@
 //! signature ([`crate::moves`]).
 
 use crate::moves::{
-    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, all_but, ends, hex, shared,
+    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, all_but, ends, hex, left_out, shared,
 };
 use crate::outline::Signed;
 use crate::shape::{self, Parts, Reach};
@@ -52,9 +52,10 @@ fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         start: false,
         end: seen.at_end(),
     };
+    let refused = left_out::of_run(seen, ends);
     vec![Draft {
         determines: seen.bits_of(shared),
-        claims: Some(Says::Always),
+        claims: Some(Says::AsSeen { refused }),
         signed,
         at: 1,
         ..Draft::new(

@@ -19,7 +19,7 @@
 
 use trame_score::code::Whole;
 
-use crate::moves::{Change, Draft, Move, Reached, Says, Seen, again, among_bits};
+use crate::moves::{Change, Draft, Move, Reached, Says, Seen, again, among_bits, left_out};
 use crate::shape;
 use crate::views::Is;
 
@@ -48,9 +48,10 @@ fn within(seen: &Seen) -> Option<Draft> {
         return None;
     }
     let count = u128::from(most - least) + 1;
+    let refused = left_out::of_bounds(seen, &values);
     Some(Draft {
         determines: (f64::from(width) - Whole::among_bits(width, count)) * values.len() as f64,
-        claims: Some(Says::Within),
+        claims: Some(Says::AsSeen { refused }),
         ..Draft::new(
             format!("within {least} to {most}"),
             Change::Fields(vec![shape::within(field, least, most)]),

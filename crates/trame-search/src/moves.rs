@@ -23,7 +23,7 @@
 //! | case | the bodies of one tag value, as a type of their own |
 //! | cut | its first bytes, there when there is room for them, and the rest |
 //! | number | a `u1`, a `u2` or a `u4` |
-//! | whole | the number that is the size of its stream, less a constant |
+//! | whole | the number that is the size of its stream, less a constant; near the start of a leaf, some bytes, that number and the rest |
 //! | bits | two fields of bits, on one byte or two, a number or bits |
 //! | sized | its first bytes, as many as a field before it says, and the rest |
 //! | switch | bytes read by the value of a field before it: one value apart |
@@ -143,7 +143,7 @@ use trame_core::prim::Prim;
 use trame_score::code::Whole;
 use trame_score::description_bits;
 
-use crate::claim::{Claim, Shown, Support};
+use crate::claim::{Claim, Support};
 use crate::outline::Signed;
 use crate::shape::{self, NoRule, Parts, Place, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
@@ -155,6 +155,7 @@ pub mod case;
 pub mod chain;
 pub mod constant;
 pub mod cut;
+mod left_out;
 pub mod number;
 pub mod oneof;
 pub mod prefix;
@@ -180,8 +181,8 @@ macro_rules! moves {
             $($(#[$about])* $kind,)+
             /// No move of its own: the kind of the claim of a constant
             /// that is at an end of the file in every file seen,
-            /// whichever move finds it. It is taken as a rule of the
-            /// format, and not as a habit of the files seen.
+            /// whichever move finds it. Its share is worked out as that of
+            /// any claim.
             Signature,
         }
 
@@ -409,23 +410,23 @@ pub(crate) enum Says {
     /// That a field is there, or how many bytes it has: so many, or as many
     /// as a number says. It says nothing of what they are.
     There,
-    /// That something is always so: bytes that are always the same,
-    /// records that walk, a number that is the size of its stream.
+    /// That something is always so, and has nothing to say more of fewer
+    /// views: bytes of a fixed size that are always the same, records that
+    /// walk, a number that is the size of its stream.
     Always,
-    /// That a value is one of some, of which `once` are those of one view
-    /// alone.
-    OneOf { once: usize },
-    /// That a value is between two others.
-    Within,
+    /// The most that holds for all the views: the longest run that they
+    /// start with, that a value is one of some, or between two others.
+    /// `refused` counts the sources that do not obey what the same move
+    /// says of the files of the others ([`crate::claim`]).
+    AsSeen { refused: usize },
 }
 
 impl Says {
-    /// What the views show of it.
-    fn shown(self) -> Shown {
+    /// How many sources are refused by what the others say.
+    fn refused(self) -> usize {
         match self {
-            Says::There | Says::Always => Shown::Always,
-            Says::OneOf { once } => Shown::OneOf { once },
-            Says::Within => Shown::Within,
+            Says::There | Says::Always => 0,
+            Says::AsSeen { refused } => refused,
         }
     }
 
@@ -434,7 +435,7 @@ impl Says {
     fn of_the_bytes(self) -> bool {
         match self {
             Says::There => false,
-            Says::Always | Says::OneOf { .. } | Says::Within => true,
+            Says::Always | Says::AsSeen { .. } => true,
         }
     }
 }
@@ -470,15 +471,14 @@ pub(crate) struct Draft {
     /// The ends of the file where the constant that it claims is, when it
     /// is a signature: the change puts a constant there, or it is none.
     pub signed: Signed,
-    /// For a claim that ties a number to how many bytes follow it: how
-    /// surprising it is that the number does in the views, in bits, by the
-    /// values that the bytes of the leaf take at any place. The scorer counts
-    /// what such a number determines against bytes of any value; where most
-    /// bytes are worth little, any of them is a size that fits, and nothing
-    /// is shown. The gate takes the least of the two
-    /// ([`Proposed::withheld`]). It stands in for a scorer that would count
-    /// against the bytes as the files have them, and is to go when the
-    /// scorer does.
+    /// What the views show of the claim, in bits, when that is not what it
+    /// determines: what the gate asks to be more than the bits that say the
+    /// claim ([`Proposed::withheld`]). It is so for a claim that ties a
+    /// number to how many bytes follow it. The scorer counts what such a
+    /// number determines against numbers of any value: where a number is
+    /// small it is a size that fits wherever it stands, and nothing is
+    /// shown. A move says here how surprising it is that the number does,
+    /// against the best that is said without it.
     pub shown: Option<f64>,
 }
 
@@ -498,8 +498,8 @@ impl Draft {
     }
 
     /// The ends of the file where it puts a constant that it says is a
-    /// signature. The risk of a signature is not counted: what is no
-    /// constant, or claims nothing, is never one, whatever the engine says.
+    /// signature: what is no constant, or claims nothing, is never one,
+    /// whatever the engine says.
     fn signs(&self) -> Signed {
         let fields = match &self.change {
             Change::Parts(parts) => &parts.seq[..],
@@ -779,15 +779,13 @@ pub struct Proposed {
     /// what the claim determines is not more than the bits that the
     /// description grows by to say it. It is what keeps from being said a
     /// rule that one file shows, or two. A claim that ties a number to how
-    /// many bytes follow it goes through the same gate a second time, with
-    /// what the bytes of the leaf do not show without it (`Draft::shown`).
+    /// many bytes follow it goes through the gate with what the views show
+    /// of that (`Draft::shown`), and not with what it determines: a number
+    /// that sizes two things determines nothing more by the second, which is
+    /// as true, and a small number fits before any bytes.
     ///
     /// A claim that a field is there, or has so many bytes, says nothing of
-    /// what they are: it has no such gate, and is judged by its value. So
-    /// is a part that a number sizes. What the number is known to be is
-    /// counted by the scorer for the first thing alone that it sizes, when
-    /// nothing else is in the size: a part inside a body that is sized
-    /// already is true and determines less.
+    /// what they are: it has no such gate, and is judged by its value.
     pub withheld: BTreeMap<Kind, u64>,
     pub reached: Reached,
 }
@@ -843,16 +841,15 @@ fn of_leaf(
         Part::Of(line, part) => draft(&MOVES[line], part, reached),
     }
     let before = seen.now();
-    let support = Support {
-        seen: sums.files(),
-        files: leaf.files(),
-        views: leaf.views.len(),
-    };
+    let (files, sources) = (leaf.files(), leaf.sources(sums.sources()));
     for (kind, draft) in drafts {
         let place = &leaf.place;
         let signed = draft.signs();
         let before_it = library;
         let put = matches!(draft.change, Change::Parts(_));
+        // The bytes that are left out of a leaf read by a field are a field
+        // of their own before it: the claim is of the one after them.
+        let left_out = matches!(draft.change, Change::Switch { skip, .. } if skip > 0);
         let library = match draft.change {
             Change::Parts(parts) => shape::put(library, place, parts),
             Change::Case(value) => shape::with_case(library, place, value),
@@ -875,13 +872,10 @@ fn of_leaf(
             structure: draft.determines - leaf.determined - grown,
             compression: before - draft.after - grown,
         };
-        // The gate, the same for every move: what a claim determines, and
-        // what the bytes of the leaf do not show without it, is more than
-        // what it takes to say it.
-        let gated = draft.claims.is_some_and(Says::of_the_bytes);
-        let shown = draft
-            .shown
-            .map_or(draft.determines, |shown| shown.min(draft.determines));
+        // The gate, the same for every move: what the views show of a claim
+        // is more than what it takes to say it.
+        let gated = draft.shown.is_some() || draft.claims.is_some_and(Says::of_the_bytes);
+        let shown = draft.shown.unwrap_or(draft.determines);
         if gated && shown - leaf.determined <= grown {
             *proposed.withheld.entry(kind).or_default() += 1;
             continue;
@@ -891,12 +885,16 @@ fn of_leaf(
         let claim = |says: Says| {
             let place = match put {
                 true => shape::put_at(before_it, &library, place, draft.at),
-                false => Some(place.clone()),
+                false => Some(Place {
+                    attr: place.attr + usize::from(left_out),
+                    ..place.clone()
+                }),
             };
-            let (kind, shown) = match signed.start || signed.end {
-                true => (Kind::Signature, Shown::Rule),
-                false => (kind, says.shown()),
+            let kind = match signed.start || signed.end {
+                true => Kind::Signature,
+                false => kind,
             };
+            let support = Support::new(sums.sources().count(), sources, says.refused());
             let of_field = place.and_then(|place| Some((shape::path(&library, &place)?, place)));
             let (field, place) = of_field.ok_or_else(|| NoRule {
                 what: "a claim that speaks of no field",
@@ -906,10 +904,12 @@ fn of_leaf(
                 kind,
                 field,
                 words: words.clone(),
-                files: support.files,
-                views: support.views,
-                determined_bits_a_file: (draft.determines - leaf.determined) / support.files as f64,
-                share: shown.share(support),
+                files,
+                views: leaf.views.len(),
+                sources,
+                refused: support.refused,
+                determined_bits_a_file: (draft.determines - leaf.determined) / files as f64,
+                share: support.share(),
                 place,
             })
         };

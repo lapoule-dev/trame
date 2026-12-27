@@ -16,6 +16,12 @@
 //! not shown to be a length: bytes that are always the same would walk as
 //! well, and a file where they differ would be refused.
 //!
+//! And a repetition needs something that comes again: when no view has two
+//! records, nothing is shown of one, however much the length determines. A
+//! number that says how many bytes follow it is told by the moves that say
+//! that alone. Such a chain is withheld, as any claim that the files do not
+//! show.
+//!
 //! Bytes that have no such structure walk too, now and then: a walk is read
 //! from them as from any others, and it ends somewhere. What tells a chain
 //! from those is what it determines (`determines`). At each record the
@@ -211,6 +217,13 @@ fn varies(walks: &Walks, chain: &Chain) -> bool {
     lengths.any(|length| Some(length) != first)
 }
 
+/// Whether one view at least has two records that the chain reads: one after
+/// another is what a repetition is.
+fn repeats(walks: &Walks, chain: &Chain) -> bool {
+    let mut views = walks.records.iter();
+    views.any(|records| read(records, chain).len() > 1)
+}
+
 /// What the bytes of the leaf would take as this chain: what comes before
 /// the records, their tags, their lengths, their bodies, and what comes
 /// after the last when they stop at a tag.
@@ -270,33 +283,44 @@ fn determines(seen: &Seen, chain: &Chain, walks: &Walks) -> f64 {
 }
 
 /// What a length read at any place of the views of a leaf is worth: how
-/// many places there are, and the values that are no more than the longest
-/// view, which are the ones that may fit, in their order.
+/// many places there are, and how many of them are worth less than each
+/// value that may fit, which is no more than the longest view has bytes. So
+/// it takes the room of one view, however many the leaf has.
 struct Places {
     all: usize,
-    small: Vec<u64>,
+    /// How many places are worth less than the index.
+    under: Vec<usize>,
 }
 
 impl Places {
     fn of(views: &[View], length: Prim) -> Places {
         let longest = views.iter().map(|view| view.bytes.len()).max();
+        let greatest = u64::MAX >> (64 - 8 * length.size().clamp(1, 8));
         // A length may count itself and its tag.
-        let most = longest.unwrap_or(0) as u64 + MOST_COUNTED;
-        let (mut all, mut small) = (0, Vec::new());
+        let most = (longest.unwrap_or(0) as u64 + MOST_COUNTED).min(greatest);
+        let mut under = vec![0; most as usize + 2];
+        let mut all = 0;
         for view in views {
             for place in view.bytes.windows(length.size()) {
                 all += 1;
-                small.extend(length.read(place).filter(|value| *value <= most));
+                if let Some(value) = length.read(place).filter(|value| *value <= most) {
+                    under[value as usize + 1] += 1;
+                }
             }
         }
-        small.sort_unstable();
-        Places { all, small }
+        let mut so_far = 0;
+        for count in &mut under {
+            so_far += *count;
+            *count = so_far;
+        }
+        Places { all, under }
     }
 
     /// How many places are worth something from one value to another.
     fn among(&self, from: u64, to: u64) -> usize {
-        let before = |value: u64| self.small.partition_point(|one| *one < value);
-        (before(to.saturating_add(1))).saturating_sub(before(from))
+        let last = self.under.len() - 1;
+        let under = |value: u64| self.under[usize::try_from(value).map_or(last, |at| at.min(last))];
+        under(to.saturating_add(1)).saturating_sub(under(from))
     }
 
     /// The share of the places whose value, as a length that counts so many
@@ -420,12 +444,16 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                 }
                 let known = places.take().filter(|(of, _)| *of == length);
                 let known = known.unwrap_or_else(|| (length, Places::of(views, length)));
-                let shown = surprise(seen, &chain, &walks, &known.1);
+                let surprise = match repeats(&walks, &chain) {
+                    true => surprise(seen, &chain, &walks, &known.1),
+                    false => 0.0,
+                };
                 places = Some(known);
+                let determines = determines(seen, &chain, &walks);
                 drafts.push(Draft {
-                    determines: determines(seen, &chain, &walks),
+                    determines,
                     claims: Some(Says::Always),
-                    shown: Some(shown),
+                    shown: Some(surprise.min(determines)),
                     at: usize::from(from > 0),
                     ..Draft::new(
                         words(from, &chain),
@@ -532,6 +560,42 @@ mod tests {
         let files: [&[u8]; 1] = [&[1, 1, 0, 0, 0, 1, 1, 0, 1, 1]];
         let (determined, shown) = of(&files, "u1", Some(0));
         assert!(determined > 9.0 && shown == 0.0, "{determined} and {shown}");
+    }
+
+    #[test]
+    fn the_places_of_a_value_are_counted_in_the_room_of_one_view() {
+        // Bytes of a few values, so that lengths of every width fit.
+        let views: Vec<Vec<u8>> = (0..40u32)
+            .map(|view| {
+                let byte = |at: u32| (at * at * 7 + view * 13) % 11 % 4;
+                (0..30 + view).map(|at| byte(at) as u8).collect()
+            })
+            .collect();
+        let files: Vec<&[u8]> = views.iter().map(Vec::as_slice).collect();
+        let leaf = leaf(&files);
+        let longest = files.iter().map(|file| file.len()).max().unwrap();
+        for name in ["u1", "u2be", "u2le", "u4be", "u4le"] {
+            let length = Prim::from_name(name).unwrap();
+            let places = Places::of(&leaf.views, length);
+            assert!(places.under.len() <= longest + 8, "{name}");
+            let worth = |file: &&[u8]| {
+                let all = file.windows(length.size()).map(|place| length.read(place));
+                all.collect::<Vec<_>>()
+            };
+            let worth: Vec<u64> = files.iter().flat_map(worth).flatten().collect();
+            assert_eq!(places.all, worth.len());
+            for (from, to) in [(0, 0), (0, 3), (2, 2), (1, 60), (3, 1), (0, longest as u64)] {
+                let fit = worth.iter().filter(|value| (from..=to).contains(*value));
+                assert_eq!(
+                    places.among(from, to),
+                    fit.count(),
+                    "{name}: {from} to {to}"
+                );
+            }
+        }
+        // A value that no length of one byte says, and none that it says.
+        let all = Places::of(&leaf.views, Prim::from_name("u1").unwrap());
+        assert_eq!((all.among(0, u64::MAX), all.among(300, 400)), (all.all, 0));
     }
 
     #[test]

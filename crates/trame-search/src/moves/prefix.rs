@@ -9,8 +9,8 @@
 //! is a signature ([`crate::moves`]).
 
 use crate::moves::{
-    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, constant, hex, shared, starts,
-    then_rest,
+    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, constant, hex, left_out, shared,
+    starts, then_rest,
 };
 use crate::outline::Signed;
 use crate::shape;
@@ -46,9 +46,10 @@ fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         start: seen.at_start(),
         end: whole && seen.at_end(),
     };
+    let refused = left_out::of_run(seen, starts);
     vec![Draft {
         determines: seen.bits_of(shared),
-        claims: Some(Says::Always),
+        claims: Some(Says::AsSeen { refused }),
         signed,
         ..Draft::new(
             format!("starts with the {shared} bytes {}", hex(constant)),

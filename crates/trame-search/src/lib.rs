@@ -81,10 +81,10 @@
 //! says how the share of a claim is worked out.
 //!
 //! What every file shows and the description does not claim is **told, not
-//! claimed**. A candidate that is kept says, of each of its leaves of plain
-//! bytes that has two views at least, the bytes that its views all start
-//! with, all end with, or all are ([`Always`]), in its outline and beside
-//! it. This is an observation on the files seen: the description says
+//! claimed**. A candidate that is kept says, of each of its leaves that has
+//! two views at least, the bytes that its views all start with, all end
+//! with, or all are, and the value of a number or of bits that is always the
+//! same ([`Always`]), in its outline and beside it. This is an observation on the files seen: the description says
 //! nothing of it, so that it refuses no file and costs nothing.
 //!
 //! Nothing is random: the same files give the same tree, on any number of
@@ -111,6 +111,7 @@ pub mod claim;
 pub mod moves;
 mod outline;
 mod shape;
+pub mod sources;
 pub mod views;
 pub mod worth;
 
@@ -650,7 +651,7 @@ fn to_tell<'f>(
     ledger: &mut Ledger,
 ) -> Result<Vec<views::Leaf<'f>>, NoRule> {
     let leaves = found(
-        views::leaves(library, seen, threads),
+        views::fields(library, seen, threads),
         &mut ledger.kept_not_told,
     )?;
     Ok(leaves.unwrap_or_default())

@@ -16,13 +16,13 @@
 //! fit where it is depends on the bytes that follow it, and only the scorer
 //! counts them.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use trame_core::model::{Attr, Library};
 use trame_score::code::Whole;
 use trame_score::description_bits;
 
-use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen, again, among_bits};
+use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen, again, among_bits, left_out};
 use crate::shape::{self, Parts};
 use crate::views::Is;
 
@@ -74,18 +74,14 @@ fn one_of(seen: &Seen, reached: &mut Reached) -> Option<Draft> {
         return None;
     }
     let values = seen.leaf.values()?;
-    // How many views have each value, the values in their order.
-    let mut views: BTreeMap<u64, usize> = BTreeMap::new();
-    for value in &values {
-        *views.entry(*value).or_default() += 1;
-    }
-    let count = views.len();
+    let listed: BTreeSet<u64> = values.iter().copied().collect();
+    let count = listed.len();
     if count < 2 {
         return None;
     }
     let determines =
         (f64::from(width) - Whole::among_bits(width, count as u128)) * values.len() as f64;
-    let listed: Vec<u64> = views.keys().copied().collect();
+    let listed: Vec<u64> = listed.into_iter().collect();
     let one_of = shape::one_of(field.clone(), &listed);
     if count > MAX_LISTED {
         if determines > more(&one_of, &field) {
@@ -93,11 +89,11 @@ fn one_of(seen: &Seen, reached: &mut Reached) -> Option<Draft> {
         }
         return None;
     }
-    let once = views.values().filter(|views| **views == 1).count();
+    let refused = left_out::of_values(seen, &values);
     let words: Vec<String> = listed.iter().map(u64::to_string).collect();
     Some(Draft {
         determines,
-        claims: Some(Says::OneOf { once }),
+        claims: Some(Says::AsSeen { refused }),
         ..Draft::new(
             format!("one of {}", words.join(", ")),
             Change::Fields(vec![one_of]),

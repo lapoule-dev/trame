@@ -543,3 +543,60 @@ fn a_leaf_that_a_field_reads_is_not_made_a_number_or_bits() {
     let cases = proposed(&read_by, &of_bits).moves;
     assert!(cases.iter().any(|one| one.kind == Kind::Case));
 }
+
+#[test]
+fn one_record_in_every_file_is_no_repetition() {
+    // Files of a byte and as many bytes as it says: a record, and no
+    // second one in any of them.
+    let mut random = Random::new(71);
+    let mut one = || {
+        let len = 10 + random.below(200);
+        [&[len as u8][..], &random.bytes(len)].concat()
+    };
+    let mut seen: Vec<Vec<u8>> = (0..48).map(|_| one()).collect();
+    let chains = |seen: &[Vec<u8>]| -> (Vec<String>, u64) {
+        let all = proposed(&start(), seen);
+        let chains = all.moves.iter().filter(|one| one.kind == Kind::Chain);
+        let withheld = all.withheld.get(&Kind::Chain).copied().unwrap_or(0);
+        (chains.map(|one| one.words.clone()).collect(), withheld)
+    };
+    // The shape of the record and the same with a length that counts
+    // itself are not read by the files: one shape walks, and is withheld.
+    assert_eq!(chains(&seen), (Vec::new(), 1));
+    let limits = Limits {
+        budget: 40,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &[], &limits).unwrap();
+    let best = &found.kept[0].outline;
+    assert!(best.contains("the size of its stream less 1"), "{best}");
+    assert!(
+        found
+            .kept
+            .iter()
+            .all(|one| !one.outline.contains("repeated"))
+    );
+    // A file of two records: they come again, and the chain says so.
+    let two = [one(), one()].concat();
+    seen.push(two);
+    let words = "null/f0: records of a length u1 and length bytes, to the end";
+    assert_eq!(chains(&seen).0, [words]);
+}
+
+#[test]
+fn a_candidate_tells_what_its_numbers_are_always_worth() {
+    // Fourteen bits that are always the same, two of any value, then any
+    // bytes.
+    let mut random = Random::new(72);
+    let file = |random: &mut Random| [&[7, random.below(4) as u8][..], &random.bytes(30)].concat();
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let limits = Limits {
+        budget: 40,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &[], &limits).unwrap();
+    let told = found.kept.iter().flat_map(|one| &one.always);
+    assert!(told.filter(|one| one.worth.is_some()).count() > 0);
+}

@@ -14,7 +14,7 @@ use trame_core::prim::Prim;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
 use trame_search::views::{Is, Leaf, fields, leaves};
-use trame_search::{Limits, outline, search, start};
+use trame_search::{Limits, Signed, outline, outline_with, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -316,10 +316,73 @@ fn a_number_that_is_not_the_size_of_its_stream_is_no_whole() {
     let cut = the_moves(&two, &[FIRST_TWO]);
     assert_eq!(of_kind(&cut.library, &two[..1], Kind::Whole), [""; 0]);
     // A leaf that is two bytes in one file and more in the others is no
-    // number, whatever its first bytes say.
+    // number: it starts with one, whose first byte is always nothing.
     let mut longer = counted(12, false, |size| size);
     longer[0] = vec![0, 2];
-    assert_eq!(of_kind(&start(), &longer, Kind::Whole), [""; 0]);
+    let starts = "null/f0: starts with the size of its stream, u2be";
+    let second = "null/f0: after 1 bytes, the size of its stream, u1";
+    assert_eq!(of_kind(&start(), &longer, Kind::Whole), [starts, second]);
+}
+
+#[test]
+fn the_size_of_a_stream_is_found_near_the_start_of_a_leaf() {
+    // So many bytes of any value, the size of the file less three, and
+    // bytes of any value. The number takes many values: cut out alone it
+    // gains nothing.
+    let after = |before: usize, width: usize| {
+        let mut random = Random::new(52);
+        let file = |random: &mut Random| {
+            let len = 10 + random.below(200);
+            let number = (before + width + len - 3) as u32;
+            let number = &number.to_le_bytes()[..width];
+            [&random.bytes(before), number, &random.bytes(len)].concat()
+        };
+        let files: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
+        files
+    };
+    let seen = after(0, 1);
+    let words = "null/f0: starts with the size of its stream less 3, u1";
+    assert_eq!(of_kind(&start(), &seen, Kind::Whole), [words]);
+    let whole = the_moves(&seen, &[words]);
+    let lines = "f0: u1, the size of its stream less 3\nf1: bytes [to the end]\n";
+    assert_eq!(outline(&whole.library), lines);
+    // After as many bytes as a cut takes at most, and no further.
+    let seen = after(8, 2);
+    let words = "null/f0: after 8 bytes, the size of its stream less 3, u2le";
+    let whole = the_moves(&seen, &[words]);
+    let lines = "f0: bytes [8]\nf1: u2le, the size of its stream less 3\nf2: bytes [to the end]\n";
+    assert_eq!(outline(&whole.library), lines);
+    let claim = whole.claim.as_ref().expect("a claim");
+    assert_eq!((claim.kind, claim.field.as_str()), (Kind::Whole, "null/f1"));
+    assert_eq!(claim.determined_bits_a_file, 16.0);
+    assert_eq!(of_kind(&start(), &after(9, 2), Kind::Whole), [""; 0]);
+    // A file too short for the number, or whose number says otherwise, is
+    // refused.
+    let mut held = vec![seen[0].clone(), seen[1].clone(), seen[2][..9].to_vec()];
+    held[1].push(0);
+    assert_eq!(read(&whole.library, &seen, &held), 1);
+    // The size is that of the stream, not of the file: the body of a record
+    // is a leaf of a size, and what a tag says of it a stream of its own.
+    let mut random = Random::new(53);
+    let file = |random: &mut Random| {
+        let one = |random: &mut Random| {
+            let tag = [0xa0, 0xa1][random.below(2)];
+            let len = 6 + random.below(30);
+            let body = match tag {
+                0xa0 => [&[len as u8 + 1][..], &random.bytes(len)].concat(),
+                _ => random.bytes(len),
+            };
+            record(tag, &body)
+        };
+        (0..4).map(|_| one(random)).collect::<Vec<_>>().concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let words = [
+        "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, to the end",
+        "null::t0/f2: the bodies of the tag 0xa0 apart",
+        "null::t0::t2_160/f0: starts with the size of its stream, u1",
+    ];
+    the_moves(&seen, &words);
 }
 
 #[test]
@@ -699,10 +762,64 @@ fn a_number_that_sizes_nothing_gives_no_part() {
         let number = 3 + random.below(20);
         [&[number as u8][..], &random.among(&[0, 1], number)].concat()
     };
-    let seen: Vec<Vec<u8>> = (0..60).map(|_| file(&mut random)).collect();
+    let seen: Vec<Vec<u8>> = (0..600).map(|_| file(&mut random)).collect();
     let cut = the_moves(&seen, &[FIRST_ONE]);
     let all_but_one = "null/f1: its first f0 - 1 bytes apart, f0 being a number, u1";
     assert_eq!(of_kind(&cut.library, &seen, Kind::Sized), [all_but_one]);
+}
+
+#[test]
+fn a_small_number_before_bytes_that_change_elsewhere_is_no_size() {
+    // A byte of 20 to 27, then `bytes` of two values, as many as it says or
+    // as many as are drawn apart from it, then bytes of any value.
+    let files = |bytes: &dyn Fn(usize, &mut Random) -> usize| {
+        let mut random = Random::new(51);
+        let file = |random: &mut Random| {
+            let number = 20 + random.below(8);
+            let bytes = bytes(number, random);
+            [
+                &[number as u8][..],
+                &random.among(&[0, 1], bytes),
+                &random.bytes(300),
+            ]
+            .concat()
+        };
+        let files: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
+        files
+    };
+    let sizes = |seen: &[Vec<u8>]| {
+        let cut = the_moves(seen, &[FIRST_ONE]);
+        let withheld = &proposed(&cut.library, seen).withheld;
+        let sizes = of_kind(&cut.library, seen, Kind::Sized);
+        (sizes, withheld.contains_key(&Kind::Sized))
+    };
+    let as_said = "null/f1: its first f0 bytes apart, f0 being a number, u1";
+    // As many as it says: the bytes show it.
+    let (told, _) = sizes(&files(&|number, _| number));
+    assert_eq!(told[0], as_said);
+    // Sixty to ninety-nine: a cut after 20 bytes in every file tells as
+    // much of them, and it is counted that the sizes are not told.
+    let none = (Vec::<String>::new(), true);
+    let far = files(&|_, random| 60 + random.below(40));
+    assert_eq!(sizes(&far), none);
+    // Always 24: the number is near it in every file, and a cut at one
+    // place is what holds.
+    assert_eq!(sizes(&files(&|_, _| 24)), none);
+    // Nothing changes: the bytes are alike on both sides.
+    assert_eq!(sizes(&files(&|_, _| 0)), none);
+    // No candidate of a search tells one.
+    let limits = Limits {
+        budget: 60,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&far), &[], &limits).unwrap();
+    let claims: Vec<Kind> = found
+        .kept
+        .iter()
+        .flat_map(|one| one.claims.iter().map(|claim| claim.kind))
+        .collect();
+    assert!(!claims.contains(&Kind::Sized));
 }
 
 #[test]
@@ -717,41 +834,37 @@ fn the_sizes_that_cost_least_are_proposed_and_it_is_told_when_there_are_more() {
         .iter()
         .filter(|one| one.kind == Kind::Sized)
         .collect();
-    assert_eq!((sized.len(), all.reached.of("sized")), (4, 1));
+    // Four are looked at, and two of them are shown by the files.
+    assert_eq!((sized.len(), all.withheld[&Kind::Sized]), (2, 2));
+    assert_eq!(all.reached.of("sized"), 1);
     let best = "null/f1: its first 4 * f0 bytes apart, f0 being a number, u1";
     assert_eq!(sized[0].words, best);
     // A number that is far from the leaf by more bytes in a file than in
     // another counts no bytes before the leaf: the sizes are so many
-    // times the number, and no others.
+    // times the number, four of them and no others.
     let mut random = Random::new(41);
+    let half: Vec<u8> = (0..128).collect();
     let file = |random: &mut Random| {
-        let number = 2 + random.below(2);
+        let number = 2 + random.below(5);
         [
             &[number as u8][..],
             &random.among(&[0, 1], number),
-            &random.bytes(30),
+            &random.among(&half, number),
+            &random.bytes(50),
         ]
         .concat()
     };
-    let seen: Vec<Vec<u8>> = (0..60).map(|_| file(&mut random)).collect();
+    let seen: Vec<Vec<u8>> = (0..200).map(|_| file(&mut random)).collect();
     let part = "null/f1: its first f0 bytes apart, f0 being a number, u1";
     let parted = the_moves(&seen, &[FIRST_ONE, part]);
     let all = proposed(&parted.library, &seen);
     let of_rest = |one: &&Proposal| one.kind == Kind::Sized && one.words.starts_with("null/f2: ");
-    let mut sized: Vec<&str> = all
-        .moves
-        .iter()
-        .filter(of_rest)
-        .map(|one| one.words.as_str())
-        .collect();
-    sized.sort_unstable();
-    let times = [
-        "null/f2: its first 2 * f0 bytes apart",
-        "null/f2: its first 4 * f0 bytes apart",
-        "null/f2: its first 8 * f0 bytes apart",
-        "null/f2: its first f0 bytes apart",
-    ];
-    assert_eq!((sized, all.reached.of("sized")), (times.to_vec(), 0));
+    let sized = all.moves.iter().filter(of_rest);
+    let sized: Vec<&str> = sized.map(|one| one.words.as_str()).collect();
+    assert_eq!(sized, ["null/f2: its first f0 bytes apart"]);
+    // The three others are withheld, with those of the first part.
+    assert!(all.withheld[&Kind::Sized] >= 3);
+    assert_eq!(all.reached.of("sized"), 0);
 }
 
 #[test]
@@ -1093,6 +1206,15 @@ fn the_first_bytes_of_a_leaf_are_left_out_of_its_cases_when_that_costs_less() {
                  f0 being a number, u1";
     let switch = the_moves(&seen, &[FIRST_ONE, words]);
     assert_eq!(switch.claims(), Some(Kind::Switch));
+    // The claim is told of the leaf that the byte reads, and not of the two
+    // that are left out before it.
+    let claim = switch.claim.as_ref().expect("a claim");
+    assert_eq!(claim.field, "null/f2");
+    let claims = std::slice::from_ref(claim);
+    let said = outline_with(&switch.library, claims, &[], Signed::default());
+    let left_out =
+        "f1: bytes [2], when there is room\nf2: by f0 [to the end] (90 files, 90 views)\n";
+    assert!(said.contains(left_out), "{said}");
     let lines = [
         "f0: u1, when there is room",
         "f1: bytes [2], when there is room",
