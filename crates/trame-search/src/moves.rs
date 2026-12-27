@@ -143,7 +143,7 @@ use trame_core::prim::Prim;
 use trame_score::code::Whole;
 use trame_score::description_bits;
 
-use crate::claim::{Claim, Shown, Support};
+use crate::claim::{Claim, Support};
 use crate::outline::Signed;
 use crate::shape::{self, NoRule, Parts, Place, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
@@ -155,6 +155,7 @@ pub mod case;
 pub mod chain;
 pub mod constant;
 pub mod cut;
+mod left_out;
 pub mod number;
 pub mod oneof;
 pub mod prefix;
@@ -180,8 +181,8 @@ macro_rules! moves {
             $($(#[$about])* $kind,)+
             /// No move of its own: the kind of the claim of a constant
             /// that is at an end of the file in every file seen,
-            /// whichever move finds it. It is taken as a rule of the
-            /// format, and not as a habit of the files seen.
+            /// whichever move finds it. Its share is worked out as that of
+            /// any claim.
             Signature,
         }
 
@@ -409,23 +410,23 @@ pub(crate) enum Says {
     /// That a field is there, or how many bytes it has: so many, or as many
     /// as a number says. It says nothing of what they are.
     There,
-    /// That something is always so: bytes that are always the same,
-    /// records that walk, a number that is the size of its stream.
+    /// That something is always so, and has nothing to say more of fewer
+    /// views: bytes of a fixed size that are always the same, records that
+    /// walk, a number that is the size of its stream.
     Always,
-    /// That a value is one of some, of which `once` are those of one view
-    /// alone.
-    OneOf { once: usize },
-    /// That a value is between two others.
-    Within,
+    /// The most that holds for all the views: the longest run that they
+    /// start with, that a value is one of some, or between two others.
+    /// `refused` counts the sources that do not obey what the same move
+    /// says of the files of the others ([`crate::claim`]).
+    AsSeen { refused: usize },
 }
 
 impl Says {
-    /// What the views show of it.
-    fn shown(self) -> Shown {
+    /// How many sources are refused by what the others say.
+    fn refused(self) -> usize {
         match self {
-            Says::There | Says::Always => Shown::Always,
-            Says::OneOf { once } => Shown::OneOf { once },
-            Says::Within => Shown::Within,
+            Says::There | Says::Always => 0,
+            Says::AsSeen { refused } => refused,
         }
     }
 
@@ -434,7 +435,7 @@ impl Says {
     fn of_the_bytes(self) -> bool {
         match self {
             Says::There => false,
-            Says::Always | Says::OneOf { .. } | Says::Within => true,
+            Says::Always | Says::AsSeen { .. } => true,
         }
     }
 }
@@ -497,8 +498,8 @@ impl Draft {
     }
 
     /// The ends of the file where it puts a constant that it says is a
-    /// signature. The risk of a signature is not counted: what is no
-    /// constant, or claims nothing, is never one, whatever the engine says.
+    /// signature: what is no constant, or claims nothing, is never one,
+    /// whatever the engine says.
     fn signs(&self) -> Signed {
         let fields = match &self.change {
             Change::Parts(parts) => &parts.seq[..],
@@ -840,11 +841,7 @@ fn of_leaf(
         Part::Of(line, part) => draft(&MOVES[line], part, reached),
     }
     let before = seen.now();
-    let support = Support {
-        seen: sums.files(),
-        files: leaf.files(),
-        views: leaf.views.len(),
-    };
+    let (files, sources) = (leaf.files(), leaf.sources(sums.sources()));
     for (kind, draft) in drafts {
         let place = &leaf.place;
         let signed = draft.signs();
@@ -893,10 +890,11 @@ fn of_leaf(
                     ..place.clone()
                 }),
             };
-            let (kind, shown) = match signed.start || signed.end {
-                true => (Kind::Signature, Shown::Rule),
-                false => (kind, says.shown()),
+            let kind = match signed.start || signed.end {
+                true => Kind::Signature,
+                false => kind,
             };
+            let support = Support::new(sums.sources().count(), sources, says.refused());
             let of_field = place.and_then(|place| Some((shape::path(&library, &place)?, place)));
             let (field, place) = of_field.ok_or_else(|| NoRule {
                 what: "a claim that speaks of no field",
@@ -906,10 +904,12 @@ fn of_leaf(
                 kind,
                 field,
                 words: words.clone(),
-                files: support.files,
-                views: support.views,
-                determined_bits_a_file: (draft.determines - leaf.determined) / support.files as f64,
-                share: shown.share(support),
+                files,
+                views: leaf.views.len(),
+                sources,
+                refused: support.refused,
+                determined_bits_a_file: (draft.determines - leaf.determined) / files as f64,
+                share: support.share(),
                 place,
             })
         };

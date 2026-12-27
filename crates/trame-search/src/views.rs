@@ -18,6 +18,7 @@ use trame_score::Score;
 use trame_score::code::counted_bits;
 
 use crate::shape::{self, Allowed, NoRule, Place, Reach, TAG, cases, has_room, reach, type_at};
+use crate::sources::Sources;
 
 /// The bytes of a leaf at one place where it was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +95,8 @@ pub struct Sums {
     files: Vec<Vec<[u64; 256]>>,
     /// How many bytes each file has.
     lens: Vec<usize>,
+    /// The sources that the files are of.
+    sources: Sources,
 }
 
 impl Sums {
@@ -107,7 +110,18 @@ impl Sums {
         self.lens.get(file).copied()
     }
 
+    /// The sources that the files are of.
+    pub fn sources(&self) -> &Sources {
+        &self.sources
+    }
+
+    /// Of files that are each a source of its own, but for the copies.
     pub fn of(files: &[&[u8]]) -> Sums {
+        Sums::of_sources(files, Sources::of(files, &[]))
+    }
+
+    /// Of files of these sources.
+    pub fn of_sources(files: &[&[u8]], sources: Sources) -> Sums {
         let sums = |file: &&[u8]| {
             let mut so_far = Counts::default();
             let mut sums = vec![so_far.0];
@@ -120,6 +134,7 @@ impl Sums {
         Sums {
             files: files.iter().map(sums).collect(),
             lens: files.iter().map(|file| file.len()).collect(),
+            sources,
         }
     }
 
@@ -295,10 +310,15 @@ pub const MAX_BEFORE: usize = 16;
 impl Leaf<'_> {
     /// How many files have one view of it at least.
     pub fn files(&self) -> usize {
-        let mut files: Vec<usize> = self.views.iter().map(|view| view.file).collect();
-        files.sort_unstable();
-        files.dedup();
+        let files: BTreeSet<usize> = self.views.iter().map(|view| view.file).collect();
         files.len()
+    }
+
+    /// How many sources have one view of it at least.
+    pub fn sources(&self, sources: &Sources) -> usize {
+        let views = self.views.iter();
+        let of: BTreeSet<usize> = views.map(|view| sources.of_file(view.file)).collect();
+        of.len()
     }
 
     /// What it is worth in each view, read as what it is: nothing when a

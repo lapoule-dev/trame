@@ -246,7 +246,7 @@ mod tests {
     use trame_core::model::Library;
 
     use super::*;
-    use crate::claim::{Claim, Shown, Support};
+    use crate::claim::{Claim, Support};
     use crate::moves::Kind;
     use crate::outline::Signed;
     use crate::shape::Place;
@@ -260,9 +260,9 @@ mod tests {
 
     /// What the files seen show of a claim that each of four files obeys.
     const FOUR: Support = Support {
-        seen: 4,
-        files: 4,
-        views: 4,
+        all: 4,
+        sources: 4,
+        refused: 0,
     };
 
     /// A move that is estimated to add so many bits under each code, with
@@ -274,11 +274,10 @@ mod tests {
             words: words.into(),
             files: 4,
             views: 4,
+            sources: 4,
+            refused: 0,
             determined_bits_a_file: 0.0,
-            share: match kind {
-                Kind::Signature => Shown::Rule.share(FOUR),
-                _ => of_four(),
-            },
+            share: of_four(),
             place: Place::default(),
         });
         Proposal {
@@ -294,7 +293,7 @@ mod tests {
 
     /// The share of new files that a claim of the four files seen leaves.
     fn of_four() -> f64 {
-        Shown::Always.share(FOUR)
+        FOUR.share()
     }
 
     #[test]
@@ -325,9 +324,9 @@ mod tests {
         let claim = proposal("claim", gains(200.0, 100.0), Some(Kind::Prefix));
         assert!(of_four() < 1.0);
         assert!((value(&claim) - 0.5 * of_four() * 750.0).abs() < 1e-9);
-        // A signature is not counted.
+        // A signature is counted as any claim is.
         let signature = proposal("signature", gains(200.0, 100.0), Some(Kind::Signature));
-        assert_eq!(value(&signature), 375.0);
+        assert_eq!(value(&signature), value(&claim));
         // A claim that adds less than it risks makes a candidate that is
         // worth less than the one it is made from, and is left behind.
         let of = super::value(0.5, gains(200.0, 1000.0));

@@ -111,6 +111,7 @@ pub mod claim;
 pub mod moves;
 mod outline;
 mod shape;
+pub mod sources;
 pub mod views;
 pub mod worth;
 
