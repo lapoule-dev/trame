@@ -62,8 +62,8 @@
 //!
 //! - bytes, a string or a number under a syntax, and a type that a value
 //!   chooses there;
-//! - a layer after a syntax, and a syntax among the codecs that a value
-//!   chooses;
+//! - a layer after a syntax, a syntax among the codecs that a value
+//!   chooses, and one on an alternative of a text;
 //! - a field of the sequence in a type that speaks of a tree, and an
 //!   instance that reads there without saying of which node;
 //! - a position or a size in a node, a `process` there, and a repetition
@@ -85,7 +85,7 @@ use crate::expr::{BinOp, Expr};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Codec, Coding, Extent, Instance, InstanceBody, Layer, Level, Library, Number, Param,
-    Process, Repeat, Size, Switch, Type, ValueType, What, known,
+    Process, Repeat, Size, Switch, Text, Type, ValueType, What, known,
 };
 use crate::plan::nodes;
 use crate::prim::Prim;
@@ -132,34 +132,69 @@ pub(super) const NO_TYPE: &str = "tree/type that no leaf is asked as";
 pub(super) const ELSEWHERE: &str = "tree/type of a tree read where there is none";
 pub(super) const TWO_WAYS: &str = "tree/type of a tree read in two ways";
 pub(super) const FROM_OUTSIDE: &str = "tree/tree named from another type";
+pub(super) const IN_TEXT: &str = "tree/syntax on an alternative of a text";
 pub(super) const NO_SIZE: &str = "enrich/layer with no size";
+
+/// The syntaxes that a layer may be, each with the structure that reads it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Syntax {
+    Json,
+    Yaml,
+}
+
+impl Syntax {
+    const ALL: [Syntax; 2] = [Syntax::Json, Syntax::Yaml];
+
+    /// The syntax that a codec is: nothing for one of bytes. Every codec is
+    /// named here, so that a new one is said to be one or the other.
+    fn of(codec: Codec) -> Option<Syntax> {
+        match codec {
+            Codec::Json => Some(Syntax::Json),
+            Codec::Yaml => Some(Syntax::Yaml),
+            Codec::Base64(_)
+            | Codec::Hex
+            | Codec::Zlib
+            | Codec::Gzip
+            | Codec::Deflate
+            | Codec::Lz4
+            | Codec::Lz4Block
+            | Codec::Zstd
+            | Codec::Snappy => None,
+        }
+    }
+
+    /// The name of its structure in the library that speaks of it.
+    fn name(self) -> &'static str {
+        match self {
+            Syntax::Json => " json",
+            Syntax::Yaml => " yaml",
+        }
+    }
+
+    /// What reads its texts.
+    fn structure(self) -> Library {
+        match self {
+            Syntax::Json => known::json(),
+            Syntax::Yaml => known::yaml(),
+        }
+    }
+}
 
 /// How a type speaks of a tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Speaks {
     /// It reads the text of this syntax, and speaks of all that it writes.
-    Whole(Codec),
+    Whole(Syntax),
     /// It is handed a node.
     Part,
 }
-
-/// The name of the structure of a syntax in the library that speaks of it.
-fn structure(syntax: Codec) -> &'static str {
-    match syntax {
-        Codec::Yaml => " yaml",
-        _ => " json",
-    }
-}
-
-/// The codecs that are syntaxes.
-const SYNTAXES: [Codec; 2] = [Codec::Json, Codec::Yaml];
 
 /// Whether what a type reads is the text that a layer says is of a syntax:
 /// the type is the structure of that syntax, or speaks of all that the text
 /// writes. The library is the one that [`spoken`] gives.
 pub(crate) fn is_of_a_text(ty: &Type) -> bool {
     let first = ty.seq.first().and_then(|first| first.id.as_deref());
-    first == Some(TEXT) || SYNTAXES.map(structure).contains(&ty.id.as_str())
+    first == Some(TEXT) || Syntax::ALL.map(Syntax::name).contains(&ty.id.as_str())
 }
 
 /// Whether a field of a plan, by its name there (`type/field`), is one that
@@ -167,29 +202,27 @@ pub(crate) fn is_of_a_text(ty: &Type) -> bool {
 pub(crate) fn is_in_a_text(field: &str) -> bool {
     field.rsplit_once('/').is_some_and(|(of, name)| {
         let root = of.split_once("::").map_or(of, |(root, _)| root);
-        name == TEXT || SYNTAXES.map(structure).contains(&root)
+        name == TEXT || Syntax::ALL.map(Syntax::name).contains(&root)
     })
 }
 
-/// Whether a codec gives a tree.
-fn is_syntax(codec: Codec) -> bool {
-    codec.of_bytes().is_none()
+/// Whether a layer is a syntax, or may be one.
+fn is_syntax(layer: &Layer) -> bool {
+    let mut codecs = layer.codec.codecs();
+    codecs.any(|codec| Syntax::of(codec).is_some())
 }
 
 /// The syntax that the layers of a field end with, or the construct that
 /// they are refused for.
-fn syntax_of(attr: &Attr) -> Result<Option<Codec>, &'static str> {
+fn syntax_of(attr: &Attr) -> Result<Option<Syntax>, &'static str> {
     let mut last = None;
     for layer in &attr.layers {
         if last.is_some() {
             return Err(LAYER_AFTER);
         }
         match &layer.codec {
-            Coding::Fixed(codec) if is_syntax(*codec) => last = Some(*codec),
-            Coding::Fixed(_) => {}
-            Coding::Switch(_) if layer.codec.codecs().any(is_syntax) => {
-                return Err(CHOSEN_SYNTAX);
-            }
+            Coding::Fixed(codec) => last = Syntax::of(*codec),
+            Coding::Switch(_) if is_syntax(layer) => return Err(CHOSEN_SYNTAX),
             Coding::Switch(_) => {}
         }
     }
@@ -247,18 +280,48 @@ fn read(ty: &Type) -> impl Iterator<Item = (String, &Attr, Option<&Expr>)> {
     seq.chain(placed)
 }
 
-/// The types that a field names, whichever a value chooses.
-fn named_by(what: &What) -> Vec<&[String]> {
+/// Every content that a field may have: each that a value chooses, each that
+/// a composite is given, and those of a text, whichever it turns out to be
+/// or only looks ahead at.
+fn contents(what: &What) -> Vec<&What> {
     let (mut found, mut left) = (Vec::new(), vec![what]);
     while let Some(what) = left.pop() {
+        found.push(what);
         match what {
-            What::User { path, .. } => found.push(&path[..]),
             What::Switch(choice) => left.extend(choice.cases.iter().map(|(_, what)| what)),
             What::Composite { types, .. } => left.extend(types),
-            _ => {}
+            What::Text(Text::Choice(all)) => left.extend(all.iter().map(|one| &one.what)),
+            What::Text(Text::Ahead(what) | Text::Not(what)) => left.push(what),
+            What::Text(Text::Run { .. })
+            | What::User { .. }
+            | What::Magic(_)
+            | What::Bytes
+            | What::Str { .. }
+            | What::Number(_)
+            | What::Bits { .. }
+            | What::TypeParam(_)
+            | What::Opaque => {}
         }
     }
     found
+}
+
+/// The types that a field names, whichever a value or a text chooses.
+fn named_by(what: &What) -> Vec<&[String]> {
+    let mut named = Vec::new();
+    for what in contents(what) {
+        if let What::User { path, .. } = what {
+            named.push(&path[..]);
+        }
+    }
+    named
+}
+
+/// Whether an alternative of a text has a layer that is a syntax.
+fn has_one_inside(what: &What) -> bool {
+    let is_one = |one: &Attr| one.layers.iter().any(is_syntax);
+    let has = |what: &What| matches!(what, What::Text(Text::Choice(all)) if all.iter().any(is_one));
+    contents(what).into_iter().any(has)
 }
 
 /// What is known of the types of a library that speak of trees.
@@ -327,6 +390,9 @@ impl<'a> Spoken<'a> {
         for by in 0..count {
             for (name, attr, _) in read(self.ty(by)) {
                 let name = Some(name.as_str());
+                if has_one_inside(&attr.what) {
+                    self.refuse(by, name, IN_TEXT);
+                }
                 let syntax = match syntax_of(attr) {
                     Ok(Some(syntax)) => syntax,
                     Ok(None) => continue,
@@ -773,8 +839,8 @@ pub(crate) fn spoken(library: &Library) -> Option<Library> {
 /// when something is.
 pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsupported>> {
     let has_syntax = |ty: &Type| {
-        let mut layers = read(ty).flat_map(|(_, attr, _)| &attr.layers);
-        layers.any(|layer| layer.codec.codecs().any(is_syntax))
+        let has = |attr: &Attr| attr.layers.iter().any(is_syntax) || has_one_inside(&attr.what);
+        read(ty).any(|(_, attr, _)| has(attr))
     };
     let roots = source.library.roots.iter();
     if !roots.flat_map(Type::all).any(has_syntax) {
@@ -830,13 +896,13 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
                 continue;
             };
             attr.layers.pop();
-            syntaxes.insert(structure(syntax));
+            syntaxes.insert(syntax);
             let What::User { path, args } = &mut attr.what else {
                 continue;
             };
             let to = spoken.tree.find_type(by, path);
             if to.is_some_and(|to| spoken.is_the_tree(to)) {
-                (*path, *args) = (vec![structure(syntax).into()], Vec::new());
+                (*path, *args) = (vec![syntax.name().into()], Vec::new());
             }
         }
         let Some(speaks) = spoken.speaks[by].filter(|_| !spoken.is_the_tree(by)) else {
@@ -856,7 +922,7 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
         match speaks {
             Speaks::Whole(syntax) => {
                 let text = What::User {
-                    path: vec![structure(syntax).into()],
+                    path: vec![syntax.name().into()],
                     args: Vec::new(),
                 };
                 ty.seq = vec![Attr {
@@ -940,12 +1006,8 @@ pub(super) fn spoken_in(source: Source) -> Result<Option<Rewritten>, Vec<Unsuppo
         library.imports.push(Vec::new());
     };
     for syntax in syntaxes {
-        let mut read = match syntax {
-            " yaml" => known::yaml(),
-            _ => known::json(),
-        };
-        let mut root = read.roots.swap_remove(0);
-        root.id = syntax.into();
+        let mut root = syntax.structure().roots.swap_remove(0);
+        root.id = syntax.name().into();
         add(root);
     }
     if !answered.is_empty() {

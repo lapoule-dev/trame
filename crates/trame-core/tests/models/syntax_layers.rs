@@ -5,9 +5,13 @@
 use std::sync::Arc;
 
 use trame_core::contents::Shown;
+use trame_core::expr::Expr;
 use trame_core::json::json;
 use trame_core::lower::{Lowered, lower};
-use trame_core::model::{Attr, Codec, Layer, Level, Library, Type, What, known};
+use trame_core::model::{
+    Alphabet, Attr, Codec, Extent, Instance, InstanceBody, Layer, Level, Library, Size, Switch,
+    Text, Type, What, known,
+};
 use trame_core::plan::{self, Error, Functions, Parsed, most_steps};
 
 /// The plan of the record in JSON of the model, and what tells a run what
@@ -103,4 +107,153 @@ fn a_layer_with_no_size_is_refused_by_name_before_its_syntax_is_read() {
     let refused = lower(&Library::alone(root)).expect_err("lowered");
     let refused: Vec<String> = refused.iter().map(ToString::to_string).collect();
     assert_eq!(refused, ["t/_unnamed0: enrich/layer with no size"]);
+}
+
+/// A type of this name, read with no argument.
+fn user(name: &str) -> What {
+    What::User {
+        path: vec![name.into()],
+        args: Vec::new(),
+    }
+}
+
+/// A field that reads this up to the end, under these layers.
+fn under(layers: &[Codec], what: What) -> Attr {
+    let layer = |codec: &Codec| match codec {
+        Codec::Json | Codec::Yaml => Layer::new(*codec, Level::Tree),
+        _ => Layer::new(*codec, Level::Frozen),
+    };
+    Attr {
+        extent: Some(Extent::Sized {
+            size: Size::ToEnd,
+            terminator: None,
+            pad_right: None,
+        }),
+        layers: layers.iter().map(layer).collect(),
+        ..Attr::new(what)
+    }
+}
+
+/// What is refused of a type `t` with these fields. `doc` asks something of a
+/// tree, and `any` says nothing.
+fn refused(seq: Vec<Attr>) -> Vec<String> {
+    let asks = Instance {
+        id: "n".into(),
+        body: InstanceBody::Value {
+            value: Expr::Member(Box::new(Expr::Name("_io".into())), "size".into()),
+            enum_name: None,
+            cond: None,
+            evidence: None,
+        },
+    };
+    let doc = Type {
+        id: "doc".into(),
+        instances: vec![asks],
+        ..Type::default()
+    };
+    let any = Type {
+        id: "any".into(),
+        ..Type::default()
+    };
+    let root = Type {
+        id: "t".into(),
+        seq,
+        types: vec![doc, any],
+        ..Type::default()
+    };
+    match lower(&Library::alone(root)) {
+        Ok(_) => Vec::new(),
+        Err(refused) => refused.iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// Every codec is one of bytes, which reads the bytes of a field, or a
+/// syntax, which reads its tree: none is taken for another.
+#[test]
+fn a_codec_is_one_of_bytes_or_the_syntax_that_it_is() {
+    let of_bytes = [
+        Codec::Base64(Alphabet::Standard),
+        Codec::Base64(Alphabet::Url),
+        Codec::Hex,
+        Codec::Zlib,
+        Codec::Gzip,
+        Codec::Deflate,
+        Codec::Lz4,
+        Codec::Lz4Block,
+        Codec::Zstd,
+        Codec::Snappy,
+    ];
+    for codec in of_bytes {
+        // `_io` is there the stream of what comes out.
+        assert_eq!(refused(vec![under(&[codec], user("doc"))]), [""; 0]);
+        assert_eq!(refused(vec![under(&[codec], What::Bytes)]), [""; 0]);
+    }
+    for (codec, text, not) in [(Codec::Json, "[1, 2]", "- 1"), (Codec::Yaml, "- 1", "}")] {
+        assert_eq!(refused(vec![under(&[codec], user("doc"))]), [""; 0]);
+        let refused = refused(vec![under(&[codec], What::Bytes)]);
+        assert_eq!(
+            refused,
+            ["t/_unnamed0: tree/bytes read where a syntax gives a tree"],
+            "{codec:?}"
+        );
+        // It is read by the structure of that one.
+        let library = Library::alone(Type {
+            id: "t".into(),
+            seq: vec![under(&[codec], user("any"))],
+            types: vec![Type {
+                id: "any".into(),
+                ..Type::default()
+            }],
+            ..Type::default()
+        });
+        let lowered = lower(&library).unwrap();
+        let reads = |text: &str| {
+            let found = plan::run(&lowered.plan, text.as_bytes()).unwrap();
+            found.is_some_and(|parsed| parsed.end == text.len())
+        };
+        assert_eq!((reads(text), reads(not)), (true, false), "{codec:?}");
+    }
+}
+
+/// A text is read by its alternatives, which are fields that no type has:
+/// what they say of a syntax is refused by name, as deep as they are.
+#[test]
+fn a_syntax_and_what_speaks_of_one_are_found_in_the_alternatives_of_a_text() {
+    let layered = "t/_unnamed0: tree/syntax on an alternative of a text";
+    let elsewhere = "t/_unnamed0: tree/type of a tree read where there is none";
+    let choice = |one: Attr| What::Text(Text::Choice(vec![Attr::new(What::Bytes), one]));
+    // Each as it stands, looked ahead at, in the case of a choice, and in
+    // another alternative.
+    let ways: [fn(What) -> What; 5] = [
+        |what| what,
+        |what| What::Text(Text::Ahead(Box::new(what))),
+        |what| What::Text(Text::Not(Box::new(what))),
+        |what| {
+            What::Switch(Switch {
+                on: Expr::Int(1),
+                cases: vec![(Some(Expr::Int(1)), what)],
+            })
+        },
+        |what| What::Text(Text::Choice(vec![Attr::new(what)])),
+    ];
+    for (way, wrap) in ways.into_iter().enumerate() {
+        for codec in [Codec::Json, Codec::Yaml] {
+            let what = wrap(choice(under(&[Codec::Gzip, codec], user("any"))));
+            let said = refused(vec![Attr::new(what)]);
+            assert!(said.iter().any(|one| one == layered), "{way}: {said:?}");
+        }
+        // The type is that of a tree, by another field.
+        let tree = under(&[Codec::Json], user("doc"));
+        let what = wrap(choice(Attr::new(user("doc"))));
+        let said = refused(vec![Attr::new(what), tree]);
+        assert!(said.iter().any(|one| one == elsewhere), "{way}: {said:?}");
+    }
+    // An alternative with a layer of bytes is refused as it was.
+    let what = choice(under(&[Codec::Gzip], user("any")));
+    let said = refused(vec![Attr::new(what)]);
+    assert!(
+        said.iter().any(|one| one.ends_with("enrich/layer")),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|one| one.contains("tree/")), "{said:?}");
 }
