@@ -1,0 +1,115 @@
+//! What a review of the moves found, each held here: a constant at the
+//! last byte of every file is a signature whichever move finds it.
+
+mod common;
+
+use common::{ONE, Random, holds, proposed, record, slices};
+use trame_core::model::Library;
+use trame_search::moves::{Kind, Proposal};
+use trame_search::{Limits, Signed, outline_with, search, start};
+
+/// The move of these words on a description, when it is proposed.
+fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
+    let moves = proposed(library, files).moves.into_iter();
+    moves.into_iter().find(|one| one.words == words)
+}
+
+/// Files of records, the last of the tag `0xee`, then four bytes that are
+/// the same in every file.
+fn trailed(seed: u64, files: usize) -> Vec<Vec<u8>> {
+    let mut random = Random::new(seed);
+    let file = |random: &mut Random| {
+        let mut file = Vec::new();
+        for _ in 0..2 + random.below(3) {
+            let tag = [0xa0, 0xa1][random.below(2)];
+            let len = 4 + random.below(30);
+            file.extend(record(tag, &random.bytes(len)));
+        }
+        file.extend(record(0xee, &random.bytes(6)));
+        file.extend(b"END.");
+        file
+    };
+    (0..files).map(|_| file(&mut random)).collect()
+}
+
+const UNTIL: &str = "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, \
+                     until the tag 0xee";
+const TRAILER: &str = "null/f1: starts with the 4 bytes 45 4e 44 2e";
+
+#[test]
+fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
+    let seen = trailed(1, 48);
+    // The records first: what follows them is a leaf to the end, whose
+    // views are all the same four bytes.
+    let chain = the_move_on(&start(), &seen, UNTIL).expect("the records");
+    holds(&start(), &chain, &seen);
+    let trailer = the_move_on(&chain.library, &seen, TRAILER).expect("a prefix");
+    holds(&chain.library, &trailer, &seen);
+    // It is found as what the leaf starts with, and it ends at the last
+    // byte of every file: a signature, at the end.
+    assert_eq!(
+        (trailer.kind, trailer.claims, trailer.files),
+        (Kind::Prefix, Some(Kind::Signature), 48)
+    );
+    let end = Signed {
+        start: false,
+        end: true,
+    };
+    assert_eq!(trailer.signed, end);
+    let said = outline_with(&trailer.library, &[], trailer.signed);
+    assert!(said.ends_with("\nf1: signature 45 4e 44 2e\n"), "{said}");
+    // The same bytes found from the end of the first leaf are one too.
+    let suffix = "null/f0: ends with the 4 bytes 45 4e 44 2e";
+    let suffix = the_move_on(&start(), &seen, suffix).expect("a suffix");
+    assert_eq!((suffix.claims, suffix.signed), (trailer.claims, end));
+    // Files that are four bytes and no more, the same in each: what they
+    // start with is at both ends.
+    let same = vec![b"END.".to_vec(); 3];
+    let whole = "null/f0: starts with the 4 bytes 45 4e 44 2e";
+    let whole = the_move_on(&start(), &same, whole).expect("a prefix");
+    let both = Signed {
+        start: true,
+        end: true,
+    };
+    assert_eq!((whole.claims, whole.signed), (Some(Kind::Signature), both));
+    // A constant that the leaf starts with, and does not end with, is at
+    // no end of the file: a plain claim.
+    let longer: Vec<Vec<u8>> = seen
+        .iter()
+        .enumerate()
+        .map(|(at, file)| [&file[..], &vec![7; at % 3]].concat())
+        .collect();
+    let chain = the_move_on(&start(), &longer, UNTIL).expect("the records");
+    let inside = the_move_on(&chain.library, &longer, TRAILER).expect("a prefix");
+    assert_eq!(
+        (inside.claims, inside.signed),
+        (Some(Kind::Prefix), Signed::default())
+    );
+    // A move that claims no constant is at no end.
+    assert_eq!(chain.signed, Signed::default());
+}
+
+#[test]
+fn a_search_does_not_count_the_risk_of_a_signature_found_after_the_records() {
+    let seen = trailed(2, 48);
+    let limits = Limits {
+        budget: 40,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&seen), &[], &limits).unwrap();
+    // The candidate that says the records, then the four bytes after them.
+    let after_records = |node: &&trame_search::Node| {
+        let parent = node.parent.map(|parent| found.nodes[parent].words.as_str());
+        node.words == TRAILER && parent == Some(UNTIL)
+    };
+    let trailer = found.nodes.iter().find(after_records).expect("the trailer");
+    let records = &found.nodes[trailer.parent.unwrap()];
+    let kinds: Vec<Kind> = trailer.claims.iter().map(|claim| claim.kind).collect();
+    assert_eq!(kinds, [Kind::Chain, Kind::Signature]);
+    // It is expected to read the new files that the records read.
+    assert_eq!(trailer.predicted_read, records.predicted_read);
+    assert!(trailer.signed.end && !trailer.signed.start);
+    let said = outline_with(&trailer.library, &[], trailer.signed);
+    assert!(said.ends_with("\nf1: signature 45 4e 44 2e\n"), "{said}");
+}

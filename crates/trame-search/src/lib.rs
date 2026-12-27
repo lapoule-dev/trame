@@ -60,11 +60,11 @@
 //! walk, that has fewer bytes than a number where no size was said, or
 //! whose number is not what it has to be, is refused. A constant that every
 //! file seen starts with at its first byte, or ends with at its last, is a
-//! claim of its own kind, a **signature**: it is taken as a rule of the
-//! format and not as a habit of the files seen, so that its risk is not
-//! counted ([`predicted_read`]). The share of new files that a candidate is
-//! expected to read follows from its claims ([`predicted_read`]), and its
-//! value from that share.
+//! claim of its own kind, a **signature**, whichever move finds it: it is
+//! taken as a rule of the format and not as a habit of the files seen, so
+//! that its risk is not counted ([`predicted_read`]). The share of new
+//! files that a candidate is expected to read follows from its claims
+//! ([`predicted_read`]), and its value from that share.
 //!
 //! What every file shows and the description does not claim is **told, not
 //! claimed**. A candidate that is kept says, of each of its leaves of plain
@@ -200,7 +200,7 @@ pub struct Ledger {
 pub struct Claim {
     /// The kind of the claim: that of its move, a prefix, a suffix, a
     /// chain, a number, or one of the moves of [`more`], or a signature,
-    /// for a prefix or a suffix at an end of the file
+    /// for a constant at an end of the file, whichever move finds it
     /// ([`Kind::Signature`]).
     pub kind: Kind,
     /// The leaf, and what the move did to it, in words.
@@ -548,10 +548,8 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                         });
                     }
                     let mut signed = nodes[next].signed;
-                    if proposal.claims == Some(Kind::Signature) {
-                        signed.start |= proposal.kind == Kind::Prefix;
-                        signed.end |= proposal.kind == Kind::Suffix;
-                    }
+                    signed.start |= proposal.signed.start;
+                    signed.end |= proposal.signed.end;
                     let predicted = predicted_read(&claims, seen.len());
                     nodes.push(Node {
                         id: nodes.len(),
