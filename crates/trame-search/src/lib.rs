@@ -38,10 +38,12 @@
 //! description. The files kept out are tried on these and on the null, and
 //! on nothing else: no move and no choice of the search sees them.
 //!
-//! Each candidate tells its **claims**: the constants and the chains among
+//! Each candidate tells its **claims**: the constants, the chains and the
+//! numbers put on a leaf whose size the description does not fix, among
 //! the moves that led to it, each with how many of the files seen had the
 //! place it speaks of ([`Claim`]). A file never seen that has other bytes
-//! where a constant is said, or whose records do not walk, is refused. The
+//! where a constant is said, whose records do not walk, or that has fewer
+//! bytes than a number where no size was said, is refused. The
 //! share of new files that a candidate is expected to read follows from
 //! its claims ([`predicted_read`]). It is given with the result and
 //! nothing more: the order of the search and what is kept do not use it.
@@ -160,11 +162,12 @@ pub struct Ledger {
 }
 
 /// What a candidate claims of every file, by one of the moves that led to
-/// it: bytes that are always the same, or records that walk. A file where
-/// this does not hold is refused.
+/// it: bytes that are always the same, records that walk, or the width of a
+/// number put on a leaf whose size the description does not fix. A file
+/// where this does not hold is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Claim {
-    /// The move: a prefix, a suffix or a chain.
+    /// The move: a prefix, a suffix, a chain, or a number.
     pub kind: Kind,
     /// The leaf, and what the move did to it, in words.
     #[serde(rename = "move")]
@@ -212,8 +215,8 @@ pub struct Node {
     pub order: usize,
     /// Whether its moves were proposed.
     pub expanded: bool,
-    /// What it claims: one entry for each prefix, suffix and chain among
-    /// the moves that led to it, the first move first.
+    /// What it claims: one entry for each move that is a claim among those
+    /// that led to it ([`Proposal::claims`]), the first move first.
     pub claims: Vec<Claim>,
     /// The share of new files that it is expected to read
     /// ([`predicted_read`]): 1 for the start. It is given with the result
@@ -449,7 +452,7 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
                     ledger.possible += 1;
                     let sum = score.data_bits + score.description_bits;
                     let mut claims = nodes[next].claims.clone();
-                    if proposal.kind.claims() {
+                    if proposal.claims {
                         claims.push(Claim {
                             kind: proposal.kind,
                             words: proposal.words.clone(),
