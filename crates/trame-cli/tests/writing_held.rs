@@ -254,6 +254,53 @@ fn the_zeros_given_beside_values_are_counted_before_they_are_made() {
     );
 }
 
+/// What fills the room that a size leaves is said by no value: it is counted
+/// before one byte of it is made, whether the size is the length that is
+/// given for the file or one that a value gives. A size of these that is
+/// refused is more than a machine holds, which is asked first, or one byte
+/// past what a file is made with: a byte made for it would end the test, or
+/// give a file.
+#[test]
+fn what_fills_a_size_is_counted_before_it_is_made() {
+    let lines = "
+        ## A structure, with zeros and with padding.
+        seq: [{id: n, type: u8}, {id: a, type: e, size: n}], E => {n: 3, a: {v: 1}} => 0000000000000003010000
+        => {n: FAR, a: {v: 1}} => a: 1152921504606846975 bytes that no value says: MOST
+        => {n: 268435458, a: {v: 1}} => a: 268435457 bytes that no value says: MOST
+        seq: [{id: n, type: u8}, {id: a, type: e, size: n, pad-right: 0x20}], E => {n: 3, a: {v: 1}} => 0000000000000003012020
+        => {n: FAR, a: {v: 1}} => a: 1152921504606846975 bytes that no value says: MOST
+        => {n: 268435458, a: {v: 1}} => a: 268435457 bytes that no value says: MOST
+        seq: [{id: n, type: u8}, {id: a, type: e, size: n, terminator: 7}], E => {n: 3, a: {v: 1}} => 0000000000000003010700
+        => {n: FAR, a: {v: 1}} => a: 1152921504606846975 bytes that no value says: MOST
+        ## Bytes and a text.
+        seq: [{id: n, type: u8}, {id: s, size: n, pad-right: 0}] => {n: 3, s: '01'} => 0000000000000003010000
+        => {n: FAR, s: '01'} => s: 1152921504606846975 bytes that no value says: MOST
+        => {n: 268435458, s: '01'} => s: 268435457 bytes that no value says: MOST
+        seq: [{id: n, type: u8}, {id: s, type: strz, size: n}] => {n: 3, s: a} => 0000000000000003610000
+        => {n: FAR, s: a} => s: 1152921504606846975 bytes that no value says: MOST
+        ## What is left of a file whose length is given: that is how long it was,
+        ## and it is as its values make it when it cannot be that long any more.
+        seq: [{id: a, type: e, size-eos: true}], E => {a: {v: 1}, _rest: {size: FAR}} => 01
+        => {a: {v: 1}, _rest: {size: FAR, of: 'OF', bytes: []}} => _rest.size: FAR is given, and the values make 1 byte: it is 268435457 at most
+        seq: [{id: a, type: e, size-eos: true, pad-right: 0x20}], E => {a: {v: 1}, _rest: {size: 3}} => 012020
+        => {a: {v: 1}, _rest: {size: FAR}} => 01
+        => {a: {v: 1}, _rest: {size: FAR, of: 'OF', bytes: []}} => _rest.size: FAR is given, and the values make 1 byte: it is 268435457 at most
+        seq: [{id: s, size-eos: true, pad-right: 0}] => {s: '01', _rest: {size: 3}} => 010000
+        => {s: '01', _rest: {size: FAR}} => 01
+        => {s: '01', _rest: {size: FAR, of: 'OF', bytes: []}} => _rest.size: FAR is given, and the values make 1 byte: it is 268435457 at most
+        ## So is what a position leaves before it.
+        seq: [{id: n, type: u8}], instances: {x: {pos: n, type: u1}} => {n: 9, x: 7} => 00000000000000090007
+        => {n: FAR, x: 7} => x: 1152921504606846968 bytes that no value says: MOST
+        => {n: 268435465, x: 7} => x: 268435457 bytes that no value says: MOST
+        ";
+    let lines = lines
+        .replace("E =>", "types: {e: {seq: [{id: v, type: u1}]}} =>")
+        .replace("MOST", "a file is made with 268435456 of them at most")
+        .replace("FAR", &(1u64 << 60).to_string())
+        .replace("OF", &hex_of(Hash::of(&[1])));
+    gives(&lines);
+}
+
 /// Why a file is not written when the steps that it has ran out.
 const NOT: &str = "what is said of it cannot be worked out: more work than there is for this file";
 

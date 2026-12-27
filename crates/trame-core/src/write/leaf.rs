@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use super::make::no_room;
 use super::{List, Put};
 use crate::contents::kept;
 use crate::encoding::Charset;
@@ -55,12 +56,14 @@ pub(super) fn width(field: &Field) -> Option<u32> {
 }
 
 /// The bytes of a field that takes whole ones, where there was none: in a
-/// room of so many bytes, when that is known.
+/// room of so many bytes, when that is known. What fills it after the value
+/// is said by no value: it is taken from how many such bytes may still be
+/// made, which comes with the room, and is refused when they are fewer.
 pub(super) fn fresh<'v>(
     lowered: &Lowered,
     field: &Field,
     value: &'v Put,
-    room: Option<usize>,
+    room: Option<(usize, &mut usize)>,
 ) -> Result<Cow<'v, [u8]>, String> {
     let mut bytes = alone(lowered, field, value)?;
     let (Reading::Bytes(cut) | Reading::Text { cut, .. }) = &field.reading else {
@@ -70,14 +73,19 @@ pub(super) fn fresh<'v>(
         return Ok(bytes);
     }
     let count = bytes.len();
-    let left = room.map(|room| room.saturating_sub(count));
+    let (left, most) = match room {
+        Some((room, most)) => (Some(room.saturating_sub(count)), Some(most)),
+        None => (None, None),
+    };
     let mut after = Vec::new();
     if let Some(ender) = cut.terminator.filter(|ender| !ender.included) {
         let long = usize::from(ender.width.max(1));
         after.resize(left.map_or(long, |left| left.min(long)), ender.byte);
     }
     let rest = cut.pad.or(cut.terminator.map(|ender| ender.byte));
-    if let (Some(left), Some(rest)) = (left, rest) {
+    if let (Some(left), Some(most), Some(rest)) = (left, most, rest) {
+        // Before one of them is made.
+        *most = most.checked_sub(left).ok_or_else(|| no_room(left, *most))?;
         after.resize(left.max(after.len()), rest);
     }
     if !after.is_empty() {

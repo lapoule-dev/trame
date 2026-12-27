@@ -425,6 +425,7 @@ impl Host for Maker<'_, '_> {
         let lowered = self.writer.lowered;
         let of = &lowered.fields[field as usize];
         let to = self.values.source().get(value).unwrap_or(&Put::Null);
+        let room = room.map(|room| (room, &mut self.room));
         let bytes = match leaf::fresh(lowered, of, to, room) {
             Ok(bytes) => bytes,
             Err(why) => return self.at(NONE, &of.name, why),
