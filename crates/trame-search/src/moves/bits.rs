@@ -102,6 +102,7 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("{first} bits and {} bits", all - first),
         change: Change::Fields(fields),
         after,
+        determines: 0.0,
         claims: (plain && leaf.room).then_some(Kind::Bits),
         signed: Signed::default(),
         shown: None,

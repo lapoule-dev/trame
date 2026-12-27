@@ -4,12 +4,16 @@
 //!
 //! No move knows a format. Each is an engine of proposal: it looks at the
 //! views of one leaf and gives drafts, the fields that would take the place
-//! of the leaf, with what the same bytes would cost then. The estimate uses
-//! the coders of the scorer ([`trame_score::code`]) on the views, as the
-//! scorer will on the files: the coders are exchangeable, so the bits of
-//! the data are those that the scorer finds, when the candidate is
-//! possible. The bits of the description are counted on the candidate
-//! itself ([`trame_score::description_bits`]).
+//! of the leaf, with what the same bytes would cost then, and what the
+//! description would determine of them. A move is estimated under both codes
+//! of the scorer ([`Proposal::adds`]). Under the code that learns, the
+//! estimate uses the coders of the scorer ([`trame_score::code`]) on the
+//! views, as the scorer will on the files: the coders are exchangeable, so
+//! the bits of the data are those that the scorer finds, when the candidate
+//! is possible. Under the code of what the description allows, what a view
+//! determines does not depend on the others, and is summed over the views.
+//! The bits of the description are counted on the candidate itself
+//! ([`trame_score::description_bits`]), and are paid under both.
 //!
 //! | Move | What the leaf becomes |
 //! |---|---|
@@ -99,6 +103,7 @@ use trame_score::description_bits;
 use crate::outline::Signed;
 use crate::shape::{self, NoRule, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
+use crate::worth::Gains;
 
 mod before;
 pub mod bits;
@@ -352,8 +357,13 @@ pub(crate) struct Draft {
     /// tell the move in the ledger of a search and in the claims.
     pub words: String,
     pub change: Change,
-    /// The bits that the bytes of the leaf would take.
+    /// The bits that the bytes of the leaf would take, under the code that
+    /// learns.
     pub after: f64,
+    /// The bits of the bytes of the leaf, over all its views, that the
+    /// description would determine: those that it would give of each view
+    /// without the message. It determines nothing of a leaf as it is.
+    pub determines: f64,
     /// The kind of its claim, when it claims of every file something that
     /// a file never seen may not have.
     pub claims: Option<Kind>,
@@ -375,8 +385,11 @@ pub struct Proposal {
     /// The leaf, and what the move does to it, in words.
     pub words: String,
     pub library: Library,
-    /// The bits it would gain in all, data and description.
-    pub estimate: f64,
+    /// The bits that it is estimated to add to what the candidate gains,
+    /// under each of the two codes of the scorer: what the bytes of the leaf
+    /// take less, and what the description determines more of them, each
+    /// less the bits that the description grows by.
+    pub adds: Gains,
     /// How many of the files seen have one view at least of the leaf that
     /// it changes.
     pub files: usize,
@@ -501,6 +514,12 @@ impl Seen<'_, '_> {
         }
     }
 
+    /// The bits of so many bytes of each view, all views together: what a
+    /// description determines that fixes them, or gives them.
+    pub(crate) fn bits_of(&self, bytes: usize) -> f64 {
+        8.0 * bytes as f64 * self.leaf.views.len() as f64
+    }
+
     /// What the bytes of the views cost but for these.
     pub(crate) fn bits_without(&self, counted: &Counts) -> f64 {
         let mut rest = self.all.clone();
@@ -598,8 +617,9 @@ fn varies(values: &[u64]) -> bool {
 /// What the engines made of the leaves of a candidate.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Proposed {
-    /// The moves, the one that would gain the most bits in all first: each
-    /// is a candidate, not known to be possible. Many would lose bits.
+    /// The moves, the one that would gain the most bits under the code that
+    /// learns first: each is a candidate, not known to be possible. Many
+    /// would lose bits.
     pub moves: Vec<Proposal>,
     /// How many moves each engine proposed: those of [`Proposed::moves`],
     /// each of which may be verified.
@@ -700,7 +720,10 @@ fn of_leaf(
         proposed.moves.push(Proposal {
             kind,
             words: format!("{}: {}", leaf.path, draft.words),
-            estimate: before - draft.after - grown,
+            adds: Gains {
+                structure: draft.determines - grown,
+                compression: before - draft.after - grown,
+            },
             library,
             files,
             claims: draft.claims,
@@ -770,7 +793,7 @@ pub fn proposals(
     // The same files give the same order: what gains as much is told apart
     // by its move, then by its words.
     all.moves.sort_by(|one, other| {
-        let by_gain = other.estimate.total_cmp(&one.estimate);
+        let by_gain = other.adds.compression.total_cmp(&one.adds.compression);
         by_gain.then_with(|| (one.kind, &one.words).cmp(&(other.kind, &other.words)))
     });
     Ok(all)

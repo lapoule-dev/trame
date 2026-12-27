@@ -1413,8 +1413,13 @@ fn the_best_candidate_is_the_one_that_the_search_names() {
     let null = found.kept.iter().position(|kept| kept.id == 0).unwrap();
     assert_ne!(null, 0);
     found.kept.swap(0, null);
+    let bits = |node: &trame_search::Node| {
+        let of = |name: &str| node.score[name].as_f64().unwrap();
+        of("description_bits") + of("data_bits")
+    };
     let least = |one: &&trame_search::Node, other: &&trame_search::Node| {
-        one.sum.total_cmp(&other.sum).then(one.id.cmp(&other.id))
+        let order = bits(one).total_cmp(&bits(other));
+        order.then(one.id.cmp(&other.id))
     };
     assert_ne!(found.nodes.iter().min_by(least).unwrap().id, 0);
     let moved = Searched::of(&found).unwrap();

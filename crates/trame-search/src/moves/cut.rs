@@ -49,6 +49,7 @@ fn cut(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             words: format!("its first {first} bytes apart"),
             change: Change::Parts(then_rest(leaf, vec![apart], first)),
             after: firsts.bits() + seen.bits_without(&firsts),
+            determines: 0.0,
             claims: None,
             signed: Signed::default(),
             shown: None,

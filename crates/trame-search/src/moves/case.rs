@@ -81,6 +81,7 @@ fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: words(*value),
         change: Change::Case(*value),
         after: counts.bits() + seen.bits_without(counts),
+        determines: 0.0,
         claims: None,
         signed: Signed::default(),
         shown: None,

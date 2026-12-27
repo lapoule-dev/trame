@@ -7,12 +7,14 @@
 
 mod common;
 
-use common::{ONE, Random, holds, proposed, record, slices};
+use common::{ONE, Random, gains, holds, proposed, record, slices};
 use serde_json::json;
 use trame_core::model::Library;
 use trame_score::{Files, description_bits, score};
 use trame_search::moves::{Kind, Proposal};
-use trame_search::{Always, Limits, Signed, outline, outline_with, predicted_read, search, start};
+use trame_search::{
+    Always, Claim, Limits, Signed, outline, outline_with, predicted_read, search, start, value,
+};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -216,7 +218,7 @@ fn a_search_counts_a_number_that_claims_the_width_with_its_files() {
 }
 
 #[test]
-fn a_claim_that_gains_less_than_it_risks_is_left_behind() {
+fn a_claim_that_many_files_obey_is_made() {
     // Files that start with five times eight bytes of two values, then a
     // byte that is always the same, and go on with any bytes.
     let mut random = Random::new(7);
@@ -226,53 +228,81 @@ fn a_claim_that_gains_less_than_it_risks_is_left_behind() {
         [&twos[..], &[0x55], &random.bytes(30)].concat()
     };
     let seen: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
-    let limits = Limits {
-        budget: 100,
-        threads: ONE,
-        ..Limits::default()
-    };
-    let found = search(&slices(&seen), &[], &limits).unwrap();
-    // The best candidate cuts the forty bytes and the one after them, and
-    // claims nothing: the byte that is always the same is a number.
+    let found = searched(&seen, &[], 100);
+    // The best candidate says that byte as a constant. It is one byte of
+    // seventy-one, and all that the cuts save is lost on a file that breaks
+    // it; forty-eight files obey it, and each counts its eight bits.
     let best = &found.nodes[found.kept[0].id];
-    let lines = [
-        "f0: bytes [8], when there is room",
-        "f1: bytes [8], when there is room",
-        "f2: bytes [8], when there is room",
-        "f3: bytes [8], when there is room",
-        "f4: bytes [8], when there is room",
-        "f5: u1, when there is room",
-        "f6: bytes [to the end]",
-        "",
-    ];
-    assert_eq!(found.kept[0].outline, lines.join("\n"));
-    assert_eq!((best.claims.len(), best.predicted_read), (0, 1.0));
-    // The candidate of the least sum says that byte as a constant. It
-    // saves more bits on the files seen, and fewer than it risks: a new
-    // file with another byte there is refused, and all that the cuts save
-    // is lost with it.
-    let least = found
-        .nodes
+    let said = &found.kept[0].outline;
+    assert!(said.contains("f5: constant 55\n"), "{said}");
+    let words = "null/f5: starts with the 1 bytes 55";
+    assert_eq!(claims_of(best), [(Kind::Prefix, words, 48)]);
+    let made = |node: &&trame_search::Node| node.words == words;
+    let made = found.nodes.iter().find(made).expect("the claim");
+    let parent = &found.nodes[made.parent.unwrap()];
+    let added = made.gains.structure - parent.gains.structure;
+    let described = |node: &trame_search::Node| node.score["description_bits"].as_f64();
+    let grown = described(made).unwrap() - described(parent).unwrap();
+    assert!((added - (8.0 * 48.0 - grown)).abs() < 1e-6, "{added}");
+    assert!(made.value_bits > parent.value_bits);
+}
+
+#[test]
+fn a_claim_that_one_file_alone_supports_is_never_worth_more_than_not_making_it() {
+    // Files that start with so many bytes, the same in each, then bytes of
+    // any value. The description that says these bytes is found on sixty
+    // files, where it is worth making, then judged on one of them: it pays
+    // what it determines there.
+    let mut random = Random::new(31);
+    let null = start();
+    let worth = |library: &Library, files: &[Vec<u8>], claimed: bool| {
+        // As a claim like another, and not as a signature.
+        let claim = claimed.then(|| Claim {
+            kind: Kind::Prefix,
+            words: String::new(),
+            files: files.len(),
+        });
+        let share = predicted_read(claim.as_slice(), files.len());
+        value(share, gains(library, files))
+    };
+    for len in [1usize, 2, 4, 9, 40, 300] {
+        for same in [random.bytes(len), vec![0; len]] {
+            let files = (0..60).map(|_| [&same[..], &random.bytes(50)].concat());
+            let files: Vec<Vec<u8>> = files.collect();
+            let moves = proposed(&null, &files).moves;
+            let claim = moves.iter().find(|one| one.kind == Kind::Prefix);
+            let claim = &claim.expect("the claim").library;
+            assert!(worth(claim, &files, true) > worth(&null, &files, false));
+            for file in files.chunks(1).take(3) {
+                let (with, without) = (worth(claim, file, true), worth(&null, file, false));
+                assert!(with < without, "{len}: {with}, and {without} without");
+            }
+            // Nor is it proposed there.
+            let moves = proposed(&null, &files[..1]).moves;
+            assert!(moves.iter().all(|one| one.claims.is_none()));
+        }
+    }
+    // A number that is the size of its stream takes about 16 bits to say,
+    // whatever its width: on one file it may pay. It is not proposed on
+    // one, where any number is the size less something.
+    let sized = (0..60u16).map(|at| {
+        let more = random.bytes(10 + usize::from(at));
+        [&(12 + at).to_be_bytes()[..], &more].concat()
+    });
+    let sized: Vec<Vec<u8>> = sized.collect();
+    let cut = proposed(&null, &sized).moves;
+    let cut = cut
         .iter()
-        .min_by(|one, other| one.sum.total_cmp(&other.sum));
-    let least = least.unwrap();
-    let constant = found.kept[0]
-        .outline
-        .replace("u1, when there is room", "constant 55");
-    assert_eq!(outline(&least.library), constant);
-    let claims: Vec<&str> = least
-        .claims
-        .iter()
-        .map(|claim| claim.words.as_str())
-        .collect();
-    assert_eq!(claims, ["null/f5: starts with the 1 bytes 55"]);
-    assert!(least.sum < best.sum);
-    assert!(least.expected_saving_bits < best.expected_saving_bits);
-    // 1 - 49 / (50 * 50) of what it saves.
-    let saved = found.nodes[0].sum - least.sum;
-    assert!((least.expected_saving_bits - saved * (1.0 - 49.0 / 2500.0)).abs() < 1e-6);
-    // It is kept all the same, after the best.
-    assert!(found.kept.iter().skip(1).any(|kept| kept.id == least.id));
+        .find(|one| one.words == "null/f0: its first 2 bytes apart");
+    let cut = &cut.expect("the cut").library;
+    let whole = |files: &[Vec<u8>]| {
+        let moves = proposed(cut, files).moves;
+        moves.iter().filter(|one| one.kind == Kind::Whole).count()
+    };
+    assert_eq!(
+        (whole(&sized), whole(&sized[..2]), whole(&sized[..1])),
+        (1, 1, 0)
+    );
 }
 
 /// A search that verifies so many candidates.
@@ -361,7 +391,7 @@ fn what_every_file_shows_is_told_and_not_claimed() {
 #[test]
 fn what_the_bodies_of_records_all_show_is_told() {
     // Files of four records, whose bodies all start with the same two
-    // bytes: one candidate is verified, the records.
+    // bytes: two candidates are verified, and the second is the records.
     let mut random = Random::new(9);
     let file = |random: &mut Random| {
         let bodies = [9, 14, 11, 9].map(|len| [&b"ID"[..], &random.bytes(len)].concat());
@@ -370,8 +400,12 @@ fn what_the_bodies_of_records_all_show_is_told() {
         records.concat()
     };
     let seen: Vec<Vec<u8>> = (0..32).map(|_| file(&mut random)).collect();
-    let found = searched(&seen, &[], 1);
-    let chain = &found.kept[0];
+    let found = searched(&seen, &[], 2);
+    let chain = found
+        .kept
+        .iter()
+        .find(|kept| found.nodes[kept.id].kind == "chain");
+    let chain = chain.expect("the records");
     let lines = [
         "f0: structure, repeated to the end",
         "  tag: u1",
@@ -418,16 +452,6 @@ fn claims_of(node: &trame_search::Node) -> Vec<(Kind, &str, usize)> {
         .collect()
 }
 
-/// The candidate of the least `data_bits + description_bits`, among those
-/// of one claim at most: a move that claims more may save more, and is
-/// expected to save less.
-fn least(found: &trame_search::Found) -> &trame_search::Node {
-    let by_sum =
-        |one: &&trame_search::Node, other: &&trame_search::Node| one.sum.total_cmp(&other.sum);
-    let few = found.nodes.iter().filter(|node| node.claims.len() <= 1);
-    few.min_by(by_sum).unwrap()
-}
-
 #[test]
 fn what_every_file_starts_with_is_claimed_as_its_signature() {
     // Forty-eight files that all start with the same two bytes.
@@ -440,8 +464,7 @@ fn what_every_file_starts_with_is_claimed_as_its_signature() {
     let words = "null/f0: starts with the 2 bytes 53 47";
     assert_eq!(claims_of(best), [(Kind::Signature, words, 48)]);
     assert_eq!(best.predicted_read, 1.0);
-    assert_eq!(best.expected_saving_bits, found.nodes[0].sum - best.sum);
-    assert_eq!(best.id, least(&found).id);
+    assert_eq!(best.value_bits, best.gains.mean());
     let said = &found.kept[0].outline;
     assert!(
         said.starts_with("f0: signature 53 47\nf1: bytes ["),
@@ -461,29 +484,21 @@ fn what_every_file_starts_with_is_claimed_as_its_signature() {
 }
 
 #[test]
-fn the_same_bytes_inside_the_file_are_a_plain_claim_and_are_left_behind() {
+fn the_same_bytes_inside_the_file_are_a_plain_claim_that_is_counted() {
     // The same files, with the two bytes after the forty: they are no
-    // more at an end of the file. As a claim like another they gain less
-    // than they risk, and the best candidate does not claim them.
+    // more at an end of the file. They are a claim like another: the best
+    // candidate makes it, and is expected to read fewer new files for it.
     let seen = marked(48, false);
     let found = searched(&seen, &[], 100);
     let best = &found.nodes[found.kept[0].id];
-    assert_eq!(claims_of(best), []);
-    let said = &found.kept[0].outline;
-    assert!(said.contains("f5: u2be, when there is room\n"), "{said}");
-    assert!(
-        !said.contains("signature") && !said.contains("constant"),
-        "{said}"
-    );
-    // The candidate that says them saves more bits on the files seen,
-    // and is expected to save fewer: its claim is counted with its risk.
-    let least = least(&found);
     let words = "null/f5: starts with the 2 bytes 53 47";
-    assert_eq!(claims_of(least), [(Kind::Prefix, words, 48)]);
-    assert!(outline(&least.library).contains("f5: constant 53 47\n"));
-    assert!(least.sum < best.sum);
-    assert!(least.expected_saving_bits < best.expected_saving_bits);
-    assert!((least.predicted_read - (1.0 - 49.0 / 2500.0)).abs() < 1e-12);
+    assert_eq!(claims_of(best), [(Kind::Prefix, words, 48)]);
+    let said = &found.kept[0].outline;
+    assert!(said.contains("f5: constant 53 47\n"), "{said}");
+    assert!(!said.contains("signature"), "{said}");
+    assert_eq!(best.predicted_read, predicted_read(&best.claims, 48));
+    assert!(best.predicted_read < 1.0);
+    assert!((best.value_bits - best.predicted_read * best.gains.mean()).abs() < 1e-9);
     // No candidate has a signature.
     let plain = |node: &trame_search::Node| {
         let mut claims = node.claims.iter();

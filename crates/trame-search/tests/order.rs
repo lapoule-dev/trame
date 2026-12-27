@@ -1,24 +1,25 @@
-//! The order that the moves of a candidate are verified in: that of the
-//! value that the candidate of each is estimated to have, and not that of
-//! the bits that each is estimated to gain.
+//! The order that the moves of a candidate are verified in: one in two is
+//! the best by what the moves add under each of the two codes, and each
+//! list is in the order of the value that the candidate of each move is
+//! estimated to have, not in that of the bits that each adds.
 
 mod common;
 
 use std::num::NonZero;
 
 use common::{Random, record, slices};
-use trame_search::moves::Kind;
-use trame_search::{Found, Limits, Node, expected_saving_bits, predicted_read, search};
+use trame_search::moves::{Kind, Proposal};
+use trame_search::{Code, Found, Gains, Limits, Node, predicted_read, search, value};
 
 /// Files of four bytes that are the same in every file, then records of
 /// two tags, the bodies of one being bytes of two values, then one record
 /// of a last tag, then six bytes that are the same in every file, then
 /// bytes of any value.
 ///
-/// The records save many bits and claim once. The four bytes are a
-/// signature: they save few bits and risk nothing. The six bytes are not
-/// at an end of the file: they save more bits than the four, and are a
-/// claim that a file never seen may break.
+/// The records save many bits by what the coder learns, and claim once. The
+/// four bytes are a signature: they add few bits and risk nothing. The six
+/// bytes are not at an end of the file: they add more bits than the four,
+/// under both codes, and are a claim that a file never seen may break.
 fn files(count: usize) -> Vec<Vec<u8>> {
     let mut random = Random::new(101);
     let file = |random: &mut Random| {
@@ -55,24 +56,24 @@ fn searched(seen: &[Vec<u8>], budget: usize, each: usize, threads: usize) -> Fou
     search(&slices(seen), &[], &limits).unwrap()
 }
 
-/// `data_bits + description_bits` of a candidate.
-fn sum(node: &Node) -> f64 {
-    let bits = |name: &str| node.score[name].as_f64().unwrap();
-    bits("data_bits") + bits("description_bits")
-}
-
-/// The value that a candidate was to have by the estimate of its move,
-/// worked out here from what the tree says: the share of new files that
-/// its claims give, times what the candidate it was made from saves, plus
-/// the estimate.
-fn estimated(found: &Found, node: &Node, seen: usize) -> f64 {
+/// What a candidate was to gain by the estimate of its move, under these
+/// codes, and nothing more under the other: what the one it was made from
+/// gains, and what the move was estimated to add.
+fn estimated(found: &Found, node: &Node, codes: &[Code]) -> Gains {
     let parent = &found.nodes[node.parent.unwrap()];
-    let share = predicted_read(&node.claims, seen);
-    expected_saving_bits(
-        share,
-        sum(&found.nodes[0]),
-        sum(parent) - node.estimate_bits,
-    )
+    let of = |code: Code| {
+        let adds = codes.contains(&code);
+        let adds = if adds {
+            node.estimated.under(code)
+        } else {
+            0.0
+        };
+        parent.gains.under(code) + adds
+    };
+    Gains {
+        structure: of(Code::Structure),
+        compression: of(Code::Compression),
+    }
 }
 
 /// The candidate made by the move of these words from this one.
@@ -82,103 +83,144 @@ fn child<'a>(found: &'a Found, parent: usize, words: &str) -> Option<&'a Node> {
 }
 
 #[test]
-fn the_moves_of_a_candidate_are_verified_by_the_value_estimated_for_each() {
+fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_value() {
     let seen = files(48);
     let found = searched(&seen, 24, 6, 1);
     // What each candidate was estimated to be worth is the rule of the
     // value on the estimate of its move.
     for node in found.nodes.iter().skip(1) {
-        let expected = estimated(&found, node, seen.len());
-        let apart = (node.estimated_saving_bits - expected).abs();
+        let share = predicted_read(&node.claims, seen.len());
+        let expected = value(share, estimated(&found, node, &Code::ALL));
+        let apart = (node.estimated_value_bits - expected).abs();
         assert!(apart < 1e-6 * expected.abs().max(1.0), "{}", node.words);
     }
-    // The candidates made from one are verified in that order, the
-    // greatest first.
+    // The candidates made from one were taken from two lists: those of one
+    // list in the order of the value by what its code adds, the greatest
+    // first.
     let mut pairs = 0;
     for parent in &found.nodes {
-        let made = |node: &&Node| node.parent == Some(parent.id);
-        let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
-        for pair in made.windows(2) {
-            assert!(pair[0].order < pair[1].order);
-            assert!(
-                pair[0].estimated_saving_bits >= pair[1].estimated_saving_bits,
-                "{} before {}",
-                pair[0].words,
-                pair[1].words
-            );
-            pairs += 1;
+        for code in Code::ALL {
+            let made =
+                |node: &&Node| node.parent == Some(parent.id) && node.verified_for == Some(code);
+            let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
+            let by_code = |node: &Node| {
+                let share = predicted_read(&node.claims, seen.len());
+                value(share, estimated(&found, node, &[code]))
+            };
+            for pair in made.windows(2) {
+                assert!(pair[0].order < pair[1].order);
+                let [first, second] = [by_code(pair[0]), by_code(pair[1])];
+                assert!(first >= second, "{code:?}: {}", pair[1].words);
+                pairs += 1;
+            }
+            assert!(made.iter().all(|node| node.estimated.under(code) > 0.0));
         }
     }
     assert!(pairs >= 10, "{pairs}");
-    // That is not the order of the bits that the moves gain. Once the
-    // records and the bodies of one tag are said, the six bytes inside
-    // are the move that gains the most bits, and the signature gains
-    // fewer.
+    // The first in turn is the structure. On the candidate that says the
+    // records and the bodies of one tag, two moves add much structure and
+    // the list of the compression has the rest.
     let records = child(&found, 0, RECORDS).expect("the records");
     let bodies = child(&found, records.id, BODIES).expect("the bodies");
-    let moves = common::proposed(&bodies.library, &seen).moves;
-    let inside = &moves[0];
-    assert_eq!(
-        (inside.words.as_str(), inside.claims),
-        (INSIDE, Some(Kind::Prefix))
-    );
-    let signature = child(&found, bodies.id, SIGNATURE).expect("the signature");
-    assert!(signature.estimate_bits < inside.estimate);
-    // The candidate of the six bytes would be worth less than the one it
-    // is made from: a claim of all the files seen, 1 - 49 / 2500 of the
-    // new files are read, and what is saved is more than fifty times
-    // what the move gains.
-    let share = bodies.predicted_read * (1.0 - 49.0 / 2500.0);
-    let saved = sum(&found.nodes[0]) - sum(bodies);
-    let worth = share * (saved + inside.estimate);
-    assert!(worth < bodies.expected_saving_bits);
-    assert!(saved > 50.0 * inside.estimate);
-    // So the signature, which risks nothing, is verified first of the
-    // moves of that candidate, and the six bytes are not among the six
-    // that are: moves that claim nothing and gain little are before them.
     let made = |node: &&Node| node.parent == Some(bodies.id);
     let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
+    let codes: Vec<Option<Code>> = made.iter().map(|node| node.verified_for).collect();
+    let (structure, compression) = (Some(Code::Structure), Some(Code::Compression));
+    assert_eq!(codes[..4], [structure, compression, structure, compression]);
     assert_eq!(made.len(), 6);
-    assert_eq!(made[0].words, SIGNATURE);
-    assert!(signature.expected_saving_bits > bodies.expected_saving_bits);
-    assert!(made.iter().all(|node| node.words != INSIDE));
-    assert!(made.iter().all(|node| node.estimate_bits < inside.estimate));
+    // Of the two, the signature is first: it adds fewer bits of structure
+    // than the six bytes inside, and risks nothing. 1 - 49 / 2500 of the
+    // new files would be read with these, and what the candidate saves is
+    // more than fifty times what they add.
+    assert_eq!(
+        (made[0].words.as_str(), made[2].words.as_str()),
+        (SIGNATURE, INSIDE)
+    );
+    let (signature, inside) = (made[0], made[2]);
+    for code in Code::ALL {
+        assert!(signature.estimated.under(code) < inside.estimated.under(code));
+    }
+    let saved = bodies.gains.mean();
+    assert!(saved > 50.0 * inside.estimated.structure / 2.0);
     let kinds = |node: &Node| {
-        node.claims
-            .iter()
-            .map(|one| one.kind)
-            .collect::<Vec<Kind>>()
+        let claims = node.claims.iter().map(|one| one.kind);
+        claims.collect::<Vec<Kind>>()
     };
     assert_eq!(kinds(signature), [Kind::Chain, Kind::Signature]);
-    // Where what is saved is small, the same claim is worth its risk, and
-    // is verified before the signature: made from the records alone.
+    assert_eq!(kinds(inside), [Kind::Chain, Kind::Prefix]);
+    // Both are worth making, and the best candidate says both.
+    assert!(signature.value_bits > bodies.value_bits);
+    assert!(inside.value_bits > bodies.value_bits);
+    let best = &found.kept[0].outline;
+    assert!(best.starts_with("f0: signature 7f 10 5a c3\n"), "{best}");
+    assert!(best.contains("f2: constant 31 41 59 26 53 58\n"), "{best}");
+    // Where what is saved is small, the claim is worth its risk before the
+    // signature: made from the records alone.
     let early = child(&found, records.id, SIGNATURE).expect("the signature");
     let claim = child(&found, records.id, INSIDE).expect("the bytes inside");
     assert!(claim.order < early.order);
-    assert!(claim.expected_saving_bits > early.expected_saving_bits);
-    assert_eq!(kinds(claim), [Kind::Chain, Kind::Prefix]);
+    // The ledger tells how many were taken from each list.
+    let of = |code: Code| {
+        found
+            .nodes
+            .iter()
+            .filter(|one| one.verified_for == Some(code))
+            .count()
+    };
+    for code in Code::ALL {
+        assert_eq!(found.ledger.verified_for[&code], of(code) as u64);
+        assert!(of(code) >= 6);
+    }
+    let said = serde_json::json!(found.ledger);
+    assert_eq!(
+        said["verified_for"]["structure"].as_u64(),
+        Some(of(Code::Structure) as u64)
+    );
 }
 
 #[test]
-fn a_signature_is_in_the_best_candidate_where_the_greatest_estimate_left_it_out() {
+fn a_claim_is_verified_though_as_many_moves_as_are_verified_gain_more() {
+    // Files that start with eight bytes of two values, go on with forty of
+    // any value, and end with a byte that is always the same.
+    let mut random = Random::new(103);
+    let file =
+        |random: &mut Random| [&random.among(&[0, 1], 8)[..], &random.bytes(40), &[0x55]].concat();
+    let seen: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
+    let moves = common::proposed(&trame_search::start(), &seen).moves;
+    let claim = moves.iter().find(|one| one.kind == Kind::Suffix);
+    let claim = claim.expect("the last byte");
+    assert!(claim.adds.structure > 0.0);
+    // Three moves, that say no structure, gain more bits by what the coder
+    // learns: in one list in that order the claim would not be among the
+    // three that are verified.
+    let more = |one: &&Proposal| one.adds.compression > claim.adds.compression;
+    let more: Vec<&Proposal> = moves.iter().filter(more).collect();
+    assert!(more.len() >= 3 && more.iter().all(|one| one.adds.structure < 0.0));
+    let found = searched(&seen, 3, 3, 1);
+    let claim = child(&found, 0, &claim.words).expect("it is verified");
+    assert_eq!(claim.verified_for, Some(Code::Structure));
+}
+
+#[test]
+fn each_code_has_its_turn_when_one_move_of_each_candidate_is_verified() {
     let seen = files(48);
-    // One move of each candidate is verified, and three in all: enough
-    // for the records, the bodies of one tag, and one move more.
-    let found = searched(&seen, 3, 1, 1);
-    let words: Vec<&str> = found.nodes.iter().map(|node| node.words.as_str()).collect();
-    assert_eq!(words[1..], [RECORDS, BODIES, SIGNATURE]);
-    let best = &found.kept[0];
-    assert_eq!(best.id, 3);
-    assert!(best.claims.iter().any(|one| one.kind == Kind::Signature));
-    assert!(best.outline.starts_with("f0: signature 7f 10 5a c3\n"));
-    // The move of the greatest estimate there is the six bytes inside:
-    // verified first, it would have taken the place of the signature.
-    let bodies = &found.nodes[2];
-    let moves = common::proposed(&bodies.library, &seen).moves;
-    assert_eq!(moves[0].words, INSIDE);
-    let signature = moves.iter().find(|one| one.words == SIGNATURE).unwrap();
-    assert!(moves[0].estimate > signature.estimate);
-    assert_eq!(found.nodes[3].estimate_bits, signature.estimate);
+    // One move of each candidate is verified, and four in all: the first
+    // for the structure, the next for the compression, and so on.
+    let found = searched(&seen, 4, 1, 1);
+    let said = |node: &Node| (node.verified_for, node.parent, node.words.clone());
+    let said: Vec<_> = found.nodes[1..].iter().map(said).collect();
+    let (structure, compression) = (Some(Code::Structure), Some(Code::Compression));
+    let bodies = BODIES.to_string();
+    let records = "null/f1: records of a tag of one byte, a length u2be and length - 2 bytes, \
+                   until the tag 0xee";
+    let expected = [
+        (structure, Some(0), SIGNATURE.to_string()),
+        (compression, Some(1), records.to_string()),
+        (structure, Some(2), INSIDE.to_string()),
+        (compression, Some(3), bodies),
+    ];
+    assert_eq!(said, expected);
+    assert_eq!(found.kept[0].id, 4);
 }
 
 #[test]
@@ -213,6 +255,7 @@ fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
         assert_eq!(ledger.proposed, after.iter().sum::<u64>(), "{ledger:?}");
         assert_eq!(ledger.verified, budget as u64);
         assert_eq!(ledger.verified, ledger.possible + ledger.impossible);
+        assert_eq!(ledger.verified, ledger.verified_for.values().sum::<u64>());
         // What is proposed is a move: none is refused by the shapes, and
         // those that are withheld are not among them.
         let by_move =

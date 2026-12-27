@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::{ONE, Random, recorded, slices};
 use serde_json::{Value, json};
-use trame_search::{Found, Limits, Stopped, search};
+use trame_search::{Code, Found, Gains, Limits, Stopped, search};
 
 /// Files that start and end with four bytes that are always the same, with
 /// records between them ([`recorded`]).
@@ -67,21 +67,26 @@ fn the_structure_that_files_were_made_with_is_found() {
 }
 
 #[test]
-fn every_candidate_gains_what_its_move_was_estimated_to_gain() {
+fn every_candidate_adds_what_its_move_was_estimated_to_add_under_both_codes() {
     let found = searched(&sample(3, 48), &[], &limits(40));
     assert!(found.nodes.len() > 10, "{}", found.nodes.len());
-    let sum = |id: usize| {
-        let score = &found.nodes[id].score;
-        bits(score, "data_bits") + bits(score, "description_bits")
-    };
     for node in &found.nodes[1..] {
-        let gained = sum(node.parent.unwrap()) - sum(node.id);
-        let apart = (gained - node.estimate_bits).abs();
-        assert!(
-            apart < 1e-6 * gained.abs().max(1.0),
-            "{}: {gained}",
-            node.words
-        );
+        // What it gains is what its score says, under each code.
+        let null = bits(&node.score, "null_bits");
+        let sum = bits(&node.score, "data_bits") + bits(&node.score, "description_bits");
+        assert_eq!(node.gains.compression, null - sum);
+        let evidence = bits(&node.score["structure"], "evidence_bits");
+        assert_eq!(node.gains.structure, evidence);
+        for code in Code::ALL {
+            let parent = &found.nodes[node.parent.unwrap()];
+            let added = node.gains.under(code) - parent.gains.under(code);
+            let apart = (added - node.estimated.under(code)).abs();
+            assert!(
+                apart < 1e-6 * added.abs().max(1.0),
+                "{code:?}, {}: {added}",
+                node.words
+            );
+        }
         assert!(node.order > found.nodes[node.id - 1].order);
     }
     // No two candidates are the same description: what was found again
@@ -124,48 +129,112 @@ fn a_score_of_the_tree_has_neither_fields_nor_files_kept_out() {
 
 #[test]
 fn the_front_is_what_no_candidate_beats_and_what_is_kept_is_along_it() {
-    // Files whose front has more candidates than are kept along it.
-    let found = searched(&sample(5, 64), &[], &limits(100));
-    let of = |id: usize| {
-        let score = &found.nodes[id].score;
-        (bits(score, "data_bits"), bits(score, "description_bits"))
+    // Files of five times six bytes of two values, each time with a byte
+    // after them that is always the same, then thirty bytes of any value.
+    // Candidates that claim more or fewer of the five bytes, and cut more
+    // or less, are each the best at something: the front has more than are
+    // kept along it.
+    let mut random = Random::new(7);
+    let file = |random: &mut Random| {
+        let twos = [0, 2, 4, 6, 8].map(|low| {
+            let twos = random.among(&[low, low + 1], 6);
+            [&twos[..], &[0x50 + low]].concat()
+        });
+        [&twos.concat()[..], &random.bytes(30)].concat()
     };
+    let mut files: Vec<Vec<u8>> = (0..15).map(|_| file(&mut random)).collect();
+    let held = files.split_off(12);
+    let found = searched(&files, &held, &limits(100));
+    let of = |id: usize| {
+        let node = &found.nodes[id];
+        let Gains {
+            structure,
+            compression,
+        } = node.gains;
+        [structure, compression, node.predicted_read]
+    };
+    // It is over the three criteria: no other is as good on all the three,
+    // and better on one.
     let beats = |one: usize, other: usize| {
-        let ((data, described), (other_data, other_described)) = (of(one), of(other));
-        data <= other_data && described <= other_described && of(one) != of(other)
+        let mut both = of(one).into_iter().zip(of(other));
+        both.all(|(one, other)| one >= other) && of(one) != of(other)
     };
     let ids = 0..found.nodes.len();
     for id in ids.clone() {
         let beaten = ids.clone().any(|other| beats(other, id));
         assert_eq!(found.front.contains(&id), !beaten, "{id}");
     }
-    // The start is of the front: no description takes fewer bits.
-    assert_eq!(found.front[0], 0);
-    // The value of a candidate is the bits that it saves on the files
-    // seen, times the share of new files that it is expected to read.
-    let sum = |id: usize| of(id).0 + of(id).1;
-    let value = |id: usize| found.nodes[id].expected_saving_bits;
+    // The value of a candidate is half the bits that it saves under the two
+    // codes, times the share of new files that it is expected to read.
+    let value = |id: usize| found.nodes[id].value_bits;
     for node in &found.nodes {
-        let saved = node.predicted_read * (sum(0) - sum(node.id));
-        assert!((value(node.id) - saved).abs() < 1e-6, "{}", node.words);
+        let mean = (node.gains.structure + node.gains.compression) / 2.0;
+        let share = if mean > 0.0 { node.predicted_read } else { 1.0 };
+        assert!(
+            (value(node.id) - share * mean).abs() < 1e-6,
+            "{}",
+            node.words
+        );
     }
     // The eight of the greatest value are kept, the greatest first.
-    let mut best: Vec<usize> = ids.collect();
+    let mut best: Vec<usize> = ids.clone().collect();
     best.sort_by(|one, other| value(*other).total_cmp(&value(*one)).then(one.cmp(other)));
     let kept: Vec<usize> = found.kept.iter().map(|kept| kept.id).collect();
     let first = trame_search::KEPT_BEST;
     assert_eq!(kept[..first], best[..first]);
     for kept in &found.kept {
-        assert_eq!(kept.expected_saving_bits, value(kept.id));
+        assert_eq!(kept.value_bits, value(kept.id));
+        assert_eq!(kept.gains, found.nodes[kept.id].gains);
+        // What it determines of a file kept out, over those that it reads.
+        let held = &kept.score.held;
+        assert_eq!(held.possible, 3);
+        let determined = held.structure.determined_bits / 3.0;
+        assert_eq!(kept.held_determined_bits_a_file, Some(determined));
     }
+    // Three are named: the best by the value, by the structure and by the
+    // compression, each times the share. All three are kept.
+    let most = |worth: &dyn Fn(&trame_search::Node) -> f64| {
+        let mut most = found.nodes.iter();
+        let first = most.next().unwrap();
+        most.fold(first, |most, node| match worth(node) > worth(most) {
+            true => node,
+            false => most,
+        })
+        .id
+    };
+    let named = found.best;
+    assert_eq!(named.value, kept[0]);
+    assert_eq!(
+        named.structure,
+        most(&|node| node.predicted_read * node.gains.structure)
+    );
+    assert_eq!(
+        named.compression,
+        most(&|node| node.predicted_read * node.gains.compression)
+    );
+    for named in [named.value, named.structure, named.compression] {
+        assert!(kept.contains(&named), "{named}");
+    }
+    let said = serde_json::json!(found);
+    assert_eq!(said["best"]["structure"], named.structure);
+    for one in [&said["kept"][0], &said["nodes"][0]] {
+        for name in [
+            "structure_bits",
+            "compression_bits",
+            "predicted_read",
+            "value_bits",
+        ] {
+            assert!(one[name].is_f64(), "{name}");
+        }
+    }
+    assert!(said["kept"][0]["held_determined_bits_a_file"].is_f64());
     // Then candidates of the front, from the first to the last along it.
-    let along = &kept[first..];
+    let named = [named.structure, named.compression];
+    let others = kept[first..].iter().filter(|id| named.contains(id)).count();
+    let along = &kept[first + others..];
     assert!(along.iter().all(|id| found.front.contains(id)), "{along:?}");
     assert_eq!(kept.len(), trame_search::KEPT_MOST);
-    assert_eq!(along[0], 0);
-    // Two candidates of the front may cost the same: one that has the
-    // cases of three tags of four, and one that has three others.
-    let described = |id: &usize| of(*id).1;
+    let described = |id: &usize| bits(&found.nodes[*id].score, "description_bits");
     assert!(
         along
             .windows(2)
@@ -184,16 +253,18 @@ fn the_candidate_of_the_greatest_value_is_expanded_next() {
         ..limits(4)
     };
     let found = searched(&sample(12, 48), &[], &two);
-    let value = |id: usize| found.nodes[id].expected_saving_bits;
+    let value = |id: usize| found.nodes[id].value_bits;
     assert_eq!(found.nodes.len(), 5);
     let parent = |id: usize| found.nodes[id].parent;
     assert_eq!((parent(1), parent(2)), (Some(0), Some(0)));
     assert!(value(1) != value(2));
     let best = if value(1) > value(2) { 1 } else { 2 };
     assert_eq!((parent(3), parent(4)), (Some(best), Some(best)));
-    // The best move of a candidate is verified first.
-    assert!(found.nodes[1].estimate_bits >= found.nodes[2].estimate_bits);
-    assert!(found.nodes[3].estimate_bits >= found.nodes[4].estimate_bits);
+    // The best move of a candidate for each code is verified.
+    let codes = |id: usize| found.nodes[id].verified_for;
+    let both = [Some(Code::Structure), Some(Code::Compression)];
+    assert_eq!([codes(1), codes(2)], both);
+    assert_eq!([codes(3), codes(4)], both);
 }
 
 #[test]

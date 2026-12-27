@@ -56,6 +56,7 @@ fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         words: format!("ends with the {shared} bytes {}", hex(constant)),
         change: Change::Parts(parts),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
+        determines: seen.bits_of(shared),
         claims: seen.constant(Kind::Suffix, signed),
         signed,
         shown: None,

@@ -120,6 +120,7 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                         number: number.change(),
                     },
                     after: counts.bits() + seen.bits_without(&counts) + number.more,
+                    determines: 0.0,
                     claims: Some(Kind::Sized),
                     signed: Signed::default(),
                     shown: None,

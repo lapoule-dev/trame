@@ -103,6 +103,7 @@ fn whole(seen: &Seen) -> Vec<Draft> {
         // The decoder knows the size of the stream: the number costs
         // nothing.
         after: 0.0,
+        determines: seen.bits_of(width),
         claims: Some(Kind::Whole),
         signed: Signed::default(),
         shown: None,

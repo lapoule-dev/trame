@@ -156,6 +156,7 @@ fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                 number: number.change(),
             },
             after,
+            determines: 0.0,
             // A field that is there when there is room has to be there
             // for the leaf to be read by it: a file where it is absent is
             // refused.

@@ -60,6 +60,7 @@ fn number(seen: &Seen) -> Vec<Draft> {
             types: Vec::new(),
         }),
         after,
+        determines: 0.0,
         // Nothing but the views says that the leaf has so many bytes, when
         // the description does not fix its size: the number claims it.
         claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Kind::Number),

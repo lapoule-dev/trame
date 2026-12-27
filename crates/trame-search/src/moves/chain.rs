@@ -327,6 +327,7 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                     words: words(from, &chain),
                     change: Change::Parts(parts(from, &chain)),
                     after: after(seen, from, &chain, &walks),
+                    determines: 0.0,
                     claims: Some(Kind::Chain),
                     signed: Signed::default(),
                     shown: Some(surprise(seen, &chain, &walks)),
