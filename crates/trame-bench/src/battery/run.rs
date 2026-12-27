@@ -51,10 +51,16 @@ pub const NONE_SEEN: usize = 20;
 pub struct Measured {
     /// How many of the held files it reads.
     pub held_read: usize,
-    /// The share of the bits of the null that it saves on the files seen,
-    /// its own bits counted.
+    /// The share of the bits of the null that it saves on the files seen:
+    /// the bits of the data, and not its own, which are beside
+    /// ([`Measured::description_bits`]). The null saves nothing.
     pub saved_seen: Option<f64>,
-    /// The same on all the held files, coded after the files seen: what it
+    /// The bits that the description itself takes: what is paid once to
+    /// say it, whatever the files. None when the scorer gave no score.
+    #[serde(default)]
+    pub description_bits: Option<f64>,
+    /// The same quantity as on the files seen, on all the held files,
+    /// coded after the files seen: what it
     /// saves on those that it reads, as a share of the bits that the null
     /// takes for all of them. A file that it does not read saves nothing.
     /// None when there is no held file.
@@ -211,8 +217,11 @@ pub struct Mean {
     /// The bits have no value where the scorer gave no score.
     pub saved_seen: Over,
     pub saved_held: Over,
+    /// The bits of the descriptions, not a share.
+    pub described: Over,
     pub truth_saved_seen: Over,
     pub truth_saved_held: Over,
+    pub truth_described: Over,
     pub precision: Over,
     pub recall: Over,
     pub f1: Over,
@@ -284,9 +293,13 @@ pub fn measured(
     let score = scored(library, &Files { seen, held: &read });
     let no_score = score.as_ref().err().cloned();
     let score = score.ok();
+    // On the files seen as on the held files, the bits of the data
+    // against those of the null: the two are then the same quantity, and
+    // one that is far above the other says that the description holds of
+    // the files seen more than of the format.
     let seen_bits = score
         .as_ref()
-        .map(|score| (score.data_bits + score.description_bits, score.null_bits));
+        .map(|score| (score.data_bits, score.null_bits));
     let all = null_held_bits(seen, held).filter(|all| *all > 0.0);
     let saved_held = score
         .as_ref()
@@ -295,6 +308,7 @@ pub fn measured(
     Measured {
         held_read: read.len(),
         saved_seen: seen_bits.and_then(|(bits, null)| saved(bits, null)),
+        description_bits: score.as_ref().map(|score| score.description_bits),
         saved_held,
         wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
         no_score,
@@ -620,8 +634,10 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 told_apart: over(&|of, run| apart(of, &run.candidate)),
                 saved_seen: over(&|_, run| run.candidate.saved_seen),
                 saved_held: over(&|_, run| run.candidate.saved_held),
+                described: over(&|_, run| run.candidate.description_bits),
                 truth_saved_seen: over(&|_, run| run.truth.saved_seen),
                 truth_saved_held: over(&|_, run| run.truth.saved_held),
+                truth_described: over(&|_, run| run.truth.description_bits),
                 precision: edges(&|edges| edges.precision),
                 recall: edges(&|edges| edges.recall),
                 f1: edges(&|edges| edges.f1),
@@ -671,6 +687,11 @@ fn mean_cell(over: &Over, formats: usize) -> String {
     }
 }
 
+/// A count of bits as a whole number, or a dash for none.
+fn bits(bits: Option<f64>) -> String {
+    bits.map_or_else(|| "-".into(), |bits| format!("{bits:.0}"))
+}
+
 /// A share as so many in a hundred, or a dash for none.
 fn percent(share: Option<f64>) -> String {
     in_a_hundred(share, 1)
@@ -705,11 +726,11 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. \"Saved\" is the share of the bits of the null that the data takes less under a description, the same quantity on the files seen and on the held files, which are coded after them: the null saves 0. What the description itself takes is beside it, in bits, and is in neither. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
-        let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Truth saved, seen | Truth saved, held | Precision | Recall | F1 | Fields exact";
-        let rule = "---|---|---|---|---|---|---|---|---|---|---|---";
+        let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Described, bits | Truth saved, seen | Truth saved, held | Truth described, bits | Precision | Recall | F1 | Fields exact";
+        let rule = "---|---|---|---|---|---|---|---|---|---|---|---|---|---";
         let _ = writeln!(
             text,
             "| Format | {head} | Encoded body | Truth refuses | Best is null | Stopped by | No score |"
@@ -725,7 +746,7 @@ impl Document {
                     .collect();
                 let _ = writeln!(
                     text,
-                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
+                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
                     of.format,
                     run.seen,
                     found.held_read,
@@ -735,8 +756,10 @@ impl Document {
                     percent(apart(of, found)),
                     percent(found.saved_seen),
                     percent(found.saved_held),
+                    bits(found.description_bits),
                     percent(truth.saved_seen),
                     percent(truth.saved_held),
+                    bits(truth.description_bits),
                     percent(edges.precision),
                     percent(edges.recall),
                     percent(edges.f1),
@@ -755,9 +778,13 @@ impl Document {
         let _ = writeln!(text, "|---|---|{rule}|");
         for mean in &self.means {
             let cell = |over: &Over| mean_cell(over, mean.formats);
+            let whole = |over: &Over| match over.formats == mean.formats {
+                true => bits(over.mean),
+                false => format!("{} ({} of {})", bits(over.mean), over.formats, mean.formats),
+            };
             let _ = writeln!(
                 text,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 mean.family,
                 mean.formats,
                 mean.seen,
@@ -766,8 +793,10 @@ impl Document {
                 cell(&mean.told_apart),
                 cell(&mean.saved_seen),
                 cell(&mean.saved_held),
+                whole(&mean.described),
                 cell(&mean.truth_saved_seen),
                 cell(&mean.truth_saved_held),
+                whole(&mean.truth_described),
                 cell(&mean.precision),
                 cell(&mean.recall),
                 cell(&mean.f1),

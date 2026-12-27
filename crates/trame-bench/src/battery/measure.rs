@@ -3,8 +3,11 @@
 //! Each measure is a function of what it is given and nothing else, so that
 //! it is tested on cases written by hand.
 //!
-//! - **Bits**: the share of the bits of the null description that a
-//!   description saves ([`saved`]).
+//! - **Bits**: the share of the bits of the null description that the data
+//!   takes less under a description ([`saved`]), on the files seen and on
+//!   the held files: the same quantity on both, so that the two are
+//!   compared. The bits of the description itself are not in it: they are
+//!   given beside, in bits.
 //! - **Files told apart**: whether a description reads the files of the
 //!   format and refuses the others, in one number that reading everything
 //!   or nothing does not raise ([`told_apart`]).
