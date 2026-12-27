@@ -1,0 +1,196 @@
+//! The order that the moves of a candidate are verified in: that of the
+//! value that the candidate of each is estimated to have, and not that of
+//! the bits that each is estimated to gain.
+
+mod common;
+
+use std::num::NonZero;
+
+use common::{Random, record, slices};
+use trame_search::moves::Kind;
+use trame_search::{Found, Limits, Node, expected_saving_bits, predicted_read, search};
+
+/// Files of four bytes that are the same in every file, then records of
+/// two tags, the bodies of one being bytes of two values, then one record
+/// of a last tag, then six bytes that are the same in every file, then
+/// bytes of any value.
+///
+/// The records save many bits and claim once. The four bytes are a
+/// signature: they save few bits and risk nothing. The six bytes are not
+/// at an end of the file: they save more bits than the four, and are a
+/// claim that a file never seen may break.
+fn files(count: usize) -> Vec<Vec<u8>> {
+    let mut random = Random::new(101);
+    let file = |random: &mut Random| {
+        let mut file = b"\x7f\x10\x5a\xc3".to_vec();
+        for _ in 0..16 + random.below(8) {
+            let len = 90 + random.below(60);
+            match random.below(2) {
+                0 => file.extend(record(0xa0, &random.among(&[0, 1], len))),
+                _ => file.extend(record(0xa1, &random.bytes(len))),
+            }
+        }
+        file.extend(record(0xee, &random.bytes(6)));
+        file.extend(b"\x31\x41\x59\x26\x53\x58");
+        let more = 8 + random.below(12);
+        file.extend(random.bytes(more));
+        file
+    };
+    (0..count).map(|_| file(&mut random)).collect()
+}
+
+const RECORDS: &str = "null/f0: after 4 bytes, records of a tag of one byte, a length u2be and \
+                       length - 2 bytes, until the tag 0xee";
+const BODIES: &str = "null::t1/f2: the bodies of the tag 0xa0 apart";
+const SIGNATURE: &str = "null/f0: starts with the 4 bytes 7f 10 5a c3";
+const INSIDE: &str = "null/f2: starts with the 6 bytes 31 41 59 26 53 58";
+
+fn searched(seen: &[Vec<u8>], budget: usize, each: usize, threads: usize) -> Found {
+    let limits = Limits {
+        budget,
+        each,
+        threads: NonZero::new(threads).unwrap(),
+        ..Limits::default()
+    };
+    search(&slices(seen), &[], &limits).unwrap()
+}
+
+/// `data_bits + description_bits` of a candidate.
+fn sum(node: &Node) -> f64 {
+    let bits = |name: &str| node.score[name].as_f64().unwrap();
+    bits("data_bits") + bits("description_bits")
+}
+
+/// The value that a candidate was to have by the estimate of its move,
+/// worked out here from what the tree says: the share of new files that
+/// its claims give, times what the candidate it was made from saves, plus
+/// the estimate.
+fn estimated(found: &Found, node: &Node, seen: usize) -> f64 {
+    let parent = &found.nodes[node.parent.unwrap()];
+    let share = predicted_read(&node.claims, seen);
+    expected_saving_bits(
+        share,
+        sum(&found.nodes[0]),
+        sum(parent) - node.estimate_bits,
+    )
+}
+
+/// The candidate made by the move of these words from this one.
+fn child<'a>(found: &'a Found, parent: usize, words: &str) -> Option<&'a Node> {
+    let of_parent = |node: &&Node| node.parent == Some(parent) && node.words == words;
+    found.nodes.iter().find(of_parent)
+}
+
+#[test]
+fn the_moves_of_a_candidate_are_verified_by_the_value_estimated_for_each() {
+    let seen = files(48);
+    let found = searched(&seen, 24, 6, 1);
+    // What each candidate was estimated to be worth is the rule of the
+    // value on the estimate of its move.
+    for node in found.nodes.iter().skip(1) {
+        let expected = estimated(&found, node, seen.len());
+        let apart = (node.estimated_saving_bits - expected).abs();
+        assert!(apart < 1e-6 * expected.abs().max(1.0), "{}", node.words);
+    }
+    // The candidates made from one are verified in that order, the
+    // greatest first.
+    let mut pairs = 0;
+    for parent in &found.nodes {
+        let made = |node: &&Node| node.parent == Some(parent.id);
+        let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
+        for pair in made.windows(2) {
+            assert!(pair[0].order < pair[1].order);
+            assert!(
+                pair[0].estimated_saving_bits >= pair[1].estimated_saving_bits,
+                "{} before {}",
+                pair[0].words,
+                pair[1].words
+            );
+            pairs += 1;
+        }
+    }
+    assert!(pairs >= 10, "{pairs}");
+    // That is not the order of the bits that the moves gain. Once the
+    // records and the bodies of one tag are said, the six bytes inside
+    // are the move that gains the most bits, and the signature gains
+    // fewer.
+    let records = child(&found, 0, RECORDS).expect("the records");
+    let bodies = child(&found, records.id, BODIES).expect("the bodies");
+    let moves = common::proposed(&bodies.library, &seen).moves;
+    let inside = &moves[0];
+    assert_eq!(
+        (inside.words.as_str(), inside.claims),
+        (INSIDE, Some(Kind::Prefix))
+    );
+    let signature = child(&found, bodies.id, SIGNATURE).expect("the signature");
+    assert!(signature.estimate_bits < inside.estimate);
+    // The candidate of the six bytes would be worth less than the one it
+    // is made from: a claim of all the files seen, 1 - 49 / 2500 of the
+    // new files are read, and what is saved is more than fifty times
+    // what the move gains.
+    let share = bodies.predicted_read * (1.0 - 49.0 / 2500.0);
+    let saved = sum(&found.nodes[0]) - sum(bodies);
+    let worth = share * (saved + inside.estimate);
+    assert!(worth < bodies.expected_saving_bits);
+    assert!(saved > 50.0 * inside.estimate);
+    // So the signature, which risks nothing, is verified first of the
+    // moves of that candidate, and the six bytes are not among the six
+    // that are: moves that claim nothing and gain little are before them.
+    let made = |node: &&Node| node.parent == Some(bodies.id);
+    let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
+    assert_eq!(made.len(), 6);
+    assert_eq!(made[0].words, SIGNATURE);
+    assert!(signature.expected_saving_bits > bodies.expected_saving_bits);
+    assert!(made.iter().all(|node| node.words != INSIDE));
+    assert!(made.iter().all(|node| node.estimate_bits < inside.estimate));
+    let kinds = |node: &Node| {
+        node.claims
+            .iter()
+            .map(|one| one.kind)
+            .collect::<Vec<Kind>>()
+    };
+    assert_eq!(kinds(signature), [Kind::Chain, Kind::Signature]);
+    // Where what is saved is small, the same claim is worth its risk, and
+    // is verified before the signature: made from the records alone.
+    let early = child(&found, records.id, SIGNATURE).expect("the signature");
+    let claim = child(&found, records.id, INSIDE).expect("the bytes inside");
+    assert!(claim.order < early.order);
+    assert!(claim.expected_saving_bits > early.expected_saving_bits);
+    assert_eq!(kinds(claim), [Kind::Chain, Kind::Prefix]);
+}
+
+#[test]
+fn a_signature_is_in_the_best_candidate_where_the_greatest_estimate_left_it_out() {
+    let seen = files(48);
+    // One move of each candidate is verified, and three in all: enough
+    // for the records, the bodies of one tag, and one move more.
+    let found = searched(&seen, 3, 1, 1);
+    let words: Vec<&str> = found.nodes.iter().map(|node| node.words.as_str()).collect();
+    assert_eq!(words[1..], [RECORDS, BODIES, SIGNATURE]);
+    let best = &found.kept[0];
+    assert_eq!(best.id, 3);
+    assert!(best.claims.iter().any(|one| one.kind == Kind::Signature));
+    assert!(best.outline.starts_with("f0: signature 7f 10 5a c3\n"));
+    // The move of the greatest estimate there is the six bytes inside:
+    // verified first, it would have taken the place of the signature.
+    let bodies = &found.nodes[2];
+    let moves = common::proposed(&bodies.library, &seen).moves;
+    assert_eq!(moves[0].words, INSIDE);
+    let signature = moves.iter().find(|one| one.words == SIGNATURE).unwrap();
+    assert!(moves[0].estimate > signature.estimate);
+    assert_eq!(found.nodes[3].estimate_bits, signature.estimate);
+}
+
+#[test]
+fn the_order_is_the_same_on_every_run_and_on_any_number_of_threads() {
+    let seen = files(48);
+    let order = |found: &Found| {
+        let said = |node: &Node| (node.parent, node.order, node.words.clone());
+        found.nodes.iter().map(said).collect::<Vec<_>>()
+    };
+    let once = searched(&seen, 9, 6, 1);
+    assert_eq!(order(&once), order(&searched(&seen, 9, 6, 1)));
+    let on_three = searched(&seen, 9, 6, 3);
+    assert_eq!(order(&once), order(&on_three));
+    assert_eq!(once.nodes, on_three.nodes);
+}

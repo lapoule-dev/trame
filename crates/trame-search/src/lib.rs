@@ -30,8 +30,12 @@
 //! greatest. A claim that gains less than it risks lowers the value: its
 //! candidate is left behind, while the moves that claim nothing go on. Of
 //! the moves of a candidate, only those whose estimate gains bits are
-//! verified, the best [`Limits::each`] at most, those that gain the most
-//! bits first. A candidate that turns out to take more bits than the one it
+//! verified, the best [`Limits::each`] at most, in the order of the value
+//! that the candidate of each is estimated to have: the same rule, one
+//! step earlier, with the estimate of the move in the place of a score
+//! ([`estimated_value`]). So a move that claims nothing, or a signature, is
+//! verified before a claim that would gain more bits and risk more than it
+//! gains. A candidate that turns out to take more bits than the one it
 //! was made from stays in the tree, as it is possible, and is not expanded.
 //!
 //! It **stops** when no candidate is left to expand, when it has verified
@@ -257,6 +261,51 @@ pub fn expected_saving_bits(predicted_read: f64, null: f64, sum: f64) -> f64 {
     predicted_read * (null - sum)
 }
 
+/// What the candidate that a move would give is estimated to be worth,
+/// before it is verified: [`expected_saving_bits`] of a candidate that
+/// takes the bits of the one it is made from, less the estimate of the
+/// move, and that is expected to read the share of new files of the one it
+/// is made from, times the factor of the claim of the move in
+/// [`predicted_read`]. That factor is 1 for a move that claims nothing and
+/// for a signature.
+///
+/// It is the value that the search orders its candidates by, worked out
+/// from the estimate of the move in the place of the score: no rule and no
+/// number of its own.
+pub fn estimated_value(parent: &Node, proposal: &Proposal, null: f64, seen: usize) -> f64 {
+    let claim = proposal.claims.map(|kind| Claim {
+        kind,
+        words: String::new(),
+        files: proposal.files,
+    });
+    let share = parent.predicted_read * predicted_read(claim.as_slice(), seen);
+    expected_saving_bits(share, null, parent.sum - proposal.estimate)
+}
+
+/// The moves of a candidate that may be verified, in the order they are,
+/// each with the value that its candidate is estimated to have
+/// ([`estimated_value`]): the greatest value first. Those of the same value
+/// are in the order of [`moves::proposals`]: the greatest estimate first,
+/// then by the move, then by the words. A move whose estimate gains no
+/// bit is left out.
+fn by_estimated_value(
+    moves: Vec<Proposal>,
+    parent: &Node,
+    null: f64,
+    seen: usize,
+) -> Vec<(f64, Proposal)> {
+    let gaining = moves.into_iter().filter(|one| one.estimate > 0.0);
+    let valued = |one: Proposal| (estimated_value(parent, &one, null, seen), one);
+    let mut all: Vec<(f64, Proposal)> = gaining.map(valued).collect();
+    all.sort_by(|(value, one), (other_value, other)| {
+        let by_value = other_value.total_cmp(value);
+        let by_gain = other.estimate.total_cmp(&one.estimate);
+        let by_name = (one.kind, &one.words).cmp(&(other.kind, &other.words));
+        by_value.then(by_gain).then(by_name)
+    });
+    all
+}
+
 /// A candidate: a description that is possible on the files seen.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Node {
@@ -270,6 +319,10 @@ pub struct Node {
     pub kind: &'static str,
     /// The bits that the move was estimated to gain in all.
     pub estimate_bits: f64,
+    /// The value that it was estimated to have before it was verified,
+    /// which the moves of a candidate are verified in the order of
+    /// ([`estimated_value`]). It is 0 for the start.
+    pub estimated_saving_bits: f64,
     /// Its score on the files seen, without the list of its fields and
     /// without the files kept out.
     pub score: Value,
@@ -550,6 +603,7 @@ fn search_from(
         words: "one field of bytes to the end of the file".into(),
         kind: "start",
         estimate_bits: 0.0,
+        estimated_saving_bits: 0.0,
         sum: null.data_bits + null.description_bits,
         score: slim(&null),
         order: 0,
@@ -593,10 +647,8 @@ fn search_from(
             ledger.by_move.entry(kind.name()).or_default().withheld += count;
         }
         let mut verified = 0;
-        for proposal in proposed.moves {
-            if proposal.estimate <= 0.0 {
-                break;
-            }
+        let moves = by_estimated_value(proposed.moves, &nodes[next], null_sum, seen.len());
+        for (estimated, proposal) in moves {
             let hash = proposal.library.hash();
             if known.contains(&hash) {
                 ledger.seen_before += 1;
@@ -637,6 +689,7 @@ fn search_from(
                         words: proposal.words,
                         kind: proposal.kind.name(),
                         estimate_bits: proposal.estimate,
+                        estimated_saving_bits: estimated,
                         score: slim(&score),
                         order: ledger.verified as usize,
                         expanded: false,
@@ -738,6 +791,7 @@ mod tests {
             words: String::new(),
             kind: "start",
             estimate_bits: 0.0,
+            estimated_saving_bits: 0.0,
             score: json!({"data_bits": data, "description_bits": described}),
             order: id,
             expanded: false,
@@ -837,6 +891,98 @@ mod tests {
         // = 40603 / 40804, about 0.99507.
         let many = [claim(Kind::Chain, 200)];
         assert!((predicted_read(&many, 200) - 40603.0 / 40804.0).abs() < 1e-12);
+    }
+
+    /// A move that is estimated to gain so many bits, with its claim.
+    fn proposal(kind: Kind, words: &str, estimate: f64, claims: Option<(Kind, usize)>) -> Proposal {
+        Proposal {
+            kind,
+            words: words.into(),
+            library: Library::default(),
+            estimate,
+            files: claims.map_or(4, |(_, files)| files),
+            claims: claims.map(|(kind, _)| kind),
+            signed: Signed::default(),
+        }
+    }
+
+    #[test]
+    fn the_moves_of_a_candidate_are_in_the_order_of_the_value_estimated_for_each() {
+        // A candidate that takes 1000 bits where the start takes 2000,
+        // and is expected to read half of the new files. Four files were
+        // seen.
+        let parent = claiming(1, 1000.0, 0.5);
+        let value = |one: &Proposal| estimated_value(&parent, one, NULL, 4);
+        // No claim: 0.5 * (1000 + 100).
+        let free = proposal(Kind::Cut, "free", 100.0, None);
+        assert_eq!(value(&free), 550.0);
+        // A claim that the four files had the place of: 31 / 36 of the
+        // new files that the candidate reads. 0.5 * 31 / 36 * 1300.
+        let prefix = proposal(Kind::Prefix, "prefix", 300.0, Some((Kind::Prefix, 4)));
+        assert!((value(&prefix) - 0.5 * 31.0 / 36.0 * 1300.0).abs() < 1e-9);
+        // A signature is not counted: 0.5 * 1150.
+        let signature = proposal(Kind::Prefix, "signature", 150.0, Some((Kind::Signature, 4)));
+        assert_eq!(value(&signature), 575.0);
+        // A claim that two of the four files had the place of: 7 / 8.
+        // 0.5 * 7 / 8 * 1200.
+        let chain = proposal(Kind::Chain, "chain", 200.0, Some((Kind::Chain, 2)));
+        assert_eq!(value(&chain), 525.0);
+        // Moves that gain no bit are not verified.
+        let nothing = proposal(Kind::Cut, "nothing", 0.0, None);
+        let loss = proposal(Kind::Cut, "loss", -5.0, None);
+        // The greatest estimate first, as they are proposed.
+        let moves = vec![prefix, chain, signature, free, nothing, loss];
+        let order = |moves: Vec<Proposal>| {
+            let moves = by_estimated_value(moves, &parent, NULL, 4);
+            let said = |(value, one): (f64, Proposal)| (one.words, value.round());
+            moves.into_iter().map(said).collect::<Vec<_>>()
+        };
+        let expected = [
+            ("signature", 575.0),
+            ("prefix", 560.0),
+            ("free", 550.0),
+            ("chain", 525.0),
+        ];
+        let expected = expected.map(|(words, value)| (words.to_string(), value));
+        assert_eq!(order(moves.clone()), expected);
+        // Whatever order they come in.
+        let mut back = moves;
+        back.reverse();
+        assert_eq!(order(back), expected);
+    }
+
+    #[test]
+    fn moves_of_the_same_value_are_in_one_order_whatever_they_come_in() {
+        // A candidate that saves 1300 bits and reads every new file. Four
+        // files were seen.
+        let parent = claiming(1, 700.0, 1.0);
+        let order = |moves: &[Proposal]| {
+            let moves = by_estimated_value(moves.to_vec(), &parent, NULL, 4);
+            let said = |(value, one): (f64, Proposal)| (one.words, value);
+            moves.into_iter().map(said).collect::<Vec<_>>()
+        };
+        let all = |words: [&str; 3]| words.map(|words| (words.to_string(), 1400.0));
+        // Three moves that claim nothing and gain the same bits, 1400 for
+        // each: by their move, in the order of the moves, then by their
+        // words.
+        let mut tied = [
+            proposal(Kind::Cut, "b", 100.0, None),
+            proposal(Kind::Cut, "a", 100.0, None),
+            proposal(Kind::Case, "z", 100.0, None),
+        ];
+        for _ in 0..3 {
+            tied.rotate_left(1);
+            assert_eq!(order(&tied), all(["z", "a", "b"]));
+        }
+        // A claim that two of the four files had the place of: 7 / 8 of
+        // 1300 + 300 is 1400 too. It gains more bits: it is first, though
+        // its move is after the others in the order of the moves.
+        let claim = proposal(Kind::Number, "claim", 300.0, Some((Kind::Number, 2)));
+        let mut tied = [tied[0].clone(), claim, tied[1].clone()];
+        for _ in 0..3 {
+            tied.rotate_left(1);
+            assert_eq!(order(&tied), all(["claim", "a", "b"]));
+        }
     }
 
     #[test]
