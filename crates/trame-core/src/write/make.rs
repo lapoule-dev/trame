@@ -293,11 +293,11 @@ pub(super) fn make(
     rest: Option<&Rest>,
 ) -> Result<Made, Refused> {
     let writer = (writer, code);
-    if let Some(rest) = rest {
+    if let Some((rest, long)) = rest.and_then(|rest| Some((rest, rest.long?))) {
         // As long as the file was, when it still is.
-        let made = make_from(writer, data, Some(rest), Some(rest.long));
+        let made = make_from(writer, data, Some(rest), Some(long));
         if let Ok(made) = made
-            && made.bytes.len() == rest.long
+            && made.bytes.len() == long
             && made.dropped.is_empty()
             // Or it is shorter now, and what follows is of no value.
             && (rest.other.is_some() || made.unsaid.is_none())

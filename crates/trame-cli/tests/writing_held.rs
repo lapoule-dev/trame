@@ -223,7 +223,9 @@ fn a_length_that_a_file_cannot_have_is_left_out_when_that_is_asked() {
         1152921504606846976 => 010203 | _rest: its bytes, with its size: 1152921504606846976 is given, and the values make 3 bytes: it is 268435459 at most
         1, bytes: [{at: 1, over: 2, bytes: ''}] => 01
         2, bytes: [{at: 1, over: 2, bytes: ''}] => 010203 | _rest: its bytes, with its size: 2 is given, and the values make 1 byte with _rest.bytes
-        1, bytes: [{at: 4, over: 2, bytes: ''}] => 010203 | _rest: its bytes go with other values, by where they are in the file
+        ## Without them the file is not as long as is said either: that goes too.
+        1, bytes: [{at: 4, over: 2, bytes: ''}] => 010203 | _rest: its bytes go with other values, by where they are in the file | _rest: its size: 1 is given, and the values make 3 bytes: which of them go is not said
+        3, bytes: [{at: 4, over: 2, bytes: ''}] => 010203 | _rest: its bytes go with other values, by where they are in the file
         ";
     table(lines, |cells| {
         let [size] = cells else {
@@ -232,6 +234,46 @@ fn a_length_that_a_file_cannot_have_is_left_out_when_that_is_asked() {
         by_each("seq: [{id: a, type: u1}]", |parser| {
             given_with(parser, &sized(size), true)
         })
+    });
+}
+
+/// The length that is given for a file with no bytes that go by their place
+/// is the length of what its values make: nothing is added to them, and
+/// nothing goes. Another one is refused with both, and never left out
+/// without a word: where what does not follow from the rest is to be worked
+/// out again, the file is what its values make, and what was asked is told.
+/// Each line has what is made as it is given, then with that.
+#[test]
+fn a_length_given_alone_is_the_length_of_what_the_values_make() {
+    let lines = "
+        seq: [{id: a, type: u1}] => {a: 1, _rest: {size: 1}} => 01 / 01
+        => {a: 1, _rest: {size: 5}} => _rest.size: 5 is given, and the values make 1 byte: what follows them is not said / 01 | _rest: its size: 5 is given, and the values make 1 byte: what follows them is not said
+        => {a: 1, _rest: {size: 2}} => _rest.size: 2 is given, and the values make 1 byte: what follows them is not said / 01 | _rest: its size: 2 is given, and the values make 1 byte: what follows them is not said
+        => {a: 1, _rest: {size: 0}} => _rest.size: 0 is given, and the values make 1 byte: which of them go is not said / 01 | _rest: its size: 0 is given, and the values make 1 byte: which of them go is not said
+        => {a: 1, _rest: {size: 18446744073709551615}} => _rest.size: 18446744073709551615 is given, and the values make 1 byte: what follows them is not said / 01 | _rest: its size: 18446744073709551615 is given, and the values make 1 byte: what follows them is not said
+        ## What follows them is said: that is the file, and it is that long.
+        => {a: 1, _rest: {size: 3, after: '0203'}} => 010203 / 010203
+        => {a: 1, _rest: {size: 4, after: '0203'}} => _rest.size: 4 is given, and the values make 3 bytes: what follows them is not said / 010203 | _rest: its size: 4 is given, and the values make 3 bytes: what follows them is not said
+        => {a: 1, _rest: {size: 2, after: '0203'}} => _rest.size: 2 is given, and the values make 3 bytes: which of them go is not said / 010203 | _rest: its size: 2 is given, and the values make 3 bytes: which of them go is not said
+        ## No length is given: none is asked for.
+        => {a: 1, _rest: {after: '0203'}} => 010203 / 010203
+        => {a: 1, _rest: {}} => 01 / 01
+        seq: [{id: a, type: u1}, {id: b, type: u1}] => {a: 1, b: 2, _rest: {size: 2}} => 0102 / 0102
+        => {a: 1, b: 2, _rest: {size: 1}} => _rest.size: 1 is given, and the values make 2 bytes: which of them go is not said / 0102 | _rest: its size: 1 is given, and the values make 2 bytes: which of them go is not said
+        ## A list that is one element shorter than the file was.
+        seq: [{id: x, type: u1, repeat: eos}] => {x: [1, 2, 3], _rest: {size: 3}} => 010203 / 010203
+        => {x: [1, 3], _rest: {size: 3}} => _rest.size: 3 is given, and the values make 2 bytes: what follows them is not said / 0103 | _rest: its size: 3 is given, and the values make 2 bytes: what follows them is not said
+        ## A field that fills the file fills the one that is asked for.
+        seq: [{id: s, size-eos: true, pad-right: 0}] => {s: '01', _rest: {size: 3}} => 010000 / 010000
+        => {s: '0102', _rest: {size: 1}} => _rest.size: 1 is given, and the values make 2 bytes: which of them go is not said / 0102 | _rest: its size: 1 is given, and the values make 2 bytes: which of them go is not said
+        ";
+    table(lines, |cells| {
+        let [part, text] = cells else {
+            panic!("so many cells: {cells:?}");
+        };
+        let strict = by_each(part, |parser| given_back(parser, text));
+        let adjusted = by_each(part, |parser| given_with(parser, text, true));
+        format!("{strict} / {adjusted}")
     });
 }
 
@@ -279,14 +321,14 @@ fn what_fills_a_size_is_counted_before_it_is_made() {
         seq: [{id: n, type: u8}, {id: s, type: strz, size: n}] => {n: 3, s: a} => 0000000000000003610000
         => {n: FAR, s: a} => s: 1152921504606846975 bytes that no value says: MOST
         ## What is left of a file whose length is given: that is how long it was,
-        ## and it is as its values make it when it cannot be that long any more.
-        seq: [{id: a, type: e, size-eos: true}], E => {a: {v: 1}, _rest: {size: FAR}} => 01
+        ## and it is refused when it cannot be that long any more.
+        seq: [{id: a, type: e, size-eos: true}], E => {a: {v: 1}, _rest: {size: FAR}} => _rest.size: FAR is given, and the values make 1 byte: what follows them is not said
         => {a: {v: 1}, _rest: {size: FAR, of: 'OF', bytes: []}} => _rest.size: FAR is given, and the values make 1 byte: it is 268435457 at most
         seq: [{id: a, type: e, size-eos: true, pad-right: 0x20}], E => {a: {v: 1}, _rest: {size: 3}} => 012020
-        => {a: {v: 1}, _rest: {size: FAR}} => 01
+        => {a: {v: 1}, _rest: {size: FAR}} => _rest.size: FAR is given, and the values make 1 byte: what follows them is not said
         => {a: {v: 1}, _rest: {size: FAR, of: 'OF', bytes: []}} => _rest.size: FAR is given, and the values make 1 byte: it is 268435457 at most
         seq: [{id: s, size-eos: true, pad-right: 0}] => {s: '01', _rest: {size: 3}} => 010000
-        => {s: '01', _rest: {size: FAR}} => 01
+        => {s: '01', _rest: {size: FAR}} => _rest.size: FAR is given, and the values make 1 byte: what follows them is not said
         => {s: '01', _rest: {size: FAR, of: 'OF', bytes: []}} => _rest.size: FAR is given, and the values make 1 byte: it is 268435457 at most
         ## So is what a position leaves before it.
         seq: [{id: n, type: u8}], instances: {x: {pos: n, type: u1}} => {n: 9, x: 7} => 00000000000000090007

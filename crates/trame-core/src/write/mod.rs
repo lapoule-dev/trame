@@ -342,7 +342,8 @@ pub enum Refused {
     /// The length that is given for the file ([`Rest::long`]) is not one that
     /// it can have, with the bytes that its values `made`: it is shorter, and
     /// nothing says which of them go, or it is longer than `most`, which is
-    /// as far as the zeros that no value says may go.
+    /// as far as the zeros that no value says may go. That is no further than
+    /// `made` where no piece is given: nothing says what would follow.
     Length {
         given: usize,
         made: usize,
@@ -812,7 +813,9 @@ impl<'a> Writer<'a> {
     /// that were given ([`Made::same`]).
     ///
     /// With what they do not say of a file ([`Writer::rest`]), it is that
-    /// file.
+    /// file. A length that is said there and that the file does not have is
+    /// refused ([`Refused::Length`]), with or without the bytes that go by
+    /// their place.
     pub fn make(&self, data: &Put, rest: Option<&Rest>) -> Result<Made, Box<Unmade>> {
         let mut made = self.made(data, rest, false)?;
         let Some(rest) = rest else {
@@ -853,7 +856,7 @@ impl<'a> Writer<'a> {
             false => make::left(self, data, &encoded, (input, parsed)).map_err(Unmade::early)?,
         };
         let mut rest = Rest {
-            long: input.len(),
+            long: Some(input.len()),
             encoded,
             left,
             other: None,

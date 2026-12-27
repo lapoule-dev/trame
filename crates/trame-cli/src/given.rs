@@ -30,7 +30,7 @@ pub fn values(text: &str) -> Result<Given, String> {
         None => by_yaml(text)?,
     };
     let mut rest = Rest {
-        long: 0,
+        long: None,
         encoded: Vec::new(),
         left: Left::default(),
         other: None,
@@ -273,7 +273,7 @@ fn hex(bytes: &[u8]) -> String {
 fn own(left: &Left, root: Option<&Rest>, written: &[String], unheld: &[String]) -> String {
     let mut all = Vec::new();
     if let Some(Rest { long, encoded, .. }) = root {
-        all.push(format!(r#""size":{long}"#));
+        all.extend(long.map(|long| format!(r#""size":{long}"#)));
         let encoded = encoded.iter();
         let encoded: Vec<String> = encoded
             .map(|(of, bytes)| format!(r#"{{"of":"{of}","bytes":"{}"}}"#, hex(bytes)))
@@ -383,7 +383,7 @@ fn said(items: &mut Vec<(String, Put)>, at: usize, root: Option<&mut Rest>) -> O
         return None;
     };
     let mut of = Rest {
-        long: 0,
+        long: None,
         encoded: Vec::new(),
         left: Left::default(),
         other: None,
@@ -425,7 +425,7 @@ fn said(items: &mut Vec<(String, Put)>, at: usize, root: Option<&mut Rest>) -> O
                 }
             }
             _ if root.is_none() => return None,
-            "size" => of.long = number(value)?,
+            "size" => of.long = Some(number(value)?),
             "encoded" => {
                 let one = |one: &Put| Some((hash(part(one, "of")?)?, bytes(part(one, "bytes")?)?));
                 of.encoded = list(value)?.iter().map(one).collect::<Option<_>>()?;
