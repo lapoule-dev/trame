@@ -275,14 +275,28 @@ fn the_evidence_of_a_syntax_grows_with_the_files_that_follow_it() {
             assert!(structure.determined_bits > share * bits, "{name}");
             println!(
                 "{name}: {count} files, {} bytes, determined {:.1}, described {:.1}, \
-                 evidence {:.1}, data {:.1}, null {:.1}",
+                 evidence {:.1}, data {:.1}, null {:.1}; against the background of the files, \
+                 determined {:.1}, regret {:.1}, evidence {:.1}",
                 score.bytes,
                 structure.determined_bits,
                 score.description_bits,
                 structure.evidence_bits,
                 score.data_bits,
-                score.null_bits
+                score.null_bits,
+                structure.background.determined_bits,
+                structure.background.regret_bits,
+                structure.background.evidence_bits
             );
+            // Letters that come more or less often are not all that the
+            // syntax says of them: against the background of the files a
+            // third to a half of it is left.
+            let kept = structure.background.determined_bits / structure.determined_bits;
+            assert!((0.25..0.9).contains(&kept), "{name}: {kept}");
+            // What is left is paid once for all files too, but two hundred
+            // of them do not show the syntax that allows nearly anything.
+            let background = structure.background.evidence_bits;
+            let shown = count == 200 && name != "yaml";
+            assert_eq!(background > 1000.0, shown, "{name}: {background}");
         }
         // The same file again shows as much again.
         let twice = scored(&library, &[files[0], files[0]]);

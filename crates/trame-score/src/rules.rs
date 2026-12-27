@@ -278,21 +278,34 @@ impl Allowed {
     /// How many values from `low` to `high`, which are those of a type, are
     /// allowed.
     pub(crate) fn count(&self, low: i128, high: i128) -> u128 {
+        let runs = self.runs(low, high).into_iter();
+        runs.map(|(first, last)| last.abs_diff(first) + 1).sum()
+    }
+
+    /// The values from `low` to `high` that are allowed: those that follow
+    /// one another from the first to the last, for each run of them.
+    pub(crate) fn runs(&self, low: i128, high: i128) -> Vec<(i128, i128)> {
         let low = self.least.map_or(low, |least| least.max(low));
         let high = self.most.map_or(high, |most| most.min(high));
         if low > high {
-            return 0;
+            return Vec::new();
         }
         let within = |values: &[i128], other: Option<&Vec<i128>>| {
             let mut kept: Vec<i128> = values.to_vec();
             kept.retain(|value| (low..=high).contains(value));
             kept.retain(|value| other.is_none_or(|other| other.contains(value)));
             kept.sort_unstable();
-            kept.dedup();
-            kept.len() as u128
+            let mut runs: Vec<(i128, i128)> = Vec::new();
+            for value in kept {
+                match runs.last_mut() {
+                    Some((_, last)) if value - *last <= 1 => *last = value,
+                    _ => runs.push((value, value)),
+                }
+            }
+            runs
         };
         match (&self.listed, &self.named) {
-            (None, None) => high.abs_diff(low) + 1,
+            (None, None) => vec![(low, high)],
             (Some(listed), named) => within(listed, named.as_ref()),
             (None, Some(named)) => within(named, None),
         }
@@ -976,6 +989,26 @@ mod tests {
         assert_eq!(plain("list<u4be>/count"), "list/count");
         assert_eq!(plain("a<b<c>, d(0)>::e<f>/g"), "a::e/g");
         assert_eq!(plain("first::nested/name"), "first::nested/name");
+    }
+
+    #[test]
+    fn the_values_that_are_allowed_are_runs_of_those_that_follow_one_another() {
+        let mut allowed = Allowed {
+            listed: Some(vec![9, 2, 1, 2, -1, 300, 0]),
+            ..Allowed::default()
+        };
+        assert_eq!(allowed.runs(0, 255), [(0, 2), (9, 9)]);
+        assert_eq!(allowed.count(0, 255), 4);
+        assert_eq!(allowed.runs(-128, 127), [(-1, 2), (9, 9)]);
+        allowed.named = Some(vec![1, 9, 10]);
+        assert_eq!(allowed.runs(0, 255), [(1, 1), (9, 9)]);
+        allowed.listed = None;
+        (allowed.least, allowed.most) = (Some(2), Some(9));
+        assert_eq!(allowed.runs(0, 255), [(9, 9)]);
+        allowed.named = None;
+        assert_eq!(allowed.runs(0, 255), [(2, 9)]);
+        assert_eq!(allowed.runs(10, 255), []);
+        assert_eq!(allowed.count(10, 255), 0);
     }
 
     #[test]

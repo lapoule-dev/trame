@@ -136,6 +136,12 @@
 //! that is paid once; the chance of as much evidence on bytes with no
 //! structure is `2^-evidence` at most.
 //!
+//! All of that is against bytes that are all as likely. Files have
+//! statistics of their own, and the same bits are given a second time
+//! against bytes that are drawn each alone by the law that suits these
+//! files ([`background`]): a small number determines little in a file of
+//! small bytes. Both stand side by side, and nothing is made of them here.
+//!
 //! For each field, its bits under the first code stand beside its free
 //! bits ([`Field`]): where the first are far below the second, the files
 //! show something that the description does not say.
@@ -159,6 +165,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod background;
 pub mod code;
 mod description;
 pub mod evidence;
@@ -181,6 +188,8 @@ use trame_core::model::{Attr, Extent, Library, Size, Type, What, store};
 use trame_core::plan::{Parsed, Span};
 use trame_core::prim::{self, Order, Prim};
 
+pub use background::Background;
+use background::{Estimate, Found, May, Word, words};
 pub use description::description_bits;
 pub use evidence::Construction;
 use evidence::{Place, Support};
@@ -273,6 +282,10 @@ pub struct Structure {
     /// out, and those of a score over the files that are read ([`Partial`]).
     /// Nothing where a description that does not read them all has no score.
     pub which_bits: f64,
+    /// The same against the background of the files, bytes drawn each alone
+    /// by the law that suits these files, where the bits above are against
+    /// bytes that are all as likely ([`background`]).
+    pub background: Background,
 }
 
 /// What some bytes took.
@@ -285,6 +298,10 @@ pub struct Paid {
     /// Their bits under the code of what the description allows: 8 a byte,
     /// but for those of which it allows some only, as a separator is.
     pub free_bits: f64,
+    /// What is determined against the background of the files
+    /// ([`Background::determined_bits`]) of these, and of the bits that no
+    /// leaf paid in bytes that others were read from.
+    pub background_bits: f64,
 }
 
 /// What the files kept out took, coded after the files seen.
@@ -332,6 +349,9 @@ pub struct Field {
     /// What the description determines of what it paid: the bits that it
     /// read, less `free_bits`.
     pub determined_bits: f64,
+    /// The same against the background of the files
+    /// ([`Background::determined_bits`]).
+    pub background_bits: f64,
 }
 
 /// Bytes of a file that were paid together: by a leaf, or as a run that no
@@ -827,6 +847,9 @@ fn scored(
             }
         },
     );
+    // Files kept out may have another law: what the estimate learned of the
+    // files seen would be charged to them.
+    coding.estimate = Estimate::new();
     let mut held = Counts::new(lowered.fields.len());
     // Nothing is said of the files kept out by a description that is not
     // possible on the files seen.
@@ -910,6 +933,20 @@ enum Kind {
     Means,
 }
 
+impl Kind {
+    /// Which bits it takes of the byte at `place` of its bytes.
+    fn mask(self, place: usize) -> u8 {
+        match self {
+            Kind::Bits {
+                taken,
+                width,
+                order,
+            } => mask_of(place, taken, width, order),
+            _ => 0xff,
+        }
+    }
+}
+
 /// What a leaf is worth to the code: what pays it.
 enum Worth {
     /// The description fixes it: it costs nothing.
@@ -941,6 +978,8 @@ struct Coding {
     /// What pays the bytes that no leaf paid.
     gap: code::Bytes,
     null: code::Bytes,
+    /// How often each byte was found, for the background of the files.
+    estimate: Estimate,
     /// For the file being coded: what the null gave the bytes before each.
     before: Vec<f64>,
     /// For the file being coded: the bits of each byte that are paid.
@@ -964,8 +1003,18 @@ struct Looked {
     /// What each byte costs: none for one that the run did not look at.
     bytes: Vec<Option<Ask>>,
     /// The numbers and the bits that it took whole, by where they start and
-    /// by their field, in order.
-    wholes: Vec<(usize, u32)>,
+    /// by their field, in order, with how many bytes it had looked at
+    /// before.
+    wholes: Vec<(usize, u32, usize)>,
+    /// The bytes that it looked at, in the order of the run, and what may
+    /// come there.
+    asked: Vec<(usize, next::Set)>,
+    /// How many of them the estimate of the background took.
+    taken: usize,
+    /// What is determined of each byte against that background.
+    background: Vec<f64>,
+    /// The leaves that cost what was said of their bytes.
+    leaves: Vec<Span>,
 }
 
 /// What a byte costs that a run looked at.
@@ -978,11 +1027,26 @@ struct Ask {
     free: f64,
 }
 
+impl Looked {
+    /// How many bytes the run had looked at when it took a number whole:
+    /// none when it did not take one so of this field that starts there.
+    fn whole(&self, start: usize, field: u32) -> Option<usize> {
+        let place = |(at, its, _): &(usize, u32, usize)| (*at, *its);
+        let found = self.wholes.binary_search_by_key(&(start, field), place);
+        found.ok().map(|found| self.wholes[found].2)
+    }
+}
+
 impl Ask {
+    /// The part of what the byte costs that some of its bits are.
+    fn part(&self, mask: u8) -> f64 {
+        let part = f64::from((mask & self.fresh).count_ones());
+        part / f64::from(self.fresh.count_ones().max(1))
+    }
+
     /// What some bits of the byte cost, both ways: their share of it.
     fn share(&self, mask: u8) -> (f64, f64) {
-        let share = f64::from((mask & self.fresh).count_ones());
-        let share = share / f64::from(self.fresh.count_ones().max(1));
+        let share = self.part(mask);
         (share * self.bits, share * self.free)
     }
 }
@@ -1023,6 +1087,8 @@ struct Counts {
     length_bits: f64,
     /// The bits of the bytes under the code of what the description allows.
     free_bits: f64,
+    /// What they are against the background of the files.
+    found: Found,
     explained_bits: u64,
     gaps: Paid,
     loose_bits: u64,
@@ -1057,6 +1123,10 @@ struct Tally {
     /// byte, by what may come next.
     asked_bits: u64,
     asked_free: f64,
+    /// What is determined of it against the background of the files, and
+    /// what its values are as those that fit, whatever its `valid` allows.
+    background: f64,
+    background_fit: f64,
 }
 
 impl Counts {
@@ -1068,6 +1138,7 @@ impl Counts {
             null_bits: 0.0,
             length_bits: 0.0,
             free_bits: 0.0,
+            found: Found::default(),
             explained_bits: 0,
             gaps: Paid::default(),
             loose_bits: 0,
@@ -1090,6 +1161,7 @@ impl Counts {
             determined_bits,
             evidence_bits: determined_bits - described - which_bits,
             which_bits,
+            background: self.found.of(described, which_bits),
         }
     }
 
@@ -1115,6 +1187,7 @@ impl Counts {
             null_bits: tally.null_bits,
             free_bits: tally.free_bits,
             determined_bits: tally.read_bits as f64 - tally.free_bits,
+            background_bits: tally.background,
         };
         let description_bits = description_bits(library);
         // The description was chosen with the files in sight: its bits
@@ -1127,7 +1200,14 @@ impl Counts {
             (Some(tally), None) => tally.free_bits,
             (Some(tally), Some(pay)) => kinds.free_as(field, &pay, tally),
         };
-        let constructions = evidence::constructions(places, &self.places, which_bits, free);
+        // What a field determines against the background of the files that
+        // it would not, were it to pay so: what holds without what is said
+        // of its values is that they fit.
+        let known = |field: usize, pay: &Pay| match (self.fields.get(field), pay) {
+            (Some(tally), Pay::Read) => tally.background - tally.background_fit,
+            _ => 0.0,
+        };
+        let constructions = evidence::constructions(places, &self.places, which_bits, free, known);
         Score {
             files: self.files,
             bytes: self.bytes,
@@ -1345,6 +1425,7 @@ impl Coding {
             among: HashMap::new(),
             gap: code::Bytes::new(),
             null: code::Bytes::new(),
+            estimate: Estimate::new(),
             before: Vec::new(),
             paid: Vec::new(),
             looked: None,
@@ -1369,6 +1450,7 @@ impl Coding {
         }
         self.paid.clear();
         self.paid.resize(input.len(), 0);
+        self.estimate.file(input.len());
         // What the run looked at, in the order in which it did.
         self.looked = read.asks.as_ref().map(|asks| {
             let mut bytes = vec![None; input.len()];
@@ -1383,7 +1465,14 @@ impl Coding {
             }
             let mut wholes = asks.wholes.clone();
             wholes.sort_unstable();
-            Looked { bytes, wholes }
+            Looked {
+                bytes,
+                wholes,
+                asked: asks.bytes.iter().map(|ask| (ask.at, ask.among)).collect(),
+                taken: 0,
+                background: vec![0.0; input.len()],
+                leaves: Vec::new(),
+            }
         });
         let mut bits = 0.0;
         // What holds the field being looked at, from the outside in.
@@ -1432,6 +1521,28 @@ impl Coding {
                     rounds: None,
                 },
             });
+        }
+        // The background takes what the run looked at and did not come to
+        // yet, then what it did not look at.
+        self.asked(input, usize::MAX, &mut to.found);
+        self.estimate.rest(input, &mut to.found);
+        if let Some(looked) = &self.looked {
+            let mut left: f64 = looked.background.iter().sum();
+            for leaf in &looked.leaves {
+                let field = leaf.field as usize;
+                let kind = self.kinds.kinds[field];
+                let bytes = (leaf.start as usize..leaf.end as usize).enumerate();
+                let each = bytes.filter_map(|(place, at)| {
+                    let share = looked.bytes[at]?.part(kind.mask(place));
+                    Some(share * looked.background[at])
+                });
+                let each: f64 = each.sum();
+                if let Some(tally) = to.fields.get_mut(field) {
+                    tally.background += each;
+                    left -= each;
+                }
+            }
+            to.gaps.background_bits += left;
         }
         // What no leaf paid, in the order of the file.
         for (at, byte) in input.iter().enumerate() {
@@ -1510,14 +1621,7 @@ impl Coding {
             return 0.0;
         }
         let bytes = &input[start..end];
-        let mask = |place: usize| match kind {
-            Kind::Bits {
-                taken,
-                width,
-                order,
-            } => mask_of(place, taken, width, order),
-            _ => 0xff,
-        };
+        let mask = |place: usize| kind.mask(place);
         let paid = &mut self.paid[start..end];
         if (0..bytes.len()).any(|place| paid[place] & mask(place) != 0) {
             to.repeated += 1;
@@ -1534,7 +1638,7 @@ impl Coding {
             let plain = !fixed
                 && matches!(self.kinds.among.get(field), None | Some(None))
                 && looked.bytes[start..end].iter().all(Option::is_none);
-            !plain && looked.wholes.binary_search(&(start, span.field)).is_err()
+            !plain && looked.whole(start, span.field).is_none()
         });
         let worth = match kind {
             _ if asked => Some(Worth::Asked),
@@ -1591,6 +1695,7 @@ impl Coding {
             read_bits += u64::from(mask.count_ones());
             null += share * (self.before[start + place + 1] - self.before[start + place]);
         }
+        let known = self.background(input, span, left, &worth, &mut to.found);
         // Under the code of what the description allows: nothing for what
         // it fixes or gives, and the bits that are read for anything else.
         // A number that is one of some values is one of them, all as
@@ -1670,6 +1775,8 @@ impl Coding {
             tally.null_bits += null;
             tally.free_bits += free;
             tally.fit_bits += fit_bits;
+            tally.background += known.0;
+            tally.background_fit += known.1;
             if asked {
                 tally.asked_bits += read_bits;
                 tally.asked_free += free;
@@ -1685,6 +1792,120 @@ impl Coding {
             });
         }
         bits
+    }
+
+    /// The background takes the bytes that the run looked at, as far as so
+    /// many of them.
+    fn asked(&mut self, input: &[u8], until: usize, to: &mut Found) {
+        let Some(looked) = &mut self.looked else {
+            return;
+        };
+        while looked.taken < looked.asked.len().min(until) {
+            let (at, among) = looked.asked[looked.taken];
+            looked.background[at] += self.estimate.byte(input, at, among, to);
+            looked.taken += 1;
+        }
+    }
+
+    /// What is determined of a leaf against the background of the files:
+    /// all that is said of it, and as one of the values that fit where it
+    /// stands, whatever else is said of it. It is taken when the run takes
+    /// it, so that the decoder has what the estimate was made of.
+    fn background(
+        &mut self,
+        input: &[u8],
+        span: &Span,
+        left: (u64, Tail),
+        worth: &Worth,
+        to: &mut Found,
+    ) -> (f64, f64) {
+        let field = span.field as usize;
+        let bytes = span.start as usize..span.end as usize;
+        if let Some(looked) = &mut self.looked {
+            let Some(before) = looked.whole(bytes.start, span.field) else {
+                // What the run looked at is told when the file is done. It
+                // comes to nothing of the others.
+                if matches!(worth, Worth::Asked) {
+                    looked.leaves.push(*span);
+                }
+                return (0.0, 0.0);
+            };
+            self.asked(input, before, to);
+        }
+        let kind = self.kinds.kinds[field];
+        let (fixed, each, values) = match worth {
+            Worth::Asked => return (0.0, 0.0),
+            Worth::Fixed => (true, field, 1),
+            Worth::Bytes => (false, field, 0),
+            Worth::Whole(..) => (false, field, 1),
+            Worth::Wholes(each, _, values) => (false, *each, values.len()),
+        };
+        // The bits of a number, with its sign.
+        let (word, signed) = match kind {
+            Kind::Number(prim) | Kind::Column { of: prim, .. } => {
+                let word = Word {
+                    start: bytes.start,
+                    taken: 0,
+                    width: 8 * prim.size() as u8,
+                    // One byte has none.
+                    order: prim.order().unwrap_or(Order::Big),
+                };
+                (Some(word), prim.kind() == prim::Kind::Signed)
+            }
+            Kind::Bits {
+                taken,
+                width,
+                order,
+            } => {
+                let word = Word {
+                    start: bytes.start,
+                    taken,
+                    width,
+                    order,
+                };
+                (Some(word), false)
+            }
+            _ => (None, false),
+        };
+        // A constant in more bytes or fewer than its width is these bytes.
+        let word = word.filter(|word| {
+            let reach = usize::from(word.taken) + usize::from(word.width);
+            values > 0 && reach.div_ceil(8) * values == bytes.len()
+        });
+        let Some(word) = word else {
+            return (self.estimate.bytes(input, bytes, fixed, to), 0.0);
+        };
+        let fit = self.kinds.fits.get(field).and_then(Option::as_ref);
+        let allowed = self.kinds.allowed.get(each).and_then(Option::as_ref);
+        let width = u32::from(word.width);
+        let size = bytes.len() / values;
+        let mut sum = (0.0, 0.0);
+        for value in 0..values {
+            let word = Word {
+                start: word.start + value * size,
+                ..word
+            };
+            let fits = match fit {
+                Some(fit) => fit.ranges(left.0, left.1),
+                None => [Some(fit::range(width, signed)), None],
+            };
+            let fits = || fits.into_iter().flatten();
+            let as_fits = fit.map(|_| words(fits(), width));
+            let as_said = allowed.map(|allowed| {
+                let runs = fits().flat_map(|(first, last)| allowed.runs(first, last));
+                words(runs, width)
+            });
+            let of_fit = as_fits.as_deref().map_or(May::Any, May::Words);
+            let fitting = self.estimate.determines(input, word, of_fit);
+            let of_all = match (fixed, as_said.as_deref()) {
+                (true, _) => May::One,
+                (false, Some(words)) => May::Words(words),
+                (false, None) => of_fit,
+            };
+            sum.0 += self.estimate.word(input, word, of_all, to);
+            sum.1 += fitting.unwrap_or(0.0);
+        }
+        sum
     }
 
     /// Counts a field that was found, and pays nothing.

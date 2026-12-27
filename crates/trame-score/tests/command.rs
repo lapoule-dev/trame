@@ -179,7 +179,23 @@ fn what_a_description_says_is_printed_with_its_support_the_most_evidence_first()
             "evidence_bits": -8.0 - which,
         },
     ]);
-    assert_eq!(score["constructions"], expected, "{out}");
+    // Against the background of the files, what the two determine is all
+    // that is determined, and the regret of the files stands apart.
+    let mut constructions = score["constructions"].clone();
+    let each = constructions.as_array_mut().unwrap().iter_mut();
+    let each = each.map(|one| one.as_object_mut().unwrap().remove("background_bits"));
+    let each: Vec<f64> = each.map(|bits| bits.unwrap().as_f64().unwrap()).collect();
+    let of = |name: &str| score["structure"]["background"][name].as_f64().unwrap();
+    assert!(each.iter().all(|bits| (1.0..16.0).contains(bits)), "{out}");
+    let determined = of("determined_bits");
+    assert!(
+        (each.iter().sum::<f64>() - determined).abs() < 1e-9,
+        "{out}"
+    );
+    let described = score["description_bits"].as_f64().unwrap();
+    let evidence = determined - of("regret_bits") - described - which;
+    assert!((of("evidence_bits") - evidence).abs() < 1e-9, "{out}");
+    assert_eq!(constructions, expected, "{out}");
     // The whole: 32 bits determined, less the bits of the description and
     // those that say which files it reads.
     let structure = &score["structure"];

@@ -56,7 +56,9 @@
 //! - **Bytes that are not all as likely.** A thousand letters drawn at
 //!   random give 3230 bits to the description that says that each is from
 //!   `a` to `z`. So do any text, zeros in a row, and small numbers in a
-//!   table: that these bytes are few is true, and it is not a field.
+//!   table: that these bytes are few is true, and it is not a field. The
+//!   second evidence is against the bytes that the files are made of
+//!   ([`crate::background`]), and these have none of it.
 //! - **One construction chosen among many places.** What is paid for one
 //!   thing that is said is what is said, not where. When `P` places were
 //!   tried, take `log2 P` off its evidence. The evidence of the whole
@@ -238,6 +240,13 @@ pub struct Construction {
     /// `determined_bits - stated_bits`, less the bits that say which files
     /// are read ([`Structure::which_bits`](crate::Structure::which_bits)).
     pub evidence_bits: f64,
+    /// `determined_bits` against the background of the files
+    /// ([`Background::determined_bits`](crate::Background::determined_bits)),
+    /// by the estimate as it was when it came there. It is what the
+    /// description without what is said here would determine less, exactly
+    /// where the values of all numbers are coded in the order in which they
+    /// are read, and nearly where the run of the file asks for some first.
+    pub background_bits: f64,
 }
 
 /// Where a description says something, as the walk of the files needs it.
@@ -310,12 +319,15 @@ pub(crate) fn places(
 
 /// What the files show for each place: the bits of each field of the plan
 /// that the description leaves free, and those that it would leave free
-/// without what is said there. So many bits say which files it reads.
+/// without what is said there; and the bits that are `known` against the
+/// background of the files by what is said there alone. So many bits say
+/// which files it reads.
 pub(crate) fn constructions(
     places: &[Place],
     support: &[Support],
     which_bits: f64,
     free: impl Fn(usize, Option<Pay>) -> f64,
+    known: impl Fn(usize, &Pay) -> f64,
 ) -> Vec<Construction> {
     let construction = |(place, support): (&Place, &Support)| {
         let fields = place.fields.iter();
@@ -334,6 +346,10 @@ pub(crate) fn constructions(
             },
             stated_bits: place.stated_bits,
             evidence_bits: determined - place.stated_bits - which_bits,
+            background_bits: {
+                let fields = place.fields.iter();
+                fields.map(|(field, without)| known(*field, without)).sum()
+            },
         }
     };
     let mut all: Vec<Construction> = places.iter().zip(support).map(construction).collect();

@@ -515,7 +515,12 @@ fn every_engine_gives_the_same_evidence() {
             found.evidence_bits,
             expected.structure.evidence_bits - which,
         );
+        close(
+            found.background.evidence_bits,
+            expected.structure.background.evidence_bits - which,
+        );
         (found.which_bits, found.evidence_bits) = (0.0, expected.structure.evidence_bits);
+        found.background.evidence_bits = expected.structure.background.evidence_bits;
         assert_eq!(found, expected.structure, "{engine:?}");
         let mut found = partial.score.constructions;
         assert_eq!(found.len(), expected.constructions.len());

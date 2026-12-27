@@ -436,8 +436,8 @@ pub(crate) struct Asked {
 pub(crate) struct Asks {
     pub bytes: Vec<Asked>,
     /// The numbers and the bits that were taken whole: where each starts,
-    /// and its field.
-    pub wholes: Vec<(usize, u32)>,
+    /// its field, and how many bytes were asked for before it.
+    pub wholes: Vec<(usize, u32, usize)>,
 }
 
 /// Why a run says nothing of a file.
@@ -626,7 +626,7 @@ impl<'p> Machine<'p> {
                 Ends::Needs(at, key) => (at, key),
             };
             if let Some(field) = self.whole(&mut state, &mut bytes) {
-                asks.wholes.push((state.pos, field));
+                asks.wholes.push((state.pos, field, asks.bytes.len()));
                 continue;
             }
             let fresh = !bytes.known[at];

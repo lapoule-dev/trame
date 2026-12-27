@@ -313,6 +313,35 @@ impl<'p> Counting<'p> {
 
     /// The free bits of a file: none when it is not read whole.
     fn free(&mut self, file: &[u8]) -> Option<f64> {
+        self.structure(file).map(|structure| structure.free_bits)
+    }
+
+    /// What is said of a file, when no other was seen.
+    fn structure(&mut self, file: &[u8]) -> Option<Structure> {
+        let mut counts = Counts::new(self.fields);
+        self.coding.estimate = Estimate::new();
+        self.add(file, &mut counts)
+            .then(|| counts.structure(0.0, 0.0))
+    }
+
+    /// What is said of those of some files that are read, and how many they
+    /// are, by a description of so many bits.
+    fn of(&mut self, files: &[Vec<u8>], described: f64) -> (usize, Structure) {
+        let mut counts = Counts::new(self.fields);
+        self.coding.estimate = Estimate::new();
+        for file in files {
+            self.add(file, &mut counts);
+        }
+        let which_bits = code::which_bits(counts.files, files.len());
+        (counts.files, counts.structure(described, which_bits))
+    }
+
+    /// Counts a file, when it is read whole.
+    fn add(&mut self, file: &[u8], to: &mut Counts) -> bool {
+        self.adds(file, to).is_some()
+    }
+
+    fn adds(&mut self, file: &[u8], to: &mut Counts) -> Option<()> {
         if self.gave_up {
             return None;
         }
@@ -323,17 +352,19 @@ impl<'p> Counting<'p> {
             return None;
         }
         let read = self.reader.asked(file, parsed).expect("a run");
-        let mut counts = Counts::new(self.fields);
-        let coded = self.coding.file(file, &read, &mut counts);
+        let coded = self.coding.file(file, &read, to);
         coded.expect("values that are counted");
-        Some(counts.free_bits)
+        Some(())
     }
 
-    /// What files of one length share.
-    fn share(&mut self, files: impl Iterator<Item = Vec<u8>>) -> (f64, usize) {
-        let free = files.filter_map(|file| self.free(&file));
-        free.fold((0.0, 0), |(sum, read), free| {
-            (sum + (-free).exp2(), read + 1)
+    /// What files of one length share under each code, and how many of them
+    /// are read.
+    fn share(&mut self, files: impl Iterator<Item = Vec<u8>>) -> ([f64; 2], usize) {
+        let each = files.filter_map(|file| self.structure(&file));
+        each.fold(([0.0; 2], 0), |([one, other], read), each| {
+            let free = [each.free_bits, each.background.free_bits];
+            let [more, by_files] = free.map(|free| (-free).exp2());
+            ([one + more, other + by_files], read + 1)
         })
     }
 }
@@ -382,13 +413,108 @@ fn the_files_of_any_description_share_one_at_most() {
         let [cases, read, some] = seen.get();
         let files: usize = shares.iter().map(|(_, read)| read).sum();
         seen.set([cases + 1, read + files, some + usize::from(files > 0)]);
-        let most = shares.iter().map(|(sum, _)| *sum).fold(0.0, f64::max);
+        let most = shares
+            .iter()
+            .flat_map(|(both, _)| *both)
+            .fold(0.0, f64::max);
         assert!(most <= 1.0 + 1e-9, "{shares:?}\n{text}");
     });
     let [cases, read, some] = seen.get();
     assert!(
         cases > 700 && some > 400 && read > 100_000,
         "{cases} {some} {read}"
+    );
+}
+
+/// A description that says something of every byte: records to the end of
+/// the file, of one field to three. Bytes of some law give much to it
+/// against bytes that are all as likely, and that is not a field.
+fn of_every_byte(c: &mut Choices) -> String {
+    let mut text = String::from(
+        "meta: {id: t, encoding: ASCII}\nseq:\n  - {id: all, type: record, repeat: eos}\n\
+         types:\n  record:\n    seq:\n",
+    );
+    for at in 0..1 + c.below(3) {
+        let least = c.pick(&[0, 0, 1, 97]);
+        let most = least + c.pick(&[1, 7, 25, 63, 192, 255 - least]).min(255 - least);
+        let field = match c.below(8) {
+            0..=3 => format!("type: u1, valid: {{min: {least}, max: {most}}}"),
+            4 => format!("type: u2le, valid: {{max: {}}}", most * 256 + 255),
+            5 => "type: u1, valid: {any-of: [0, 1, 2, 98]}".into(),
+            6 => "type: str, terminator: 0".into(),
+            _ => {
+                let _ = writeln!(text, "      - {{id: len{at}, type: u1}}");
+                format!("size: len{at}")
+            }
+        };
+        let _ = writeln!(text, "      - {{id: f{at}, {field}}}");
+    }
+    text
+}
+
+/// Bytes that are drawn each alone, whatever their law, give no evidence
+/// against the background of the files, where they give much against bytes
+/// that are all as likely.
+#[test]
+fn bytes_drawn_each_alone_give_no_evidence_against_their_background() {
+    let laws: [fn(u8) -> u8; 6] = [
+        |byte| byte,
+        // Zeros three times in four, and any byte, or a small number.
+        |byte| byte.saturating_sub(191) * 3,
+        |byte| byte.saturating_sub(191) % 8,
+        // Letters, and two values only.
+        |byte| b'a' + byte % 26,
+        |byte| byte & 1,
+        // Small numbers, the less the more often.
+        |byte| byte.trailing_zeros() as u8,
+    ];
+    let seen = Cell::new([0usize; 3]);
+    let most = Cell::new([f64::MIN; 3]);
+    drawn(600, 120, |c| {
+        let text = match c.one_in(2) {
+            true => description(c),
+            false => of_every_byte(c),
+        };
+        let library = library(c, &text);
+        let Ok(parser) = parser(&library) else {
+            return;
+        };
+        let Some(mut counting) = Counting::new(&library, &parser) else {
+            return;
+        };
+        let described = description_bits(&library);
+        for law in laws {
+            // Some files, short and long: which ones are read is paid.
+            let (seed, longest) = (c.below(1 << 20) as u64, c.pick(&[4, 30, 300]));
+            let files: Vec<Vec<u8>> = (0..24)
+                .map(|at| random(1000 * seed + at, 1 + (7 * at as usize + 5) % longest))
+                .map(|file| file.into_iter().map(law).collect())
+                .collect();
+            let (read, structure) = counting.of(&files, described);
+            if read == 0 {
+                continue;
+            }
+            // One set of files in a million at most would have as much.
+            let (evidence, uniform) = (structure.background.evidence_bits, structure.evidence_bits);
+            assert!(evidence < 20.0, "{evidence} on {files:?}\n{text}");
+            let [sets, some, large] = seen.get();
+            let some = some + usize::from(structure.background.determined_bits > 1.0);
+            seen.set([sets + 1, some, large + usize::from(uniform > 20.0)]);
+            let without = evidence + structure.background.regret_bits;
+            let [one, two, three] = most.get();
+            most.set([one.max(evidence), two.max(without), three.max(uniform)]);
+        }
+    });
+    let ([sets, some, large], most) = (seen.get(), most.get());
+    println!(
+        "{sets} sets of files, something determined of {some}, the most evidence {:.1}, \
+         and {:.1} without the regret; against any bytes {large} with more than 20 bits, \
+         the most {:.1}",
+        most[0], most[1], most[2]
+    );
+    assert!(
+        sets > 1000 && some > 300 && large > 50,
+        "{sets} {some} {large}"
     );
 }
 
