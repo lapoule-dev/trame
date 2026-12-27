@@ -4,6 +4,12 @@
 //! of no format whether the search finds nothing: what its best candidate
 //! saves on files of the same sort that it did not see.
 //!
+//! What a description reads, what it refuses and where the fields are come
+//! from an engine and from the writer ([`super::format::found`]), and ask
+//! nothing of the scorer. The scorer gives the bits, and those only: a
+//! description that it has no price for has every other measure, and a dash
+//! for its bits.
+//!
 //! The result is one document, which says nothing of the time or of the
 //! machine: the same battery and the same search give the same one. A table
 //! for people is made from the document and from nothing else
@@ -69,8 +75,9 @@ pub struct Measured {
     pub saved_held: Option<f64>,
     /// How many of the wrong files it refuses.
     pub wrong_refused: usize,
-    /// Why the scorer gave no score, when it gave none: its own words.
-    /// There are then no bits, and nothing stands in their place.
+    /// Why the scorer gave no score, when it gave none: its own words,
+    /// which name what it has no price for. There are then no bits, and
+    /// nothing stands in their place; every other measure is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_score: Option<String>,
 }
@@ -171,9 +178,36 @@ impl OfNone {
     }
 }
 
+/// A format of which the scorer has no price for the truth: its bits are
+/// not measured, and all the rest is. It is told, and is no failure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unpriced {
+    /// The format.
+    pub of: String,
+    /// Why, in the words of the scorer: what it has no price for.
+    pub why: String,
+}
+
+/// What is said of a format of the sealed battery whose truth has no price.
+const NO_PRICE: &str = "the truth has no score";
+
+/// The formats whose truth has no score in some run, each once, with the
+/// reason that the first of these runs has. A run holds a truth that reads
+/// every file it is given, so that the reason is never a file.
+pub fn unpriced(formats: &[Of]) -> Vec<Unpriced> {
+    let why = |of: &Of| (of.runs.iter()).find_map(|run| run.truth.no_score.clone());
+    let one = |of: &Of| {
+        Some(Unpriced {
+            of: of.format.clone(),
+            why: why(of)?,
+        })
+    };
+    formats.iter().filter_map(one).collect()
+}
+
 /// A search that gave nothing to measure, and why: the search or the
-/// scorer under it failed or panicked, or the clock stopped it. The other
-/// runs are done all the same.
+/// scorer under it failed or panicked, the clock stopped it, or the truth
+/// refuses a file of its format. The other runs are done all the same.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failed {
     /// The format, or `none/` and the sort of files of no format, or
@@ -258,7 +292,9 @@ pub struct Mean {
     /// The two as one number ([`told_apart`]): 0 for a candidate that reads
     /// every file or none.
     pub told_apart: Over,
-    /// The bits have no value where the scorer gave no score.
+    /// The bits, of the candidate and of the truth, are over the formats
+    /// where the scorer gave a score of both: the two are means over the
+    /// same formats, and can be compared.
     pub saved_seen: Over,
     pub saved_held: Over,
     /// The bits of the descriptions, not a share.
@@ -307,6 +343,9 @@ pub struct Document {
     /// no mean of a family.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub encoded: Vec<Bodies>,
+    /// The formats whose truth has no price ([`unpriced`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpriced: Vec<Unpriced>,
     /// The searches that gave nothing to measure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<Failed>,
@@ -421,11 +460,12 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
     let (held, wrong) = (files.held.bytes(), files.wrong.bytes());
     // The truth refuses no file of its format, by construction: it reads
     // each, and what it states of it holds. Where it does not, why is
-    // told, in the words of what reads when it is that, as the scorer's
-    // of a construct that it has no rule for, and nothing is measured
-    // against a truth that is none.
+    // told, in the words of what reads, and nothing is measured against a
+    // truth that is none. A truth that the scorer has no price for refuses
+    // nothing for that.
     let truth = parser(&files.truth).map_err(|why| format!("the truth gives no parser: {why}"))?;
-    if let Some(why) = held.iter().find_map(|file| refused(&truth, file)) {
+    let mut own = seen_files.iter().chain(&held);
+    if let Some(why) = own.find_map(|file| refused(&truth, file)) {
         return Err(format!("the truth refuses a file of its format: {why}"));
     }
     let Searched {
@@ -626,6 +666,7 @@ pub fn run_with(
         seen: asked.seen.clone(),
         means: means(&of),
         encoded: bodies(&of),
+        unpriced: unpriced(&of),
         formats: of,
         none,
         failed,
@@ -669,6 +710,11 @@ pub fn mean(all: &[f64]) -> Option<f64> {
     (!all.is_empty()).then(|| all.iter().sum::<f64>() / all.len() as f64)
 }
 
+/// Whether the scorer gave a score of the candidate and of the truth.
+fn both_priced(run: &Run) -> bool {
+    run.candidate.no_score.is_none() && run.truth.no_score.is_none()
+}
+
 /// The means of the runs by family and by count of files seen, the
 /// families in the order of the formats, then of all the formats together
 /// under the name [`ALL`].
@@ -705,6 +751,10 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
             let over = |value: &dyn Fn(&Of, &Run) -> Option<f64>| {
                 Over::of(runs.iter().map(|(of, run)| value(of, run)))
             };
+            let bits = |value: &dyn Fn(&Run) -> Option<f64>| {
+                let priced = |run: &&Run| both_priced(run);
+                Over::of((runs.iter()).map(|(_, run)| Some(*run).filter(priced).and_then(value)))
+            };
             // The boundaries of a format with an encoded body are apart.
             let edges = |value: &dyn Fn(&Against) -> Option<f64>| {
                 let judged = runs.iter().filter(|(of, _)| !of.encoded);
@@ -717,12 +767,12 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 held_read: over(&|of, run| share(run.candidate.held_read, of.held)),
                 wrong_refused: over(&|of, run| share(run.candidate.wrong_refused, of.wrong)),
                 told_apart: over(&|of, run| apart(of, &run.candidate)),
-                saved_seen: over(&|_, run| run.candidate.saved_seen),
-                saved_held: over(&|_, run| run.candidate.saved_held),
-                described: over(&|_, run| run.candidate.description_bits),
-                truth_saved_seen: over(&|_, run| run.truth.saved_seen),
-                truth_saved_held: over(&|_, run| run.truth.saved_held),
-                truth_described: over(&|_, run| run.truth.description_bits),
+                saved_seen: bits(&|run| run.candidate.saved_seen),
+                saved_held: bits(&|run| run.candidate.saved_held),
+                described: bits(&|run| run.candidate.description_bits),
+                truth_saved_seen: bits(&|run| run.truth.saved_seen),
+                truth_saved_held: bits(&|run| run.truth.saved_held),
+                truth_described: bits(&|run| run.truth.description_bits),
                 precision: edges(&|edges| edges.precision),
                 recall: edges(&|edges| edges.recall),
                 f1: edges(&|edges| edges.f1),
@@ -814,18 +864,16 @@ impl Document {
             why: why.into(),
         };
         let mut failed = Vec::new();
-        for of in &self.formats {
-            for run in &of.runs {
-                let unscored = [
-                    ("the truth has no score", &run.truth),
-                    ("the best candidate has no score", &run.candidate),
-                ];
-                for (why, one) in unscored {
-                    if one.no_score.is_some() {
-                        failed.push(unnamed(run.seen, why));
-                    }
-                }
+        for run in self.formats.iter().flat_map(|of| &of.runs) {
+            if run.candidate.no_score.is_some() {
+                failed.push(unnamed(run.seen, "the best candidate has no score"));
             }
+        }
+        for one in &mut self.unpriced {
+            *one = Unpriced {
+                of: SEALED_FORMAT.into(),
+                why: NO_PRICE.into(),
+            };
         }
         for one in &mut self.failed {
             if !one.of.contains('/') {
@@ -856,7 +904,7 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended: what it had found is then not measured, and it is listed with what gave nothing to measure. Shares are in a hundred. \"Saved\" is the share of the bits of the null that the data takes less under a description, the same quantity on the files seen and on the held files, which are coded after them: the null saves 0. What the description itself takes is beside it, in bits, and is in neither. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A field is the bytes of one leaf of a description, with two exceptions that hold for the truth and for a candidate alike: the numbers of an array of plain numbers are one field, and so are the bit fields that share bytes; no boundary between the numbers of an array of the truth is asked of a candidate or counted against it. A text format of level 2 is judged on the tokens of its syntax, not on the schema that its files were drawn from. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended: what it had found is then not measured, and it is listed with what gave nothing to measure. Shares are in a hundred. \"Saved\" is the share of the bits of the null that the data takes less under a description, the same quantity on the files seen and on the held files, which are coded after them: the null saves 0. What the description itself takes is beside it, in bits, and is in neither. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A field is the bytes of one leaf of a description, with two exceptions that hold for the truth and for a candidate alike: the numbers of an array of plain numbers are one field, and so are the bit fields that share bytes; no boundary between the numbers of an array of the truth is asked of a candidate or counted against it. A text format of level 2 is judged on the tokens of its syntax, not on the schema that its files were drawn from. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it. The means of the bits, of the candidate and of the truth alike, are over the formats where the scorer gave a score of both.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
         let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Described, bits | Truth saved, seen | Truth saved, held | Truth described, bits | Precision | Recall | F1 | Fields exact";
@@ -1007,6 +1055,17 @@ impl Document {
                 cell(one.no_score.as_deref().unwrap_or("")),
             );
         }
+        if !self.unpriced.is_empty() {
+            let _ = writeln!(
+                text,
+                "\nThe truths that have no score: the scorer has no price for something that they say. Their files, their boundaries and their fields are measured as the others'; their bits show a dash, and are in no mean, nor are those of the candidates beside them.\n"
+            );
+            let _ = writeln!(text, "| Of | Why |");
+            let _ = writeln!(text, "|---|---|");
+        }
+        for one in &self.unpriced {
+            let _ = writeln!(text, "| {} | {} |", one.of, cell(&one.why));
+        }
         if !self.failed.is_empty() {
             let _ = writeln!(text, "\nWhat gave nothing to measure:\n");
             let _ = writeln!(text, "| Of | Seen | Why |");
@@ -1018,24 +1077,27 @@ impl Document {
         text
     }
 
+    /// The formats whose truth has no price, each with what the scorer has
+    /// none for: their bits are not measured. This is told, and is no
+    /// failure of the run.
+    pub fn no_price(&self) -> Vec<String> {
+        let told = |one: &Unpriced| format!("{}: {}", one.of, one.why);
+        self.unpriced.iter().map(told).collect()
+    }
+
     /// What has no measure, each with why: a search that failed, a truth
-    /// or a best candidate that the scorer gave no score. A run that has
-    /// any has not measured the battery whole.
+    /// that refuses a file of its format, a best candidate that the scorer
+    /// gave no score, though the search that named it asks the same scorer.
+    /// A run that has any has not measured the battery whole.
     pub fn failures(&self) -> Vec<String> {
         let mut all = Vec::new();
         for of in &self.formats {
             for run in &of.runs {
-                let unscored = [
-                    ("the truth", &run.truth),
-                    ("the best candidate", &run.candidate),
-                ];
-                for (whose, one) in unscored {
-                    if let Some(why) = &one.no_score {
-                        let (format, seen) = (&of.format, run.seen);
-                        all.push(format!(
-                            "{format}, {seen} seen: {whose} has no score: {why}"
-                        ));
-                    }
+                if let Some(why) = &run.candidate.no_score {
+                    let (format, seen) = (&of.format, run.seen);
+                    all.push(format!(
+                        "{format}, {seen} seen: the best candidate has no score: {why}"
+                    ));
                 }
             }
         }

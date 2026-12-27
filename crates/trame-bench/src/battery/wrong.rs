@@ -11,9 +11,9 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
+use trame_cli::Leaf;
 use trame_core::hash::Hash;
 use trame_core::prim::{Order, Prim};
-use trame_score::Leaf;
 
 use super::format::{Format, Made, refuses};
 use super::labels::Kind;

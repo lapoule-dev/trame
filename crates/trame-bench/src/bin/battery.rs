@@ -33,11 +33,14 @@
 //! table from a document on its standard input. Neither says anything of
 //! the time or of the machine.
 //!
-//! A search that fails, that panics or that the clock stopped, or a truth
-//! or a candidate that the scorer gives no score, is told in the document
-//! with why, and nothing is counted in its place: the other runs are done,
-//! each is named on standard error, and the command ends with a failure.
-//! A count of files seen is given once.
+//! A search that fails, that panics or that the clock stopped, a truth that
+//! refuses a file of its format, or a best candidate that the scorer gives
+//! no score, is told in the document with why, and nothing is counted in
+//! its place: the other runs are done, each is named on standard error, and
+//! the command ends with a failure. A truth that the scorer has no price
+//! for is none: its files and its fields are measured, its bits are not,
+//! and it is named, in the document and on standard error, with what has no
+//! price. A count of files seen is given once.
 //!
 //! The sealed battery is written and measured only when it is asked for by
 //! name, and the output then says that it was opened. It is not listed.
@@ -191,9 +194,32 @@ fn list(battery: Battery, only: Option<&str>, files: usize) -> String {
     lines.join("\n") + "\n"
 }
 
-/// What a command prints, and what it could not measure: the second is
-/// told apart, and makes the command fail.
-type Told = (String, Vec<String>);
+/// What a command prints, and what it says apart.
+#[derive(Default)]
+struct Told {
+    text: String,
+    /// What has no price, which is no failure.
+    no_price: Vec<String>,
+    /// What it could not measure, which makes the command fail.
+    unmeasured: Vec<String>,
+}
+
+impl Told {
+    fn text(text: String) -> Told {
+        Told {
+            text,
+            ..Told::default()
+        }
+    }
+
+    fn of(document: &Document, text: String) -> Told {
+        Told {
+            text,
+            no_price: document.no_price(),
+            unmeasured: document.failures(),
+        }
+    }
+}
 
 fn json(document: &Document) -> Result<String, String> {
     let text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
@@ -206,10 +232,10 @@ fn run(args: &[String]) -> Result<Told, String> {
     let only = asked.only.as_deref();
     match (asked.command.as_str(), &asked.out) {
         ("list", None) if battery == Battery::Sealed => Err(SEALED_LIST.into()),
-        ("list", None) => Ok((list(battery, only, asked.files), Vec::new())),
+        ("list", None) => Ok(Told::text(list(battery, only, asked.files))),
         ("write", Some(out)) => {
             let written = written::write(Path::new(out), battery, only, batch::cores())?;
-            Ok((written.told(battery), Vec::new()))
+            Ok(Told::text(written.told(battery)))
         }
         ("run", Some(out)) => {
             let how = run::Asked {
@@ -225,7 +251,7 @@ fn run(args: &[String]) -> Result<Told, String> {
                 true => document.table(),
                 false => json(&document)?,
             };
-            Ok((text, document.failures()))
+            Ok(Told::of(&document, text))
         }
         ("table", None) => {
             let mut text = String::new();
@@ -239,7 +265,7 @@ fn run(args: &[String]) -> Result<Told, String> {
                 true => document.sealed(),
                 false => document,
             };
-            Ok((document.table(), document.failures()))
+            Ok(Told::of(&document, document.table()))
         }
         _ => Err(USAGE.to_string()),
     }
@@ -248,12 +274,15 @@ fn run(args: &[String]) -> Result<Told, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok((text, unmeasured)) => {
-            print!("{text}");
-            for one in &unmeasured {
+        Ok(told) => {
+            print!("{}", told.text);
+            for one in &told.no_price {
+                eprintln!("no price: {one}");
+            }
+            for one in &told.unmeasured {
                 eprintln!("not measured: {one}");
             }
-            match unmeasured.is_empty() {
+            match told.unmeasured.is_empty() {
                 true => ExitCode::SUCCESS,
                 false => ExitCode::FAILURE,
             }

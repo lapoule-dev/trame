@@ -10,8 +10,8 @@ use trame_bench::battery::labels::{Inside, Kind, Label, Part, parts, plain_path,
 use trame_bench::battery::piece::Role;
 use trame_bench::battery::say::{constant, expr, named, sized, ty};
 use trame_bench::battery::table::{DEVELOPMENT, Entry};
+use trame_cli::Leaf;
 use trame_core::model::{Library, Process, What};
-use trame_score::Leaf;
 use trame_testing::tag;
 
 fn leaf(start: u64, end: u64, path: &str, what: &str) -> Leaf {
@@ -20,7 +20,6 @@ fn leaf(start: u64, end: u64, path: &str, what: &str) -> Leaf {
         end,
         path: path.into(),
         what: what.into(),
-        bits: 0.0,
     }
 }
 

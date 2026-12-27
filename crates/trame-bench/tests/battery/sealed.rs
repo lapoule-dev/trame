@@ -148,12 +148,14 @@ fn of_the_sealed_battery_a_document_holds_the_means_and_nothing_of_a_format() {
         .collect();
     let format = run::SEALED_FORMAT;
     let failed = [
-        (format, 5, "the truth has no score"),
         (format, 1, "the best candidate has no score"),
         (format, 5, "the search failed"),
     ];
     assert_eq!(told, failed);
     assert_eq!(sealed.failures().len(), whole.failures().len());
+    // So is a truth that has no price, which is no failure there either.
+    let no_price = format!("{format}: the truth has no score");
+    assert_eq!(sealed.no_price(), [no_price]);
     // Neither the document nor its table has a name.
     let text = serde_json::to_string(&sealed).unwrap();
     let table = sealed.table();
@@ -186,7 +188,8 @@ fn the_table_of_a_document_of_the_sealed_battery_tells_no_format_whatever_it_hol
     for name in NAMES {
         assert!(!table.contains(name) && !error.contains(name), "{name}");
     }
-    // What had no measure is counted all the same, and the command fails.
+    // What had no measure is counted all the same, with what had no price,
+    // and the command fails.
     assert_eq!(code, Some(1));
     let unnamed = format!(
         "not measured: {}, 5 seen: the search failed\n",
@@ -194,6 +197,8 @@ fn the_table_of_a_document_of_the_sealed_battery_tells_no_format_whatever_it_hol
     );
     assert!(error.contains(&unnamed), "{error}");
     assert_eq!(error.lines().count(), 4);
+    let no_price = format!("no price: {}: the truth has no score\n", run::SEALED_FORMAT);
+    assert!(error.starts_with(&no_price), "{error}");
     // The table of the battery that is worked on has its formats.
     held.sealed_opened = false;
     let text = serde_json::to_string(&held).unwrap();
@@ -314,6 +319,7 @@ fn a_document_of_the_sealed_battery_says_that_it_was_opened() {
         none: Vec::new(),
         means: Vec::new(),
         encoded: Vec::new(),
+        unpriced: Vec::new(),
         failed: Vec::new(),
     };
     let sealed = document(Battery::Sealed);

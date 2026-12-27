@@ -9,7 +9,7 @@
 //!
 //! What is read at a position is walked before the bytes read again, so
 //! that the fields that say what a byte is are those that pay it: the
-//! scorer tells a byte once, for the first field that reads it.
+//! leaves tell a byte once, for the first field that reads it.
 
 use trame_core::model::{Attr, Instance, InstanceBody, Type, What};
 use trame_core::write::Put;

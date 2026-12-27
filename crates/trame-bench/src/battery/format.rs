@@ -12,12 +12,11 @@ use std::num::NonZero;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use trame_cli::{Engine, Parser, batch};
+use trame_cli::{Engine, Leaf, Making, Parser, batch};
 use trame_core::hash::Hash;
 use trame_core::model::{Attr, InstanceBody, Library, Type, What};
-use trame_core::plan::Stream;
+use trame_core::plan::{Parsed, Stream};
 use trame_core::write::Put;
-use trame_score::Leaf;
 
 use super::families::Family;
 use super::piece::{Bound, Draw, Piece, Place, Role, Says, Values};
@@ -56,7 +55,7 @@ pub struct Format {
     /// read at a position: the truth has them so that it reads a file to
     /// its last byte, and the writer is not given them.
     pub again: Vec<String>,
-    /// What each field is for, by its path as the scorer tells it:
+    /// What each field is for, by its path as a leaf tells it:
     /// `first::nested/name`. A field that is not here holds a payload, or
     /// is a constant.
     pub roles: BTreeMap<String, Role>,
@@ -110,7 +109,7 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
-/// The path of a field as the scorer tells it.
+/// The path of a field as a leaf tells it ([`Leaf::path`]).
 fn path(root: &str, place: &Place) -> String {
     match (place.holder.as_str(), place.holder.strip_prefix('=')) {
         ("", _) => format!("{root}/{}", place.field),
@@ -191,40 +190,79 @@ pub fn described(
     Ok((truth, written))
 }
 
-/// What paid the bytes of a file under a description, when it reads the
-/// file to its last byte and the file is written again to the same bytes,
-/// with all that the description reads at a position. The scorer holds a
-/// file to be possible when something at a position could not be read and
-/// was left out: here that file is not read.
-pub fn read(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
-    let leaves = trame_score::leaves_parser(parser, file);
-    let leaves = leaves.map_err(|why| why.to_string())?;
-    let parsed = parser.fields(file).map_err(|why| why.to_string())?;
-    let left_out = parsed.map(|parsed| parser.left_out(&parsed));
-    match left_out.unwrap_or_default().first() {
-        Some(left_out) => Err(format!("left out: {left_out}")),
-        None => Ok(leaves),
+/// Why a file is not what a description says, without what was found
+/// there.
+fn not_so(parser: &Parser, file: &[u8]) -> String {
+    let why = parser.explain(file).ok().flatten();
+    let Some((why, first)) = why.as_ref().and_then(|why| Some((why, why.tries.first()?))) else {
+        return "not read: it is not what the description says".into();
+    };
+    let place = match first.field.as_str() {
+        "" => format!("at byte {}", why.at),
+        field => format!("at byte {}, in {field}", why.at),
+    };
+    let reason = first.reason.split(", found ").next().unwrap_or_default();
+    format!("not read: {place}: {reason}")
+}
+
+/// The fields of a file that a description reads, or why it does not read
+/// it. A description **reads** a file when all this holds, and none of it
+/// asks what a description costs:
+///
+/// - the reference engine finds the fields of the file, without giving up,
+///   and gets to its last byte;
+/// - nothing that is read at a position was left out of it: the engine
+///   leaves out what it cannot read there and goes on, and here that file
+///   is not read;
+/// - the writer makes the same bytes again from the values of these fields
+///   and from what no value says: a description that reads a file and
+///   could not have written it does not say what the file is.
+pub fn found(parser: &Parser, file: &[u8]) -> Result<Parsed, String> {
+    let parsed = parser.fields(file);
+    let parsed = parsed.map_err(|why| format!("the engine gave up: {why}"))?;
+    let parsed = parsed.ok_or_else(|| not_so(parser, file))?;
+    if parsed.end != file.len() {
+        return Err(format!("{} bytes read of {}", parsed.end, file.len()));
+    }
+    if let Some(left_out) = parser.left_out(&parsed).first() {
+        return Err(format!("left out: {left_out}"));
+    }
+    let not_made = |why: String| format!("not made again: {why}");
+    let values = parser.values(file, &parsed);
+    let values = values.map_err(|why| not_made(why.to_string()))?;
+    let data = Put::from(values.contents.root());
+    let rest = parser.rest(file, &parsed);
+    let rest = rest.map_err(|why| not_made(why.to_string()))?;
+    let how = Making {
+        rest: Some(&rest),
+        adjust: false,
+    };
+    let made = parser.make_with(&data, &how);
+    match made.map_err(|why| not_made(why.to_string()))?.bytes == file {
+        true => Ok(parsed),
+        false => Err("made again with other bytes".into()),
     }
 }
 
-/// What paid the bytes of a file under a description that does not refuse
-/// it, or why it refuses it: it does not read it ([`read`]), or something
-/// that it states of it does not hold, as a checksum.
+/// The leaves of a file under a description that reads it ([`found`]), or
+/// why it does not.
+pub fn read(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
+    Ok(parser.leaves(file, &found(parser, file)?))
+}
+
+/// The leaves of a file under a description that does not refuse it, or
+/// why it refuses it: it does not read it ([`found`]), or something that it
+/// states of it does not hold, as a checksum.
 ///
-/// Every error of what reads counts as not read: no parser, a bound of an
-/// engine, a file that is not written again to the same bytes, and a
-/// construct that the scorer has no rule for. On a wrong file that is a
-/// refusal, for a candidate as for the truth. It stays so until the scorer
-/// has an error of its own for "no rule", which is then told apart.
+/// Every error of what reads counts as not read: a bound of an engine, a
+/// file that is not written again to the same bytes. On a wrong file that
+/// is a refusal, for a candidate as for the truth. That the scorer has no
+/// price for a description is none: nothing here asks it.
 pub fn accepted(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, String> {
-    let leaves = read(parser, file).map_err(|why| format!("it does not read it: {why}"))?;
-    let unheld = match parser.fields(file) {
-        Ok(Some(parsed)) => parser.unheld(file, &parsed).map_err(|why| why.to_string()),
-        Ok(None) => Err("it reads no field of it".to_string()),
-        Err(why) => Err(why.to_string()),
-    };
-    match unheld.as_deref() {
-        Ok([]) => Ok(leaves),
+    let parsed = found(parser, file).map_err(|why| format!("it does not read it: {why}"))?;
+    let unheld = parser.unheld(file, &parsed);
+    match unheld.map_err(|why| why.to_string()).as_deref() {
+        Ok([]) => Ok(parser.leaves(file, &parsed)),
         Ok([first, ..]) => Err(format!("it states of it what does not hold: {first}")),
         Err(why) => Err(format!("what it states of it is not checked: {why}")),
     }
@@ -246,8 +284,8 @@ pub fn refuses(parser: &Parser, file: &[u8]) -> bool {
 pub struct Coded {
     pub start: usize,
     pub end: usize,
-    /// The path of the field, as the scorer tells it; empty when the run
-    /// read no field where the decoded stream starts.
+    /// The path of the field, as a leaf tells it; empty when the run read
+    /// no field where the decoded stream starts.
     pub field: String,
 }
 
@@ -426,15 +464,15 @@ impl Format {
         self.drawn(index, 0)
     }
 
-    /// What paid the bytes of a file under the truth, which does not
-    /// refuse it ([`accepted`]): a file of which it is an error is not one
-    /// of the format.
+    /// The leaves of a file under the truth, which does not refuse it
+    /// ([`accepted`]): a file of which it is an error is not one of the
+    /// format.
     pub fn leaves(&self, file: &[u8]) -> Result<Vec<Leaf>, Fault> {
         accepted(&self.reader, file).map_err(Fault::NotPossible)
     }
 
-    /// The first files of the format, each with what paid its bytes, drawn
-    /// on so many threads. No two are the same: one that is the same as
+    /// The first files of the format, each with its leaves, drawn on so many
+    /// threads. No two are the same: one that is the same as
     /// another before it is drawn again, [`TRIES`] times at most. Each is
     /// possible, or is a fault that is told with its place.
     pub fn files(&self, count: usize, threads: NonZero<usize>) -> Vec<Result<Made, Fault>> {
@@ -472,6 +510,6 @@ impl Format {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Made {
     pub bytes: Vec<u8>,
-    /// What paid its bytes under the truth ([`trame_score::leaves`]).
+    /// Its leaves under the truth ([`trame_cli::Parser::leaves`]).
     pub leaves: Vec<Leaf>,
 }

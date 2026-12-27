@@ -16,6 +16,7 @@ use trame_bench::battery::none;
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
     self, Against, Asked, Document, Failed, Measured, Of, OfNone, Over, Run, bodies, mean, means,
+    unpriced,
 };
 use trame_bench::battery::say::{constant, named, num, to_end, ty};
 use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
@@ -419,6 +420,7 @@ pub fn document() -> Document {
         encoded: Vec::new(),
         formats,
         none: Vec::new(),
+        unpriced: Vec::new(),
         failed: Vec::new(),
     }
 }
@@ -715,8 +717,8 @@ fn the_table_says_what_was_found_in_the_files_of_no_format() {
     assert!(document.failures().is_empty());
 }
 
-/// A document in which the scorer gave no score of a truth and of a
-/// candidate, and a search failed.
+/// A document in which the scorer has no price for a truth and gave no
+/// score of a candidate, and a search failed.
 pub fn unmeasured() -> Document {
     let mut document = document();
     let run = &mut document.formats[0].runs[1];
@@ -756,6 +758,7 @@ pub fn unmeasured() -> Document {
     }];
     document.formats[2].runs.pop();
     document.means = means(&document.formats);
+    document.unpriced = unpriced(&document.formats);
     document
 }
 
@@ -767,13 +770,23 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
     assert_eq!(
         document.failures(),
         [
-            "b_1_1, 5 seen: the truth has no score: no rule: a thing | of b_1_1/field",
             "a_1_1, 1 seen: the best candidate has no score: no rule: another",
             "none/keyed, 20 seen: the best candidate has no score: no rule: a third",
             "b_2_2, 5 seen: the search failed: no rule: a fourth",
         ]
     );
+    // A truth that has no price is told apart, once for its format, with
+    // what has none: it is no failure.
+    assert_eq!(
+        document.no_price(),
+        ["b_1_1: no rule: a thing | of b_1_1/field"]
+    );
     let table = document.table();
+    assert!(table.contains("The truths that have no score:"), "{table}");
+    assert!(
+        table.contains("| b_1_1 | no rule: a thing \\| of b_1_1/field |"),
+        "{table}"
+    );
     // The line of the format says so, and has no bits of the truth.
     let bits = ["Saved, seen", "Saved, held"];
     let of_truth = ["Truth saved, seen", "Truth saved, held"];
@@ -806,33 +819,38 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
         table.contains("| b_2_2 | 5 | the search failed: no rule: a fourth |"),
         "{table}"
     );
-    // The means are over what has a score: of the family b with 5 files
-    // seen, one format, and no bits of its truth, which the table says
-    // with how many formats have some.
+    // The means of the bits are over the formats where both have a score:
+    // of the family b with 5 files seen, one format, whose truth has none.
+    // Those of the candidate are in no mean either, and the table says how
+    // many formats have some.
     let mean = (document.means.iter()).find(|mean| mean.family == "b" && mean.seen == 5);
     let mean = mean.unwrap();
-    assert_eq!((mean.formats, mean.saved_seen.mean), (1, Some(0.4)));
     let none = Over {
         mean: None,
         formats: 0,
     };
+    let of_candidate = (mean.saved_seen, mean.saved_held);
+    assert_eq!((mean.formats, of_candidate), (1, (none, none)));
     assert_eq!((mean.truth_saved_seen, mean.truth_saved_held), (none, none));
     let line = ["b", "1", "5"];
-    assert_eq!(cells_of(&table, "Family", &line, &bits), ["40.0", "20.0"]);
     let dashes = ["- (0 of 1)", "- (0 of 1)"];
-    assert_eq!(cells_of(&table, "Family", &line, &of_truth), dashes);
+    for columns in [&bits, &of_truth, &described] {
+        assert_eq!(cells_of(&table, "Family", &line, columns), dashes);
+    }
+    // Every other measure of it is there, and is in the means.
+    let others = ["Held read", "Wrong refused", "F1", "Fields exact"];
     assert_eq!(
-        cells_of(&table, "Family", &line, &described),
-        ["400", "- (0 of 1)"]
+        cells_of(&table, "Family", &line, &others),
+        ["100.0", "25.0", "100.0", "50.0"]
     );
     // A document in which everything has a measure has no such thing.
     let whole = self::document();
-    assert!(whole.failures().is_empty());
+    assert!(whole.failures().is_empty() && whole.no_price().is_empty());
+    assert!(!whole.table().contains("have no score"));
     let text = serde_json::to_string(&whole).unwrap();
-    assert!(
-        !text.contains("no_score") && !text.contains("failed"),
-        "{text}"
-    );
+    for name in ["no_score", "failed", "unpriced"] {
+        assert!(!text.contains(name), "{text}");
+    }
 }
 
 /// What `battery table` makes of a document: what it prints, what it says
@@ -861,11 +879,25 @@ fn the_command_fails_when_something_has_no_measure_and_prints_the_rest() {
     assert_eq!(code, Some(1));
     let lines: Vec<&str> = told.lines().collect();
     assert_eq!(lines.len(), 4, "{told}");
+    // First what has no price, then what has no measure.
     assert_eq!(
-        lines[3],
-        "not measured: b_2_2, 5 seen: the search failed: no rule: a fourth"
+        (lines[0], lines[3]),
+        (
+            "no price: b_1_1: no rule: a thing | of b_1_1/field",
+            "not measured: b_2_2, 5 seen: the search failed: no rule: a fourth"
+        )
     );
-    assert!(lines.iter().all(|line| line.starts_with("not measured: ")));
+    assert!(
+        lines[1..]
+            .iter()
+            .all(|line| line.starts_with("not measured: "))
+    );
+    // A truth that has no price is told, and the command ends well.
+    let mut priceless = self::document();
+    priceless.unpriced = document.unpriced.clone();
+    let (table, told, code) = table_of(&serde_json::to_string(&priceless).unwrap());
+    assert_eq!((table, code), (priceless.table(), Some(0)));
+    assert_eq!(told.lines().collect::<Vec<_>>(), lines[..1]);
     // Where everything has a measure it ends well and says nothing.
     let whole = self::document();
     let (table, told, code) = table_of(&serde_json::to_string(&whole).unwrap());
@@ -1424,7 +1456,7 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     assert_eq!(seen, [1, 5]);
     for one in &unread.failed {
         assert_eq!(one.of, "plain_1_101");
-        let why = "the truth refuses a file of its format: it does not read it: file 0: ";
+        let why = "the truth refuses a file of its format: it does not read it: not read: ";
         assert!(one.why.starts_with(why), "{}", one.why);
     }
 }

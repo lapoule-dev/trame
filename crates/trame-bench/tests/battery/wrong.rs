@@ -122,11 +122,12 @@ fn a_position_is_one_more_or_one_less_and_some_are_refused() {
         }
     }
     // What stands at a position starts with a constant, and is not found
-    // one byte further: the scorer leaves it out and reads the file, and
-    // the truth refuses it.
+    // one byte further: the engine leaves it out and gets to the end of the
+    // file, and the truth refuses it.
     let mut rng = Rng::new(0);
     let (_, moved) = (format.changed(Sort::Position, &files[1], &Tags::new(), &mut rng)).unwrap();
-    assert!(trame_score::leaves(&format.truth, &moved).is_ok());
+    let parsed = format.reader().fields(&moved).unwrap().unwrap();
+    assert_eq!(parsed.end, moved.len());
     assert!(format.leaves(&moved).is_err());
     assert!(format.refuses(&moved));
     let wrong = format.wrong(&files, &Tags::new(), 400);

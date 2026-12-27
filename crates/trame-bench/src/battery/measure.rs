@@ -44,6 +44,11 @@
 //!   boundary inside it is judged;
 //! - bytes that no leaf reads, as what ends a text, are a field.
 //!
+//! The leaves are those of a run of the engine
+//! ([`trame_cli::Parser::leaves`]): where a field starts asks nothing of
+//! what it costs, and is measured of a description that the scorer has no
+//! price for as of any other.
+//!
 //! A text format of level 2 has for its truth the general grammar of its
 //! syntax, not the schema that its files were drawn from: its fields are
 //! the tokens of the syntax, each string, number and word, with what is
@@ -191,7 +196,7 @@ pub fn each() -> usize {
 /// gives none, in its own words: a file that the description does not
 /// read, a construct that it has no rule for. Nothing else in the battery
 /// calls the scorer, and nothing is put in the place of a score that it
-/// does not give.
+/// does not give: no other measure waits for it.
 pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, String> {
     let one = NonZero::<usize>::MIN;
     trame_score::score_on(library, files, one).map_err(|why| why.to_string())

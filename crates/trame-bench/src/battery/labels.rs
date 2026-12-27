@@ -2,8 +2,9 @@
 //! the kind of that field, and what it is for.
 //!
 //! Where fields start and end, and what kind each is, come from the truth
-//! itself: what paid the bytes of the file under it
-//! ([`trame_score::leaves`]). What a field is for comes from who drew the
+//! itself: the leaves of the file under it ([`trame_cli::Parser::leaves`]),
+//! which a run of the engine gives and which ask nothing of what a
+//! description costs. What a field is for comes from who drew the
 //! format, which knows it ([`Format::roles`]). A byte has one label: where
 //! several leaves cover it, as bit fields of one byte do, or what is read at
 //! a position and again in sequence, it is of the first.
@@ -19,8 +20,8 @@
 //! ([`super::format::encoded`]). What is inside it is not labelled.
 
 use serde::Serialize;
+use trame_cli::Leaf;
 use trame_core::prim::Prim;
-use trame_score::Leaf;
 
 use super::format::{Coded, Format, encoded};
 use super::piece::Role;
@@ -50,7 +51,7 @@ impl Kind {
         }
     }
 
-    /// The kind of a leaf, by what the scorer says it is.
+    /// The kind of a leaf, by what it is said to be ([`Leaf::what`]).
     pub fn of(what: &str) -> Kind {
         let bits = |what: &str| {
             let width = what.strip_prefix('b').unwrap_or("");
@@ -286,8 +287,8 @@ impl Format {
         }
     }
 
-    /// One label for each byte of a file, from what paid its bytes under the
-    /// truth and from what the truth decodes: labels that follow one another
+    /// One label for each byte of a file, from its leaves under the truth
+    /// and from what the truth decodes: labels that follow one another
     /// from the first byte to the last.
     pub fn labels(&self, file: &[u8], leaves: &[Leaf]) -> Vec<Label> {
         let coded = encoded(self.reader(), file);
