@@ -5,7 +5,7 @@
 mod common;
 
 use common::{data, encoded, rows};
-use trame_codec::{Codec, Knob, Settings, TRIALS, most, told};
+use trame_codec::{Codec, Knob, Settings, TRIALS, most, shown, told};
 use trame_testing::drawn::drawn;
 
 /// What is found of the encoder of a file when nothing is known of it: its
@@ -96,6 +96,76 @@ fn the_settings_of_a_file_are_told_from_its_bytes_or_not_at_all() {
     for (name, codec, decoded, expected) in files {
         assert_eq!(found(name, codec, decoded), expected, "{name}");
     }
+}
+
+/// Bytes that no setting gives back show some of those that wrote them.
+#[test]
+fn what_the_bytes_show_is_told_when_no_setting_gives_them_back() {
+    let nothing = Settings::default();
+    let text = |width, end| Settings {
+        line_width: Some(width),
+        line_end: end,
+        ..nothing
+    };
+    let padded = |padding, text| Settings {
+        padding: Some(padding),
+        ..text
+    };
+    let window = |window| Settings {
+        window: Some(window),
+        ..nothing
+    };
+    let cases: [(Codec, &[u8], usize, Settings<'_>); 12] = [
+        // The command `base64` ends the last line too.
+        (
+            Codec::Base64,
+            &data("base64-76.txt"),
+            0,
+            padded(true, text(76, Some(b"\n"))),
+        ),
+        (
+            Codec::Base64,
+            &data("base64-crlf.txt"),
+            0,
+            padded(true, text(76, Some(b"\r\n"))),
+        ),
+        (
+            Codec::Base64,
+            b"YWJj\nZGVm\nZw\n",
+            1,
+            padded(false, text(4, Some(b"\n"))),
+        ),
+        // One line has no width, whatever ends it.
+        (Codec::Base64, b"YWI=\r\n", 2, padded(true, text(0, None))),
+        (Codec::Base64, b"\n\n", 0, text(0, None)),
+        // Lines that are not cut the same say nothing: by their widths, by
+        // what ends them, and by the last one.
+        (Codec::Base64, b"YWJj\nZG\nVm\n", 0, nothing),
+        (Codec::Base64, b"YWJj\nZGVm\r\nYWJj", 0, nothing),
+        (Codec::Base64, b"YWJj\nZGVmYWJj", 0, nothing),
+        (Codec::Base64, b"\nYWJj", 0, nothing),
+        // The header of zlib has the window, and that of gzip has none.
+        (Codec::Zlib, &data("zlib-9.bin"), 0, window(15)),
+        (Codec::Zlib, b"\x48", 0, window(12)),
+        (Codec::Gzip, &data("gzip-name.bin"), 0, nothing),
+    ];
+    for (codec, bytes, len, expected) in cases {
+        let shown = |recorded: &[Knob]| shown(codec, bytes, &vec![0; len], &nothing, recorded);
+        let said = bytes[..bytes.len().min(20)].escape_ascii();
+        assert_eq!(shown(codec.knobs()), expected, "{said}");
+        // Only of what is recorded.
+        assert_eq!(shown(&[]), nothing, "{said}");
+    }
+    // What is known stays where the bytes show nothing.
+    let known = padded(true, text(8, Some(b"\r")));
+    let uneven = shown(
+        Codec::Base64,
+        b"YWJj\nZG\nVm",
+        b"abcdef",
+        &known,
+        Codec::Base64.knobs(),
+    );
+    assert_eq!(uneven, known);
 }
 
 /// What is known is not looked for, and what is not recorded is not found.

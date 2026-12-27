@@ -11,7 +11,9 @@
 //! - what did not change under it keeps the bytes that it had, at any level;
 //! - at the level exact, what changed is encoded with the settings that the
 //!   description states. Those that it says are recorded with the data are
-//!   found again from the bytes of the file ([`trame_codec::told`]);
+//!   found again from the bytes of the file ([`trame_codec::told`]). When
+//!   none gives these bytes back, what they show is kept, as the width of
+//!   their lines, and the rest is by default ([`trame_codec::shown`]);
 //! - at the level frozen, and for bytes at the level of a tree, what changed
 //!   is encoded with the settings by default.
 //!
@@ -262,10 +264,9 @@ impl Coded {
         if read.is_empty() && old.is_empty() {
             return self.written(new, &self.stated.settings()).map(Some);
         }
-        match self.as_read(read, old) {
-            Some(settings) => self.written(new, &settings).map(Some),
-            None => self.written(new, &self.stated.settings()).map(Some),
-        }
+        let settings = self.as_read(read, old);
+        let settings = settings.unwrap_or_else(|| self.shown(read, old));
+        self.written(new, &settings).map(Some)
     }
 
     /// Whether what changes under the layer is encoded as the file had it:
@@ -282,6 +283,19 @@ impl Coded {
         match self.codec {
             None => (read == old).then_some(stated),
             Some(codec) => trame_codec::told(codec, read, old, &stated, &self.recorded),
+        }
+    }
+
+    /// What the encoder is told when no settings give the bytes of the file
+    /// back: those that are stated, and what the bytes show of the others.
+    fn shown<'s>(&'s self, read: &'s [u8], old: &[u8]) -> Settings<'s> {
+        let stated = self.stated.settings();
+        match self.codec {
+            // Another codec may have written them, when a value chooses it.
+            Some(codec) if !self.is_chosen || self.decodes(read, old) => {
+                trame_codec::shown(codec, read, old, &stated, &self.recorded)
+            }
+            _ => stated,
         }
     }
 
@@ -366,8 +380,8 @@ pub(super) fn bound(parsed: &Parsed, keys: &mut [Option<(usize, Undo)>]) {
 
 /// A layer whose bytes are not those that the file had, beyond what changed
 /// under it: no setting that is stated or that the bytes tell gives them
-/// back, and it was encoded again with the settings that are stated, and by
-/// default for the others.
+/// back, and it was encoded again with the settings that are stated, those
+/// that the bytes show, and by default for the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Recoded {
     /// The field, by its place among those of the run.

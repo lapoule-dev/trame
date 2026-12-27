@@ -16,8 +16,8 @@
 
 use layered::{FILES, at_level, codec, data, recorded, under};
 use trame_cli::{Edit, Engine, Making, Parser, Recoded, Rewritten, given};
-use trame_codec::{Codec, Settings, decode_all, encode, told};
-use trame_core::model::{Level, Library};
+use trame_codec::{Codec, Settings, decode_all, encode, shown, told};
+use trame_core::model::{Knob, Layer, Level, Library, Setting};
 use trame_core::write::{DEEPEST_LAYERS, LAYER_MORE, LAYER_TIMES};
 use trame_testing::command;
 use trame_testing::lowering::library;
@@ -143,8 +143,17 @@ fn at_the_level_exact_a_change_is_encoded_as_the_file_was_or_told() {
             let written = set(&parser, &input, "a.x", "33");
             // The bytes of the layer are those that its encoder writes of
             // what it holds now, with the settings of the file where they
-            // are told and by default where they are not.
-            let packed = encoded(codec, &other, &settings.unwrap_or_default());
+            // are told, and what its bytes show of them where they are not.
+            let shown = || {
+                shown(
+                    codec,
+                    &packed,
+                    &content,
+                    &Settings::default(),
+                    codec.knobs(),
+                )
+            };
+            let packed = encoded(codec, &other, &settings.unwrap_or_else(shown));
             assert_eq!(written.bytes, file(&packed), "{said}");
             match settings {
                 Some(_) => assert_eq!(written.recoded, [], "{said}"),
@@ -159,6 +168,38 @@ fn at_the_level_exact_a_change_is_encoded_as_the_file_was_or_told() {
         }
     }
     assert_eq!(untold, UNTOLD.map(|(of, _)| of));
+}
+
+#[test]
+fn a_change_keeps_what_the_bytes_of_the_file_show_of_its_encoder() {
+    // The lines of the file are those of 76 characters that a command
+    // wrote: only the group that holds the change is another, and the end
+    // of the last line, which no setting says, is no more there.
+    let input = file(&data("base64-76.txt"));
+    let lines = at_level(described("base64"), &recorded);
+    for (engine, parser) in engines(&lines) {
+        let written = set(&parser, &input, "a.x", "33");
+        let under = |file: &[u8]| file[4..file.len() - 1].to_vec();
+        let (was, is) = (under(&input), under(&written.bytes));
+        assert_ne!(is[..4], was[..4], "{engine}");
+        assert_eq!([&is[4..], b"\n"].concat(), was[4..], "{engine}");
+        assert_eq!(written.recoded, the_layer(), "{engine}");
+    }
+    // What another codec wrote shows nothing: a value chooses base64 now.
+    let chosen = library(
+        "{meta: {id: t}, seq: [{id: kind, type: u1}, {id: a, size-eos: true,          -layers: [{switch-on: kind, cases: {0: hex, _: base64}}]}]}",
+    );
+    let width = |_: &Layer| {
+        let (knob, value) = (Knob::LineWidth, None);
+        Level::Exact(vec![Setting { knob, value }])
+    };
+    for (engine, parser) in engines(&at_level(chosen, &width)) {
+        let written = set(&parser, b"\x006162\n6364\n", "kind", "1");
+        assert_eq!(written.bytes, b"\x01YWJjZA==", "{engine}");
+        let both = [Edit::Set("kind", "1"), Edit::Set("a", "616263646566")];
+        let written = parser.edit(b"\x006162\n6364\n", &both).unwrap();
+        assert_eq!(written.bytes, b"\x01YWJjZGVm", "{engine}");
+    }
 }
 
 #[test]

@@ -47,39 +47,31 @@ pub fn most(codec: Codec, len: usize, settings: &Settings<'_>) -> Option<usize> 
     }
 }
 
-/// The settings that give `encoded` again from what it decodes to, when the
-/// encoder is told what `known` says and the settings `recorded` are those
-/// to find. Nothing when none that is tried gives these bytes: they are
-/// then those of another encoder, or of settings that are not tried.
+/// What the bytes of `encoded` show of the settings `recorded` that wrote
+/// them, beside what is `known`: how a text is cut into lines, what ends
+/// one, its padding and its capitals, and the window that the header of zlib
+/// states. A setting that they do not show stays as `known` has it.
 ///
-/// A setting that the bytes do not show, as the padding of a base64 that
-/// needs none, stays as `known` has it.
-pub fn told<'a>(
+/// It is said of bytes that no setting gives back too: they may differ from
+/// those of an encoder in something else, as a line end after the last
+/// line, and still have their lines.
+pub fn shown<'a>(
     codec: Codec,
     encoded: &'a [u8],
     decoded: &[u8],
     known: &Settings<'a>,
     recorded: &[Knob],
-) -> Option<Settings<'a>> {
-    let mut out = Vec::new();
-    let mut gives = |settings: &Settings<'a>| {
-        encode(codec, decoded, settings, &mut out).is_ok() && out == encoded
-    };
+) -> Settings<'a> {
     let has = |knob: Knob| recorded.contains(&knob) && codec.knobs().contains(&knob);
     let mut settings = *known;
-    // A text shows how it was written.
-    let is_break = |byte: &u8| matches!(byte, b'\n' | b'\r');
-    if has(Knob::LineWidth) || has(Knob::LineEnd) {
-        let first = encoded.iter().position(is_break);
-        let end = first.map(|first| {
-            let after = encoded[first..].iter().position(|byte| !is_break(byte));
-            &encoded[first..first + after.unwrap_or(encoded.len() - first)]
-        });
+    if (has(Knob::LineWidth) || has(Knob::LineEnd))
+        && let Some((width, end)) = lines(encoded)
+    {
         if has(Knob::LineWidth) {
-            settings.line_width = Some(first.unwrap_or(0));
+            settings.line_width = Some(width);
         }
-        if let (true, Some(end)) = (has(Knob::LineEnd), end) {
-            settings.line_end = Some(end);
+        if has(Knob::LineEnd) && end.is_some() {
+            settings.line_end = end;
         }
     }
     if has(Knob::Padding) {
@@ -99,6 +91,62 @@ pub fn told<'a>(
             _ => {}
         }
     }
+    // A window of 256 bytes is written as one of 512.
+    if let (Codec::Zlib, true, Some(first)) = (codec, has(Knob::Window), encoded.first())
+        && first & 0xf == 8
+    {
+        settings.window = Some((i32::from(first >> 4) + 8).clamp(8, 15));
+    }
+    settings
+}
+
+fn is_break(byte: &u8) -> bool {
+    matches!(byte, b'\n' | b'\r')
+}
+
+/// How many characters each line of a text has and what ends it, but for the
+/// last one, which may be shorter: 0 and nothing for a text of one line.
+/// Nothing when its lines are not all cut the same. What is after the last
+/// line cuts none.
+fn lines(text: &[u8]) -> Option<(usize, Option<&[u8]>)> {
+    let long = text.iter().rposition(|byte| !is_break(byte));
+    let mut left = &text[..long.map_or(0, |last| last + 1)];
+    let mut first = None;
+    while let Some(width) = left.iter().position(is_break) {
+        let long = left[width..].iter().position(|byte| !is_break(byte))?;
+        let line = (width, &left[width..width + long]);
+        if *first.get_or_insert(line) != line {
+            return None;
+        }
+        left = &left[width + long..];
+    }
+    match first {
+        Some((width, end)) => (left.len() <= width).then_some((width, Some(end))),
+        None => Some((0, None)),
+    }
+}
+
+/// The settings that give `encoded` again from what it decodes to, when the
+/// encoder is told what `known` says and the settings `recorded` are those
+/// to find. Nothing when none that is tried gives these bytes: they are
+/// then those of another encoder, or of settings that are not tried, and
+/// what they show of them is all that can be told ([`shown`]).
+///
+/// A setting that the bytes do not show, as the padding of a base64 that
+/// needs none, stays as `known` has it.
+pub fn told<'a>(
+    codec: Codec,
+    encoded: &'a [u8],
+    decoded: &[u8],
+    known: &Settings<'a>,
+    recorded: &[Knob],
+) -> Option<Settings<'a>> {
+    let mut out = Vec::new();
+    let mut gives = |settings: &Settings<'a>| {
+        encode(codec, decoded, settings, &mut out).is_ok() && out == encoded
+    };
+    let has = |knob: Knob| recorded.contains(&knob) && codec.knobs().contains(&knob);
+    let settings = shown(codec, encoded, decoded, known, recorded);
     let tried = [Knob::Effort, Knob::Strategy, Knob::Memory, Knob::Window];
     if !tried.into_iter().any(has) {
         return gives(&settings).then_some(settings);
@@ -110,10 +158,8 @@ pub fn told<'a>(
         false => vec![known],
     };
     // The header of zlib says the window.
-    let window = match (codec, encoded.first()) {
-        (Codec::Zlib, Some(first)) if first & 0xf == 8 => {
-            vec![(i32::from(first >> 4) + 8).clamp(8, 15)]
-        }
+    let window = match (codec, settings.window) {
+        (Codec::Zlib, Some(window)) => vec![window],
         _ => vec![15, 14, 13, 12, 11, 10, 9],
     };
     let efforts = one(Knob::Effort, known.effort, &[6, 9, 1, 8, 7, 5, 4, 3, 2, 0]);

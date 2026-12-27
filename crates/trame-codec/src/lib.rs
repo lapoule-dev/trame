@@ -54,7 +54,7 @@ mod told;
 mod zstd;
 
 pub use settings::{Knob, Refused, Settings};
-pub use told::{TRIALS, TRIED, most, told};
+pub use told::{TRIALS, TRIED, most, shown, told};
 
 use std::fmt;
 
