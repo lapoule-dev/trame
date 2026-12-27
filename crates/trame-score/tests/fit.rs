@@ -835,3 +835,66 @@ fn a_number_of_no_width_that_is_read_has_no_score() {
         }
     }
 }
+
+/// A structure in bytes of which a terminator or padding tells the end: what
+/// is in it, and what is said of these bytes.
+const CUT: &[(&str, &str)] = &[
+    (
+        "size-eos: true, terminator: 0",
+        "{id: i, type: v, repeat: eos}",
+    ),
+    (
+        "size-eos: true, pad-right: 0",
+        "{id: i, type: v, repeat: eos}",
+    ),
+    (
+        "size-eos: true, terminator: 7, pad-right: 0",
+        "{id: i, type: v, repeat: eos}",
+    ),
+    (
+        "size: _io.size, terminator: 0, include: true",
+        "{id: x, contents: [1], repeat: eos}",
+    ),
+    (
+        "size-eos: true, terminator: 0",
+        "{id: x, contents: [1], repeat: eos}",
+    ),
+    (
+        "size-eos: true, terminator: 0",
+        "{id: x, type: u1, if: _io.size > 0, valid: {eq: _io.size}}, {id: r, size-eos: true}",
+    ),
+    (
+        "size-eos: true, pad-right: 1",
+        "{id: n, type: u1, if: _io.size > 0}, {id: x, size: n, if: _io.size > 0}",
+    ),
+];
+
+fn cut(extent: &str, inside: &str) -> Library {
+    library(&format!(
+        "meta: {{id: t}}
+seq: [{{id: all, type: b, {extent}}}]
+types:
+  b: {{seq: [{inside}]}}
+  v: {{seq: [{{id: x, type: u1, valid: {{min: 1}}}}]}}
+"
+    ))
+}
+
+/// Where a region ends is told by its bytes: nothing in it is counted as if
+/// the decoder knew.
+#[test]
+fn an_end_that_the_bytes_tell_is_not_known_to_what_is_in_it() {
+    for (extent, inside) in CUT {
+        // Every file of one byte. Counted as if the end were known, these
+        // files shared 257 parts of 256.
+        let share = shares(&cut(extent, inside), 256, 1)[0];
+        assert!(
+            share > 0.4 && share <= 1.0 + 1e-9,
+            "{extent} {inside}: {share}"
+        );
+    }
+    // Bytes and text that end so say nothing of their end.
+    let text = library("meta: {id: t}\nseq: [{id: all, size-eos: true, terminator: 0}]\n");
+    let found = scored(&text, &[b"ab\0c".to_vec()]).structure;
+    assert_eq!(found.determined_bits, 0.0);
+}

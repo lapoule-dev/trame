@@ -48,7 +48,8 @@
 //! | `valid`: `expr` | **no score** | |
 //! | `valid` on a structure, on a `switch-on`, on numbers read in a row | **no score** | |
 //! | text (`type: str`) of a size, in any encoding | rule | paid as bytes: no run refuses bytes that are not in the encoding, so it determines nothing |
-//! | a size with a terminator, a size with padding | rule | paid as bytes: where the value ends in its bytes refuses none of them |
+//! | bytes or text of a size with a terminator, or with padding | rule | paid as bytes: where the value ends in its bytes refuses none of them |
+//! | a structure of a size with a terminator, or with padding | rule: what may come next | its bytes say where it ends, and so what is in it: see below |
 //! | a terminator, `strz` | rule: what may come next | see below |
 //! | `repeat` as many as are there | rule: what may come next | see below |
 //! | `process`, layers, joined streams | **no score** | |
@@ -126,6 +127,16 @@
 //!   of the stream, are paid as they are anywhere, and so are the numbers
 //!   and the bits of a field that nothing may give up for another
 //!   ([`crate::next`]).
+//!
+//! A size, or the end of a stream, that is found out by reading is known to
+//! nothing that counts before it is paid. A structure in bytes that a
+//! terminator ends, or of which padding is taken off, has in it as many
+//! elements, `_io.size` and lengths that fit as the bytes that are left to
+//! it allow, and the decoder learns how many these are from the bytes
+//! themselves. The run looks for the end first: it asks for each byte up to
+//! it, any of 256, and what is in the structure is then read from bytes
+//! that are known. What they are refused for is seen at the last byte only,
+//! so such a structure determines little.
 //!
 //! Such a description that also has something that the run byte by byte
 //! lacks (bytes that are decoded, or that an expression makes) has no
@@ -511,8 +522,32 @@ fn plain(path: &str) -> String {
 }
 
 /// Whether an attribute says something that takes what may come next at
-/// each byte.
+/// each byte: how far it goes is then told by the bytes themselves.
 fn asks(attr: &Attr) -> bool {
+    // Whether how many bytes it is read in says something of them. Bytes
+    // and text are what they are, wherever they end.
+    fn counts(what: &What) -> bool {
+        match what {
+            What::Bytes | What::Str { .. } | What::Opaque => false,
+            What::Switch(switch) => switch.cases.iter().any(|(_, one)| counts(one)),
+            What::Magic(_)
+            | What::Number(_)
+            | What::Bits { .. }
+            | What::User { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Text(_) => true,
+        }
+    }
+    let cut = match &attr.extent {
+        None => false,
+        Some(Extent::Terminated(_)) => true,
+        Some(Extent::Sized {
+            terminator,
+            pad_right,
+            ..
+        }) => (terminator.is_some() || pad_right.is_some()) && counts(&attr.what),
+    };
     fn what(one: &What) -> bool {
         match one {
             What::Text(_) => true,
@@ -528,9 +563,7 @@ fn asks(attr: &Attr) -> bool {
             | What::Opaque => false,
         }
     }
-    what(&attr.what)
-        || matches!(attr.extent, Some(Extent::Terminated(_)))
-        || matches!(attr.repeat, Some(Repeat::Many { .. }))
+    what(&attr.what) || cut || matches!(attr.repeat, Some(Repeat::Many { .. }))
 }
 
 impl<'a> Said<'a> {
@@ -687,7 +720,8 @@ impl<'a> Said<'a> {
         match &attr.extent {
             None => {}
             // The size is known, and so is the end of the stream. Where the
-            // value ends in its bytes refuses none of them.
+            // value ends in its bytes refuses none of them, and is found
+            // out by the run where something counts on it.
             Some(Extent::Sized {
                 size: Size::Bytes(_) | Size::ToEnd,
                 terminator: _,

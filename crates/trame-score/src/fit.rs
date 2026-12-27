@@ -9,7 +9,9 @@
 //! knows which they are when it gets to the number, since it knows how
 //! many bytes are left in the stream: the length of the file is paid
 //! first, a structure in bytes of its own has a size that was decoded, and
-//! the decoder is where the reader is.
+//! the decoder is where the reader is. Where the bytes themselves tell the
+//! size, by a terminator or by padding, they are all paid before the number
+//! is read from them ([`crate::next`]), and it is then known.
 //!
 //! # What is counted
 //!
