@@ -351,7 +351,7 @@ pub struct Fit {
 }
 
 /// The least and the greatest value of a whole number of so many bits.
-fn range(bits: u32, signed: bool) -> (i128, i128) {
+pub(crate) fn range(bits: u32, signed: bool) -> (i128, i128) {
     match signed {
         true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
         false => (0, (1i128 << bits) - 1),
@@ -439,6 +439,9 @@ impl Fit {
             return None;
         }
         let (low, high) = match &attr.what {
+            // A model may hold a width that no number has: it is no type
+            // that is read.
+            What::Number(number) if !(1..=8).contains(&number.size()) => return None,
             What::Number(number) => {
                 let kind = match number {
                     Number::Exact(prim) => prim.kind(),
@@ -526,7 +529,7 @@ impl Fit {
     /// The values that fit when `left` bytes follow the number in its
     /// stream, with what may be left after its sequence: two ranges at
     /// most, which do not meet.
-    fn ranges(&self, left: u64, tail: Tail) -> [Option<(i128, i128)>; 2] {
+    pub(crate) fn ranges(&self, left: u64, tail: Tail) -> [Option<(i128, i128)>; 2] {
         let left = i128::from(left);
         let (between, after) = (self.between, self.after);
         let most = left - i128::from(between.least) - i128::from(after.least);

@@ -3,7 +3,8 @@
 //! by record.
 
 use trame_cli::{Engine, Parser};
-use trame_core::model::Library;
+use trame_core::model::{Library, Number, What};
+use trame_core::prim::Kind;
 use trame_score::fit::{Fit, Tail, Takes};
 use trame_score::{
     Files, Leaf, NoScore, Score, free_bits_parser, leaves, score, score_parser, score_where_read,
@@ -815,4 +816,22 @@ types:
     let score = scored(&nested(more), &[b"\x02abcd".to_vec()]);
     let determined = score.structure.determined_bits;
     close(determined, 8.0 - 3f64.log2());
+}
+
+/// A model can hold a number of a width that nothing reads: it has no
+/// score, and no crash either.
+#[test]
+fn a_number_of_no_width_that_is_read_has_no_score() {
+    for bytes in [0, 9, 16, 17, 1 << 40] {
+        let mut described = library(CHAIN);
+        for kind in [Kind::Unsigned, Kind::Signed, Kind::Float] {
+            described.roots[0].types[0].seq[1].what = What::Number(Number::Default { kind, bytes });
+            let file = chain(3, 4);
+            let files = Files {
+                seen: &[&file],
+                held: &[],
+            };
+            score(&described, &files).expect_err("no such number");
+        }
+    }
 }
