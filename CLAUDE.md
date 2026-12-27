@@ -383,11 +383,22 @@ crates/
                 `trame-lab follows`, which values of a file the writer
                 works out again from the rest; for the notebooks of
                 `research/`; it judges nothing
+  trame-score   the first scorer: what a description costs on files, in
+                bits, criterion by criterion; the coders (`code`), the count
+                of a description (`description`), the files of a manifest
+                (`set`); the `trame-score` command; it sums nothing and
+                names no winner
+  trame-search  a first search: descriptions that are possible on the files
+                seen, found from the files alone, best first; the moves
+                (`moves`, `chain`), what a leaf covers in every file
+                (`views`), the descriptions it builds (`shape`), and the
+                `trame-search` command; it knows no format
   xtask         the commands of the repository: `cargo xtask`, checks and
                 the pack of known formats: `cargo xtask formats
                 kaitai/formats formats FILE`, then `TRAME_FORMATS=FILE` for
                 the build of trame-cli that carries it
-corpus/         manifest.tsv: the files of the corpus, which stay out of git
+corpus/         manifest.tsv: the files of the corpus, which stay out of git;
+                jpeg.tsv and jpeg-held.tsv: the sets of the first search
 formats/        descriptions of formats that the gallery does not have, and
                 `inside.tsv`: formats that are another one with more;
                 `relations.tsv`: checksums, lengths and places that

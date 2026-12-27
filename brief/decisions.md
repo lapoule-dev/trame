@@ -85,3 +85,7 @@ gives no other date.
 | A part of trame optimises plans: the search, after the judge, rests on it (2026-12-26) | 5.11 |
 | The order: layers, then the optimiser of plans, then Parquet (2026-12-26) | 11.3 |
 | The commands on the corpus become `trame corpus` (2026-12-26) | 10 |
+| A first scorer with several criteria is worked out, with a first search (2026-12-26) | points 129, 130 |
+| The scorer and the first search are written in Rust, not in Python (2026-12-26) | points 129, 130 |
+| The first search is tried on sets of 1, 20 and 200 JPEG files, the Kaitai descriptions ignored while searching, and its result is shown (2026-12-26) | point 130 |
+| What is shown holds the score of the Kaitai description of JPEG, as the baseline (2026-12-26) | point 130 |
