@@ -388,7 +388,7 @@ fn of(format: &str, family: &str, runs: Vec<Run>) -> Of {
     }
 }
 
-fn document() -> Document {
+pub fn document() -> Document {
     let formats = vec![
         of(
             "b_1_1",
@@ -429,8 +429,14 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
     let told: Vec<(&str, usize, usize)> = (document.means.iter())
         .map(|mean| (mean.family.as_str(), mean.seen, mean.formats))
         .collect();
-    // The families in the order of the formats, each at each count.
-    assert_eq!(told, [("b", 1, 2), ("b", 5, 2), ("a", 1, 1), ("a", 5, 1)]);
+    // The families in the order of the formats, each at each count, then
+    // all the formats together.
+    let families = [("b", 1, 2), ("b", 5, 2), ("a", 1, 1), ("a", 5, 1)];
+    assert_eq!(told[..4], families);
+    assert_eq!(told[4..], [("all", 1, 3), ("all", 5, 3)]);
+    let all = &document.means[4];
+    assert!(close(all.held_read.mean.unwrap(), 1.0 / 3.0) && all.held_read.formats == 3);
+    assert!(close(all.saved_seen.mean.unwrap(), 0.7 / 3.0));
     let both = |mean: f64| Over {
         mean: Some(mean),
         formats: 2,
@@ -709,7 +715,7 @@ fn the_table_says_what_was_found_in_the_files_of_no_format() {
 
 /// A document in which the scorer gave no score of a truth and of a
 /// candidate, and a search failed.
-fn unmeasured() -> Document {
+pub fn unmeasured() -> Document {
     let mut document = document();
     let run = &mut document.formats[0].runs[1];
     run.truth = Measured {
@@ -744,7 +750,7 @@ fn unmeasured() -> Document {
     document.failed = vec![Failed {
         of: "b_2_2".into(),
         seen: 5,
-        why: "no rule: a fourth".into(),
+        why: "the search failed: no rule: a fourth".into(),
     }];
     document.formats[2].runs.pop();
     document.means = means(&document.formats);
@@ -793,9 +799,9 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
         cells_of(&table, "Sort", &keyed, &columns),
         ["-", "-", "none", "no rule: a third"]
     );
-    assert!(table.contains("Searches that gave nothing to measure:"));
+    assert!(table.contains("What gave nothing to measure:"));
     assert!(
-        table.contains("| b_2_2 | 5 | no rule: a fourth |"),
+        table.contains("| b_2_2 | 5 | the search failed: no rule: a fourth |"),
         "{table}"
     );
     // The means are over what has a score: of the family b with 5 files
@@ -1157,7 +1163,7 @@ fn the_best_candidate_is_the_one_that_the_search_names() {
     );
 }
 
-fn asked(seen: &[usize], jobs: usize, only: Option<&str>) -> Asked {
+pub fn asked(seen: &[usize], jobs: usize, only: Option<&str>) -> Asked {
     Asked {
         seen: seen.to_vec(),
         budget: 12,
@@ -1259,7 +1265,11 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     assert!(document.none[0].is_null, "{:?}", document.none[0].outline);
     assert_eq!(document.none[0].false_structure(), None);
     assert_eq!(document.none[3].false_structure(), None);
-    assert_eq!(document.means.len(), 2);
+    // The means of the one family, and of all the formats, which is the
+    // same here.
+    assert_eq!(document.means.len(), 4);
+    assert_eq!(document.means[2].family, run::ALL);
+    assert_eq!(document.means[2].saved_held, document.means[0].saved_held);
     // The same again, with another number of searches at the same time.
     let again = run::run(&scratch.0, battery, &asked(&[1, 5], 1, None)).unwrap();
     assert_eq!(again, document);
@@ -1273,7 +1283,7 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     let many = run::run(&scratch.0, battery, &asked(&[201], 2, Some("plain_1_101")));
     assert!(
         many.unwrap_err()
-            .contains("200 files are seen, and 201 are asked for")
+            .contains("200 files of a format are seen, and 201 are asked for")
     );
     let nothing = Scratch::new();
     let unwritten = run::run(&nothing.0, battery, &asked(&[1], 2, None));
@@ -1289,7 +1299,7 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     let failed = Failed {
         of: "plain_1_101".into(),
         seen: 5,
-        why: "no rule: a thing".into(),
+        why: "the search failed: no rule: a thing".into(),
     };
     assert_eq!(partly.failed, [failed]);
     assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
@@ -1354,7 +1364,7 @@ fn a_run_says_which_formats_have_an_encoded_body_and_judges_them_apart() {
     assert!(document.formats[0].encoded);
     let edges = &document.formats[0].runs[0].boundaries;
     assert!(edges.counts.real > 0 && edges.counts.fields > edges.counts.real);
-    assert_eq!((document.means.len(), document.means[0].formats), (1, 1));
+    assert_eq!((document.means.len(), document.means[0].formats), (2, 1));
     let none = Over {
         mean: None,
         formats: 0,

@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use trame_bench::battery::families::{self, Family};
@@ -290,6 +291,23 @@ pub fn battery(args: &[&str]) -> (String, String, Option<i32>) {
         .args(args)
         .output();
     let ran = ran.unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).to_string();
+    (text(&ran.stdout), text(&ran.stderr), ran.status.code())
+}
+
+/// The same, with what the command reads on its standard input.
+pub fn battery_reading(args: &[&str], input: &str) -> (String, String, Option<i32>) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_battery"));
+    let child = child
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = child.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    let ran = child.wait_with_output().unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).to_string();
     (text(&ran.stdout), text(&ran.stderr), ran.status.code())
 }
