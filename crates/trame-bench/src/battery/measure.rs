@@ -175,7 +175,10 @@ pub struct Reach {
 
 /// The longest that one search runs. It is far past what a search of the
 /// battery takes, so that it changes no result: a search that reaches it
-/// would not end, and says that it was stopped by it.
+/// would not end, and says that it was stopped by it. What such a search
+/// found is not measured: where the clock stops a search depends on the
+/// machine and on what else it does, and a number is given only with the
+/// command, the seed and the budget that make it again.
 pub const TIME_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// The most moves of one candidate that a search verifies: what the search
@@ -193,6 +196,9 @@ pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, String> {
     let one = NonZero::<usize>::MIN;
     trame_score::score_on(library, files, one).map_err(|why| why.to_string())
 }
+
+/// What a search that the clock stopped says stopped it.
+pub const TIME: &str = "time";
 
 /// What a search found on files seen.
 #[derive(Clone, Debug, PartialEq)]
@@ -228,7 +234,7 @@ impl Searched {
             stopped: match found.stopped {
                 Stopped::NothingLeft => "nothing left",
                 Stopped::Budget => "budget",
-                Stopped::Time => "time",
+                Stopped::Time => TIME,
             },
             verified: found.ledger.verified,
             possible: found.ledger.possible,

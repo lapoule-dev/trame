@@ -9,7 +9,7 @@ use trame_bench::battery::families::Family;
 use trame_bench::battery::format::parser;
 use trame_bench::battery::labels::{Inside, Part};
 use trame_bench::battery::measure::{
-    Boundaries, Reach, Searched, TIME_LIMIT, best_of, each, limits, saved, searched, share,
+    Boundaries, Reach, Searched, TIME, TIME_LIMIT, best_of, each, limits, saved, searched, share,
     told_apart,
 };
 use trame_bench::battery::none;
@@ -1324,6 +1324,53 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     ];
     assert_eq!(of, sorts);
     assert_eq!(partly.formats[0].runs, document.formats[0].runs[..1]);
+    // A search that the clock stopped is not measured: what it had found
+    // by then is another thing on another machine. It is listed with what
+    // stopped it, and is in no line and in no mean; the others are
+    // measured.
+    let late = |seen: &[&[u8]], reach: &Reach| {
+        let found = searched(seen, reach)?;
+        Ok(match seen.len() {
+            1 => found,
+            _ => Searched {
+                stopped: TIME,
+                ..found
+            },
+        })
+    };
+    let stopped = run::run_with(&scratch.0, battery, &asked(&[1, 5], 2, None), &late);
+    let stopped = stopped.unwrap();
+    let why = format!(
+        "the search was stopped by the clock after {} seconds",
+        TIME_LIMIT.as_secs()
+    );
+    let told: Vec<(&str, usize, &str)> = (stopped.failed.iter())
+        .map(|one| (one.of.as_str(), one.seen, one.why.as_str()))
+        .collect();
+    let by_clock = [
+        ("plain_1_101", 5, why.as_str()),
+        ("none/uniform", 20, why.as_str()),
+        ("none/keyed", 20, why.as_str()),
+        ("none/packed", 20, why.as_str()),
+        ("control/containers", 20, why.as_str()),
+    ];
+    assert_eq!(told, by_clock);
+    assert_eq!(stopped.formats[0].runs, document.formats[0].runs[..1]);
+    assert!(stopped.none.is_empty());
+    let counts: Vec<usize> = stopped.means.iter().map(|mean| mean.seen).collect();
+    assert_eq!(counts, [1, 1]);
+    let of_one = [document.means[0].clone(), document.means[2].clone()];
+    assert_eq!(stopped.means, of_one);
+    assert_eq!(stopped.failures().len(), 5);
+    let table = stopped.table();
+    assert!(
+        table.contains(&format!("| plain_1_101 | 5 | {why} |")),
+        "{table}"
+    );
+    assert!(!table.contains("| time |"));
+    // No run of the search as it is was stopped by the clock.
+    let by_time = |run: &&Run| run.stopped == TIME;
+    assert_eq!(document.formats[0].runs.iter().filter(by_time).count(), 0);
     // A truth that does not read the files of its format is none: nothing
     // is measured against it, and why it does not read them is told.
     let other = DEVELOPMENT[4].format().unwrap();

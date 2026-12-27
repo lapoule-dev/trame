@@ -24,7 +24,7 @@ use trame_score::set::Set;
 use super::format::{encoded, parser, read, refuses};
 use super::labels::fields;
 use super::measure::{
-    Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
+    Boundaries, Reach, Searched, TIME, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
 };
 use super::none;
 use super::table::Battery;
@@ -170,7 +170,8 @@ impl OfNone {
 }
 
 /// A search that gave nothing to measure, and why: the search or the
-/// scorer under it failed. The other runs are done all the same.
+/// scorer under it failed, or the clock stopped it. The other runs are
+/// done all the same.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failed {
     /// The format, or `none/` and the sort of files of no format, or
@@ -187,6 +188,20 @@ pub const FAILED: &str = "the search failed";
 /// A search that failed, with its words.
 fn failed(why: String) -> String {
     format!("{FAILED}: {why}")
+}
+
+/// What is said first of a search that the clock stopped.
+pub const CLOCK: &str = "the search was stopped by the clock";
+
+/// What a search found, when the clock did not stop it. What one that the
+/// clock stopped had found by then is not the same on another machine, or
+/// on this one another day: it is not measured, and is in no line and in
+/// no mean.
+fn in_time(found: Searched) -> Result<Searched, String> {
+    match found.stopped == TIME {
+        true => Err(format!("{CLOCK} after {} seconds", TIME_LIMIT.as_secs())),
+        false => Ok(found),
+    }
 }
 
 /// A best candidate that gives no parser, with why.
@@ -406,7 +421,9 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
         stopped,
         verified,
         possible,
-    } = search(seen_files, reach).map_err(failed)?;
+    } = search(seen_files, reach)
+        .map_err(failed)
+        .and_then(in_time)?;
     let candidate = parser(&best).map_err(unparsed)?;
     Ok(Run {
         seen,
@@ -437,7 +454,7 @@ fn none_of(
         "{} files are of the sort, and {NONE_SEEN} are seen",
         all.len()
     ))?;
-    let found = search(seen, reach).map_err(failed)?;
+    let found = search(seen, reach).map_err(failed).and_then(in_time)?;
     let candidate = parser(&found.best).map_err(unparsed)?;
     let measured = measured(&found.best, &candidate, seen, held, &[]);
     Ok(OfNone {
@@ -813,7 +830,7 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended. Shares are in a hundred. \"Saved\" is the share of the bits of the null that the data takes less under a description, the same quantity on the files seen and on the held files, which are coded after them: the null saves 0. What the description itself takes is beside it, in bits, and is in neither. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A field is the bytes of one leaf of a description, with two exceptions that hold for the truth and for a candidate alike: the numbers of an array of plain numbers are one field, and so are the bit fields that share bytes; no boundary between the numbers of an array of the truth is asked of a candidate or counted against it. A text format of level 2 is judged on the tokens of its syntax, not on the schema that its files were drawn from. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
+            "Battery `{}`. Each search verifies {} candidates at most, {} of one candidate, and is stopped after {} seconds if it has not ended: what it had found is then not measured, and it is listed with what gave nothing to measure. Shares are in a hundred. \"Saved\" is the share of the bits of the null that the data takes less under a description, the same quantity on the files seen and on the held files, which are coded after them: the null saves 0. What the description itself takes is beside it, in bits, and is in neither. \"Told apart\" is the share of the held files read plus the share of the wrong files refused, less a hundred: 0 for a candidate that reads every file or none, 100 for the truth. The bits saved on the held files, the boundaries and the fields are over all the held files, the same for the candidate and for the truth: a file that the candidate does not read saves nothing, and every boundary of the truth is missed in it. A field is the bytes of one leaf of a description, with two exceptions that hold for the truth and for a candidate alike: the numbers of an array of plain numbers are one field, and so are the bit fields that share bytes; no boundary between the numbers of an array of the truth is asked of a candidate or counted against it. A text format of level 2 is judged on the tokens of its syntax, not on the schema that its files were drawn from. A share of nothing has no value and shows a dash: the precision of a candidate that proposes no boundary. A mean is over all the formats of its line; where some have no value, how many have one is said beside it.\n",
             self.battery, self.budget, self.each, self.time_limit_seconds
         );
         let head = "Seen | Held read | Wrong refused | Told apart | Saved, seen | Saved, held | Described, bits | Truth saved, seen | Truth saved, held | Truth described, bits | Precision | Recall | F1 | Fields exact";
