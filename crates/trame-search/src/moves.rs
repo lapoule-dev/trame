@@ -612,6 +612,12 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
     least.map(draft).into_iter().collect()
 }
 
+/// Whether a leaf is the body of a record: bytes of a size that is worked
+/// out, after a tag in their sequence.
+pub(crate) fn is_body(leaf: &Leaf) -> bool {
+    leaf.tag.is_some() && matches!(leaf.reach, Reach::Worked(_))
+}
+
 /// The bytes of one value more, as a type of their own: the bodies of one
 /// tag value, on the body of a record that has a tag, and the bytes of one
 /// value of the field that the leaf is read by, on a leaf that a move made
@@ -619,7 +625,7 @@ pub(crate) fn number(seen: &Seen) -> Vec<Draft> {
 /// bytes first, [`CASES_AT_ONCE`] at most.
 pub(crate) fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
-    let body = leaf.tag.is_some() && matches!(leaf.reach, Reach::Worked(_));
+    let body = is_body(leaf);
     // The field that the leaf is read by already. The body of a record is
     // read by its tag: so is its first case, and the others when it is.
     let read_by = leaf.context.on.and_then(|on| leaf.context.before.get(on));

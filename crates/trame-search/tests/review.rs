@@ -6,7 +6,8 @@ mod common;
 
 use common::{ONE, Random, holds, proposed, record, slices};
 use trame_core::expr::Expr;
-use trame_core::model::{Attr, Extent, Instance, InstanceBody, Library, Size, Type, What};
+use trame_core::model::{Attr, Extent, Instance, InstanceBody, Library, Number, Size, Type, What};
+use trame_core::prim::Prim;
 use trame_search::moves::{Kind, Proposal, proposals};
 use trame_search::views::{Sums, fields, leaves};
 use trame_search::{Limits, NoLeaves, NoRule, Signed, outline_with, search, start};
@@ -213,4 +214,95 @@ fn a_byte_next_to_a_row_of_bits_is_cut_while_the_row_is_within_its_bound() {
     // The fields of bits after it are of the row as well.
     assert_eq!(cut(&[4, 2, 2], &[4, 2, 2]), (1, 0));
     assert_eq!(cut(&[4, 2, 2], &[2, 2, 2, 2]), (0, 1));
+}
+
+const TO_END: &str =
+    "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, to the end";
+
+#[test]
+fn the_body_of_a_record_is_read_by_its_tag_as_a_case_and_not_as_a_switch() {
+    // Records of three tags: the bodies of one are bytes of two values,
+    // those of the others bytes of any value.
+    let mut random = Random::new(83);
+    let file = |random: &mut Random| {
+        let one = |random: &mut Random| {
+            let tag = [0xa0u8, 0xa1, 0xa2][random.below(3)];
+            let len = 6 + random.below(20);
+            let body = match tag {
+                0xa0 => random.among(&[0, 1], len),
+                _ => random.bytes(len),
+            };
+            record(tag, &body)
+        };
+        (0..5).map(|_| one(random)).collect::<Vec<_>>().concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let chain = the_move_on(&start(), &seen, TO_END).expect("the records");
+    holds(&start(), &chain, &seen);
+    let on_body = proposed(&chain.library, &seen);
+    let of_body = |kind: Kind| {
+        let moves = on_body.moves.iter();
+        let of_kind =
+            moves.filter(|one| one.kind == kind && one.words.starts_with("null::t0/f2: "));
+        of_kind.map(|one| one.words.as_str()).collect::<Vec<&str>>()
+    };
+    // The bodies of each tag apart: `case` says it.
+    let cases = [
+        "null::t0/f2: the bodies of the tag 0xa0 apart",
+        "null::t0/f2: the bodies of the tag 0xa1 apart",
+        "null::t0/f2: the bodies of the tag 0xa2 apart",
+    ];
+    let mut found = of_body(Kind::Case);
+    found.sort_unstable();
+    assert_eq!(found, cases);
+    // `switch` does not say it again by the tag: the description would be
+    // the same. The length is the only other field before the body.
+    let switches = of_body(Kind::Switch);
+    assert_eq!(
+        switches,
+        ["null::t0/f2: read by length, the bytes of 0xc apart"]
+    );
+    // It is not counted as proposed either, and takes the place of no
+    // other field.
+    assert_eq!(on_body.drafted.get(&Kind::Switch), Some(&1));
+    assert_eq!(on_body.reached.switched, 0);
+    // Bytes of a fixed size after a tag are the body of no record: no
+    // case reads them by the tag, and `switch` does.
+    let number = Attr::new(What::Number(Number::Exact(Prim::from_name("u1").unwrap())));
+    let sized = |size: Size| Attr {
+        extent: Some(Extent::Sized {
+            size,
+            terminator: None,
+            pad_right: None,
+        }),
+        ..Attr::new(What::Bytes)
+    };
+    let named = |id: &str, attr: Attr| Attr {
+        id: Some(id.into()),
+        ..attr
+    };
+    let first = Type {
+        id: "null".into(),
+        seq: vec![
+            named("tag", number),
+            named("f1", sized(Size::Bytes(Expr::Int(6)))),
+            named("f2", sized(Size::ToEnd)),
+        ],
+        ..Type::default()
+    };
+    let fixed = Library::alone(first);
+    let file = |random: &mut Random| {
+        let tag = [0xa0u8, 0xa1, 0xa2][random.below(3)];
+        let part = match tag {
+            0xa0 => random.among(&[0, 1], 6),
+            _ => random.bytes(6),
+        };
+        [vec![tag], part, random.bytes(9)].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let by_tag = "null/f1: read by tag, the bytes of 0xa0 apart";
+    let switch = the_move_on(&fixed, &seen, by_tag).expect("a switch");
+    holds(&fixed, &switch, &seen);
+    let moves = proposed(&fixed, &seen).moves;
+    assert!(moves.iter().all(|one| one.kind != Kind::Case));
 }
