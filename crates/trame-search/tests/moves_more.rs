@@ -1,6 +1,7 @@
 //! What is around a leaf, and the moves that depend on it: the size of its
-//! stream as a number, and two fields of bits. For each, files where the
-//! thing is there, and files where it is not.
+//! stream as a number, two fields of bits, and a part sized by a field
+//! before it. For each, files where the thing is there, and files where it
+//! is not.
 
 mod common;
 
@@ -584,6 +585,372 @@ fn a_byte_that_costs_no_less_in_two_is_not_cut() {
     let seen = of_bits(300, &TWO_FIELDS);
     let cut = the_moves(&seen, &["null/f0: its first 3 bytes apart"]);
     assert_eq!(of_kind(&cut.library, &seen, Kind::Bits), [""; 0]);
+}
+
+/// Files of `before` bytes of two values, a number of one byte, a part of
+/// `times` times the number less `less` bytes, of two values, and bytes of
+/// any value. The number is one of `numbers`.
+fn parted(files: usize, before: usize, numbers: &[u8], times: usize, less: usize) -> Vec<Vec<u8>> {
+    let mut random = Random::new(34);
+    let file = |random: &mut Random| {
+        let number = numbers[random.below(numbers.len())];
+        let part = (times * usize::from(number)).saturating_sub(less);
+        let len = 10 + random.below(20);
+        [
+            &random.among(&[0xe0, 0xe1], before)[..],
+            &[number],
+            &random.among(&[0, 1], part),
+            &random.bytes(len),
+        ]
+        .concat()
+    };
+    (0..files).map(|_| file(&mut random)).collect()
+}
+
+#[test]
+fn the_first_bytes_of_a_leaf_are_as_many_as_a_number_before_it_says() {
+    // Four times the number.
+    let seen = parted(60, 0, &[1, 2, 3, 5], 4, 0);
+    let words = "null/f1: its first 4 * f0 bytes apart, f0 being a number, u1";
+    let sized = the_moves(&seen, &[FIRST_ONE, words]);
+    assert_eq!(
+        (sized.kind, sized.claims, sized.files),
+        (Kind::Sized, Some(Kind::Sized), 60)
+    );
+    let lines = "f0: u1, when there is room\nf1: bytes [4 * f0]\nf2: bytes [to the end]\n";
+    assert_eq!(outline(&sized.library), lines);
+    // A file that has fewer bytes than its number says is refused.
+    let held = [&b"\x01abcd"[..], b"\x01abcdef", b"\x02abcdef"].map(<[u8]>::to_vec);
+    assert_eq!(read(&sized.library, &seen, &held), 2);
+    // On the number that the byte was made already, the same.
+    let number = "null/f0: a number, u1";
+    let same = the_moves(
+        &seen,
+        &[FIRST_ONE, number, "null/f1: its first 4 * f0 bytes apart"],
+    );
+    assert_eq!(same.library, sized.library);
+    // The part is a leaf, and what is left is one: moves change them.
+    let moves = proposed(&sized.library, &seen).moves;
+    assert!(moves.iter().any(|one| one.words.starts_with("null/f1: ")));
+    assert!(moves.iter().any(|one| one.words.starts_with("null/f2: ")));
+    // The number counts itself: twice the number, less the bytes from its
+    // start to the leaf.
+    let seen = parted(60, 1, &[2, 3, 4, 6], 2, 1);
+    let second = "null/f1: its first 1 bytes apart";
+    let words = "null/f2: its first 2 * f1 - 1 bytes apart, f1 being a number, u1";
+    let sized = the_moves(&seen, &[FIRST_ONE, second, words]);
+    assert!(outline(&sized.library).contains("f2: bytes [2 * f1 - 1]\n"));
+    // The number counts from the start of its sequence: less the bytes
+    // from there to the leaf.
+    let seen = parted(60, 1, &[2, 3, 4, 6], 2, 2);
+    let words = "null/f2: its first 2 * f1 - 2 bytes apart, f1 being a number, u1";
+    let sized = the_moves(&seen, &[FIRST_ONE, second, words]);
+    assert!(outline(&sized.library).contains("f2: bytes [2 * f1 - 2]\n"));
+    // The number itself, and eight times.
+    let seen = parted(60, 0, &[3, 4, 9], 1, 0);
+    let words = "null/f1: its first f0 bytes apart, f0 being a number, u1";
+    let sized = the_moves(&seen, &[FIRST_ONE, words]);
+    assert!(outline(&sized.library).contains("f1: bytes [f0]\n"));
+    let seen = parted(60, 0, &[1, 2, 3], 8, 0);
+    let words = "null/f1: its first 8 * f0 bytes apart, f0 being a number, u1";
+    the_moves(&seen, &[FIRST_ONE, words]);
+}
+
+#[test]
+fn a_number_that_sizes_nothing_gives_no_part() {
+    let none = |seen: &[Vec<u8>]| {
+        let cut = the_moves(seen, &[FIRST_ONE]);
+        assert_eq!(of_kind(&cut.library, seen, Kind::Sized), [""; 0]);
+    };
+    // A number that says more bytes than the leaf has, in one file.
+    let mut seen = parted(60, 0, &[1, 2, 3, 5], 4, 0);
+    seen[7][0] = 200;
+    none(&seen);
+    // A number that takes one value.
+    none(&parted(60, 0, &[3], 4, 0));
+    // One file.
+    let seen = parted(60, 0, &[1, 2, 3, 5], 4, 0);
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    assert_eq!(of_kind(&cut.library, &seen[..1], Kind::Sized), [""; 0]);
+    // A part that is the whole leaf in every file tells nothing more: the
+    // number says how many bytes follow it, and there are no others.
+    let mut random = Random::new(40);
+    let file = |random: &mut Random| {
+        let number = 3 + random.below(20);
+        [&[number as u8][..], &random.among(&[0, 1], number)].concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..60).map(|_| file(&mut random)).collect();
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    let all_but_one = "null/f1: its first f0 - 1 bytes apart, f0 being a number, u1";
+    assert_eq!(of_kind(&cut.library, &seen, Kind::Sized), [all_but_one]);
+}
+
+#[test]
+fn the_sizes_that_cost_least_are_proposed_and_it_is_told_when_there_are_more() {
+    // Four times the number: so are twice, once, and each less the byte
+    // of the number.
+    let seen = parted(60, 0, &[1, 2, 3, 5], 4, 0);
+    let cut = the_moves(&seen, &[FIRST_ONE]);
+    let all = proposed(&cut.library, &seen);
+    let sized: Vec<&Proposal> = all
+        .moves
+        .iter()
+        .filter(|one| one.kind == Kind::Sized)
+        .collect();
+    assert_eq!((sized.len(), all.reached.sized), (4, 1));
+    let best = "null/f1: its first 4 * f0 bytes apart, f0 being a number, u1";
+    assert_eq!(sized[0].words, best);
+    // A number that is far from the leaf by more bytes in a file than in
+    // another counts no bytes before the leaf: the sizes are so many
+    // times the number, and no others.
+    let mut random = Random::new(41);
+    let file = |random: &mut Random| {
+        let number = 2 + random.below(2);
+        [
+            &[number as u8][..],
+            &random.among(&[0, 1], number),
+            &random.bytes(30),
+        ]
+        .concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..60).map(|_| file(&mut random)).collect();
+    let part = "null/f1: its first f0 bytes apart, f0 being a number, u1";
+    let parted = the_moves(&seen, &[FIRST_ONE, part]);
+    let all = proposed(&parted.library, &seen);
+    let of_rest = |one: &&Proposal| one.kind == Kind::Sized && one.words.starts_with("null/f2: ");
+    let mut sized: Vec<&str> = all
+        .moves
+        .iter()
+        .filter(of_rest)
+        .map(|one| one.words.as_str())
+        .collect();
+    sized.sort_unstable();
+    let times = [
+        "null/f2: its first 2 * f0 bytes apart",
+        "null/f2: its first 4 * f0 bytes apart",
+        "null/f2: its first 8 * f0 bytes apart",
+        "null/f2: its first f0 bytes apart",
+    ];
+    assert_eq!((sized, all.reached.sized), (times.to_vec(), 0));
+}
+
+#[test]
+fn a_size_is_looked_for_in_the_fields_before_a_leaf_as_far_as_the_bound() {
+    // A number, so many bytes of two values, each cut out as a field of
+    // its own, then as many bytes as the number says.
+    let far = |between: usize| {
+        let mut random = Random::new(48);
+        let file = |random: &mut Random| {
+            let number = [1u8, 2, 3][random.below(3)];
+            let len = 10 + random.below(20);
+            [
+                &[number][..],
+                &random.among(&[0xe0, 0xe1], between),
+                &random.among(&[0, 1], usize::from(number)),
+                &random.bytes(len),
+            ]
+            .concat()
+        };
+        let seen: Vec<Vec<u8>> = (0..60).map(|_| file(&mut random)).collect();
+        let mut library = start();
+        for field in 0..=between {
+            let words = format!("null/f{field}: its first 1 bytes apart");
+            let cut = the_move_on(&library, &seen, &words).expect("a cut");
+            library = cut.library;
+        }
+        let all = proposed(&library, &seen);
+        let by_first =
+            |one: &Proposal| one.kind == Kind::Sized && one.words.contains(" f0 bytes apart");
+        (all.moves.iter().any(by_first), all.reached.before)
+    };
+    // Sixteen fields before the leaf: the first is one of them.
+    assert_eq!(far(15), (true, 0));
+    // Seventeen: the nearest sixteen are looked at, and it is told.
+    assert_eq!(far(16), (false, 1));
+}
+
+#[test]
+fn a_part_is_sized_by_a_number_of_two_bytes_of_either_order() {
+    // A number of two bytes, the lowest first, and as many bytes of two
+    // values: read the highest first it says more bytes than there are.
+    let mut random = Random::new(42);
+    let file = |random: &mut Random| {
+        let number = [3u16, 260][random.below(2)];
+        let len = 10 + random.below(20);
+        [
+            &number.to_le_bytes()[..],
+            &random.among(&[0, 1], usize::from(number)),
+            &random.bytes(len),
+        ]
+        .concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let words = "null/f1: its first f0 bytes apart, f0 being a number, u2le";
+    let sized = the_moves(&seen, &[FIRST_TWO, words]);
+    let lines = "f0: u2le, when there is room\nf1: bytes [f0]\nf2: bytes [to the end]\n";
+    assert_eq!(outline(&sized.library), lines);
+    let cut = the_moves(&seen, &[FIRST_TWO]);
+    let all = of_kind(&cut.library, &seen, Kind::Sized);
+    assert!(all.iter().all(|words| words.ends_with("u2le")), "{all:?}");
+}
+
+#[test]
+fn a_size_follows_the_field_that_it_names_and_the_field_keeps_its_place() {
+    // Two bytes of two values, the number, and the part.
+    let seen = parted(60, 2, &[2, 3, 4, 6], 2, 1);
+    let words = [
+        "null/f0: its first 2 bytes apart",
+        "null/f1: its first 1 bytes apart",
+        "null/f2: its first 2 * f1 - 1 bytes apart, f1 being a number, u1",
+    ];
+    let sized = the_moves(&seen, &words);
+    // The number is named by the size: it is not cut in bits.
+    let bits = of_kind(&sized.library, &seen, Kind::Bits);
+    let of_number = |words: &String| words.starts_with("null/f1: ");
+    assert!(!bits.iter().any(of_number), "{bits:?}");
+    // A move that puts a field before the number: the size names the
+    // number where it is now.
+    let cut = the_move_on(&sized.library, &seen, FIRST_ONE).expect("a cut");
+    holds(&sized.library, &cut, &seen);
+    let lines = [
+        "f0: bytes [1], when there is room",
+        "f1: bytes [1], when there is room",
+        "f2: u1, when there is room",
+        "f3: bytes [2 * f2 - 1]",
+        "f4: bytes [to the end]",
+        "",
+    ];
+    assert_eq!(outline(&cut.library), lines.join("\n"));
+}
+
+#[test]
+fn a_number_that_is_given_sizes_a_part_still() {
+    // A number that is the size of the file less four, then as many bytes
+    // as the number less one, of two values, and four bytes of any value.
+    let mut random = Random::new(38);
+    let file = |random: &mut Random| {
+        let number = 3 + random.below(30);
+        [
+            &[number as u8][..],
+            &random.among(&[0, 1], number - 1),
+            &random.bytes(4),
+        ]
+        .concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..60).map(|_| file(&mut random)).collect();
+    let words = [
+        FIRST_ONE,
+        "null/f0: the size of its stream less 4, u1",
+        "null/f1: its first f0 - 1 bytes apart",
+    ];
+    let sized = the_moves(&seen, &words);
+    let lines = [
+        "f0: u1, when there is room, the size of its stream less 4",
+        "f1: bytes [f0 - 1]",
+        "f2: bytes [to the end]",
+        "",
+    ];
+    assert_eq!(outline(&sized.library), lines.join("\n"));
+    // The number that is given is changed by no move.
+    let moves = proposed(&sized.library, &seen).moves;
+    let of_number = |one: &Proposal| one.words.starts_with("null/f0: ");
+    assert!(!moves.iter().any(of_number));
+}
+
+#[test]
+fn a_part_of_the_body_of_a_record_is_sized_by_its_tag() {
+    // Records whose bodies start with twice as many bytes of two values
+    // as their tag says, then bytes of any value.
+    let mut random = Random::new(39);
+    let file = |random: &mut Random| {
+        let one = |random: &mut Random| {
+            let tag = [2u8, 3, 5][random.below(3)];
+            let part = random.among(&[0, 1], 2 * usize::from(tag));
+            let len = 4 + random.below(12);
+            record(tag, &[part, random.bytes(len)].concat())
+        };
+        (0..4).map(|_| one(random)).collect::<Vec<_>>().concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let words = [
+        "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, to the end",
+        "null::t0/f2: its first 2 * tag bytes apart",
+    ];
+    let sized = the_moves(&seen, &words);
+    assert_eq!((sized.claims, sized.files), (Some(Kind::Sized), 40));
+    // What is left is the size of the body less the part.
+    let lines = [
+        "f0: structure, repeated to the end",
+        "  tag: u1",
+        "  length: u2be",
+        "  f2: bytes [2 * tag]",
+        "  f3: bytes [length - 2 - (2 * tag)]",
+        "",
+    ];
+    assert_eq!(outline(&sized.library), lines.join("\n"));
+    // Records whose bodies are bytes of two values and one byte more: the
+    // length counts from the start of the record, three bytes before the
+    // body, and the part is the length less those.
+    let mut random = Random::new(43);
+    let file = |random: &mut Random| {
+        let one = |random: &mut Random| {
+            let len = 5 + random.below(20);
+            let body = [random.among(&[0, 1], len), random.bytes(1)].concat();
+            record([0xa0, 0xa1][random.below(2)], &body)
+        };
+        (0..4).map(|_| one(random)).collect::<Vec<_>>().concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..40).map(|_| file(&mut random)).collect();
+    let chain = the_moves(&seen, &words[..1]);
+    let all_but_one = "null::t0/f2: its first length - 3 bytes apart";
+    assert_eq!(of_kind(&chain.library, &seen, Kind::Sized), [all_but_one]);
+    let sized = the_move_on(&chain.library, &seen, all_but_one).expect("the move");
+    holds(&chain.library, &sized, &seen);
+    let said = outline(&sized.library);
+    assert!(said.contains("  f2: bytes [length - 3]\n"), "{said}");
+    assert!(
+        said.contains("  f3: bytes [length - 2 - (length - 3)]\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_part_is_sized_by_a_field_of_bits() {
+    // A byte of four bits of two values and of four bits that are a
+    // number, three bytes, and a part of four times the number less the
+    // four bytes before it.
+    let mut random = Random::new(35);
+    let file = |random: &mut Random| {
+        let number = 1 + random.below(5);
+        let first = [0x40, 0x60][random.below(2)] | number as u8;
+        let len = 10 + random.below(20);
+        [
+            &[first][..],
+            &random.among(&[0xe0, 0xe1], 3),
+            &random.among(&[0, 1], 4 * number - 4),
+            &random.bytes(len),
+        ]
+        .concat()
+    };
+    let seen: Vec<Vec<u8>> = (0..200).map(|_| file(&mut random)).collect();
+    // The number is less than eight: the coder of numbers gives its three
+    // bits for less than four.
+    let words = [
+        FIRST_ONE,
+        "null/f0: 5 bits and 3 bits",
+        "null/f2: its first 3 bytes apart",
+        "null/f3: its first 4 * f1 - 4 bytes apart",
+    ];
+    let sized = the_moves(&seen, &words);
+    let lines = [
+        "f0: 5 bits, when there is room",
+        "f1: 3 bits",
+        "f2: bytes [3], when there is room",
+        "f3: bytes [4 * f1 - 4]",
+        "f4: bytes [to the end]",
+        "",
+    ];
+    assert_eq!(outline(&sized.library), lines.join("\n"));
 }
 
 #[test]

@@ -21,11 +21,12 @@
 //! | number | a `u1`, a `u2` or a `u4` |
 //! | whole | the number that is the size of its stream, less a constant |
 //! | bits | two fields of bits, on one byte or two, a number or bits |
+//! | sized | its first bytes, as many as a field before it says, and the rest |
 //!
-//! The last two depend on what is around the leaf, the stream that holds
-//! it and the fields of bits next to it: [`crate::more`] says them, and
-//! what each claims. A number or bits that a move made is a leaf still,
-//! for the moves that take one: `whole` and `bits`.
+//! The last three depend on what is around the leaf, the stream that holds
+//! it and the fields read before it in its sequence: [`crate::more`] says
+//! them, and what each claims. A number or bits that a move made is a leaf
+//! still, for the moves that take one: `whole` and `bits`.
 //!
 //! A move claims only what the views show. A chain is proposed only when
 //! the length of its records takes two values at least, all views
@@ -82,7 +83,7 @@ use trame_score::code::Whole;
 use trame_score::description_bits;
 
 use crate::chain::chains;
-use crate::more::{bits, whole, whole_bits};
+use crate::more::{bits, sized, whole, whole_bits};
 use crate::shape::{self, Parts, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
 
@@ -127,6 +128,12 @@ pub struct Reached {
     /// Fields of bits that were not cut again, being in a row of
     /// [`crate::more::MAX_BITS_ROW`].
     pub bits: u64,
+    /// Leaves that more sizes of a first part held for than the
+    /// [`crate::more::SIZED_AT_ONCE`] that were proposed.
+    pub sized: u64,
+    /// Leaves with more fields before them than the
+    /// [`crate::views::MAX_BEFORE`] that a size was looked for in.
+    pub before: u64,
 }
 
 impl Reached {
@@ -136,6 +143,8 @@ impl Reached {
         self.cases += other.cases;
         self.depth += other.depth;
         self.bits += other.bits;
+        self.sized += other.sized;
+        self.before += other.before;
     }
 }
 
@@ -153,6 +162,8 @@ pub enum Kind {
     Whole,
     /// Two fields of bits.
     Bits,
+    /// The first bytes apart, as many as a field before says.
+    Sized,
     /// No move of its own: the kind of the claim of a prefix or of a suffix
     /// that is at an end of the file in every file seen. It is taken as a
     /// rule of the format, and not as a habit of the files seen.
@@ -161,7 +172,7 @@ pub enum Kind {
 
 impl Kind {
     /// The moves.
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Prefix,
         Kind::Suffix,
         Kind::Chain,
@@ -170,6 +181,7 @@ impl Kind {
         Kind::Number,
         Kind::Whole,
         Kind::Bits,
+        Kind::Sized,
     ];
 
     pub fn name(self) -> &'static str {
@@ -182,6 +194,7 @@ impl Kind {
             Kind::Number => "number",
             Kind::Whole => "whole",
             Kind::Bits => "bits",
+            Kind::Sized => "sized",
             Kind::Signature => "signature",
         }
     }
@@ -195,6 +208,13 @@ pub(crate) enum Change {
     Case(u64),
     /// These fields in its place, whatever it is: a number, or bits.
     Fields(Vec<Attr>),
+    /// Its first bytes apart, as many as an expression says. A field of
+    /// plain bytes that the expression names becomes a number: its place
+    /// in the sequence, and the number.
+    Sized {
+        size: Expr,
+        number: Option<(usize, Prim)>,
+    },
 }
 
 /// What an engine proposes for a leaf.
@@ -345,7 +365,7 @@ impl Seen<'_, '_> {
     }
 
     /// What the bytes of the views cost but for these.
-    fn bits_without(&self, counted: &Counts) -> f64 {
+    pub(crate) fn bits_without(&self, counted: &Counts) -> f64 {
         let mut rest = self.all.clone();
         rest.less(counted);
         rest.bits()
@@ -619,6 +639,8 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
                 drafts.extend(case(&seen, reached));
                 drafts.extend(cut(&seen));
                 drafts.extend(number(&seen));
+                drafts.extend(sized(&seen, reached));
+                reached.before += u64::from(leaf.context.more_before);
             }
             drafts.extend(whole(&seen));
             drafts.extend(bits(&seen, reached));
@@ -633,6 +655,7 @@ fn of_leaf(library: &Library, described: f64, leaf: &Leaf, sums: &Sums, part: Pa
             Change::Parts(parts) => shape::put(library, place, parts),
             Change::Case(value) => shape::with_case(library, place, value),
             Change::Fields(fields) => shape::replace(library, place, fields),
+            Change::Sized { size, number } => shape::with_sized(library, place, &size, number),
         };
         let grown = library
             .as_ref()

@@ -111,11 +111,21 @@ fn value(expr: &Expr) -> String {
 
 /// An expression as a search writes it, without the brackets that its
 /// writing for a program puts around every operation.
-fn told(expr: &Expr) -> String {
+pub(crate) fn told(expr: &Expr) -> String {
     match expr {
         Expr::Binary(BinOp::Eq, left, right) => format!("{} == {}", told(left), value(right)),
         Expr::Binary(BinOp::Sub, left, right) if !matches!(**right, Expr::Binary(..)) => {
             format!("{} - {right}", told(left))
+        }
+        // What is left of a size, less a part that is worked out.
+        Expr::Binary(BinOp::Sub, left, right) => {
+            format!("{} - ({})", told(left), told(right))
+        }
+        // So many times a field.
+        Expr::Binary(BinOp::Mul, left, right)
+            if matches!((&**left, &**right), (Expr::Int(_), Expr::Name(_))) =>
+        {
+            format!("{left} * {right}")
         }
         expr => expr.to_string(),
     }
