@@ -19,9 +19,12 @@
 //! numbers put where no size was said among the moves that led to it, the
 //! share of new files that it is expected to read, and its value, which
 //! the search orders by: the bits that it is expected to save on a file
-//! never seen. No byte of a file is printed but those of a constant
-//! that the search found. What is wrong with its arguments goes to standard
-//! error, and it ends with 2.
+//! never seen. A candidate that is kept also says what the views of its
+//! leaves of plain bytes all show in the files seen, which it does not
+//! claim. No byte of a file is printed but those of a constant that the
+//! search found, and those that every view of a leaf starts with, ends
+//! with or is. What is wrong with its arguments goes to standard error,
+//! and it ends with 2.
 
 #![forbid(unsafe_code)]
 

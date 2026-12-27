@@ -57,6 +57,13 @@
 //! share of new files that a candidate is expected to read follows from
 //! its claims ([`predicted_read`]), and its value from that share.
 //!
+//! What every file shows and the description does not claim is **told, not
+//! claimed**. A candidate that is kept says, of each of its leaves of plain
+//! bytes that has two views at least, the bytes that its views all start
+//! with, all end with, or all are ([`Always`]), in its outline and beside
+//! it. This is an observation on the files seen: the description says
+//! nothing of it, so that it refuses no file and costs nothing.
+//!
 //! Nothing is random: the same files give the same tree, on any number of
 //! threads, unless time stops the search.
 //!
@@ -71,6 +78,7 @@
 
 #![forbid(unsafe_code)]
 
+mod always;
 mod chain;
 pub mod moves;
 mod outline;
@@ -87,8 +95,9 @@ use trame_cli::batch;
 use trame_core::model::Library;
 use trame_score::{Files, Impossible, Leaf, Score, Why};
 
+pub use always::Always;
 pub use moves::{Kind, Proposal, Proposed, Reached};
-pub use outline::outline;
+pub use outline::{outline, outline_with};
 pub use shape::{Place, Reach};
 
 /// How far a search goes.
@@ -257,8 +266,14 @@ pub struct Node {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Kept {
     pub id: usize,
-    /// The description in indented lines, for people.
+    /// The description in indented lines, for people, with what the views
+    /// of its leaves of plain bytes all show in the files seen
+    /// ([`outline_with`]).
     pub outline: String,
+    /// What the views of each of its leaves of plain bytes all show in the
+    /// files seen, and that it does not claim: the leaves that show nothing
+    /// are not here.
+    pub always: Vec<Always>,
     /// What it claims, as [`Node::claims`].
     pub claims: Vec<Claim>,
     /// The share of new files that it is expected to read, as
@@ -537,11 +552,14 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
         let span = |leaf: Leaf| (leaf.start, leaf.end, leaf.path, leaf.what, leaf.bits);
         leaves.into_iter().map(span).collect()
     };
-    let keep = |id: &usize| {
+    let mut keep = |id: &usize| {
         let library = &nodes[*id].library;
+        let leaves = views::leaves(library, seen, threads).unwrap_or_default();
+        let always = always::always(&leaves, &mut reached);
         Some(Kept {
             id: *id,
-            outline: outline(library),
+            outline: outline_with(library, &always),
+            always,
             claims: nodes[*id].claims.clone(),
             predicted_read: nodes[*id].predicted_read,
             expected_saving_bits: nodes[*id].expected_saving_bits,
@@ -549,10 +567,11 @@ pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, 
             spans: spans(library),
         })
     };
+    let kept = kept.iter().filter_map(&mut keep).collect();
     Ok(Found {
         stopped,
         null: whole(&start)?,
-        kept: kept.iter().filter_map(keep).collect(),
+        kept,
         front,
         bounds: Bounds {
             budget: limits.budget,
