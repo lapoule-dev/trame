@@ -1,8 +1,83 @@
-//! The formats of the battery: a fixed table of family, level and seed.
+//! The formats of a battery: a table of family, level and seed.
+//!
+//! The battery that a search is worked on is a table written here. The
+//! sealed one is drawn from a seed of its own when it is asked for by name,
+//! and nothing here says what it holds.
 
 use super::families::{self, Family};
 use super::format::Format;
 use super::piece::Bound;
+use super::rng::Rng;
+
+/// A battery of formats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Battery {
+    /// The one that a search is worked on.
+    Development,
+    /// The one that is kept apart, to measure what was not looked at.
+    Sealed,
+}
+
+impl Battery {
+    pub fn name(self) -> &'static str {
+        match self {
+            Battery::Development => "development",
+            Battery::Sealed => "sealed",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Battery> {
+        [Battery::Development, Battery::Sealed]
+            .into_iter()
+            .find(|battery| battery.name() == name)
+    }
+
+    /// The seed that all of a battery is drawn from but its table.
+    pub fn seed(self) -> u64 {
+        match self {
+            Battery::Development => 0x0dec_0de0_0000_0001,
+            Battery::Sealed => 0x5ea1_ed00_0000_0002,
+        }
+    }
+
+    /// Its formats.
+    pub fn entries(self) -> Vec<Entry> {
+        match self {
+            Battery::Development => DEVELOPMENT.to_vec(),
+            Battery::Sealed => sealed(Battery::Sealed.seed()),
+        }
+    }
+}
+
+/// How many formats of the sealed battery are of one family, and how many
+/// mix three.
+pub const SEALED: (usize, usize) = (10, 10);
+
+/// The formats of the sealed battery: some of one family each at a level of
+/// the first two, of families that differ, then some that mix three
+/// families, each with a seed that no format of the development battery
+/// has.
+fn sealed(seed: u64) -> Vec<Entry> {
+    let mut rng = Rng::new(seed);
+    let mut families = Family::ALL.to_vec();
+    rng.shuffle(&mut families);
+    let mut entries = Vec::new();
+    for (index, family) in families.into_iter().take(SEALED.0).enumerate() {
+        let level = 1 + rng.below(2) as u8;
+        let seed = 0x1_0000 + 0x100 * index as u64 + rng.below(0x100);
+        entries.push(entry(family, level, seed));
+    }
+    let mixing: Vec<Family> = Family::ALL
+        .into_iter()
+        .filter(|family| family.mixes() && *family != Family::Plain)
+        .collect();
+    for index in 0..SEALED.1 {
+        let family = *rng.pick(&mixing);
+        let seed = 0x2_0000 + 0x100 * index as u64 + rng.below(0x100);
+        entries.push(entry(family, 3, seed));
+    }
+    entries
+}
 
 /// One line of a battery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

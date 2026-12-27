@@ -11,7 +11,8 @@
 //! - [`labels`]: what is known of each byte of a file;
 //! - [`wrong`]: files that are almost of a format;
 //! - [`none`]: files that are of no format;
-//! - [`table`]: the formats of the battery.
+//! - [`table`]: the formats of the battery;
+//! - [`written`]: a battery written to a directory.
 //!
 //! No format of the battery is an existing one. The two syntaxes of text
 //! that the model knows as descriptions are the truth of the formats of
@@ -27,4 +28,5 @@ pub mod say;
 pub mod table;
 pub mod values;
 pub mod ways;
+pub mod written;
 pub mod wrong;

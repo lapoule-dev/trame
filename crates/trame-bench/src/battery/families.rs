@@ -137,7 +137,7 @@ impl Family {
 
     /// Whether a piece of it can stand among pieces of other families: one
     /// that is a whole file by itself cannot.
-    fn mixes(self) -> bool {
+    pub fn mixes(self) -> bool {
         !matches!(self, Family::Text | Family::Mixed)
     }
 }
