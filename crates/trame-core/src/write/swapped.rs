@@ -122,6 +122,7 @@ impl Came {
         written.chosen.retain_mut(|one| stays(&mut one.field));
         written.unheld.retain_mut(|one| stays(&mut one.field));
         written.not_so.retain_mut(|one| stays(&mut one.field));
+        written.recoded.retain_mut(|one| stays(&mut one.field));
         Ok(())
     }
 
@@ -542,6 +543,7 @@ impl Writer<'_> {
         written.followed.extend(&now.free.fields);
         written.followed.sort_unstable();
         written.followed.dedup();
+        written.recoded = self.recoded((input, parsed), to, &written);
         let mut edited = Edited {
             written,
             unsaid: Vec::new(),

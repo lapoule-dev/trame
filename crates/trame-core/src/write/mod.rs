@@ -82,7 +82,7 @@ pub mod writing;
 pub use given::DEEPEST;
 use given::Given;
 pub use kept::Kept;
-pub use layers::{DEEPEST as DEEPEST_LAYERS, MORE as LAYER_MORE, TIMES as LAYER_TIMES};
+pub use layers::{DEEPEST as DEEPEST_LAYERS, MORE as LAYER_MORE, Recoded, TIMES as LAYER_TIMES};
 use layout::{Patch, Source};
 pub use list::List;
 pub use make::code;
@@ -215,6 +215,9 @@ pub struct Written {
     /// so: no engine looks at them. In a file that changed, they are as they
     /// were or as they were asked to be.
     pub not_so: Vec<NotSo>,
+    /// The layers that are not encoded as the file had them, beyond what
+    /// changed under them: nothing that is known gives its bytes back.
+    pub recoded: Vec<Recoded>,
 }
 
 /// A number that was taken where others would do as well.
@@ -587,6 +590,7 @@ impl Settled {
             chosen: self.chosen,
             unheld: self.unheld,
             not_so: self.not_so,
+            recoded: Vec::new(),
         }
     }
 }
@@ -815,6 +819,7 @@ impl<'a> Writer<'a> {
         let others = self.others((input, parsed), to, &known, &written);
         written.followed.extend(others);
         written.followed.sort_unstable();
+        written.recoded = self.recoded((input, parsed), to, &written);
         Ok(written)
     }
 
@@ -936,6 +941,7 @@ impl<'a> Writer<'a> {
                     bytes,
                     followed: Vec::new(),
                     chosen: Vec::new(),
+                    recoded: Vec::new(),
                 },
                 unsaid: None,
                 dropped: Vec::new(),

@@ -115,6 +115,31 @@ pub struct Rewritten {
     /// The bytes of what came in the file ([`Edit::Add`], [`Edit::Put`]) that
     /// no value says and that were not given: they are zeros.
     pub unsaid: Vec<Unsaid>,
+    /// The layers that are not encoded as the file had them, beyond what
+    /// changed under them: no setting that is known gives its bytes back, and
+    /// they are encoded with those that the description states, and by
+    /// default for the others.
+    pub recoded: Vec<Recoded>,
+}
+
+/// A layer whose bytes are not as the file had them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recoded {
+    /// The path of its field.
+    pub path: String,
+    /// Which of the layers of the field, the outer one first, from 0.
+    pub layer: usize,
+}
+
+impl fmt::Display for Recoded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Recoded { path, layer } = self;
+        let layer = write::Recoded {
+            field: 0,
+            layer: *layer,
+        };
+        write!(f, "{path}, {layer}")
+    }
 }
 
 /// What is done to a file that is written again. The places are those of the
@@ -599,6 +624,12 @@ impl Parser {
             repaired: named(repaired),
             not_so: self.sizes_not_so(&again, &written.not_so),
             unsaid: Vec::new(),
+            recoded: (written.recoded.iter())
+                .map(|one| Recoded {
+                    path: self.path_of(&again, one.field),
+                    layer: one.layer,
+                })
+                .collect(),
             bytes: written.bytes,
             fields: again,
         })

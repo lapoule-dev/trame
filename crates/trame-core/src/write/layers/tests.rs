@@ -96,13 +96,14 @@ fn what_changed_is_encoded_as_its_level_says() {
         ),
         (Level::Exact(vec![recorded(Knob::Effort)]), Some(9), true),
     ];
-    for (level, effort, _) in levels {
+    for (level, effort, is_as_read) in levels {
         let layer = Layer::new(model::Codec::Zlib, level.clone());
         let coded = coded(&layer);
         let settings = effort.map_or(Settings::default(), with);
         let wanted = written(Codec::Zlib, other, &settings);
         let encoded = coded.encode(&read, CONTENT, Some(other));
         assert_eq!(encoded, Ok(Some(wanted)), "{level:?}");
+        assert_eq!(coded.is_as_read(&read, CONTENT), is_as_read, "{level:?}");
     }
 }
 

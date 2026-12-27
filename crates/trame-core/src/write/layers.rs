@@ -15,13 +15,19 @@
 //! - at the level frozen, and for bytes at the level of a tree, what changed
 //!   is encoded with the settings by default.
 //!
+//! When the settings that are used do not give the bytes that the file had
+//! for what it held, all the bytes of the layer are others, and not only
+//! those of what changed: that is told ([`Recoded`]), and never silent.
+//!
 //! A codec that a value chooses is the one that the value says once the
 //! change is made: when the value is another, what was under the other
 //! codec is encoded by this one.
 
+use std::fmt;
+
 use trame_codec::{Codec, Knob, Settings};
 
-use super::{Undo, layout};
+use super::{Undo, Writer, Written, layout};
 use crate::expr::{self, Expr, Value};
 use crate::model::{self, Attr, Coding, Layer, Level};
 use crate::plan::Parsed;
@@ -261,6 +267,13 @@ impl Coded {
         }
     }
 
+    /// Whether what changes under the layer is encoded as the file had it:
+    /// the settings that are used give the bytes of the file back for what
+    /// it held.
+    pub(super) fn is_as_read(&self, read: &[u8], old: &[u8]) -> bool {
+        self.as_read(read, old).is_some()
+    }
+
     /// The settings that give the bytes of the file back for what they
     /// held: those that are stated, with those that the bytes tell.
     fn as_read<'s>(&'s self, read: &'s [u8], old: &[u8]) -> Option<Settings<'s>> {
@@ -341,6 +354,83 @@ pub(super) fn bound(parsed: &Parsed, keys: &mut [Option<(usize, Undo)>]) {
                 is_wrong: false,
             });
         }
+    }
+}
+
+/// A layer whose bytes are not those that the file had, beyond what changed
+/// under it: no setting that is stated or that the bytes tell gives them
+/// back, and it was encoded again with the settings that are stated, and by
+/// default for the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Recoded {
+    /// The field, by its place among those of the run.
+    pub field: usize,
+    /// Which of its layers, the outer one first.
+    pub layer: usize,
+}
+
+impl fmt::Display for Recoded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "layer {}: no setting that is known gives the bytes that the file had",
+            self.layer + 1
+        )
+    }
+}
+
+impl Writer<'_> {
+    /// The layers of a file that was written whose bytes are not as the
+    /// file had them, beyond what changed under them. `to` gives the place
+    /// of a field in the file that was written.
+    pub(super) fn recoded(
+        &self,
+        (input, parsed): (&[u8], &Parsed),
+        to: impl Fn(usize) -> Option<usize>,
+        written: &Written,
+    ) -> Vec<Recoded> {
+        let was = self.keys_of(input, parsed);
+        let is_layer = |key: &Option<(usize, Undo)>| matches!(key, Some((_, Undo::Layer(_))));
+        if !was.iter().any(is_layer) {
+            return Vec::new();
+        }
+        let now = self.keys_of(&written.bytes, &written.fields);
+        // The streams of a field, in the order that they are decoded in.
+        let of = |keys: &[Option<(usize, Undo)>], field: usize| -> Vec<usize> {
+            let is_of = |place: &usize| matches!(&keys[*place], Some((of, _)) if *of == field);
+            (0..keys.len()).filter(is_of).collect()
+        };
+        let mut all = Vec::new();
+        let mut fields: Vec<usize> = was.iter().flatten().map(|(field, _)| *field).collect();
+        fields.sort_unstable();
+        fields.dedup();
+        for field in fields {
+            let Some(new) = to(field) else {
+                continue;
+            };
+            let (old_places, new_places) = (of(&was, field), of(&now, new));
+            if old_places.len() != new_places.len() {
+                continue;
+            }
+            let mut layer = 0;
+            for (old_place, new_place) in old_places.into_iter().zip(new_places) {
+                let Some((_, Undo::Layer(coded))) = &was[old_place] else {
+                    continue;
+                };
+                layer += 1;
+                let old = &parsed.streams[old_place].bytes;
+                if *old == written.fields.streams[new_place].bytes {
+                    continue;
+                }
+                let (from, read) = layout::read_from(parsed, old_place);
+                let read = layout::bytes_of(input, parsed, from).get(read);
+                if read.is_some_and(|read| !coded.is_as_read(read, old)) {
+                    let layer = layer - 1;
+                    all.push(Recoded { field: new, layer });
+                }
+            }
+        }
+        all
     }
 }
 

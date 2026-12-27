@@ -207,7 +207,9 @@ fn changed(parser: &Parser, input: &[u8], edits: &[Edit], holds: &str) -> String
     let unheld = unheld.map(|one| format!(", DOES NOT HOLD: {one}"));
     let not_so = written.not_so.iter();
     let not_so = not_so.map(|one| format!(", NOT SO: {one}"));
-    let unheld: String = unheld.chain(not_so).collect();
+    let recoded = written.recoded.iter();
+    let recoded = recoded.map(|one| format!(", not encoded as it was: {one}"));
+    let unheld: String = unheld.chain(not_so).chain(recoded).collect();
     match parser.data(&written.bytes).unwrap() {
         Some(data) if data.json.contains(holds) => format!("as asked{followed}{unheld}"),
         Some(data) => format!("OTHER VALUES: {}", data.json),
