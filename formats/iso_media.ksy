@@ -3,6 +3,8 @@ meta:
   title: ISO base media file that starts with ftyp
   license: MIT
   endian: be
+  imports:
+    - iso_boxes
 doc-ref: https://mp4ra.org/registered-types/brands
 seq:
   - id: len
@@ -12,6 +14,8 @@ seq:
   - id: body
     type: body
     size: len - 8
+  - id: after
+    type: iso_boxes
 types:
   body:
     seq:

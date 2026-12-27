@@ -3,6 +3,8 @@ meta:
   title: AVIF image
   license: MIT
   endian: be
+  imports:
+    - iso_boxes
 doc-ref: https://aomediacodec.github.io/av1-avif/
 seq:
   - id: len
@@ -12,6 +14,8 @@ seq:
   - id: body
     type: body
     size: len - 8
+  - id: after
+    type: iso_boxes
 types:
   body:
     seq:

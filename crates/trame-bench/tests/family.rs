@@ -464,15 +464,23 @@ fn families_that_are_known_are_found() {
     let Some(tree) = tree() else { return };
     let at = |name: &str| tree.find(name).unwrap_or_else(|| panic!("{name}"));
     let above = |name: &str| tree.above(at(name));
-    // Above a format, a format: its form is all of it.
-    assert!(above("formats/avif").contains(&at("formats/iso_media")));
     assert!(above("json/stac_item").contains(&at("json")));
-    // What RIFF files have in common, that none of them was told.
-    let riff = |entry: &usize| tree.entries[*entry].form.items.first() == Some(&lit(b"RIFF"));
-    let family: Vec<usize> = ["media/avi", "image/webp", "formats/wave"]
-        .map(|name| *above(name).iter().find(|entry| riff(entry)).unwrap())
-        .to_vec();
-    assert_eq!(family, [family[0]; 3]);
+    // What files of one kind have in common, that none of them was told.
+    let family = |names: [&str; 3], start: &[Item]| {
+        let starts = |entry: &usize| tree.entries[*entry].form.items.starts_with(start);
+        let found = names.map(|name| *above(name).iter().find(|entry| starts(entry)).unwrap());
+        assert_eq!(found, [found[0]; 3]);
+    };
+    family(["media/avi", "image/webp", "formats/wave"], &[lit(b"RIFF")]);
+    let len = Item::Num {
+        id: 0,
+        width: Width::Is(4),
+        big: Big::Is(true),
+    };
+    family(
+        ["formats/avif", "formats/heic", "formats/iso_media"],
+        &[len, lit(b"ftyp")],
+    );
     // A form that is more than its format is above no other: plain lines
     // hold only bytes that JSON may, and are no JSON.
     assert!(!above("lines").contains(&at("json")));
