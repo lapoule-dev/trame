@@ -4,7 +4,7 @@
 //! comes what is around it: the stream that holds each view, where its
 //! sequence starts, and what the fields read before it are worth there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::num::NonZero;
 use std::ops::ControlFlow;
@@ -249,6 +249,10 @@ pub struct Leaf<'f> {
     /// ([`determined`]): more than none for a number that says how far
     /// something after it goes.
     pub determined: f64,
+    /// Whether it is bits that some of the files have at one place of their
+    /// bytes, and others at another. It has no views then, and no move looks
+    /// at it: it would be told what one place of the two shows.
+    pub two_places: bool,
     /// In the order of the files, and of the walk in each.
     pub views: Vec<View<'f>>,
 }
@@ -592,6 +596,7 @@ pub fn fields<'f>(
                     ..Context::default()
                 },
                 determined: 0.0,
+                two_places: false,
                 views: Vec::new(),
             },
             before,
@@ -640,18 +645,22 @@ pub fn fields<'f>(
         return Err(why);
     }
     // Bits are a field of the plan for each place that they may take in
-    // their bytes: the leaf is the one that was read. Bits read at two
-    // places are no leaf: no move would see all their views.
-    let read = |path: &String| {
-        let same = |leaf: &&Leaf| leaf.path == *path && !leaf.views.is_empty();
-        leaves.iter().filter(same).count()
-    };
-    let many: Vec<usize> = leaves.iter().map(|leaf| read(&leaf.path)).collect();
-    let mut many = many.into_iter();
-    leaves.retain(|leaf| match many.next() {
-        Some(0) | None => true,
+    // their bytes: the leaf is the one that was read. Of bits read at two
+    // places the first is kept, without its views: a move would not see
+    // them all.
+    let mut read = BTreeMap::<String, usize>::new();
+    for leaf in leaves.iter().filter(|leaf| !leaf.views.is_empty()) {
+        *read.entry(leaf.path.clone()).or_default() += 1;
+    }
+    let mut told = BTreeSet::new();
+    leaves.retain_mut(|leaf| match read.get(&leaf.path) {
+        None => true,
         Some(1) => !leaf.views.is_empty(),
-        Some(_) => false,
+        Some(_) => {
+            leaf.two_places = true;
+            leaf.views.clear();
+            told.insert(leaf.path.clone())
+        }
     });
     Ok(leaves)
 }

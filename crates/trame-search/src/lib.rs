@@ -233,6 +233,10 @@ pub struct Ledger {
     pub not_expanded: u64,
     /// Why they could not, and how many for each reason.
     pub why_not_expanded: BTreeMap<&'static str, u64>,
+    /// The fields of bits of the candidates expanded that no move looked
+    /// at, as some files have them at one place of their bytes and others
+    /// at another ([`views::Leaf::two_places`]).
+    pub bits_at_two_places: u64,
     /// The candidates kept whose leaves could not be found again, by the
     /// reason: nothing is told of what the files seen show of them, and
     /// their spans are empty. None is expected, as a candidate that is
@@ -669,6 +673,8 @@ fn to_expand<'f>(
     )?;
     views::tell(leaves.as_deref_mut().unwrap_or_default(), determined);
     ledger.not_expanded += u64::from(leaves.is_none());
+    let at_two = leaves.iter().flatten().filter(|leaf| leaf.two_places);
+    ledger.bits_at_two_places += at_two.count() as u64;
     Ok(leaves)
 }
 
@@ -1447,6 +1453,31 @@ mod tests {
         let mut counted = BTreeMap::new();
         assert_eq!(super::found(gave_up, &mut counted), Ok(None));
         assert_eq!(counted, BTreeMap::from([("the engine gave up", 1)]));
+    }
+
+    #[test]
+    fn the_bits_that_no_move_looks_at_are_counted_with_the_candidates_expanded() {
+        // Three bits when there is room for two bytes, then five bits: the
+        // five are at one place in a file of one byte, at another in one of
+        // two.
+        let bits = [shape::when_room(shape::bits(3), 2), shape::bits(5)];
+        let mut seq: Vec<_> = bits.into_iter().collect();
+        seq.push(shape::to_end());
+        for (at, attr) in seq.iter_mut().enumerate() {
+            attr.id = Some(format!("f{at}"));
+        }
+        let types = Vec::new();
+        let library = Library::alone(shape::ty("null", shape::Parts { seq, types }));
+        let one = NonZero::new(1).unwrap();
+        let mut ledger = Ledger::default();
+        let mut of = |files: &[&[u8]]| {
+            let known = Determined::new();
+            let leaves = to_expand(&library, &known, files, one, &mut ledger).unwrap();
+            (leaves.expect("leaves").len(), ledger.bits_at_two_places)
+        };
+        assert_eq!(of(&[b"ab", b"cd"]), (3, 0));
+        assert_eq!(of(&[b"a", b"cd"]), (3, 1));
+        assert_eq!(of(&[b"a", b"cd"]), (3, 2));
     }
 
     #[test]

@@ -143,6 +143,7 @@ mod tests {
                 ..Context::default()
             },
             determined: 0.0,
+            two_places: false,
             views: views.collect(),
         };
         let mut reached = Reached::default();

@@ -1294,7 +1294,13 @@ fn bits_that_are_read_at_two_places_of_their_byte_are_no_leaf() {
         .iter()
         .map(|leaf| (leaf.path.as_str(), leaf.views.len()))
         .collect();
-    assert_eq!(views, [("null/f0", 2), ("null/f2", 3)]);
+    assert_eq!(views, [("null/f0", 2), ("null/f1", 0), ("null/f2", 3)]);
+    // They are told, and no move changes them.
+    let at_two = fields.iter().filter(|leaf| leaf.two_places);
+    let at_two: Vec<&str> = at_two.map(|leaf| leaf.path.as_str()).collect();
+    assert_eq!(at_two, ["null/f1"]);
+    let moves = proposed(&library, &files).moves;
+    assert!(!moves.iter().any(|one| one.words.starts_with("null/f1: ")));
     // In files that all have two bytes, they are a leaf.
     let fields = trame_search::views::fields(&library, &slices(&files[1..]), ONE).unwrap();
     let views: Vec<(&str, usize)> = fields
@@ -1302,6 +1308,7 @@ fn bits_that_are_read_at_two_places_of_their_byte_are_no_leaf() {
         .map(|leaf| (leaf.path.as_str(), leaf.views.len()))
         .collect();
     assert_eq!(views, [("null/f0", 2), ("null/f1", 2), ("null/f2", 2)]);
+    assert!(!fields.iter().any(|leaf| leaf.two_places));
 }
 
 #[test]

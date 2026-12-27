@@ -858,6 +858,7 @@ pub(crate) mod testing {
                 ..Context::default()
             },
             determined: 0.0,
+            two_places: false,
             views: [0, 1].map(view).into(),
         }
     }
@@ -893,6 +894,7 @@ mod tests {
             cases: 0,
             context: Context::default(),
             determined: 0.0,
+            two_places: false,
             views: views.iter().map(view).collect(),
         }
     }
