@@ -307,6 +307,41 @@ fn entropy(files: &[Vec<u8>]) -> f64 {
 }
 
 #[test]
+fn a_size_is_even_on_the_scale_of_the_sizes_and_is_drawn_in_whole_numbers() {
+    let mut rng = Rng::new(11);
+    let sizes: Vec<usize> = (0..20_000).map(|_| none::size(&mut rng)).collect();
+    assert!(sizes.iter().all(|size| (16..24 << 10).contains(size)));
+    let within = |least: usize, most: usize| {
+        let inside = |size: &&usize| (least..most).contains(*size);
+        sizes.iter().filter(inside).count()
+    };
+    // Nine in ten are between 100 bytes and 8 KiB, and one in twenty on
+    // each side.
+    assert!((17_600..18_400).contains(&within(100, 8 << 10)));
+    assert!((800..1200).contains(&within(16, 100)));
+    assert!((800..1200).contains(&within(8 << 10, 24 << 10)));
+    // As many between 100 and 200 as between 3200 and 6400: of the six
+    // doublings and a third from 100 to 8192, each has its share.
+    let doublings: Vec<usize> = (0..6).map(|at| within(100 << at, 200 << at)).collect();
+    for count in &doublings {
+        assert!((2600..3100).contains(count), "{doublings:?}");
+    }
+    // A size is any in its step, not the first.
+    let known: BTreeSet<usize> = sizes.iter().copied().collect();
+    assert!(known.len() > 4000, "{} sizes", known.len());
+    // No number that is not whole is in what draws the files: what a
+    // library makes of one is not the same on every machine.
+    let source = include_str!("../../src/battery/none.rs");
+    for word in ["f64", "f32", ".ln()", ".exp()", ".powf(", ".log2()"] {
+        assert!(!source.contains(word), "{word}");
+    }
+    // The same sizes again.
+    let mut rng = Rng::new(11);
+    let again: Vec<usize> = (0..20_000).map(|_| none::size(&mut rng)).collect();
+    assert_eq!(again, sizes);
+}
+
+#[test]
 fn the_files_of_no_format_are_a_thousand_of_three_sorts() {
     let all: Vec<(none::Sort, Vec<Vec<u8>>)> = none::Sort::ALL
         .into_iter()

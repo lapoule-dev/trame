@@ -99,16 +99,27 @@ impl Sort {
 
 /// A size as those of the files of the formats: most between 100 bytes and
 /// 8 KiB, some smaller and some larger.
-fn size(rng: &mut Rng) -> usize {
+///
+/// It is even on the scale of the sizes, not of the bytes: as likely
+/// between 100 and 200 as between 4000 and 8000. Whole numbers only, as
+/// all that a battery is drawn from: the sizes from the least to the most
+/// are cut in steps that each go one part in sixteen further than the one
+/// before, a step is drawn, then a size in it.
+pub fn size(rng: &mut Rng) -> usize {
     let (least, most) = match rng.below(20) {
         0 => (16, 100),
         1 => (8 << 10, 24 << 10),
         _ => (100, 8 << 10),
     };
-    // Even on the scale of the sizes, not of the bytes.
-    let (low, high) = ((least as f64).ln(), (most as f64).ln());
-    let part = rng.below(1 << 20) as f64 / f64::from(1 << 20);
-    (low + (high - low) * part).exp() as usize
+    let mut steps = Vec::new();
+    let mut low: usize = least;
+    while low < most {
+        let high = (low + (low / 16).max(1)).min(most);
+        steps.push((low, high));
+        low = high;
+    }
+    let (low, high) = *rng.pick(&steps);
+    low + rng.below((high - low) as u64) as usize
 }
 
 /// The stream that a key makes: the bytes in an order that the key
