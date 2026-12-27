@@ -2,10 +2,10 @@
 //! what they are given among them.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::straight::Straight;
-use super::{Frame, Of, Sort};
+use super::{Frame, Of, Put, Sort, constant};
 use crate::expr::Expr;
 use crate::hash::Hash;
 use crate::model::hash::Hashes;
@@ -19,7 +19,12 @@ pub struct Types<'a> {
     /// What writes each text straight on, once it is made. Without it, the
     /// printer writes them all.
     made: Option<Mutex<HashMap<Made, Option<Arc<Straight<'a>>>>>>,
+    fields: OnceLock<Arc<Fields>>,
 }
+
+/// The names of the fields of a description, each with what those that are
+/// always the same are.
+pub(in crate::write) type Fields = HashMap<String, Vec<Put>>;
 
 /// What a text is of: its type, with what that is given, the field or none,
 /// whether it is worth something, and whether what it is handed is known.
@@ -51,13 +56,37 @@ impl<'a> Types<'a> {
         let hashes = Hashes::of(&tree);
         let roots = tree.roots().iter().map(|root| (hashes.get(*root), *root));
         let roots = roots.collect();
-        let made = Some(Mutex::default());
-        Types { tree, roots, made }
+        Types {
+            tree,
+            roots,
+            made: Some(Mutex::default()),
+            fields: OnceLock::new(),
+        }
     }
 
     /// The same, whose texts the printer writes alone.
     pub fn printed(self) -> Types<'a> {
         Types { made: None, ..self }
+    }
+
+    /// The fields of the description, looked for when they are first asked
+    /// for.
+    pub(in crate::write) fn fields(&self) -> &Arc<Fields> {
+        self.fields.get_or_init(|| {
+            let mut fields = Fields::new();
+            let seqs = self.tree.nodes().iter().map(|node| &node.ty.seq);
+            let mut left: Vec<&Attr> = seqs.flatten().collect();
+            while let Some(attr) = left.pop() {
+                if let Some(id) = &attr.id {
+                    let is = fields.entry(id.clone()).or_default();
+                    is.extend(constant(attr).map(|constant| constant.put()));
+                }
+                if let What::Text(Text::Choice(all)) = &attr.what {
+                    left.extend(all);
+                }
+            }
+            Arc::new(fields)
+        })
     }
 
     /// What writes a text straight on, made when it is first asked for.

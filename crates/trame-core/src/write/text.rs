@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use super::given::DEEPEST;
 use super::make::join;
-use super::{Put, Refused};
+use super::{Put, Refused, leaf};
 use crate::expr::{EvalError, Expr, Value, eval};
 use crate::model::tree::Tree;
 use crate::model::{Attr, Constant, InstanceBody, Library, Meaning, Repeat, Text, What};
@@ -157,11 +157,72 @@ pub(super) fn text<'a>(
     })
 }
 
+pub(super) use types::Fields;
 pub(super) use worth::{other, printed};
 
 fn refused<T>(path: &str, why: &str) -> Result<T, Refused> {
     let (path, why) = (path.into(), why.into());
     Err(Refused::Given { path, why })
+}
+
+/// What a field is, where the description says it whatever the file is.
+enum Always<'a> {
+    Bytes(&'a [u8]),
+    Worth(&'a Constant),
+}
+
+fn constant(attr: &Attr) -> Option<Always<'_>> {
+    match (&attr.means, &attr.what) {
+        (Some(Meaning::Is(constant)), _) => Some(Always::Worth(constant)),
+        (None, What::Magic(bytes)) => Some(Always::Bytes(bytes)),
+        _ => None,
+    }
+}
+
+impl Always<'_> {
+    fn is(&self, is: &Is) -> bool {
+        match self {
+            Always::Bytes(bytes) => is.text().is_some_and(|is| is[..] == **bytes),
+            Always::Worth(constant) => is.is(constant),
+        }
+    }
+
+    /// The value of the field.
+    fn put(&self) -> Put {
+        let text = |bytes: &[u8]| match std::str::from_utf8(bytes) {
+            Ok(text) => Put::Str(text.into()),
+            Err(_) => Put::Bytes(bytes.into()),
+        };
+        match self {
+            Always::Bytes(bytes) => text(bytes),
+            Always::Worth(constant) => match constant {
+                Constant::Null => Put::Null,
+                Constant::Bool(truth) => Put::Bool(*truth),
+                Constant::Str(is) => Put::Str(is.clone()),
+                Constant::Infinite { negative: false } => Put::Float(f64::INFINITY),
+                Constant::Infinite { negative: true } => Put::Float(f64::NEG_INFINITY),
+                Constant::NotANumber => Put::Float(f64::NAN),
+            },
+        }
+    }
+
+    /// Why it is nothing else.
+    fn always(&self) -> String {
+        let is = match self {
+            Always::Bytes(bytes) => return leaf::always(bytes),
+            Always::Worth(constant) => constant,
+        };
+        let is = match is {
+            Constant::Null => "null",
+            Constant::Bool(true) => "true",
+            Constant::Bool(false) => "false",
+            Constant::Str(text) => return leaf::always(text.as_bytes()),
+            Constant::Infinite { negative: false } => "infinite",
+            Constant::Infinite { negative: true } => "infinite, and negative",
+            Constant::NotANumber => "no number",
+        };
+        format!("it is always {is}")
+    }
 }
 
 /// What is left to write of a value.
@@ -173,6 +234,9 @@ struct Level<'v> {
     done: usize,
     /// For a structure, how many of those of each name.
     each: Rc<[usize]>,
+    /// The place of the name that is being written, and whether it has
+    /// several values.
+    name: Option<(usize, bool)>,
 }
 
 #[derive(Clone)]
@@ -191,20 +255,20 @@ enum Holds<'v> {
     Names(Rc<Named<'v>>),
 }
 
-/// Names, each with its values.
-type Named<'v> = [(&'v str, Vec<Is<'v>>)];
+/// Names, each with what it is worth.
+type Named<'v> = [(&'v str, &'v Put)];
 
-/// The names of a structure, each with its values: those of a list one by
-/// one.
+/// The names of a structure.
 fn names<'v>(is: &Is<'v>) -> Option<Rc<Named<'v>>> {
     let Is::Map(_, items) = is else {
         return None;
     };
-    let all = items.iter().map(|(name, value)| {
-        let values = (0..).map_while(|done| worth::next_of(value, done));
-        (&name[..], values.map(Is::of).collect())
-    });
-    Some(all.collect())
+    Some(
+        items
+            .iter()
+            .map(|(name, value)| (&name[..], value))
+            .collect(),
+    )
 }
 
 impl<'v> Level<'v> {
@@ -217,6 +281,7 @@ impl<'v> Level<'v> {
             holds,
             done: 0,
             each: vec![0; names].into(),
+            name: None,
         }
     }
 
@@ -226,7 +291,7 @@ impl<'v> Level<'v> {
             Holds::One(_) => 1,
             Holds::List(all) | Holds::Map(all) => all.len(),
             Holds::Bytes(all) => all.len(),
-            Holds::Names(all) => all.iter().map(|(_, all)| all.len()).sum(),
+            Holds::Names(all) => all.iter().map(|(_, value)| worth::taken_of(value)).sum(),
         }
     }
 
@@ -431,6 +496,8 @@ fn last_of(one: Option<Taken>, other: Taken) -> Taken {
 }
 
 const TOO_DEEP: &str = "its types nest too deep to be written";
+const NO_WAY: &str = "the description has no way to write it";
+const NOT_GIVEN: &str = "it is not given";
 
 /// The alternative that was the best until now: how good it is, what it
 /// wrote, and what was left then.
@@ -485,9 +552,9 @@ struct Printer<'t, 'a, 'v> {
     /// How many pieces may still be written, and be looked at ahead.
     work: u64,
     looks: u64,
-    /// The furthest that writing went before it could not go on: where, and
-    /// the path of the value.
-    stuck: Option<(usize, String)>,
+    /// The furthest that writing went before it could not go on: where, the
+    /// path of the value, and why.
+    stuck: Option<(usize, String, String)>,
 }
 
 impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
@@ -513,7 +580,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     fn whole(mut self, of: Of<'a>, data: Option<&'v Put>) -> Result<Vec<u8>, Refused> {
         let holds = match (&of, data) {
             (_, None) => Holds::Nothing,
-            (Of::Field(..), Some(data)) => Holds::Names(Rc::new([("", vec![Is::of(data)])])),
+            (Of::Field(..), Some(data)) => Holds::Names(Rc::new([("", data)])),
             (Of::Type(frame), Some(data)) => match self.types.sort(frame.clone()) {
                 Sort::Value => Holds::One(Is::of(data)),
                 Sort::Names => match names(&Is::of(data)) {
@@ -534,7 +601,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                 (Of::Field(frame, attr), None) => self.once(attr, &mut Rc::new(frame.clone())),
                 (Of::Field(frame, attr), Some(data)) => {
                     let mut frame = Rc::new(frame.clone());
-                    self.of_name(attr, 0, Is::of(data), &mut frame)
+                    self.of_name(attr, 0, (data, worth::taken_of(data)), &mut frame)
                 }
             };
             let written = written.and_then(|()| {
@@ -547,13 +614,15 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                 self.back_to(&start);
                 continue;
             }
-            let why = match written {
-                Ok(()) => return Ok(self.out),
-                Err(Fail::Never(why)) => why,
-                Err(_) => "the description has no way to write it",
+            let (path, no) = match self.stuck {
+                Some((_, path, why)) => (path, why),
+                None => (String::new(), NO_WAY.into()),
             };
-            let path = self.stuck.map_or(String::new(), |(_, path)| path);
-            return refused(&path, why);
+            return match written {
+                Ok(()) => Ok(self.out),
+                Err(Fail::Never(why)) => refused(&path, why),
+                Err(_) => refused(&path, &no),
+            };
         }
     }
 
@@ -588,9 +657,15 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     /// It cannot be written: the first time that it is not at so many bytes
     /// is what is told.
     fn no<T>(&mut self) -> Result<T, Fail> {
-        let is_further = |(at, _): &(usize, String)| self.out.len() > *at;
+        self.no_for("", |_| NO_WAY.into())
+    }
+
+    /// The same for what has this name in the value that is written.
+    fn no_for<T>(&mut self, name: &str, why: impl FnOnce(&Self) -> String) -> Result<T, Fail> {
+        let is_further = |(at, ..): &(usize, String, String)| self.out.len() > *at;
         if self.stuck.as_ref().is_none_or(is_further) {
-            self.stuck = Some((self.out.len(), self.path()));
+            let path = join(&self.path(), name);
+            self.stuck = Some((self.out.len(), path, why(self)));
         }
         Err(Fail::No)
     }
@@ -606,6 +681,14 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                     Some(Is::Name(name)) => join(&path, name),
                     _ => path,
                 },
+                Holds::Names(all) => match level.name {
+                    Some((place, true)) => {
+                        let last = level.each[place].saturating_sub(1);
+                        join(&join(&path, all[place].0), &format!("[{last}]"))
+                    }
+                    Some((place, false)) => join(&path, all[place].0),
+                    None => path,
+                },
                 _ => path,
             };
         }
@@ -613,10 +696,23 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     }
 
     fn is_whole(&mut self) -> Done {
-        match self.top().is_whole() {
-            true => Ok(()),
-            false => self.no(),
+        let top = self.top();
+        if top.is_whole() {
+            return Ok(());
         }
+        let Holds::Names(all) = &top.holds else {
+            return self.no();
+        };
+        let all = Rc::clone(all);
+        let mut left = all.iter().zip(&top.each[..]);
+        let left = left.find(|((_, value), done)| worth::taken_of(value) > **done);
+        let name = left.map_or("", |((name, _), _)| name);
+        self.no_for(name, |printer| {
+            match printer.types.fields().contains_key(name) {
+                true => NO_WAY.into(),
+                false => "the description has no such field".into(),
+            }
+        })
     }
 
     /// Writes with other values on top, all of which have to be written.
@@ -895,16 +991,24 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         frame: &mut Rc<Frame<'a>>,
     ) -> Done {
         let place = all.iter().position(|(name, _)| *name == id);
-        let left = |printer: &Self| {
+        let next = |printer: &Self| {
             let place = place?;
-            let is = all[place].1.get(printer.top().each[place])?;
-            Some((place, *is))
+            let done = printer.top().each[place];
+            let next = worth::next_of(all[place].1, done, attr.repeat.is_some())?;
+            Some((place, next))
         };
         let Some(repeat) = &attr.repeat else {
-            let Some((place, is)) = left(self) else {
-                return self.no();
+            // What is always the same is so whether it is given or not.
+            return match (next(self), constant(attr)) {
+                (None | Some((_, (Put::Null, _))), Some(_)) => {
+                    self.with(Holds::Nothing, |printer| printer.once(attr, frame))
+                }
+                (Some((_, (value, _))), Some(constant)) if !constant.is(&Is::of(value)) => {
+                    self.no_for(id, |_| constant.always())
+                }
+                (Some((place, next)), _) => self.of_name(attr, place, next, frame),
+                (None, None) => self.no_for(id, |_| NOT_GIVEN.into()),
             };
-            return self.of_name(attr, place, is, frame);
         };
         let times = match repeat {
             Repeat::Many { min } => Some(*min as usize),
@@ -915,9 +1019,16 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             return Err(Fail::Never("its number of elements is not written yet"));
         };
         let mut count = 0;
-        while let Some((place, is)) = left(self) {
-            self.of_name(attr, place, is, frame)?;
+        while let Some((place, next)) = next(self) {
+            self.of_name(attr, place, next, frame)?;
             count += 1;
+        }
+        // That there are none is taken too.
+        if let Some(place) = place.filter(|_| count == 0) {
+            let top = self.top_mut();
+            let taken = worth::taken_of(all[place].1) - top.each[place];
+            top.done += taken;
+            Rc::make_mut(&mut top.each)[place] += taken;
         }
         if count < min {
             return self.no();
@@ -925,14 +1036,16 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         self.wait(Has::NoMore(attr), &Rc::clone(frame), self.out.len(), false)
     }
 
-    /// Writes one value of a field that has a name.
+    /// Writes one value of a field that has a name, which takes so much of
+    /// what that has.
     fn of_name(
         &mut self,
         attr: &'a Attr,
         place: usize,
-        is: Is<'v>,
+        (value, taken): (&'v Put, usize),
         frame: &mut Rc<Frame<'a>>,
     ) -> Done {
+        let is = Is::of(value);
         let sort = match (&attr.means, &attr.what) {
             (Some(_), _) => Sort::Value,
             (None, What::User { .. } | What::Composite { .. } | What::TypeParam(_)) => {
@@ -948,17 +1061,23 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             Sort::Names => names(&is).map(Holds::Names),
             Sort::Bytes => is.text().map(|bytes| Holds::Bytes(bytes[..].into())),
         };
-        let Some(holds) = holds else {
-            return self.no();
-        };
         let top = self.top_mut();
-        top.done += 1;
-        Rc::make_mut(&mut top.each)[place] += 1;
+        top.done += taken;
+        top.name = Some((place, attr.repeat.is_some()));
+        Rc::make_mut(&mut top.each)[place] += taken;
+        let Some(holds) = holds else {
+            return self.no_for("", |_| match is {
+                Is::Null => NOT_GIVEN.into(),
+                _ => NO_WAY.into(),
+            });
+        };
         let once = |printer: &mut Self| match &attr.means {
             Some(means) => printer.meant(attr, means, frame, Self::once),
             None => printer.once(attr, frame),
         };
-        self.with(holds, once)
+        self.with(holds, once)?;
+        self.top_mut().name = None;
+        Ok(())
     }
 
     /// Writes a piece that is worth something: the next value.

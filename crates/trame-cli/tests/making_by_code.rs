@@ -126,8 +126,31 @@ fn bytes_and_texts_have_their_room() {
         seq: [{id: a, type: str, size: 4, pad-right: 32}, {id: b, size: 3, terminator: 9}] => {a: xy, b: 01} => 78792020010909
         seq: [{id: n, type: u1}, {id: a, size: n, type: strz}] => {n: 4, a: xy} => 0478790000
         => {a: xy} => 03787900 + t/a
+        ## What is always the same, given or not, with a name or without.
+        seq: [{id: m, contents: MZ}, {id: n, type: u1}] => {n: 7} => 4d5a07 + t/m
+        => {m: 4d5a, n: 7} => 4d5a07
+        => {m: 4d5b, n: 7} => m: it is always \"MZ\"
+        seq: [{contents: MZ}, {id: n, type: u1}] => {n: 7} => 4d5a07 + t/_unnamed0
+        => {m: 4d5a, n: 7} => m: the description has no such field
         ",
     );
+}
+
+/// Bytes that are given as such are those that code copies: not another
+/// constant than the one of the description.
+#[test]
+fn a_constant_given_as_bytes_is_held_to_the_description() {
+    let source = "{meta: {id: t}, seq: [{id: m, contents: MZ}, {id: n, type: u1}]}";
+    for engine in [Engine::Reference, Engine::Compiled] {
+        let parser = parser(source, engine);
+        let make = |is: &[u8]| {
+            let bytes = ("m".into(), Put::Bytes(is.into()));
+            let made = parser.make(&Put::Map(vec![bytes, ("n".into(), Put::Int(7))]));
+            made.map(|made| made.bytes).map_err(|why| why.to_string())
+        };
+        assert_eq!(make(b"MZ").unwrap(), b"MZ\x07");
+        assert_eq!(make(b"M[").unwrap_err(), "m: it is always \"MZ\"");
+    }
 }
 
 #[test]
