@@ -683,8 +683,14 @@ pub struct Proposed {
     /// The moves, the one that would gain the most bits in all first: each
     /// is a candidate, not known to be possible. Many would lose bits.
     pub moves: Vec<Proposal>,
-    /// How many moves each engine proposed.
+    /// How many moves each engine proposed: those of [`Proposed::moves`],
+    /// each of which may be verified.
     pub drafted: BTreeMap<Kind, u64>,
+    /// How many changes each engine drafted that the shapes refused: the
+    /// place was not that of a leaf that takes the change. They are no
+    /// moves, and are not counted as proposed. None is expected: an
+    /// engine drafts what the shapes take.
+    pub refused: BTreeMap<Kind, u64>,
     /// How many more each engine would have proposed, that were withheld:
     /// what the views show was not worth the bits that say it
     /// ([`Draft::shown`]).
@@ -757,28 +763,27 @@ fn of_leaf(
                 number,
             } => shape::with_switch(library, place, &on, value, skip, number),
         }?;
-        let grown = library
-            .as_ref()
-            .map(|library| description_bits(library) - described);
+        // The shapes refuse the change: there is nothing to verify.
+        let Some(library) = library else {
+            *proposed.refused.entry(draft.kind).or_default() += 1;
+            continue;
+        };
+        let grown = description_bits(&library) - described;
         // What the views show is not worth saying.
-        if let (Some(shown), Some(grown)) = (draft.shown, grown)
-            && shown <= grown
-        {
+        if draft.shown.is_some_and(|shown| shown <= grown) {
             *proposed.withheld.entry(draft.kind).or_default() += 1;
             continue;
         }
         *proposed.drafted.entry(draft.kind).or_default() += 1;
-        if let (Some(library), Some(grown)) = (library, grown) {
-            proposed.moves.push(Proposal {
-                kind: draft.kind,
-                words: format!("{}: {}", leaf.path, draft.words),
-                estimate: before - draft.after - grown,
-                library,
-                files,
-                claims: draft.claims,
-                signed: draft.signed,
-            });
-        }
+        proposed.moves.push(Proposal {
+            kind: draft.kind,
+            words: format!("{}: {}", leaf.path, draft.words),
+            estimate: before - draft.after - grown,
+            library,
+            files,
+            claims: draft.claims,
+            signed: draft.signed,
+        });
     }
     Ok(proposed)
 }
@@ -820,6 +825,9 @@ pub fn proposals(
             all.moves.extend(of_leaf.moves);
             for (kind, count) in of_leaf.drafted {
                 *all.drafted.entry(kind).or_default() += count;
+            }
+            for (kind, count) in of_leaf.refused {
+                *all.refused.entry(kind).or_default() += count;
             }
             for (kind, count) in of_leaf.withheld {
                 *all.withheld.entry(kind).or_default() += count;
@@ -1051,7 +1059,12 @@ mod tests {
         assert_eq!((proposed.drafted.len(), proposed.reached.depth), (0, 0));
         leaf.place.types.pop();
         let proposed = of_leaf(&library, 0.0, &leaf, &sums, Part::Others).unwrap();
-        assert!(!proposed.drafted.is_empty());
         assert_eq!(proposed.reached.depth, 0);
+        // Its moves are drafted. The description has no such place: the
+        // shapes refuse each, which is counted apart, and none is a move
+        // that is proposed.
+        let refused = BTreeMap::from([(Kind::Case, 1), (Kind::Cut, 5)]);
+        assert_eq!(proposed.refused, refused);
+        assert_eq!((proposed.drafted.len(), proposed.moves.len()), (0, 0));
     }
 }
