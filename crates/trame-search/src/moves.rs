@@ -476,7 +476,9 @@ pub(crate) struct Draft {
     /// what such a number determines against bytes of any value; where most
     /// bytes are worth little, any of them is a size that fits, and nothing
     /// is shown. The gate takes the least of the two
-    /// ([`Proposed::withheld`]).
+    /// ([`Proposed::withheld`]). It stands in for a scorer that would count
+    /// against the bytes as the files have them, and is to go when the
+    /// scorer does.
     pub shown: Option<f64>,
 }
 

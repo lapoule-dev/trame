@@ -8,6 +8,10 @@
 //! leaf, when the views all have as many. It is a claim: a file where the
 //! leaf is shorter than that is refused.
 //!
+//! A size is never less than nothing in a view seen, nor more than 64 bits
+//! hold: neither is proposed. A file never seen whose number says less than
+//! nothing is refused.
+//!
 //! It holds in every view seen, and a relation needs something that
 //! varies: a number that takes one value is the size of nothing. Nothing
 //! here knows a format: the move looks at the fields that the moves before

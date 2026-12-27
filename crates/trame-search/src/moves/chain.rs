@@ -39,7 +39,9 @@
 //! among those that the same number of bytes is worth at every place of the
 //! leaf fits as well. The sum of the `-log2` of these has to be more than
 //! the bits that say the chain too. On bytes of any value the two are the
-//! same but for what the draw gives.
+//! same but for what the draw gives. This stands in for a scorer that would
+//! count against the frequencies of the bytes of the files: until it does,
+//! it is the move that asks.
 
 use std::collections::BTreeMap;
 use std::num::NonZero;

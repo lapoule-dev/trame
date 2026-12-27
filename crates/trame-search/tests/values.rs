@@ -444,6 +444,34 @@ fn a_number_that_is_one_of_some_sizes_a_part_still() {
 }
 
 #[test]
+fn a_size_is_never_less_than_nothing() {
+    // A number of one byte that counts itself and two bytes more, and a
+    // part of as many bytes as it says without them. It is worth 3 at least
+    // where the part is sized by all three.
+    let part = |least: usize| {
+        let file = |at: usize, random: &mut Random| {
+            let number = least + at % 6;
+            let body = random.among(&[0, 1], number.saturating_sub(3));
+            [&[number as u8, 0xe0 + (at % 2) as u8, 0xe2][..], &body].concat()
+        };
+        let seen = files(60, file);
+        let library = layout(&[Is::Number("u1"), Bytes(2)]);
+        let moves = proposed(&library, &seen).moves;
+        let words = "null/f2: its first f0 - 3 bytes apart";
+        let sized = moves.into_iter().find(|one| one.words == words);
+        sized.map(|one| (library, one, seen))
+    };
+    let (library, sized, seen) = part(3).expect("the part");
+    holds(&library, &sized, &seen);
+    // A file never seen where the number says less than nothing.
+    let held = [&b"\x03\xe0\xe2abc"[..], b"\x02\xe0\xe2abc"].map(<[u8]>::to_vec);
+    assert_eq!(read(&library, &seen, &held), 2);
+    assert_eq!(read(&sized.library, &seen, &held), 1);
+    // Were it so in a file seen, it is no size.
+    assert!(part(2).is_none());
+}
+
+#[test]
 fn a_search_says_what_the_values_of_the_fields_show() {
     // Records of a tag that is one of three, in files that start with a
     // number that is always the same: the search makes the claims, and
