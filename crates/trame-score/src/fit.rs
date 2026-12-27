@@ -320,6 +320,15 @@ fn range(bits: u32, signed: bool) -> (i128, i128) {
     }
 }
 
+/// What the word that a run keeps of a whole number is worth: a number with
+/// a sign has it on every bit that is above its own.
+pub(crate) fn value_of(word: u64, signed: bool) -> i128 {
+    match signed {
+        true => i128::from(word as i64),
+        false => i128::from(word),
+    }
+}
+
 /// `value / by`, rounded down and rounded up: `by` is above nothing.
 fn floor(value: i128, by: i128) -> i128 {
     value.div_euclid(by)
@@ -521,11 +530,7 @@ impl Fit {
     /// counted: it is so in every file that a run reads, or what is counted
     /// is no code.
     pub(crate) fn has(&self, word: u64, left: u64, tail: Tail) -> bool {
-        // A number with a sign has it on every bit that is above its own.
-        let value = match self.low < 0 {
-            true => i128::from(word as i64),
-            false => i128::from(word),
-        };
+        let value = value_of(word, self.low < 0);
         let mut ranges = self.ranges(left, tail).into_iter().flatten();
         ranges.any(|(first, last)| (first..=last).contains(&value))
     }

@@ -7,7 +7,7 @@ use trame_cli::{Engine, Parser};
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Constant, Library, Meaning, Repeat, Text, Type, Valid, What, known};
 use trame_core::plan::ByteSet;
-use trame_score::{Files, Score, free_bits_parser, score};
+use trame_score::{Files, NoScore, Score, Why, free_bits_parser, score};
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::inputs::words;
 use trame_testing::lowering::library;
@@ -424,11 +424,18 @@ fn drawn_text(c: &mut Choices) -> Library {
 }
 
 /// A text drawn at random, and the files of few letters that it reads: none
-/// when it has no parser.
+/// when it has no parser, or one that gives up on a file, as on a text that
+/// holds itself before it reads a byte.
 fn read(library: &Library, files: &[(Vec<u8>, f64)]) -> Option<Vec<Option<f64>>> {
     let parser = Parser::new(library, Engine::Reference).ok()?;
     let files: Vec<&[u8]> = files.iter().map(|(file, _)| file.as_slice()).collect();
-    Some(free_bits_parser(&parser, &files).expect("a rule for everything"))
+    match free_bits_parser(&parser, &files) {
+        Err(NoScore::Impossible(why)) => {
+            assert!(matches!(why.why, Why::GaveUp(_)), "{why}");
+            None
+        }
+        free => Some(free.expect("a rule for everything")),
+    }
 }
 
 #[test]

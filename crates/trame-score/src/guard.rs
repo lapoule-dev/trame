@@ -322,7 +322,8 @@ impl<'p> Counting<'p> {
         }
         let read = self.reader.asked(file, parsed).expect("a run");
         let mut counts = Counts::new(self.fields);
-        self.coding.file(file, &read, &mut counts);
+        let coded = self.coding.file(file, &read, &mut counts);
+        coded.expect("values that are counted");
         Some(counts.free_bits)
     }
 
