@@ -292,8 +292,7 @@ impl Made {
     fn found(&self, parsed: &Parsed, bytes: &[u8], left: &mut Left) -> Result<Found, Unwritten> {
         let parser = &self.parser;
         let known = parser.computed();
-        // The library as the fields of the plan were read from it.
-        let computed = known.map(|known| (parser.shown.library(), known));
+        let computed = known.map(|known| (&*parser.library, known));
         let most = left.steps.saturating_mul(STEPS_IN_ONE);
         let mut steps = most;
         let found = found(computed, &parser.lowered, parsed, bytes, &mut steps);

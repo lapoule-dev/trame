@@ -21,10 +21,13 @@ use std::sync::Arc;
 use super::beside::{Original, gaps, gathered};
 use super::given::{DEEPEST, Given, Together};
 use super::text::{self, Frame, Of, Types};
-use super::{Dropped, Gap, Left, List, Put, Refused, Rest, Run, Undo, Unsaid, Writer, leaf};
+use super::{
+    Dropped, Gap, Left, List, Put, Refused, Rest, Run, UNDER_A_SYNTAX, Undo, Unsaid, Writer, leaf,
+};
 use crate::computed::{At, FIRST, Known, Slot, Source, Values, most_work};
 use crate::expr::{Expr, Value};
 use crate::hash::Hash;
+use crate::lower::trees::is_of_a_text;
 use crate::lower::{Lowered, Reading, ender_width};
 use crate::model::tree::Tree;
 use crate::model::{
@@ -486,11 +489,11 @@ fn once_here(
 
 impl<'m, 'a> Maker<'m, 'a> {
     fn new(
-        writer: &'m Writer<'a>,
+        writer: &'m Writer<'m>,
         data: &'m Put,
         with: With<'m>,
         more: &'m mut Rooms,
-    ) -> Result<Maker<'m, 'a>, Refused> {
+    ) -> Result<Maker<'m, 'm>, Refused> {
         let given = Given::new(data).ok_or(Refused::Given {
             path: String::new(),
             why: format!("values nest deeper than {DEEPEST}"),
@@ -502,15 +505,15 @@ impl<'m, 'a> Maker<'m, 'a> {
         let from = with.from;
         let original =
             from.map(|(input, parsed)| Original::new(writer.lowered, input, parsed, &given));
-        let unread = &writer.lowered.unread;
+        let (unread, library) = (&writer.lowered.unread, writer.library());
         Ok(Maker {
             writer,
             run: None,
-            values: Values::new(writer.library, known, given, unread, steps),
-            fields: writer.kept.fields(writer.library, writer.lowered),
-            uses: writer.kept.uses(writer.library, writer.lowered),
+            values: Values::new(library, known, given, unread, steps),
+            fields: writer.kept.fields(library, writer.lowered),
+            uses: writer.kept.uses(library, writer.lowered),
             used: RefCell::default(),
-            texts: (writer.kept.has_text(writer.library)).then(|| Types::new(writer.library)),
+            texts: (writer.kept.has_text(library)).then(|| Types::new(library)),
             are_text: HashMap::new(),
             windows: Windows::default(),
             nodes: Vec::new(),
@@ -1525,6 +1528,9 @@ impl<'m, 'a> Maker<'m, 'a> {
         };
         if let Err(why) = is_opened {
             return self.no(holder, slot, format!("its type is not known: {why}"));
+        }
+        if matches!(what, What::User { .. }) && is_of_a_text(self.values.type_at(at).1) {
+            return self.no(holder, slot, UNDER_A_SYNTAX);
         }
         let text = self.text(slot, (at, value), what, holder)?;
         let text = text.map(|text| self.spelled(value, text.into(), true));

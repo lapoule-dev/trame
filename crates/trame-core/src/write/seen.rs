@@ -186,13 +186,13 @@ impl Writer<'_> {
         let spans = Spans::new(self.lowered, parsed, input, Arc::clone(&self.known));
         let steps = most_work(input.len(), parsed.spans.len());
         let known = Arc::clone(&self.known);
-        Values::new(self.library, known, spans, &self.lowered.unread, steps)
+        Values::new(self.library(), known, spans, &self.lowered.unread, steps)
     }
 
     /// Looks at a file for this, and for no more than there is.
     pub(super) fn seen<'v>(&'v self, file: (&'v [u8], &'v Parsed), what: Looked) -> Seen<'v> {
         let values = self.values(file.0, file.1);
-        let has_relations = self.library.has_relations();
+        let has_relations = self.library().has_relations();
         let mut looked = what;
         if file.1.streams.is_empty() {
             looked = looked.but(Looked::KEYS);

@@ -156,7 +156,7 @@ impl Writer<'_> {
     /// How many of the relations that the description states hold in a file,
     /// and those that do not.
     pub fn relations(&self, input: &[u8], parsed: &Parsed) -> (usize, Vec<Unheld>) {
-        if !self.library.has_relations() {
+        if !self.library().has_relations() {
             return (0, Vec::new());
         }
         let (held, unheld) = self.seen((input, parsed), Looked::RELATED).not_held();
@@ -194,7 +194,7 @@ impl Writer<'_> {
         let stays = &was.stays;
         // Without a change every relation is what it was.
         let is_same = edits.is_empty() && !was.is_other && matches!(stays, Stays::Before(_));
-        if is_same || !self.library.has_relations() {
+        if is_same || !self.library().has_relations() {
             return Ok(None);
         }
         let (values, all) = (&seen.values, seen.related());

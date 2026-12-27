@@ -70,6 +70,7 @@ mod stood_there;
 mod streams_asked;
 mod streams_handed;
 mod struct_values;
+mod syntax_commands;
 mod syntax_layers;
 mod taken_in_turn;
 mod terminators;

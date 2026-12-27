@@ -9,6 +9,7 @@ use std::sync::Arc;
 use trame_core::contents::Shown;
 use trame_core::json::with_computed;
 use trame_core::lower::{Lowered, Missing};
+use trame_core::model::Library;
 use trame_core::plan::{self, Error, Functions, Parsed, most_steps};
 use trame_jit::Program;
 use trame_testing::lowering::{library, lowered};
@@ -16,6 +17,7 @@ use trame_testing::lowering::{library, lowered};
 /// A description as a plan and as compiled code, with what tells a run
 /// what its fields are.
 struct Both {
+    library: Arc<Library>,
     lowered: Arc<Lowered>,
     shown: Arc<Shown>,
     functions: Functions,
@@ -27,10 +29,15 @@ impl Both {
         let lowered = Arc::new(lowered(source));
         assert_eq!(lowered.unread, [""; 0], "{source}");
         let library = Arc::new(library(source));
-        let shown = Arc::new(Shown::new(library, Arc::clone(&lowered), Vec::new()));
+        let shown = Arc::new(Shown::new(
+            Arc::clone(&library),
+            Arc::clone(&lowered),
+            Vec::new(),
+        ));
         let functions = Functions::new().telling(Arc::clone(&shown) as Arc<dyn plan::Trees>);
         let program = Program::compile(&lowered.plan).unwrap();
         Both {
+            library,
             lowered,
             shown,
             program: program.with_functions(functions.clone()),
@@ -70,7 +77,7 @@ impl Both {
 
     /// The data of what was found, with what the description computes.
     fn data(&self, parsed: &Parsed, input: &[u8]) -> String {
-        let described = (self.shown.library(), self.shown.known().unwrap());
+        let described = (&*self.library, self.shown.known().unwrap());
         let written = with_computed(described, &self.lowered, parsed, input).unwrap();
         written.json
     }

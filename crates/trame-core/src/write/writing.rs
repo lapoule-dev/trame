@@ -24,7 +24,7 @@ use crate::computed::{Member, Table, name_of};
 use crate::encoding::Encoding;
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
-use crate::lower::{Lowered, Reading, Sizes, bytes_for};
+use crate::lower::{Lowered, Reading, Sizes, bytes_for, trees};
 use crate::model::tree::Tree;
 use crate::model::{
     Attr, Endian, Enum, Extent, InstanceBody, Library, Number, Process, Repeat, Size, Terminator,
@@ -344,6 +344,10 @@ const WHOLE: Ends = Ends::After(0);
 
 impl Writing {
     pub fn of(library: &Library, lowered: &Lowered) -> Writing {
+        // The types that `make` gives the values of are those of what the
+        // fields are read from.
+        let read = trees::spoken(library);
+        let library = read.as_ref().unwrap_or(library);
         let tree = Tree::with_opaque(library);
         let count = tree.nodes().len();
         let tables = (0..count).map(|ty| {
