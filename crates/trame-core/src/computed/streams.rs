@@ -934,18 +934,42 @@ pub(super) fn is_undecoded(reading: &Reading) -> bool {
     is_number(reading) || matches!(reading, Reading::Text { .. })
 }
 
+/// How the bytes of a field are decoded before something is read of them
+/// ([`Attr::is_decoded`], [`Attr::is_layered`]), and by how many decoders: a
+/// `process` and each layer.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Decoding {
+    pub is_decoded: bool,
+    is_layered: bool,
+    decoders: usize,
+}
+
+impl Decoding {
+    pub(super) fn of(attr: &Attr) -> Decoding {
+        Decoding {
+            is_decoded: attr.is_decoded(),
+            is_layered: attr.is_layered(),
+            decoders: usize::from(attr.process.is_some()) + attr.layers.len(),
+        }
+    }
+}
+
 /// The addresses that a field takes, in the stream it is read from.
 pub(super) fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<Range<u64>> {
+    taken(spans, at, Decoding::of(attr))
+}
+
+/// The same, by how the field is decoded.
+pub(super) fn taken(spans: &Spans, at: At, decoding: Decoding) -> Option<Range<u64>> {
     let undecoded = (spans.field(at)).is_some_and(|field| is_undecoded(&field.reading));
     // A layer decodes these too.
-    if !attr.is_decoded() || undecoded && !attr.is_layered() {
+    if !decoding.is_decoded || undecoded && !decoding.is_layered {
         return Some(spans.range(at));
     }
     let mut range = spans.decoded_from(at)?;
     // Each of what decodes it, but the last, gave a stream that the next one
     // read.
-    let decoders = usize::from(attr.process.is_some()) + attr.layers.len();
-    for _ in 1..decoders {
+    for _ in 1..decoding.decoders {
         let read = stream_at(spans.recorded().streams, range.start)?;
         range = read.read.clone();
     }
