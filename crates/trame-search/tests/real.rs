@@ -84,10 +84,12 @@ fn what_real_files_all_start_with_is_found_as_their_signature() {
     };
     let found = search(&seen, &[], &limits).unwrap();
     let best = &found.nodes[found.kept[0].id];
-    // A search takes first the moves that gain most, and a constant of a
-    // few bytes gains little: the best candidate does not say it so soon.
-    // It is among the moves that the search proposes on that candidate:
-    // one prefix that is a signature, which the twenty files show.
+    // A search takes first the moves whose candidate is estimated to be
+    // worth most. From the start, where nothing is saved yet, a constant
+    // of a few bytes is worth the few bits that it gains: with two
+    // candidates verified, the best does not say it. It is among the
+    // moves that the search proposes on that candidate: one prefix that
+    // is a signature, which the twenty files show.
     let none = |claim: &trame_search::Claim| claim.kind != Kind::Signature;
     assert!(best.claims.iter().all(none), "{:?}", best.claims);
     let leaves = leaves(&best.library, &seen, threads).unwrap();
