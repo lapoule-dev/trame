@@ -261,8 +261,9 @@ pub(crate) struct Draft {
     pub signed: Signed,
     /// For a move that is proposed only when what the views show is worth
     /// more than saying it: the surprise of what they show, in bits. The
-    /// move is dropped, and is not counted as proposed, unless this is more
-    /// than the bits that the description grows by.
+    /// move is withheld, and is not counted as proposed, unless this is
+    /// more than the bits that the description grows by
+    /// ([`Proposed::withheld`]).
     pub shown: Option<f64>,
 }
 
@@ -684,6 +685,10 @@ pub struct Proposed {
     pub moves: Vec<Proposal>,
     /// How many moves each engine proposed.
     pub drafted: BTreeMap<Kind, u64>,
+    /// How many more each engine would have proposed, that were withheld:
+    /// what the views show was not worth the bits that say it
+    /// ([`Draft::shown`]).
+    pub withheld: BTreeMap<Kind, u64>,
     pub reached: Reached,
 }
 
@@ -759,6 +764,7 @@ fn of_leaf(
         if let (Some(shown), Some(grown)) = (draft.shown, grown)
             && shown <= grown
         {
+            *proposed.withheld.entry(draft.kind).or_default() += 1;
             continue;
         }
         *proposed.drafted.entry(draft.kind).or_default() += 1;
@@ -814,6 +820,9 @@ pub fn proposals(
             all.moves.extend(of_leaf.moves);
             for (kind, count) in of_leaf.drafted {
                 *all.drafted.entry(kind).or_default() += count;
+            }
+            for (kind, count) in of_leaf.withheld {
+                *all.withheld.entry(kind).or_default() += count;
             }
             all.reached.add(&of_leaf.reached);
             ControlFlow::Continue(())

@@ -361,3 +361,43 @@ fn it_is_told_when_more_values_hold_bytes_than_are_tried() {
     assert_eq!(bounds["cases_at_once"].as_u64(), Some(16));
     assert!(bounds["reached"]["values"].as_u64() >= Some(1), "{bounds}");
 }
+
+#[test]
+fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
+    // Twelve files show too little for the records up to a last tag to
+    // be worth saying: the shape is withheld, and that is counted.
+    let few = trailed(2, 12);
+    let on_few = proposed(&start(), &few);
+    assert!(on_few.moves.iter().all(|one| one.words != UNTIL));
+    let withheld = on_few.withheld.get(&Kind::Chain).copied().unwrap_or(0);
+    assert!(withheld >= 1, "{:?}", on_few.withheld);
+    // It is not counted as proposed: what is proposed is a move.
+    let chains = on_few.moves.iter().filter(|one| one.kind == Kind::Chain);
+    let drafted = on_few.drafted.get(&Kind::Chain).copied().unwrap_or(0);
+    assert_eq!(chains.count() as u64, drafted);
+    // Forty-eight files show enough: the same shape is proposed.
+    let many = trailed(1, 48);
+    let on_many = proposed(&start(), &many);
+    assert!(on_many.moves.iter().any(|one| one.words == UNTIL));
+    // No other move is withheld so.
+    let others = |kind: &&Kind| **kind != Kind::Chain;
+    assert_eq!(on_few.withheld.keys().filter(others).count(), 0);
+    assert_eq!(on_many.withheld.keys().filter(others).count(), 0);
+    // A search tells it in its ledger, by move and in all.
+    let limits = Limits {
+        budget: 8,
+        threads: ONE,
+        ..Limits::default()
+    };
+    let found = search(&slices(&few), &[], &limits).unwrap();
+    let of_chain = found.ledger.by_move["chain"].withheld;
+    assert!(of_chain >= withheld, "{:?}", found.ledger);
+    let by_move: u64 = found.ledger.by_move.values().map(|one| one.withheld).sum();
+    assert_eq!((found.ledger.withheld, by_move), (of_chain, of_chain));
+    let ledger = serde_json::json!(found.ledger);
+    assert_eq!(ledger["withheld"].as_u64(), Some(of_chain));
+    assert_eq!(
+        ledger["by_move"]["chain"]["withheld"].as_u64(),
+        Some(of_chain)
+    );
+}
