@@ -7,17 +7,17 @@ use std::process::{Command, Stdio};
 
 use trame_bench::battery::families::Family;
 use trame_bench::battery::format::parser;
-use trame_bench::battery::labels::Part;
+use trame_bench::battery::labels::{Inside, Part};
 use trame_bench::battery::measure::{
     Boundaries, Reach, Searched, TIME_LIMIT, best_of, each, limits, saved, searched, share,
     told_apart,
 };
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
-    self, Against, Asked, Document, Failed, Measured, Of, OfNone, Over, Run, mean, means,
+    self, Against, Asked, Document, Failed, Measured, Of, OfNone, Over, Run, bodies, mean, means,
 };
 use trame_bench::battery::say::{constant, named, num, to_end, ty};
-use trame_bench::battery::table::{Battery, DEVELOPMENT};
+use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
 use trame_bench::battery::written;
 use trame_cli::Parser;
 use trame_core::model::{Attr, Library, What};
@@ -34,6 +34,7 @@ fn fields(ends: &[usize]) -> Vec<Part> {
             start,
             end: *end,
             leaf: Some(leaf),
+            inside: Inside::Whole,
         });
         start = *end;
     }
@@ -181,6 +182,54 @@ fn boundaries_that_are_all_elsewhere_are_all_wrong() {
 }
 
 #[test]
+fn no_boundary_is_judged_inside_an_encoded_body() {
+    // Two bytes, a length of two, a body of sixteen under a layer, and
+    // two bytes after it.
+    let mut truth = fields(&[2, 4, 20, 22]);
+    truth[2].inside = Inside::Encoded;
+    assert!(truth[2].unjudged(5) && truth[2].unjudged(19));
+    assert!(!truth[2].unjudged(4) && !truth[2].unjudged(20));
+    assert!(!truth[1].unjudged(3));
+    let all = Boundaries {
+        proposed: 3,
+        real: 3,
+        common: 3,
+        fields: 4,
+        exact: 4,
+    };
+    let counted = |candidate: &[usize]| {
+        let mut counts = Boundaries::default();
+        counts.add(&truth, &fields(candidate));
+        counts
+    };
+    assert_eq!(counted(&[2, 4, 20, 22]), all);
+    // A candidate that cuts the body is not wrong there, and has the body
+    // whole: what it says of the inside is not judged, well or badly.
+    assert_eq!(counted(&[2, 4, 8, 12, 20, 22]), all);
+    // The ends of the body are judged as any other: one that reads the
+    // body with what follows it misses a boundary and two fields.
+    let to_the_end = Boundaries {
+        proposed: 2,
+        common: 2,
+        exact: 2,
+        ..all
+    };
+    assert_eq!(counted(&[2, 4, 22]), to_the_end);
+    // And a cut in a field that is not encoded is wrong as before.
+    let cut = Boundaries {
+        proposed: 4,
+        exact: 3,
+        ..all
+    };
+    assert_eq!(counted(&[1, 2, 4, 9, 20, 22]), cut);
+    // Under a truth with no encoded body, the same cuts are all counted.
+    let plain = fields(&[2, 4, 20, 22]);
+    let mut counts = Boundaries::default();
+    counts.add(&plain, &fields(&[2, 4, 8, 12, 20, 22]));
+    assert_eq!((counts.proposed, counts.exact), (5, 3));
+}
+
+#[test]
 fn boundaries_are_counted_over_files_and_not_averaged_file_by_file() {
     let mut counts = Boundaries::default();
     // Nothing was counted: a share of nothing has no value.
@@ -281,6 +330,7 @@ fn of(format: &str, family: &str, runs: Vec<Run>) -> Of {
         level: 1,
         held: 100,
         wrong: 40,
+        encoded: false,
         runs,
     }
 }
@@ -311,6 +361,7 @@ fn document() -> Document {
         time_limit_seconds: 1800,
         seen: vec![1, 5],
         means: means(&formats),
+        encoded: Vec::new(),
         formats,
         none: Vec::new(),
         failed: Vec::new(),
@@ -394,6 +445,68 @@ fn the_means_are_by_family_and_by_count_of_files_seen() {
     assert_eq!(mean.wrong_refused, two(0.25));
     assert_eq!(mean.told_apart, two(-0.25));
     assert_eq!(mean.held_read.formats, 3);
+}
+
+#[test]
+fn the_boundaries_of_a_format_with_an_encoded_body_are_apart_from_the_means() {
+    let mut formats = vec![
+        of("c_1_1", "c", vec![a_run(1, 100, 0.2, 0.2)]),
+        of("c_2_2", "c", vec![a_run(1, 100, 0.2, 1.0)]),
+        of("d_1_1", "d", vec![a_run(1, 100, 0.2, 0.8)]),
+    ];
+    assert_eq!(bodies(&formats), []);
+    formats[1].encoded = true;
+    formats[2].encoded = true;
+    let over = |mean: Option<f64>, formats: usize| Over { mean, formats };
+    let means = means(&formats);
+    // The mean of the family is of the one format whose boundaries are
+    // all judged, and says so; its other means are over both.
+    assert_eq!((means[0].family.as_str(), means[0].formats), ("c", 2));
+    assert_eq!(means[0].f1, over(Some(0.2), 1));
+    assert_eq!(means[0].exact, over(Some(0.1), 1));
+    assert_eq!(means[0].saved_seen.formats, 2);
+    assert_eq!(means[1].f1, over(None, 0));
+    // Those of the two formats with an encoded body are apart.
+    let apart = bodies(&formats);
+    assert_eq!(apart.len(), 1);
+    assert_eq!((apart[0].seen, apart[0].formats), (1, 2));
+    assert!(close(apart[0].f1.mean.unwrap(), 0.9) && apart[0].f1.formats == 2);
+    assert!(close(apart[0].exact.mean.unwrap(), 0.45));
+    let document = Document {
+        means,
+        encoded: apart,
+        formats,
+        ..document()
+    };
+    let text = serde_json::to_string(&document).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    let table = document.table();
+    // The table names them, says why, and gives their boundaries apart.
+    assert!(table.contains("Formats with an encoded body: c_2_2, d_1_1."));
+    assert!(table.contains("in no mean above"), "{table}");
+    let body = |format: &str| cell_of(&table, "Format", &[format, "1"], "Encoded body");
+    assert_eq!(
+        (body("c_1_1"), body("c_2_2")),
+        (String::new(), "yes".into())
+    );
+    let mean = ["c", "2", "1"];
+    let edges = ["F1", "Fields exact", "Saved, seen"];
+    assert_eq!(
+        cells_of(&table, "Family", &mean, &edges),
+        ["20.0 (1 of 2)", "10.0 (1 of 2)", "20.0"]
+    );
+    assert_eq!(
+        cell_of(&table, "Family", &["d", "1", "1"], "F1"),
+        "- (0 of 1)"
+    );
+    assert_eq!(
+        cells_of(&table, "Seen", &["1", "2"], &["F1", "Fields exact"]),
+        ["90.0", "45.0"]
+    );
+    // A document without such a format says nothing of it.
+    let plain = self::document();
+    assert!(!plain.table().contains("encoded body:"));
+    assert!(!serde_json::to_string(&plain).unwrap().contains("encoded"));
 }
 
 #[test]
@@ -1016,6 +1129,60 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
         let why = "the truth does not read a file of its format: file 0: ";
         assert!(one.why.starts_with(why), "{}", one.why);
     }
+}
+
+#[tag(slow)]
+#[test]
+fn a_run_says_which_formats_have_an_encoded_body_and_judges_them_apart() {
+    let scratch = Scratch::new();
+    let battery = Battery::Development;
+    let of = |family: Family| {
+        let one = |entry: &&Entry| entry.family == family && entry.level == 1;
+        *DEVELOPMENT.iter().find(one).unwrap()
+    };
+    let entries = [of(Family::Processed), of(Family::Sized)];
+    let threads = NonZero::new(2).unwrap();
+    written::write_entries(&scratch.0, battery, &entries, None, threads).unwrap();
+    let asked = Asked {
+        only: Some(entries[0].name()),
+        ..asked(&[5], 2, None)
+    };
+    let document = run::run(&scratch.0, battery, &asked).unwrap();
+    // The format under a process has an encoded body: its boundaries are
+    // in no mean of its family, and are given apart.
+    assert!(document.formats[0].encoded);
+    let edges = &document.formats[0].runs[0].boundaries;
+    assert!(edges.counts.real > 0 && edges.counts.fields > edges.counts.real);
+    assert_eq!((document.means.len(), document.means[0].formats), (1, 1));
+    let none = Over {
+        mean: None,
+        formats: 0,
+    };
+    assert_eq!(
+        (document.means[0].f1, document.means[0].exact),
+        (none, none)
+    );
+    assert_eq!(document.means[0].held_read.formats, 1);
+    assert_eq!(document.encoded.len(), 1);
+    let apart = &document.encoded[0];
+    assert_eq!((apart.seen, apart.formats), (5, 1));
+    assert_eq!(
+        (apart.recall.mean, apart.exact.mean),
+        (edges.recall, edges.exact)
+    );
+    assert!(
+        document
+            .table()
+            .contains("Formats with an encoded body: processed_1_")
+    );
+    // A format with none says nothing of it.
+    let asked = Asked {
+        only: Some(entries[1].name()),
+        ..asked
+    };
+    let plain = run::run(&scratch.0, battery, &asked).unwrap();
+    assert!(!plain.formats[0].encoded && plain.encoded.is_empty());
+    assert_eq!(plain.means[0].f1.formats, 1);
 }
 
 #[tag(slow)]

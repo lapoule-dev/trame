@@ -46,7 +46,7 @@ fn differing(one: &[u8], other: &[u8]) -> Vec<usize> {
 
 /// The role and the kind of the leaf that a byte of a file is of.
 fn about(format: &Format, file: &Made, at: usize) -> (Role, Kind) {
-    let labels = format.labels(file.bytes.len(), &file.leaves);
+    let labels = format.labels(&file.bytes, &file.leaves);
     let label = labels
         .iter()
         .find(|label| label.start <= at && at < label.end);

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use trame_cli::{Engine, Parser, batch};
 use trame_core::hash::Hash;
 use trame_core::model::{Attr, InstanceBody, Library, Type, What};
+use trame_core::plan::Stream;
 use trame_core::write::Put;
 use trame_score::Leaf;
 
@@ -217,6 +218,57 @@ pub fn refuses(parser: &Parser, file: &[u8]) -> bool {
             .map_or(true, |unheld| !unheld.is_empty()),
         _ => true,
     }
+}
+
+/// Bytes of a file that a description reads through a decoding: the body
+/// of a field under a `process` or under a layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coded {
+    pub start: usize,
+    pub end: usize,
+    /// The path of the field, as the scorer tells it; empty when the run
+    /// read no field where the decoded stream starts.
+    pub field: String,
+}
+
+/// The encoded bodies of a file under a description: each run of bytes of
+/// the file that the run decoded a stream from, in their order. What is
+/// decoded from a stream, as under a second layer, is not in the file and
+/// is not here. None in a file that the description does not read.
+pub fn encoded(parser: &Parser, file: &[u8]) -> Vec<Coded> {
+    let Ok(Some(parsed)) = parser.fields(file) else {
+        return Vec::new();
+    };
+    let len = file.len() as u64;
+    let names = &parser.lowered().plan.fields;
+    // A stream that was made is decoded from no byte, as one of an empty
+    // body is: neither is a run of bytes of the file.
+    let decoded = |stream: &&Stream| stream.read.start < stream.read.end;
+    // The field of a body is the first that is read where the stream that
+    // was decoded from it starts, or under a second layer where the stream
+    // decoded from that one starts.
+    let field = |stream: &Stream| {
+        let mut at = stream.start;
+        for _ in 0..=parsed.streams.len() {
+            if let Some(span) = parsed.spans.iter().find(|span| span.start == at) {
+                return names.get(span.field as usize).cloned();
+            }
+            let under = |next: &&Stream| decoded(next) && next.read.start == at;
+            at = parsed.streams.iter().find(under)?.start;
+        }
+        None
+    };
+    let in_file = |stream: &&Stream| decoded(stream) && stream.read.end <= len;
+    let mut all: Vec<Coded> = (parsed.streams.iter().filter(in_file))
+        .map(|stream| Coded {
+            start: stream.read.start as usize,
+            end: stream.read.end as usize,
+            field: field(stream).unwrap_or_default(),
+        })
+        .collect();
+    all.sort_by_key(|coded| (coded.start, coded.end));
+    all.dedup_by_key(|coded| (coded.start, coded.end));
+    all
 }
 
 /// A parser that the reference engine runs, or why the description gives

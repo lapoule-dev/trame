@@ -15,6 +15,8 @@
 //!   that the candidate has, and a field of the truth is found exactly when
 //!   the candidate has a field of the same two ends ([`Boundaries`]). They
 //!   are counted over all the files together, not averaged file by file.
+//!   Inside the body of a field under a `process` or a layer, which is
+//!   one field of the truth, no boundary is judged.
 //!   A share of nothing has no value ([`share`]): the precision of a
 //!   candidate that proposes no boundary, the recall where the truth has
 //!   none, the share of no wrong file.
@@ -78,19 +80,31 @@ fn starts(parts: &[Part]) -> BTreeSet<usize> {
 
 impl Boundaries {
     /// Counts one file: its fields under the truth, and under the
-    /// candidate.
+    /// candidate, which has none in a file that it does not read. A
+    /// boundary of the candidate that the truth does not judge
+    /// ([`Part::unjudged`]) is as if the candidate did not have it: it is
+    /// not counted, and the fields on its two sides are one.
     pub fn add(&mut self, truth: &[Part], candidate: &[Part]) {
-        let (real, proposed) = (starts(truth), starts(candidate));
+        let judged = |at: &usize| !truth.iter().any(|part| part.unjudged(*at));
+        let real = starts(truth);
+        let proposed: BTreeSet<usize> = starts(candidate).into_iter().filter(judged).collect();
         self.proposed += proposed.len() as u64;
         self.real += real.len() as u64;
         self.common += real.intersection(&proposed).count() as u64;
-        let ends = |part: &Part| (part.start, part.end);
-        let found: BTreeSet<(usize, usize)> = candidate.iter().map(ends).collect();
+        // A field of the truth is found when the candidate has both its
+        // ends, the ends of the file among them, and nothing between.
+        let (first, last) = (candidate.first(), candidate.last());
+        let ends = |at: usize| {
+            let of_file = first.is_some_and(|part| part.start == at)
+                || last.is_some_and(|part| part.end == at);
+            of_file || proposed.contains(&at)
+        };
+        let found = |part: &&Part| {
+            let between = (part.start + 1).min(part.end)..part.end;
+            ends(part.start) && ends(part.end) && proposed.range(between).next().is_none()
+        };
         self.fields += truth.len() as u64;
-        self.exact += truth
-            .iter()
-            .filter(|part| found.contains(&ends(part)))
-            .count() as u64;
+        self.exact += truth.iter().filter(found).count() as u64;
     }
 
     /// The share of the boundaries of the candidate that are real: none

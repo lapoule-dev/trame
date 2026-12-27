@@ -5,10 +5,12 @@ use std::collections::BTreeSet;
 use std::num::NonZero;
 
 use trame_bench::battery::families::{self, Family};
-use trame_bench::battery::format::{Format, HELD, Made, NEVER_RARE, SEEN};
-use trame_bench::battery::labels::{Kind, Label, Part, parts, plain_path, written};
+use trame_bench::battery::format::{Coded, Format, HELD, Made, NEVER_RARE, SEEN, encoded, parser};
+use trame_bench::battery::labels::{Inside, Kind, Label, Part, parts, plain_path, written};
 use trame_bench::battery::piece::Role;
+use trame_bench::battery::say::{constant, expr, named, sized, ty};
 use trame_bench::battery::table::DEVELOPMENT;
+use trame_core::model::{Library, Process, What};
 use trame_score::Leaf;
 use trame_testing::tag;
 
@@ -23,7 +25,12 @@ fn leaf(start: u64, end: u64, path: &str, what: &str) -> Leaf {
 }
 
 fn part(start: usize, end: usize, leaf: Option<usize>) -> Part {
-    Part { start, end, leaf }
+    Part {
+        start,
+        end,
+        leaf,
+        inside: Inside::Whole,
+    }
 }
 
 #[test]
@@ -31,7 +38,7 @@ fn a_byte_is_of_the_first_leaf_that_covers_it() {
     // Leaves one after the other.
     let leaves = [leaf(0, 2, "a", "u2le"), leaf(2, 5, "b", "bytes")];
     assert_eq!(
-        parts(5, &leaves),
+        parts(5, &leaves, &[]),
         [part(0, 2, Some(0)), part(2, 5, Some(1))]
     );
     // Two leaves of the same bytes, as bit fields are: the first has them.
@@ -41,14 +48,14 @@ fn a_byte_is_of_the_first_leaf_that_covers_it() {
         leaf(1, 2, "c", "u1"),
     ];
     assert_eq!(
-        parts(2, &leaves),
+        parts(2, &leaves, &[]),
         [part(0, 1, Some(0)), part(1, 2, Some(2))]
     );
     // Bytes read at a position, then again in sequence with others around
     // them: the later leaf has only what the first left, in two parts.
     let leaves = [leaf(2, 4, "body", "bytes"), leaf(1, 6, "heap", "bytes")];
     assert_eq!(
-        parts(6, &leaves),
+        parts(6, &leaves, &[]),
         [
             part(0, 1, None),
             part(1, 2, Some(1)),
@@ -63,17 +70,77 @@ fn a_byte_is_of_the_first_leaf_that_covers_it() {
         leaf(1, 2, "a", "u1"),
     ];
     assert_eq!(
-        parts(2, &leaves),
+        parts(2, &leaves, &[]),
         [part(0, 1, Some(0)), part(1, 2, Some(2))]
     );
     // A leaf that ends after the file is cut at its end, and no leaf at all
     // is one part of bytes that nothing reads.
     assert_eq!(
-        parts(2, &[leaf(1, 9, "a", "bytes")])[1],
+        parts(2, &[leaf(1, 9, "a", "bytes")], &[])[1],
         part(1, 2, Some(0))
     );
-    assert_eq!(parts(3, &[]), [part(0, 3, None)]);
-    assert_eq!(parts(0, &[]), []);
+    assert_eq!(parts(3, &[], &[]), [part(0, 3, None)]);
+    assert_eq!(parts(0, &[], &[]), []);
+}
+
+#[test]
+fn an_encoded_body_is_one_part_whatever_reads_it() {
+    let body = |start: usize, end: usize| Coded {
+        start,
+        end,
+        field: "root/body".into(),
+    };
+    let encoded = |start: usize, end: usize| Part {
+        inside: Inside::Encoded,
+        ..part(start, end, None)
+    };
+    // A length, a body under a layer that no leaf pays, and a number.
+    let leaves = [leaf(0, 2, "len", "u2le"), leaf(8, 9, "n", "u1")];
+    assert_eq!(
+        parts(9, &leaves, &[body(2, 8)]),
+        [part(0, 2, Some(0)), encoded(2, 8), part(8, 9, Some(1))]
+    );
+    // Without the body, the same bytes are bytes that nothing reads.
+    assert_eq!(parts(9, &leaves, &[])[1], part(2, 8, None));
+    // A leaf that covers bytes of the body does not cut it, and two
+    // bodies that touch are two fields.
+    let leaves = [leaf(0, 4, "a", "bytes"), leaf(5, 9, "b", "bytes")];
+    assert_eq!(
+        parts(9, &leaves, &[body(2, 5), body(5, 7)]),
+        [
+            part(0, 2, Some(0)),
+            encoded(2, 5),
+            encoded(5, 7),
+            part(7, 9, Some(1))
+        ]
+    );
+    // A body that ends after the file is cut at its end.
+    assert_eq!(
+        parts(4, &[], &[body(1, 9)]),
+        [part(0, 1, None), encoded(1, 4)]
+    );
+}
+
+#[test]
+fn the_encoded_bodies_of_a_file_are_the_bytes_that_were_decoded() {
+    // Two bytes, then a body under a process in the bytes that are left.
+    let body = |size: &str| {
+        let mut body = sized(named("body", What::Bytes), size);
+        body.process = Some(Process::Xor(expr("1")));
+        let library = Library::alone(ty("root", vec![constant("magic", b"ab"), body]));
+        parser(&library).unwrap()
+    };
+    let coded = encoded(&body("3"), b"abxyz");
+    assert_eq!(coded.len(), 1);
+    assert_eq!((coded[0].start, coded[0].end), (2, 5));
+    assert_eq!(coded[0].field, "root/body");
+    // A body of no byte is no run of bytes of the file.
+    assert_eq!(encoded(&body("0"), b"ab"), []);
+    // Nor is there one in a file that is not read, or under a description
+    // that decodes nothing.
+    assert_eq!(encoded(&body("3"), b"abx"), []);
+    let plain = Library::alone(ty("root", vec![constant("magic", b"ab")]));
+    assert_eq!(encoded(&parser(&plain).unwrap(), b"ab"), []);
 }
 
 #[test]
@@ -123,7 +190,7 @@ fn a_field_of_which_nothing_is_said_is_a_magic_padding_or_a_payload() {
     assert_eq!(format.role(&leaf(0, 2, path, "bytes")), *role);
     // A file has no bytes that no field reads here, and labels say so of
     // bytes that no leaf covers.
-    let labels = format.labels(4, &[leaf(1, 3, "other/field", "u2le")]);
+    let labels = format.labels(&[0; 4], &[leaf(1, 3, "other/field", "u2le")]);
     let roles: Vec<Role> = labels.iter().map(|label| label.role).collect();
     assert_eq!(roles, [Role::Padding, Role::Payload, Role::Padding]);
     assert_eq!(labels[0].field, "");
@@ -160,6 +227,60 @@ fn labels_are_written_one_a_line() {
     );
 }
 
+#[tag(slow)]
+#[test]
+fn a_body_under_a_process_or_a_layer_is_labelled_encoded_and_not_padding() {
+    let mut with_body = Vec::new();
+    for entry in DEVELOPMENT.iter() {
+        let format = entry.format().unwrap();
+        let layered = matches!(entry.family, Family::Processed | Family::Layered);
+        let mut bodies = 0;
+        for file in files(&format, 12) {
+            let labels = format.labels(&file.bytes, &file.leaves);
+            let coded = encoded(format.reader(), &file.bytes);
+            let of_body = |label: &&Label| label.kind == Kind::Encoded;
+            let found: Vec<&Label> = labels.iter().filter(of_body).collect();
+            // One label for each body, with its field, and a payload.
+            assert_eq!(found.len(), coded.len(), "{}", format.name);
+            for (label, body) in found.iter().zip(&coded) {
+                assert_eq!((label.start, label.end), (body.start, body.end));
+                assert_eq!(label.field, body.field);
+                assert!(label.field.starts_with(&format.name), "{label:?}");
+                assert_eq!(label.role, Role::Payload, "{label:?}");
+            }
+            // No leaf of the truth is told of the bytes of a body.
+            for leaf in &file.leaves {
+                let (start, end) = (leaf.start as usize, leaf.end as usize);
+                let apart = |body: &Coded| end <= body.start || body.end <= start;
+                assert!(coded.iter().all(apart) || leaf.what == "gap", "{leaf:?}");
+            }
+            if layered {
+                // The body is there, a number before it says its size, and
+                // at levels 1 and 2 nothing in the file is padding.
+                assert!(!found.is_empty(), "{}", format.name);
+                for body in &found {
+                    let before = labels.iter().find(|label| label.end == body.start);
+                    assert_eq!(before.map(|label| label.role), Some(Role::Length));
+                }
+                let padded = labels.iter().any(|label| label.role == Role::Padding);
+                assert!(entry.level == 3 || !padded, "{}", format.name);
+            }
+            bodies += found.len();
+        }
+        if bodies > 0 {
+            with_body.push(format.name.clone());
+        }
+    }
+    // The formats that have one: every processed and layered format, and
+    // those that hold a piece of one of them.
+    let with = |family: &str| {
+        let of_family = with_body.iter().filter(|name| name.starts_with(family));
+        of_family.count()
+    };
+    assert_eq!((with("processed"), with("layered")), (3, 3));
+    assert!(with_body.len() > 6, "{with_body:?}");
+}
+
 fn files(format: &Format, count: usize) -> Vec<Made> {
     let files = format.files(count, NonZero::new(2).unwrap());
     let files = files.into_iter().enumerate();
@@ -175,7 +296,7 @@ fn every_byte_has_one_label_and_the_boundaries_are_those_of_the_truth() {
         let format = entry.format().unwrap();
         for (index, file) in files(&format, 12).iter().enumerate() {
             let about = format!("{} {index}", format.name);
-            let labels = format.labels(file.bytes.len(), &file.leaves);
+            let labels = format.labels(&file.bytes, &file.leaves);
             // Labels follow one another from the first byte to the last.
             let mut at = 0;
             for label in &labels {
@@ -184,9 +305,13 @@ fn every_byte_has_one_label_and_the_boundaries_are_those_of_the_truth() {
                 at = label.end;
             }
             assert_eq!(at, file.bytes.len(), "{about}");
-            // Where a label starts or ends, a leaf of the truth does.
+            // Where a label starts or ends, a leaf of the truth does, or
+            // a body that the truth decodes.
+            let coded = encoded(format.reader(), &file.bytes);
+            let of_bodies = coded.iter().flat_map(|body| [body.start, body.end]);
             let ends: BTreeSet<usize> = (file.leaves.iter())
                 .flat_map(|leaf| [leaf.start as usize, leaf.end as usize])
+                .chain(of_bodies)
                 .collect();
             for label in &labels {
                 assert!(ends.contains(&label.start), "{about}: {label:?}");
@@ -205,6 +330,13 @@ fn every_byte_has_one_label_and_the_boundaries_are_those_of_the_truth() {
                     .iter()
                     .find(|label| label.start == leaf.start as usize);
                 let label = label.unwrap_or_else(|| panic!("{about}: {leaf:?}"));
+                // Bytes that no leaf paid and that the truth decodes are
+                // an encoded body, which another test holds: what ends
+                // the body, when something does, is a label after it.
+                if leaf.what == "gap" && label.kind == Kind::Encoded {
+                    assert!(label.end <= leaf.end as usize, "{about}: {leaf:?}");
+                    continue;
+                }
                 assert_eq!(label.end, leaf.end as usize, "{about}: {leaf:?}");
                 assert_eq!(label.field, leaf.path, "{about}");
                 assert_eq!(label.kind, Kind::of(&leaf.what), "{about}");
@@ -240,7 +372,7 @@ fn what_a_family_draws_has_its_role_in_the_files() {
         let format = entry.format().unwrap();
         let mut found = BTreeSet::new();
         for file in files(&format, 12) {
-            let labels = format.labels(file.bytes.len(), &file.leaves);
+            let labels = format.labels(&file.bytes, &file.leaves);
             found.extend(labels.into_iter().map(|label| label.role));
         }
         for (_, role) in roles.iter().filter(|(family, _)| *family == entry.family) {

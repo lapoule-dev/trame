@@ -20,8 +20,8 @@ use trame_core::model::{self, Library};
 use trame_score::Files;
 use trame_score::set::Set;
 
-use super::format::{parser, read, refuses};
-use super::labels::parts;
+use super::format::{encoded, parser, read, refuses};
+use super::labels::fields;
 use super::measure::{
     Boundaries, Reach, Searched, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
 };
@@ -108,6 +108,13 @@ pub struct Of {
     pub level: u8,
     pub held: usize,
     pub wrong: usize,
+    /// Whether the truth reads a body of its held files through a
+    /// decoding, a `process` or a layer. That body is one field, no
+    /// boundary inside it is judged, and the boundaries of the format are
+    /// in no mean of its family: they are given apart
+    /// ([`Document::encoded`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encoded: bool,
     pub runs: Vec<Run>,
 }
 
@@ -186,6 +193,20 @@ pub struct Mean {
     pub exact: Over,
 }
 
+/// The boundaries of the formats with an encoded body at a count of files
+/// seen, apart from the means of the families: a candidate that says a
+/// length and then bytes has every boundary of such a format, without
+/// finding what the body is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bodies {
+    pub seen: usize,
+    pub formats: usize,
+    pub precision: Over,
+    pub recall: Over,
+    pub f1: Over,
+    pub exact: Over,
+}
+
 /// What a run gives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -203,6 +224,10 @@ pub struct Document {
     pub formats: Vec<Of>,
     pub none: Vec<OfNone>,
     pub means: Vec<Mean>,
+    /// The boundaries of the formats with an encoded body, which are in
+    /// no mean of a family.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encoded: Vec<Bodies>,
     /// The searches that gave nothing to measure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<Failed>,
@@ -258,7 +283,7 @@ pub fn measured(
 pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
     let fields = |parser: &Parser, file: &[u8]| match refuses(parser, file) {
         true => None,
-        false => Some(parts(file.len(), &read(parser, file).ok()?)),
+        false => fields(parser, file).ok(),
     };
     let mut counts = Boundaries::default();
     for file in held {
@@ -435,12 +460,16 @@ pub fn run_with(
                 "{name}: {seen} files are seen, and {most} are asked for"
             ));
         }
+        // A truth that gives no parser is told when its searches are run.
+        let held = files.held.bytes();
+        let bodies = |truth: Parser| held.iter().any(|file| !encoded(&truth, file).is_empty());
         of.push(Of {
             format: name.clone(),
             family: family.clone(),
             level: *level,
             held: files.held.files.len(),
             wrong: files.wrong.files.len(),
+            encoded: parser(&files.truth).is_ok_and(bodies),
             runs: Vec::new(),
         });
     }
@@ -498,6 +527,7 @@ pub fn run_with(
         time_limit_seconds: TIME_LIMIT.as_secs(),
         seen: asked.seen.clone(),
         means: means(&of),
+        encoded: bodies(&of),
         formats: of,
         none,
         failed,
@@ -550,6 +580,11 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
             let over = |value: &dyn Fn(&Of, &Run) -> Option<f64>| {
                 Over::of(runs.iter().map(|(of, run)| value(of, run)))
             };
+            // The boundaries of a format with an encoded body are apart.
+            let edges = |value: &dyn Fn(&Against) -> Option<f64>| {
+                let judged = runs.iter().filter(|(of, _)| !of.encoded);
+                Over::of(judged.map(|(_, run)| value(&run.boundaries)))
+            };
             means.push(Mean {
                 family: family.into(),
                 seen: *seen,
@@ -561,14 +596,44 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 saved_held: over(&|_, run| run.candidate.saved_held),
                 truth_saved_seen: over(&|_, run| run.truth.saved_seen),
                 truth_saved_held: over(&|_, run| run.truth.saved_held),
-                precision: over(&|_, run| run.boundaries.precision),
-                recall: over(&|_, run| run.boundaries.recall),
-                f1: over(&|_, run| run.boundaries.f1),
-                exact: over(&|_, run| run.boundaries.exact),
+                precision: edges(&|edges| edges.precision),
+                recall: edges(&|edges| edges.recall),
+                f1: edges(&|edges| edges.f1),
+                exact: edges(&|edges| edges.exact),
             });
         }
     }
     means
+}
+
+/// The boundaries of the formats with an encoded body, by count of files
+/// seen: nothing when no format has one.
+pub fn bodies(formats: &[Of]) -> Vec<Bodies> {
+    let runs = |seen: usize| {
+        let with = formats.iter().filter(|of| of.encoded);
+        with.flat_map(move |of| of.runs.iter().filter(move |run| run.seen == seen))
+    };
+    let mut counts: Vec<usize> = formats
+        .iter()
+        .filter(|of| of.encoded)
+        .flat_map(|of| of.runs.iter().map(|run| run.seen))
+        .collect();
+    counts.sort_unstable();
+    counts.dedup();
+    let one = |seen: &usize| {
+        let over = |value: &dyn Fn(&Against) -> Option<f64>| {
+            Over::of(runs(*seen).map(|run| value(&run.boundaries)))
+        };
+        Bodies {
+            seen: *seen,
+            formats: runs(*seen).count(),
+            precision: over(&|edges| edges.precision),
+            recall: over(&|edges| edges.recall),
+            f1: over(&|edges| edges.f1),
+            exact: over(&|edges| edges.exact),
+        }
+    };
+    counts.iter().map(one).collect()
 }
 
 /// A mean as so many in a hundred, with how many formats it is over when
@@ -611,9 +676,9 @@ impl Document {
         let rule = "---|---|---|---|---|---|---|---|---|---|---|---";
         let _ = writeln!(
             text,
-            "| Format | {head} | Truth refuses | Best is null | Stopped by | No score |"
+            "| Format | {head} | Encoded body | Truth refuses | Best is null | Stopped by | No score |"
         );
-        let _ = writeln!(text, "|---|{rule}|---|---|---|---|");
+        let _ = writeln!(text, "|---|{rule}|---|---|---|---|---|");
         for of in &self.formats {
             for run in &of.runs {
                 let (found, truth) = (&run.candidate, &run.truth);
@@ -624,7 +689,7 @@ impl Document {
                     .collect();
                 let _ = writeln!(
                     text,
-                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
+                    "| {} | {} | {}/{} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{} | {} | {} | {} |",
                     of.format,
                     run.seen,
                     found.held_read,
@@ -640,6 +705,7 @@ impl Document {
                     percent(edges.recall),
                     percent(edges.f1),
                     percent(edges.exact),
+                    if of.encoded { "yes" } else { "" },
                     truth.wrong_refused,
                     of.wrong,
                     if run.is_null { "yes" } else { "no" },
@@ -670,6 +736,33 @@ impl Document {
                 cell(&mean.recall),
                 cell(&mean.f1),
                 cell(&mean.exact),
+            );
+        }
+        if !self.encoded.is_empty() {
+            let named = self.formats.iter().filter(|of| of.encoded);
+            let named: Vec<&str> = named.map(|of| of.format.as_str()).collect();
+            let _ = writeln!(
+                text,
+                "\nFormats with an encoded body: {}. The body of a field under a process or a layer is one field of the truth, and no boundary inside it is judged: what the truth reads there is in the stream that is decoded, not in the file. A candidate that says a length and then bytes has every boundary of such a format without finding what the body is, so their boundaries and fields are in no mean above. They are here, apart:\n",
+                named.join(", ")
+            );
+            let _ = writeln!(
+                text,
+                "| Seen | Formats | Precision | Recall | F1 | Fields exact |"
+            );
+            let _ = writeln!(text, "|---|---|---|---|---|---|");
+        }
+        for one in &self.encoded {
+            let cell = |over: &Over| mean_cell(over, one.formats);
+            let _ = writeln!(
+                text,
+                "| {} | {} | {} | {} | {} | {} |",
+                one.seen,
+                one.formats,
+                cell(&one.precision),
+                cell(&one.recall),
+                cell(&one.f1),
+                cell(&one.exact),
             );
         }
         if !self.none.is_empty() {

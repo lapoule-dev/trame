@@ -280,9 +280,7 @@ pub fn one(
             false => ("held", index - SEEN),
         };
         let _ = writeln!(known, "# {set}/{place:03}\t{}", Hash::of(&file.bytes));
-        known.push_str(&labels::written(
-            &format.labels(file.bytes.len(), &file.leaves),
-        ));
+        known.push_str(&labels::written(&format.labels(&file.bytes, &file.leaves)));
     }
     put(&here.join("labels.tsv"), known.as_bytes())?;
     let mut sizes: Vec<usize> = files.iter().map(|file| file.bytes.len()).collect();
