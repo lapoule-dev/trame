@@ -1362,17 +1362,21 @@ impl Chain {
             seq,
             types: Vec::new(),
         };
-        let records = Attr {
-            repeat: Some(match self.until {
-                Some(tag) => Repeat::Until(tag_is(tag)),
-                None => Repeat::ToEnd,
-            }),
-            ..Attr::new(user("record"))
-        };
-        Parts {
-            seq: vec![records],
-            types: vec![ty("record", record)],
-        }
+        let until = |tag: u64| Repeat::Until(tag_is(tag));
+        records(record, self.until.map_or(Repeat::ToEnd, until))
+    }
+}
+
+/// The field that reads records of these fields, one after the other, and
+/// the type of one.
+pub(crate) fn records(record: Parts, repeat: Repeat) -> Parts {
+    let records = Attr {
+        repeat: Some(repeat),
+        ..Attr::new(user("record"))
+    };
+    Parts {
+        seq: vec![records],
+        types: vec![ty("record", record)],
     }
 }
 

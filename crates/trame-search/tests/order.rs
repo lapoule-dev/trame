@@ -336,6 +336,7 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
         ("each", 6),
         ("front_not_kept", 0),
         ("max_before", 16),
+        ("max_ahead", 64),
         ("max_bits_row", 8),
         ("max_cases", 64),
         ("max_constant", 1024),
@@ -343,6 +344,9 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
         ("max_depth", 8),
         ("max_listed", 64),
         ("max_records", 65536),
+        ("max_row", 128),
+        ("rows_looked", 65536),
+        ("rows_tried", 8),
         ("seconds", 1200),
         ("sized_at_once", 4),
         ("stops", 6),
@@ -358,8 +362,8 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
     // How many times each was reached: the count of each is there, those
     // that were never reached too.
     let counts = [
-        "before", "bits", "cases", "constant", "cut", "depth", "listed", "records", "sized",
-        "stops", "switched", "values",
+        "ahead", "before", "bits", "cases", "constant", "cut", "depth", "listed", "looked",
+        "records", "row", "sized", "stops", "switched", "tried", "values",
     ];
     assert_eq!(names(&said["reached"]), counts);
     for count in counts {
