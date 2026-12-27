@@ -18,4 +18,4 @@ trame-cli = { path = "../trame-cli" }
 trame-core = { path = "../trame-core" }
 
 [dev-dependencies]
-trame-testing = { path = "../trame-testing" }
+trame-testing = { path = "../trame-testing", features = ["engines"] }
