@@ -481,14 +481,17 @@ pub struct Writer<'a> {
     lowered: &'a Lowered,
     known: Arc<Known>,
     kept: Arc<Kept>,
-    /// Whether what it writes is a text, and nothing else.
-    is_text: bool,
+    /// The types of what it writes, when that is a text and nothing else.
+    texts: Option<Arc<text::Types<'a>>>,
     /// Those that `process` names.
     functions: Functions,
     /// What makes the files, when it is not this.
     code: Option<&'a dyn code::Code>,
     /// Whether all that a file says of itself is worked out by the evaluator.
     by_evaluator: bool,
+    /// Whether each text is written with each way tried in turn: see
+    /// [`Writer::trying_all`].
+    tries_all: bool,
 }
 
 /// Why a field has other bytes.
@@ -722,12 +725,20 @@ impl<'a> Writer<'a> {
         Writer {
             library,
             lowered,
-            is_text: kept.is_text(kept.known.library(library)),
+            // Whether it is a text is known of the description; the types
+            // of a text are made for each writer. They are those of the
+            // library as given: no field of a text is under a syntax, and
+            // the lowering leaves each type its number.
+            texts: match kept.is_text(kept.known.library(library)) {
+                true => text::of_text(library).map(Arc::new),
+                false => None,
+            },
             known: Arc::clone(&kept.known),
             kept,
             functions: Functions::new(),
             code: None,
             by_evaluator: false,
+            tries_all: false,
         }
     }
 
@@ -749,7 +760,30 @@ impl<'a> Writer<'a> {
 
     /// Whether the files are texts, and nothing else.
     pub fn is_text(&self) -> bool {
-        self.is_text
+        self.texts.is_some()
+    }
+
+    /// The same, whose texts are all written piece by piece, with each way
+    /// tried in turn: those that are a file, and those within one. That is
+    /// the reference: the quicker way that is taken first gives the same text,
+    /// or, for one in many, another one that is worth the same.
+    pub fn trying_all(self) -> Writer<'a> {
+        let texts = text::of_text(self.library).map(|types| Arc::new(types.printed()));
+        Writer {
+            texts,
+            tries_all: true,
+            ..self
+        }
+    }
+
+    /// The types of `library`, that the fields of a file are read from, for
+    /// the texts within it.
+    fn types<'l>(&self, library: &'l Library) -> text::Types<'l> {
+        let types = text::Types::new(library);
+        match self.tries_all {
+            true => types.printed(),
+            false => types,
+        }
     }
 
     /// The same, whose files are made from their values by code
@@ -888,7 +922,7 @@ impl<'a> Writer<'a> {
                 encoded.push((of, read.to_vec()));
             }
         }
-        let left = match self.is_text {
+        let left = match self.is_text() {
             true => Left::default(),
             false => make::left(self, data, &encoded, (input, parsed)).map_err(Unmade::early)?,
         };
@@ -909,7 +943,7 @@ impl<'a> Writer<'a> {
         }
         let made = made.written.bytes;
         if made != input {
-            let pieces = match self.is_text {
+            let pieces = match self.is_text() {
                 true => rest::of_text(self.lowered, &made, input, parsed),
                 false => rest::others(&made, input),
             };
@@ -921,11 +955,11 @@ impl<'a> Writer<'a> {
     /// The file as its values and what is beside them make it, before what
     /// goes by its place in it. `as_is`: what does not hold stays so.
     fn made(&self, data: &Put, rest: Option<&Rest>, as_is: bool) -> Result<Made, Box<Unmade>> {
-        if self.is_text {
+        if let Some(types) = &self.texts {
             // What goes with the values goes with them once they are printed.
             let printed = rest.map(|_| text::printed(data));
             let data = printed.as_ref().unwrap_or(data);
-            let bytes = text::write(self.library(), data).map_err(Unmade::early)?;
+            let bytes = text::write(types, data).map_err(Unmade::early)?;
             return Ok(Made {
                 written: Written {
                     unheld: Vec::new(),

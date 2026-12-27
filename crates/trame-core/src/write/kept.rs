@@ -64,7 +64,7 @@ impl Kept {
 
     /// Whether the files of the library are texts, and nothing else.
     pub(super) fn is_text(&self, library: &Library) -> bool {
-        let is_text = || self.work(|| text::is_text(library));
+        let is_text = || self.work(|| text::of_text(library).is_some());
         *self.is_text.get_or_init(is_text)
     }
 
