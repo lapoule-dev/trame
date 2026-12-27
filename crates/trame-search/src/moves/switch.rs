@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use crate::moves::before::{Number, firsts, numbers, twice};
 use crate::moves::{
-    Bound, CASES_AT_ONCE, Change, Draft, Kind, MAX_CUT, Move, Reached, Seen, VALUES, is_body,
+    Bound, CASES_AT_ONCE, CUT, Change, Draft, MAX_CUT, Move, Reached, Says, Seen, VALUES, is_body,
 };
 use crate::outline::Signed;
 use crate::shape::{self, Reach};
@@ -41,7 +41,7 @@ pub(crate) struct Engine;
 
 impl Move for Engine {
     fn bounds(&self) -> &'static [Bound] {
-        &[SWITCHED, VALUES]
+        &[SWITCHED, VALUES, CUT]
     }
 
     fn drafts(&self, seen: &Seen, _part: usize, reached: &mut Reached) -> Vec<Draft> {
@@ -160,7 +160,7 @@ fn switch(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             // A field that is there when there is room has to be there
             // for the leaf to be read by it: a file where it is absent is
             // refused.
-            claims: number.before.room.then_some(Kind::Switch),
+            claims: number.before.room.then_some(Says::There),
             signed: Signed::default(),
             shown: None,
         }

@@ -223,8 +223,8 @@ pub struct Ledger {
     /// the views showed was not worth the bits that say it.
     pub withheld: u64,
     /// The changes that an engine drafted and that the shapes refused:
-    /// they are no moves, and are not counted as proposed. None is
-    /// expected.
+    /// they are no moves, and are not counted as proposed
+    /// ([`Proposed::refused`]).
     pub refused: u64,
     /// The candidates that were expanded.
     pub expanded: u64,

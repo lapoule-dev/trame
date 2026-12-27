@@ -14,7 +14,7 @@
 use trame_core::expr::{BinOp, Expr};
 use trame_core::prim::Prim;
 
-use crate::moves::{Change, Draft, Kind, Move, Reached, Seen, varies};
+use crate::moves::{Change, Draft, Move, Reached, Says, Seen, varies};
 use crate::outline::Signed;
 use crate::shape;
 use crate::views::Is;
@@ -104,7 +104,7 @@ fn whole(seen: &Seen) -> Vec<Draft> {
         // nothing.
         after: 0.0,
         determines: seen.bits_of(width),
-        claims: Some(Kind::Whole),
+        claims: Some(Says::Always),
         signed: Signed::default(),
         shown: None,
     }]

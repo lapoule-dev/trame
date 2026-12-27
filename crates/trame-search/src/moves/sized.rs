@@ -17,7 +17,7 @@ use trame_core::expr::{BinOp, Expr};
 use trame_score::fit::{Fit, Tail, Takes};
 
 use crate::moves::before::{firsts, numbers};
-use crate::moves::{Bound, Change, Draft, Kind, Move, Reached, Seen};
+use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen};
 use crate::outline::Signed;
 use crate::shape::{self, Reach};
 use crate::views::{Before, Is, View};
@@ -160,7 +160,7 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                     },
                     after: counts.bits() + seen.bits_without(&counts) + number.more,
                     determines: determines(seen, before, (times, less)),
-                    claims: Some(Kind::Sized),
+                    claims: Some(Says::Always),
                     signed: Signed::default(),
                     shown: None,
                 });

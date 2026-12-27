@@ -37,12 +37,13 @@
 //! record than anywhere, and a record as likely to end on any byte.
 
 use std::collections::BTreeMap;
+use std::num::NonZero;
 
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 use trame_score::fit::{Fit, Tail};
 
-use crate::moves::{Bound, Change, Draft, Kind, MAX_CUT, Move, Reached, Seen};
+use crate::moves::{Bound, CUT, Change, Draft, MAX_CUT, Move, Reached, Says, Seen};
 use crate::outline::Signed;
 use crate::shape::{self, Chain, Parts, Reach};
 use crate::views::{Counts, View};
@@ -74,12 +75,12 @@ pub(crate) struct Engine;
 
 impl Move for Engine {
     /// The shapes of chain from each offset are a part of their own.
-    fn parts(&self) -> usize {
-        MAX_CUT + 1
+    fn parts(&self) -> NonZero<usize> {
+        NonZero::<usize>::MIN.saturating_add(MAX_CUT)
     }
 
     fn bounds(&self) -> &'static [Bound] {
-        &[RECORDS, STOPPED]
+        &[RECORDS, STOPPED, CUT]
     }
 
     fn drafts(&self, seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
@@ -356,7 +357,7 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                     change: Change::Parts(parts(from, &chain)),
                     after: after(seen, from, &chain, &walks),
                     determines: determines(seen, &chain, &walks),
-                    claims: Some(Kind::Chain),
+                    claims: Some(Says::Always),
                     signed: Signed::default(),
                     shown: Some(surprise(seen, &chain, &walks)),
                 });

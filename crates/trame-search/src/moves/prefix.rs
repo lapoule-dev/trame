@@ -7,7 +7,7 @@
 //! is a signature ([`crate::moves`]).
 
 use crate::moves::{
-    Bound, CONSTANT, Change, Draft, Kind, Move, Reached, Seen, hex, shared, starts, then_rest,
+    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, hex, shared, starts, then_rest,
 };
 use crate::outline::Signed;
 use crate::shape;
@@ -47,7 +47,7 @@ fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         change: Change::Parts(then_rest(leaf, vec![shape::constant(constant)], shared)),
         after: seen.bits_without(&seen.counts(|bytes| &bytes[..shared])),
         determines: seen.bits_of(shared),
-        claims: seen.constant(Kind::Prefix, signed),
+        claims: Some(Says::Always),
         signed,
         shown: None,
     }]

@@ -10,7 +10,7 @@
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{Change, Draft, Kind, Move, Reached, Seen, keeps};
+use crate::moves::{Change, Draft, Move, Reached, Says, Seen, keeps};
 use crate::outline::Signed;
 use crate::shape::{self, Parts, Reach};
 
@@ -63,7 +63,7 @@ fn number(seen: &Seen) -> Vec<Draft> {
         determines: 0.0,
         // Nothing but the views says that the leaf has so many bytes, when
         // the description does not fix its size: the number claims it.
-        claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Kind::Number),
+        claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Says::There),
         signed: Signed::default(),
         shown: None,
     };

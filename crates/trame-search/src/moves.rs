@@ -40,9 +40,48 @@
 //! which kind, the words that tell it in the ledger and in the claims,
 //! and the ends of the file that the outline marks as a signature. The
 //! moves are in one table, which gives each its kind and its name, and
-//! which the search walks for every leaf: a move more is a file more and
-//! a line more in the table. The ledger, the bounds of the report and the
-//! outline read what the table and the drafts say, and name no move.
+//! which the search walks for every leaf. The ledger, the bounds of the
+//! report and the outline read what the table and the drafts say, and name
+//! no move.
+//!
+//! # A move more
+//!
+//! What is written:
+//!
+//! - a module with an `Engine`, and its line in the table (`moves!`), whose
+//!   kind is the name of the module without a capital;
+//! - a line of the table above, and what it claims below;
+//! - its name in the tests that hold the table, and the name of each new
+//!   bound in `each_bound_has_a_name_and_a_count_of_its_own` and in
+//!   `tests/order.rs`;
+//! - when none of the changes says what the leaf becomes (`Change`), a
+//!   variant, its arm in `of_leaf` and its builder in `shape.rs`;
+//! - when it writes something of the model that no move wrote, a rule for
+//!   it in `shape.rs` (the expressions that it holds and the types that it
+//!   reads), in `views.rs` (what is a leaf still) and in the outline. A
+//!   search stops with [`NoRule`] at the first description that says
+//!   something without one: it does not go on without it.
+//!
+//! What an engine is to know:
+//!
+//! - it is called on every leaf that it takes, also on what a leaf read by
+//!   the value of a field is when no case is taken (`Leaf::cases`), and on
+//!   a leaf that is there only when there is room for it (`Leaf::room`).
+//!   The shapes refuse to put fields in the place of the first, to size a
+//!   part of either or to read either by a field, and to cut a field that
+//!   an expression names. What they refuse is counted
+//!   ([`Proposed::refused`]) and is no error: an engine that knows it
+//!   drafts nothing there;
+//! - `Draft::after` and `Draft::determines` are what the scorer will
+//!   pay and determine. The moves are taken in the order that they give:
+//!   an estimate that is wrong hides a move without a word. The tests hold
+//!   them to the scorer for every draft (`common::holds`), under both
+//!   codes, and a new move is put through them;
+//! - whether the description reads the leaf once in a file (`Seen::once`)
+//!   is set by the walk: a `Seen` made by hand says that it does not;
+//! - `drafts` returns no error, and time is not looked at while it runs:
+//!   each of its loops has a bound of its own, listed by `bounds` when it
+//!   can leave something out, and counted when it did.
 //!
 //! A move claims only what the views show. A chain is proposed only when
 //! the length of its records takes two values at least, all views
@@ -95,7 +134,7 @@ use std::ops::ControlFlow;
 use serde::{Serialize, Serializer};
 use trame_cli::batch;
 use trame_core::expr::Expr;
-use trame_core::model::{Attr, Library};
+use trame_core::model::{Attr, Library, What};
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 use trame_score::description_bits;
@@ -204,8 +243,8 @@ pub(crate) trait Move: Sync {
     /// In how many parts the work of the move on one leaf is done: one,
     /// unless the move says more. Each part of a move that has more is
     /// done apart, on a thread of its own when there is one.
-    fn parts(&self) -> usize {
-        1
+    fn parts(&self) -> NonZero<usize> {
+        NonZero::<usize>::MIN
     }
 
     /// What the move proposes for a leaf, from its views and what is
@@ -350,6 +389,17 @@ pub(crate) enum Change {
     },
 }
 
+/// What a move claims of every file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Says {
+    /// That a field is there, or how many bytes it has. It says nothing of
+    /// what they are, so that a description determines nothing by it.
+    There,
+    /// That something is always so: bytes that are always the same,
+    /// records that walk, a number that is a size.
+    Always,
+}
+
 /// What an engine proposes for a leaf. Its move is the one whose engine
 /// gave it: the table says which.
 pub(crate) struct Draft {
@@ -371,11 +421,12 @@ pub(crate) struct Draft {
     /// values fewer that fit when the fields after it take more bytes at
     /// least. The scorer counts it, and the estimate is a little less.
     pub determines: f64,
-    /// The kind of its claim, when it claims of every file something that
-    /// a file never seen may not have.
-    pub claims: Option<Kind>,
+    /// What it claims of every file, that a file never seen may not have,
+    /// when it does. The kind of the claim is that of the move, by the
+    /// table, or [`Kind::Signature`] for one that is signed.
+    pub claims: Option<Says>,
     /// The ends of the file where the constant that it claims is, when it
-    /// is a signature.
+    /// is a signature: the change puts a constant there, or it is none.
     pub signed: Signed,
     /// For a move that is proposed only when what the views show is worth
     /// more than saying it: the surprise of what they show, in bits. The
@@ -383,6 +434,45 @@ pub(crate) struct Draft {
     /// more than the bits that the description grows by
     /// ([`Proposed::withheld`]).
     pub shown: Option<f64>,
+}
+
+impl Draft {
+    /// The ends of the file where it puts a constant that it says is a
+    /// signature. The risk of a signature is not counted: what is no
+    /// constant, or claims nothing, is never one, whatever the engine says.
+    fn signs(&self) -> Signed {
+        let fields = match &self.change {
+            Change::Parts(parts) => &parts.seq[..],
+            Change::Fields(fields) => fields,
+            Change::Case(_) | Change::Sized { .. } | Change::Switch { .. } => &[],
+        };
+        let constant = |attr: Option<&Attr>| {
+            let magic = |attr: &Attr| matches!(attr.what, What::Magic(_));
+            self.claims.is_some() && attr.is_some_and(magic)
+        };
+        Signed {
+            start: self.signed.start && constant(fields.first()),
+            end: self.signed.end && constant(fields.last()),
+        }
+    }
+}
+
+/// What a move drafts for a leaf, in one part of its work: nothing when it
+/// takes no such leaf. A bound that the move counts and does not list
+/// would be told without what it is: it is an error of the move.
+fn drafts_of(engine: &dyn Move, seen: &Seen, part: usize, reached: &mut Reached) -> Vec<Draft> {
+    if !engine.takes(seen.leaf.context.is) {
+        return Vec::new();
+    }
+    let mut own = Reached::default();
+    let drafts = engine.drafts(seen, part, &mut own);
+    let listed = |count: &&str| engine.bounds().iter().any(|bound| bound.reached == *count);
+    debug_assert!(
+        own.0.keys().all(listed),
+        "a move counts a bound that it does not list: {own:?}"
+    );
+    reached.add(&own);
+    drafts
 }
 
 /// A candidate that a move proposes: it is not known to be possible yet.
@@ -492,13 +582,6 @@ impl Seen<'_, '_> {
     pub(crate) fn at_end(&self) -> bool {
         let ends = |view: &View| self.sums.len(view.file) == Some(view.start + view.bytes.len());
         self.in_every_file() && self.leaf.views.iter().all(ends)
-    }
-
-    /// The kind of the claim of a constant: a signature at an end of the
-    /// file, and the kind of its move anywhere else.
-    fn constant(&self, kind: Kind, signed: Signed) -> Option<Kind> {
-        let at_end = signed.start || signed.end;
-        Some(if at_end { Kind::Signature } else { kind })
     }
 
     /// How many bytes of each value the views have in a part of each.
@@ -632,9 +715,9 @@ pub struct Proposed {
     /// each of which may be verified.
     pub drafted: BTreeMap<Kind, u64>,
     /// How many changes each engine drafted that the shapes refused: the
-    /// place was not that of a leaf that takes the change. They are no
-    /// moves, and are not counted as proposed. None is expected: an
-    /// engine drafts what the shapes take.
+    /// place was not that of a leaf that takes the change, or an expression
+    /// names the field that it would cut. They are no moves, and are not
+    /// counted as proposed.
     pub refused: BTreeMap<Kind, u64>,
     /// How many more each engine would have proposed, that were withheld:
     /// what the views show was not worth the bits that say it. The module
@@ -674,23 +757,20 @@ fn of_leaf(
     }
     let mut seen = Seen::new(leaf, sums);
     seen.once = shape::once(library, &leaf.place);
-    let is = leaf.context.is;
-    // The drafts of one part of a move of the table, when the move takes
-    // such a leaf: each is of the kind that the table gives the move.
+    // The drafts of one part of a move of the table: each is of the kind
+    // that the table gives the move.
     let mut drafts = Vec::new();
     let mut draft = |(kind, engine): &(Kind, &dyn Move), part: usize, reached: &mut Reached| {
-        if engine.takes(is) {
-            let of_move = engine.drafts(&seen, part, reached);
-            drafts.extend(of_move.into_iter().map(|draft| (*kind, draft)));
-        }
+        let of_move = drafts_of(*engine, &seen, part, reached);
+        drafts.extend(of_move.into_iter().map(|draft| (*kind, draft)));
     };
     match part {
         Part::Together => {
-            let together = |(_, engine): &&(Kind, &dyn Move)| engine.parts() == 1;
+            let together = |(_, engine): &&(Kind, &dyn Move)| engine.parts().get() == 1;
             for line in MOVES.iter().filter(together) {
                 draft(line, 0, reached);
             }
-            if is == Is::Bytes && leaf.context.more_before {
+            if leaf.context.is == Is::Bytes && leaf.context.more_before {
                 reached.at(&BEFORE);
             }
         }
@@ -700,6 +780,12 @@ fn of_leaf(
     let files = leaf.files();
     for (kind, draft) in drafts {
         let place = &leaf.place;
+        let signed = draft.signs();
+        let at_an_end = signed.start || signed.end;
+        let claims = draft.claims.map(|_| match at_an_end {
+            true => Kind::Signature,
+            false => kind,
+        });
         let library = match draft.change {
             Change::Parts(parts) => shape::put(library, place, parts),
             Change::Case(value) => shape::with_case(library, place, value),
@@ -733,8 +819,8 @@ fn of_leaf(
             },
             library,
             files,
-            claims: draft.claims,
-            signed: draft.signed,
+            claims,
+            signed,
         });
     }
     Ok(proposed)
@@ -758,7 +844,7 @@ pub fn proposals(
         work.push((leaf, Part::Together));
         for (line, (_, engine)) in MOVES.iter().enumerate() {
             let parts = match engine.takes(leaf.context.is) {
-                true => engine.parts(),
+                true => engine.parts().get(),
                 false => 0,
             };
             if parts > 1 {
@@ -988,8 +1074,86 @@ mod tests {
         let number = Is::Number(Prim::from_name("u1").unwrap());
         assert_eq!(takes(number), ["whole", "bits"]);
         assert_eq!(takes(Is::Bits { taken: 0, width: 4 }), ["whole", "bits"]);
-        let parts: Vec<usize> = MOVES.iter().map(|(_, engine)| engine.parts()).collect();
+        let parts = |(_, engine): &(Kind, &dyn Move)| engine.parts().get();
+        let parts: Vec<usize> = MOVES.iter().map(parts).collect();
         assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1]);
+    }
+
+    /// An engine that counts a bound, whichever it lists.
+    struct Counts(&'static [Bound]);
+
+    impl Move for Counts {
+        fn bounds(&self) -> &'static [Bound] {
+            self.0
+        }
+
+        fn drafts(&self, _seen: &Seen, _part: usize, reached: &mut Reached) -> Vec<Draft> {
+            reached.at(&VALUES);
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_bound_that_a_move_counts_is_one_that_it_lists() {
+        let sums = Sums::of(&[b"abc", b"abc"]);
+        let leaf = body(b"abc");
+        let seen = Seen::new(&leaf, &sums);
+        let mut reached = Reached::default();
+        drafts_of(&Counts(&[CUT, VALUES]), &seen, 0, &mut reached);
+        drafts_of(&Counts(&[VALUES]), &seen, 0, &mut reached);
+        assert_eq!(reached.of("values"), 2);
+        // Every move of the table goes through the same test, on every
+        // leaf of every test.
+        let unlisted = std::panic::catch_unwind(|| {
+            let seen = Seen::new(&leaf, &sums);
+            drafts_of(&Counts(&[CUT]), &seen, 0, &mut Reached::default());
+        });
+        assert!(unlisted.is_err());
+        // A leaf that the move does not take counts nothing.
+        let mut number = body(b"abc");
+        number.context.is = Is::Number(Prim::from_name("u1").unwrap());
+        let seen = Seen::new(&number, &sums);
+        drafts_of(&Counts(&[VALUES]), &seen, 0, &mut reached);
+        assert_eq!(reached.of("values"), 2);
+    }
+
+    #[test]
+    fn a_signature_is_a_constant_that_a_change_puts_at_an_end_and_claims() {
+        let both = Signed {
+            start: true,
+            end: true,
+        };
+        let draft = |seq: Vec<Attr>, claims: Option<Says>, signed: Signed| {
+            let types = Vec::new();
+            Draft {
+                words: String::new(),
+                change: Change::Parts(Parts { seq, types }),
+                after: 0.0,
+                determines: 0.0,
+                claims,
+                signed,
+                shown: None,
+            }
+        };
+        let ends = |draft: Draft| {
+            let signed = draft.signs();
+            (signed.start, signed.end)
+        };
+        let (constant, rest) = (shape::constant(b"ab"), shape::to_end());
+        let always = Some(Says::Always);
+        let start = vec![constant.clone(), rest.clone()];
+        assert_eq!(ends(draft(start.clone(), always, both)), (true, false));
+        assert_eq!(
+            ends(draft(vec![rest.clone(), constant.clone()], always, both)),
+            (false, true)
+        );
+        assert_eq!(ends(draft(vec![constant], always, both)), (true, true));
+        // What the engine does not say is none, nor what claims nothing,
+        // nor what is no constant.
+        let none = Signed::default();
+        assert_eq!(ends(draft(start.clone(), always, none)), (false, false));
+        assert_eq!(ends(draft(start, None, both)), (false, false));
+        assert_eq!(ends(draft(vec![rest], always, both)), (false, false));
     }
 
     #[test]
