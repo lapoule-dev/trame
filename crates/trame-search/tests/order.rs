@@ -226,6 +226,7 @@ fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
         // Each candidate that is kept has its leaves: what the files show
         // is told of each.
         assert!(ledger.kept_not_told.is_empty());
+        assert!(ledger.kept_not_scored.is_empty() && ledger.kept_no_spans.is_empty());
         assert!(found.kept.iter().all(|kept| !kept.spans.is_empty()));
     }
     // The moves that gain nothing, those beyond the best, and those left
@@ -245,6 +246,8 @@ fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
         "refused",
         "why_not_expanded",
         "kept_not_told",
+        "kept_not_scored",
+        "kept_no_spans",
     ];
     for name in names {
         assert!(!said[name].is_null(), "{name}");

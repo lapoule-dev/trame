@@ -223,6 +223,14 @@ pub struct Ledger {
     /// their spans are empty. None is expected, as a candidate that is
     /// kept reads every file.
     pub kept_not_told: BTreeMap<&'static str, u64>,
+    /// The candidates chosen to be kept that could not be scored again,
+    /// with the files kept out, by the reason: they are not among those
+    /// that are kept. None is expected, as each was scored when it was
+    /// verified.
+    pub kept_not_scored: BTreeMap<&'static str, u64>,
+    /// The candidates kept whose spans the scorer could not tell on the
+    /// first file, by the reason: their spans are empty. None is expected.
+    pub kept_no_spans: BTreeMap<&'static str, u64>,
     pub by_move: BTreeMap<&'static str, Tried>,
     /// Why the candidates that are not possible are not, and how many for
     /// each reason.
@@ -420,6 +428,38 @@ pub struct Bounds {
     /// The candidates of the front that are not kept, when more than
     /// [`KEPT_MOST`] would be.
     pub front_not_kept: usize,
+}
+
+/// The score of a description on files.
+type Scores<'a> = dyn Fn(&Library, &Files) -> Result<Score, NoScore> + 'a;
+/// What pays the bytes of one file under a description.
+type Leaves<'a> = dyn Fn(&Library, &[u8]) -> Result<Vec<Leaf>, NoScore> + 'a;
+
+/// What a search asks of the scorer.
+struct By<'a> {
+    score: &'a Scores<'a>,
+    leaves: &'a Leaves<'a>,
+}
+
+/// What the scorer says of a candidate that is kept. Nothing when it is
+/// not possible, which is counted, with the reason.
+///
+/// # Errors
+///
+/// When the candidate says something that the scorer has no rule for: the
+/// search stops, as it does on any other candidate.
+fn told<T>(
+    said: Result<T, NoScore>,
+    why_not: &mut BTreeMap<&'static str, u64>,
+) -> Result<Option<T>, NoScore> {
+    match said {
+        Ok(said) => Ok(Some(said)),
+        Err(NoScore::Impossible(why)) => {
+            *why_not.entry(reason(&why.why)).or_default() += 1;
+            Ok(None)
+        }
+        Err(why @ NoScore::Unscored(_)) => Err(why),
+    }
 }
 
 /// What a search found.
@@ -673,23 +713,25 @@ fn search_from(
     limits: &Limits,
 ) -> Result<Found, Failed> {
     let threads = limits.threads;
-    search_by(start, seen, held, limits, &|library, files| {
-        trame_score::score_on(library, files, threads)
-    })
+    let by = By {
+        score: &|library, files| trame_score::score_on(library, files, threads),
+        leaves: &trame_score::leaves,
+    };
+    search_by(start, seen, held, limits, &by)
 }
 
-/// [`search_from`], with what scores a description on files.
+/// [`search_from`], with what stands for the scorer.
 fn search_by(
     start: Library,
     seen: &[&[u8]],
     held: &[&[u8]],
     limits: &Limits,
-    scored: &dyn Fn(&Library, &Files) -> Result<Score, NoScore>,
+    by: &By,
 ) -> Result<Found, Failed> {
     let begun = Instant::now();
     let threads = limits.threads;
     let files = Files { seen, held: &[] };
-    let score = |library: &Library| scored(library, &files);
+    let score = |library: &Library| (by.score)(library, &files);
     let null = score(&start)?;
     let sums = views::Sums::of(seen);
     let mut known = HashSet::from([start.hash()]);
@@ -809,22 +851,18 @@ fn search_by(
     let kept = kept(&nodes, &front);
     let front_not_kept = front.iter().filter(|id| !kept.contains(id)).count();
     let files = Files { seen, held };
-    let whole = |library: &Library| scored(library, &files);
-    let spans = |library: &Library| {
-        let leaves = seen
-            .first()
-            .map(|first| trame_score::leaves(library, first));
-        let leaves = leaves.and_then(Result::ok).unwrap_or_default();
-        let span = |leaf: Leaf| (leaf.start, leaf.end, leaf.path, leaf.what, leaf.bits);
-        leaves.into_iter().map(span).collect()
-    };
-    let mut keep = |id: &usize| {
+    let whole = |library: &Library| (by.score)(library, &files);
+    let mut keep = |id: &usize| -> Result<Option<Kept>, Failed> {
         let library = &nodes[*id].library;
-        let leaves = to_tell(library, seen, threads, &mut ledger)?;
-        let always = always::always(&leaves, &mut reached);
-        let Ok(score) = whole(library) else {
+        let Some(score) = told(whole(library), &mut ledger.kept_not_scored)? else {
             return Ok(None);
         };
+        let leaves = to_tell(library, seen, threads, &mut ledger)?;
+        let always = always::always(&leaves, &mut reached);
+        // With no file seen, nothing was paid.
+        let paid = seen.first().map(|first| (by.leaves)(library, first));
+        let paid = told(paid.unwrap_or(Ok(Vec::new())), &mut ledger.kept_no_spans)?;
+        let span = |leaf: Leaf| (leaf.start, leaf.end, leaf.path, leaf.what, leaf.bits);
         Ok(Some(Kept {
             id: *id,
             outline: outline_with(library, &always, nodes[*id].signed),
@@ -833,10 +871,10 @@ fn search_by(
             predicted_read: nodes[*id].predicted_read,
             expected_saving_bits: nodes[*id].expected_saving_bits,
             score,
-            spans: spans(library),
+            spans: paid.unwrap_or_default().into_iter().map(span).collect(),
         }))
     };
-    let kept: Result<Vec<Option<Kept>>, NoRule> = kept.iter().map(&mut keep).collect();
+    let kept: Result<Vec<Option<Kept>>, Failed> = kept.iter().map(&mut keep).collect();
     let kept = kept?.into_iter().flatten().collect();
     Ok(Found {
         stopped,
@@ -932,7 +970,11 @@ mod tests {
             }
             trame_score::score_on(&library, files, limits.threads)
         };
-        let why = search_by(start.clone(), &seen, &[], &limits, &unruled).expect_err("no rule");
+        let by = By {
+            score: &unruled,
+            leaves: &trame_score::leaves,
+        };
+        let why = search_by(start.clone(), &seen, &[], &limits, &by).expect_err("no rule");
         // It is the error of the scorer, and no candidate that is not
         // possible.
         let Failed::NoScore(NoScore::Unscored(why)) = why else {
@@ -940,6 +982,103 @@ mod tests {
         };
         assert_eq!(why.construct, "`valid/expr`");
         assert!(why.at.starts_with("null/"), "{why}");
+    }
+
+    #[test]
+    fn a_candidate_that_is_kept_and_has_no_score_is_counted_or_stops_the_search() {
+        use trame_score::{Impossible, Unscored};
+        // Files that all start with the same bytes: the null and one
+        // candidate more, the constant, are kept.
+        let files: Vec<Vec<u8>> = (0..8u8)
+            .map(|at| [b"MARK", &[at, at + 1][..]].concat())
+            .collect();
+        let seen: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+        let limits = Limits {
+            budget: 1,
+            threads: NonZero::new(1).unwrap(),
+            ..Limits::default()
+        };
+        let start = start();
+        let score_on = |library: &Library, files: &Files| {
+            trame_score::score_on(library, files, limits.threads)
+        };
+        let search = |by: &By| search_by(start.clone(), &seen, &seen[..1], &limits, by);
+        let found = search(&By {
+            score: &score_on,
+            leaves: &trame_score::leaves,
+        });
+        let found = found.expect("every candidate has a rule");
+        assert_eq!(found.kept.len(), 2);
+        assert!(found.kept.iter().all(|kept| !kept.spans.is_empty()));
+        assert!(found.ledger.kept_not_scored.is_empty());
+        assert!(found.ledger.kept_no_spans.is_empty());
+        // The scorer has a score for the candidate when it is verified, and
+        // none for it with the files kept out: it is not kept, and that is
+        // told.
+        let impossible = || {
+            let why = Impossible {
+                file: Some(0),
+                why: Why::OtherBytes,
+            };
+            NoScore::Impossible(why)
+        };
+        let unscored = || {
+            let why = Unscored {
+                construct: "a thing".into(),
+                at: "null/f0".into(),
+            };
+            NoScore::Unscored(why)
+        };
+        let of_kept = |library: &Library, files: &Files, why: &dyn Fn() -> NoScore| match files
+            .held
+            .is_empty()
+            || *library == start
+        {
+            true => score_on(library, files),
+            false => Err(why()),
+        };
+        let found = search(&By {
+            score: &|library, files| of_kept(library, files, &impossible),
+            leaves: &trame_score::leaves,
+        });
+        let found = found.expect("the search goes to its end");
+        let kept: Vec<usize> = found.kept.iter().map(|kept| kept.id).collect();
+        assert_eq!((found.nodes.len(), kept), (2, vec![0]));
+        let why = BTreeMap::from([("made again with other bytes", 1)]);
+        assert_eq!(found.ledger.kept_not_scored, why);
+        assert!(found.ledger.kept_no_spans.is_empty());
+        // The same when what pays the first file is not told: the
+        // candidate is kept, without its spans.
+        let of_file =
+            |library: &Library, file: &[u8], why: &dyn Fn() -> NoScore| match *library == start {
+                true => trame_score::leaves(library, file),
+                false => Err(why()),
+            };
+        let found = search(&By {
+            score: &score_on,
+            leaves: &|library, file| of_file(library, file, &impossible),
+        });
+        let found = found.expect("the search goes to its end");
+        let spans: Vec<(usize, bool)> = found
+            .kept
+            .iter()
+            .map(|kept| (kept.id, kept.spans.is_empty()))
+            .collect();
+        assert_eq!(spans, [(1, true), (0, false)]);
+        assert_eq!(found.ledger.kept_no_spans, why);
+        assert!(found.ledger.kept_not_scored.is_empty());
+        // What has no rule is no candidate less: the search stops there.
+        let failed = Failed::NoScore(unscored());
+        let found = search(&By {
+            score: &|library, files| of_kept(library, files, &unscored),
+            leaves: &trame_score::leaves,
+        });
+        assert_eq!(found.expect_err("no rule"), failed);
+        let found = search(&By {
+            score: &score_on,
+            leaves: &|library, file| of_file(library, file, &unscored),
+        });
+        assert_eq!(found.expect_err("no rule"), failed);
     }
 
     #[test]
