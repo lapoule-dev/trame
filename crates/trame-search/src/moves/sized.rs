@@ -14,11 +14,12 @@
 //! it made, whatever they are.
 
 use trame_core::expr::{BinOp, Expr};
+use trame_score::code::Whole;
 use trame_score::fit::{Fit, Tail, Takes};
 
 use crate::moves::before::{firsts, numbers};
 use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen};
-use crate::shape::{self, Reach};
+use crate::shape::{self, Allowed, Reach};
 use crate::views::{Before, Is, View};
 
 /// What a number may be multiplied by to be a size.
@@ -59,18 +60,34 @@ impl Move for Engine {
 ///
 /// A number that sizes the leaf itself sizes nothing more once the leaf is
 /// two: what is left of the leaf is as many bytes as two numbers say. What
-/// was determined of it is lost.
+/// was determined of it is lost, but for what its own `valid` determines.
+///
+/// Of a number that has to be one of some values, those of them that fit
+/// are counted.
 fn determines(seen: &Seen, before: &Before, (times, less): (u64, u64)) -> f64 {
     let context = &seen.leaf.context;
     let sizes_the_leaf = |one: &&Before| match &seen.leaf.reach {
         Reach::Worked(size) => shape::names(size, &one.name),
         Reach::ToEnd | Reach::Fixed(_) => false,
     };
+    // The bits of a value before anything is sized by it.
+    let free = |one: &Before| {
+        let width = one.is.width(one.bytes);
+        let count = one.allowed.as_ref().map(Allowed::count);
+        count.map_or(f64::from(width), |count| Whole::among_bits(width, count))
+    };
+    let by_its_valid = |one: &Before| {
+        let width = f64::from(one.is.width(one.bytes));
+        (width - free(one)) * one.at.len() as f64
+    };
     let sizing = context.before.iter().filter(sizes_the_leaf);
-    let lost: f64 = sizing.map(|one| one.determined).sum();
+    let lost: f64 = sizing.map(|one| one.determined - by_its_valid(one)).sum();
     let width = before.is.width(before.bytes);
     let sizes = (i128::from(times), -i128::from(less));
-    let sized = before.determined > 0.0 && !sizes_the_leaf(&before);
+    let sized = match before.allowed {
+        Some(_) => before.sizes,
+        None => before.determined > 0.0 && !sizes_the_leaf(&before),
+    };
     let Some(fit) = Fit::sizes(width, false, sizes, 1).filter(|_| !sized) else {
         return -lost;
     };
@@ -82,7 +99,15 @@ fn determines(seen: &Seen, before: &Before, (times, less): (u64, u64)) -> f64 {
     let ends = before.at.iter().flatten().map(|at| at.1 + before.bytes);
     let streams = context.streams.iter().map(|(start, len)| start + len);
     let left = ends.zip(streams).map(|(from, to)| to.saturating_sub(from));
-    let bits = left.map(|left| f64::from(width) - fit.free_bits(left as u64, Tail::Any));
+    let bits = left.map(|left| match &before.allowed {
+        None => f64::from(width) - fit.free_bits(left as u64, Tail::Any),
+        Some(allowed) => {
+            // From no byte to all those that nothing else takes.
+            let most = (left as u64).saturating_sub(before.between + context.after);
+            let count = allowed.between(less.div_ceil(times), (most + less) / times);
+            free(before) - Whole::among_bits(width, count)
+        }
+    });
     bits.sum::<f64>() - lost
 }
 

@@ -30,9 +30,8 @@
 //! ```
 //!
 //! That is 8 in 9 after one file, and all but one in 40 804 after 200. It is
-//! the answer of Haldane (*A note on inverse probability*, 1932) to the same
-//! question, restated by Wagenmakers, Zabell and Gronau (*J. B. S.
-//! Haldane's rule of succession*, 2023). The rule of succession alone, which
+//! the answer of Haldane (1932) to the same question, restated by
+//! Wagenmakers, Zabell and Gronau (2023). The rule of succession alone, which
 //! takes every claim for a habit, gives `(N + 1) / (N + 2)`: a rule that 200
 //! files show would still be expected to fail once in 202, and claims that
 //! are all true would be left behind for being many. The even chance of a
@@ -40,8 +39,8 @@
 //!
 //! **One of some values** ([`Shown::OneOf`]): of `N` views, `n1` have a
 //! value that no other has. The next view has a value that was never seen
-//! with a chance of `n1 / N` (Good, 1953, after Turing): each view is as
-//! likely to have been the last, and was then a value never seen when no
+//! with a chance of `n1 / N`, by the rule of Good and Turing: each view is
+//! as likely to have been the last, and was then a value never seen when no
 //! other view has it.
 //!
 //! **Between the least and the greatest** ([`Shown::Within`]): of `N + 1`

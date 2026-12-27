@@ -62,23 +62,23 @@
 //! move and no choice of the search sees them.
 //!
 //! Each candidate tells its **claims**: the constants, the chains, the
-//! numbers put on a leaf whose size the description does not fix, the
-//! numbers that are the size of their stream, the parts sized by a field,
-//! and the bits and the fields that bytes are read by, where they say that
-//! a field is there, among the moves that led to it, each with the field it
-//! speaks of, how many of the files seen had it and how many times, what it
-//! determines of a file, and the share of new files that is expected to
-//! obey it ([`Claim`]). A file never seen
-//! that has other bytes where a constant is said, whose records do not
-//! walk, that has fewer bytes than a number where no size was said, or
-//! whose number is not what it has to be, is refused. A constant that every
-//! file seen starts with at its first byte, or ends with at its last, is a
-//! claim of its own kind, a **signature**, whichever move finds it: it is
-//! taken as a rule of the format and not as a habit of the files seen, so
-//! that its risk is not counted. The share of new files that a candidate is
-//! expected to read is the product of those of its claims
-//! ([`predicted_read`]), and its value follows from it. The module
-//! [`claim`] says how the share of a claim is worked out.
+//! values that a field has to be one of or between, the numbers put on a
+//! leaf whose size the description does not fix, the numbers that are the
+//! size of their stream, the parts sized by a field, and the bits and the
+//! fields that bytes are read by, where they say that a field is there,
+//! among the moves that led to it, each with the field it speaks of, how
+//! many of the files seen had it and how many times, what it determines of a
+//! file, and the share of new files that is expected to obey it ([`Claim`]).
+//! A file never seen that has other bytes where a constant is said, whose
+//! records do not walk, that has fewer bytes than a number where no size was
+//! said, or whose number is not what it has to be, is refused. A constant
+//! that every file seen starts with at its first byte, or ends with at its
+//! last, is a claim of its own kind, a **signature**, whichever move finds
+//! it: it is taken as a rule of the format and not as a habit of the files
+//! seen, so that its risk is not counted. The share of new files that a
+//! candidate is expected to read is the product of those of its claims
+//! ([`predicted_read`]), and its value follows from it. The module [`claim`]
+//! says how the share of a claim is worked out.
 //!
 //! What every file shows and the description does not claim is **told, not
 //! claimed**. A candidate that is kept says, of each of its leaves of plain
@@ -91,13 +91,14 @@
 //! threads, unless time stops the search.
 //!
 //! What a search may not exceed is stated, and reaching it is told in what
-//! it found ([`Bounds`]): the candidates verified, the time, and the
-//! bounds of the moves ([`moves::bounds`]), which are those that each move
-//! says and those of the walk over the leaves. The length of a constant,
-//! the bytes of a cut, the records of a walk and the tags that end one,
-//! the cases of a `switch-on` and the values tried at one time, the depth
-//! of the types, the fields of bits in a row, the sizes and the fields
-//! proposed for one leaf, the fields before a leaf that are looked at.
+//! it found ([`Bounds`]): the candidates verified, the time, and the bounds
+//! of the moves ([`moves::bounds`]), which are those that each move says and
+//! those of the walk over the leaves. The length of a constant, the bytes of
+//! a cut, the records of a walk and the tags that end one, the cases of a
+//! `switch-on` and the values tried at one time, the values that a field is
+//! said to be one of, the depth of the types, the fields of bits in a row,
+//! the sizes and the fields proposed for one leaf, the fields before a leaf
+//! that are looked at.
 //!
 //! Nothing here knows a format. A search builds descriptions with the types
 //! of the model and has them read by a parser: it reads no description that

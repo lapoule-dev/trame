@@ -256,7 +256,7 @@ fn the_size_of_its_stream_is_a_number_that_costs_nothing() {
     let of_number = |one: &&Proposal| one.words.starts_with("null/f0: ");
     let kinds: Vec<Kind> = moves.iter().filter(of_number).map(|one| one.kind).collect();
     assert!(kinds.contains(&Kind::Whole), "{kinds:?}");
-    let takes = |kind: &Kind| matches!(kind, Kind::Whole | Kind::Bits);
+    let takes = |kind: &Kind| matches!(kind, Kind::Whole | Kind::Bits | Kind::Within);
     assert!(kinds.iter().all(takes), "{kinds:?}");
     // A number that is the size less a constant, and the lowest byte
     // first.
@@ -520,7 +520,7 @@ fn a_byte_of_two_fields_is_cut_where_they_cost_least() {
     let moves = proposed(&number.library, &seen).moves;
     let of_number = |one: &&Proposal| one.words.starts_with("null/f0: ");
     let kinds: Vec<Kind> = moves.iter().filter(of_number).map(|one| one.kind).collect();
-    assert_eq!(kinds, [Kind::Bits]);
+    assert_eq!(kinds, [Kind::Bits, Kind::Within, Kind::OneOf]);
     // One cut is proposed, and no other.
     let cut = the_moves(&seen, &[FIRST_ONE]);
     assert_eq!(of_kind(&cut.library, &seen, Kind::Bits), [words]);

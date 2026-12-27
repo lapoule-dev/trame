@@ -11,13 +11,13 @@ use std::ops::ControlFlow;
 
 use trame_cli::{Engine, Parser, batch};
 use trame_core::lower::Reading;
-use trame_core::model::{Attr, Extent, Library, Number, Type, What};
+use trame_core::model::{Attr, Extent, Library, Number, Size, Type, What};
 use trame_core::plan::{self, Parsed};
 use trame_core::prim::{Kind, Order, Prim};
 use trame_score::Score;
 use trame_score::code::counted_bits;
 
-use crate::shape::{self, NoRule, Place, Reach, TAG, cases, has_room, reach, type_at};
+use crate::shape::{self, Allowed, NoRule, Place, Reach, TAG, cases, has_room, reach, type_at};
 
 /// The bytes of a leaf at one place where it was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +220,10 @@ pub struct Before {
     /// ([`determined`]): more than none when it sizes something, or has to
     /// be worth something.
     pub determined: f64,
+    /// Whether another field than the leaf has as many bytes as it says.
+    pub sizes: bool,
+    /// The values that it may be worth, when a move said so.
+    pub allowed: Option<Allowed>,
     /// For each view of the leaf, what it is worth there, its bytes read
     /// the first highest, and where it starts in the file. Nothing where it
     /// was not read, or not from the file.
@@ -531,6 +535,16 @@ pub fn fields<'f>(
                 Is::Bytes | Is::Bits { .. } => None,
             }
         });
+        let sized_by = |name: &str| {
+            let name = name.to_string();
+            move |other: &Attr| match &other.extent {
+                Some(Extent::Sized {
+                    size: Size::Bytes(size),
+                    ..
+                }) => shape::names(size, &name),
+                Some(Extent::Sized { .. } | Extent::Terminated(_)) | None => false,
+            }
+        };
         // The fields before it that a size or a case may depend on.
         let types = path.rsplit_once('/').map_or("", |(types, _)| types);
         let mut before = Vec::new();
@@ -561,6 +575,8 @@ pub fn fields<'f>(
                         bytes: 0,
                         between: ty.seq[at + 1..place.attr].iter().map(shape::least).sum(),
                         determined: 0.0,
+                        sizes: ty.seq[..place.attr].iter().any(sized_by(name)),
+                        allowed: shape::allowed(other),
                         at: Vec::new(),
                     },
                 ));

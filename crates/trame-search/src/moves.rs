@@ -27,11 +27,15 @@
 //! | bits | two fields of bits, on one byte or two, a number or bits |
 //! | sized | its first bytes, as many as a field before it says, and the rest |
 //! | switch | bytes read by the value of a field before it: one value apart |
+//! | constant | bytes of a fixed size as `contents`, or a number or bits that have to be worth a value |
+//! | one of | a number or bits that have to be one of some values |
+//! | within | a number or bits that have to be between two values |
 //!
-//! The last four depend on what is around the leaf, the stream that holds
-//! it and the fields read before it in its sequence. A number or bits that
-//! a move made is a leaf still, for the moves that take one: `whole` and
-//! `bits`.
+//! `whole`, `bits`, `sized` and `switch` depend on what is around the leaf,
+//! the stream that holds it and the fields read before it in its sequence.
+//! A number or bits that a move made is a leaf still, for the moves that
+//! take one: `whole`, `bits`, and the last three. It is one no more when it
+//! has to be worth something.
 //!
 //! Each move is a module of its own, which says what it does and what it
 //! claims, behind one interface, the trait `Move`: from a leaf with its
@@ -83,15 +87,15 @@
 //!   each of its loops has a bound of its own, listed by `bounds` when it
 //!   can leave something out, and counted when it did.
 //!
-//! A move claims only what the views show. A chain is proposed only when
-//! the length of its records takes two values at least, all views
-//! together: nothing shows that a number which never varies is a length. A
-//! prefix or a suffix is proposed only when two views at least show the
-//! same bytes: with one view nothing says that its bytes are constant. And
-//! a claim is proposed only when what it determines over all the views is
-//! more than the bits that say it ([`Proposed::withheld`]): the gate is the
-//! same for every move, and is that of the scorer, under which bytes that
-//! have no structure show an evidence of `k` bits once in `2^k` at most.
+//! A move claims only what the views show. A chain is proposed only when the
+//! length of its records takes two values at least, all views together:
+//! nothing shows that a number which never varies is a length. A prefix, a
+//! suffix or a constant is proposed only when two views at least show the
+//! same bytes: with one view nothing says that its bytes are constant. And a
+//! claim is proposed only when what it determines over all the views is more
+//! than the bits that say it ([`Proposed::withheld`]): the gate is the same
+//! for every move, and is that of the scorer, under which bytes that have no
+//! structure show an evidence of `k` bits once in `2^k` at most.
 //!
 //! A field cut out refuses no file. A cut made in a leaf whose size the
 //! description does not fix says nothing of how long the leaf is: no file
@@ -106,11 +110,12 @@
 //!
 //! A move is a **claim** when it says of every file something that a file
 //! never seen may not have ([`Proposal::claims`]): bytes that are always the
-//! same, records that walk, and a number put on a leaf whose size the
-//! description does not fix, which claims the width. Every view of that
-//! leaf had as many bytes as the number, and nothing in the description
-//! says so: a file where the leaf has fewer is refused. A number put on
-//! bytes of a fixed size claims nothing: it reads the same bytes.
+//! same, records that walk, values that are some or in a range, and a number
+//! put on a leaf whose size the description does not fix, which claims the
+//! width. Every view of that leaf had as many bytes as the number, and
+//! nothing in the description says so: a file where the leaf has fewer is
+//! refused. A number put on bytes of a fixed size claims nothing: it reads
+//! the same bytes.
 //!
 //! A constant at an end of the file is a claim of its own kind, a
 //! **signature** ([`Kind::Signature`]): a constant that starts at the
@@ -148,13 +153,16 @@ mod before;
 pub mod bits;
 pub mod case;
 pub mod chain;
+pub mod constant;
 pub mod cut;
 pub mod number;
+pub mod oneof;
 pub mod prefix;
 pub mod sized;
 pub mod suffix;
 pub mod switch;
 pub mod whole;
+pub mod within;
 
 /// The table of the moves: one line for each, the name of its kind and the
 /// module that holds it. The lines are in the order that two moves which
@@ -217,6 +225,12 @@ moves! {
     Sized => sized,
     /// Read by the value of a field before.
     Switch => switch,
+    /// A field that is always worth the same.
+    Constant => constant,
+    /// A number or bits that are one of some values.
+    OneOf => oneof,
+    /// A number or bits that stay in a range.
+    Within => within,
 }
 
 impl Serialize for Kind {
@@ -398,6 +412,11 @@ pub(crate) enum Says {
     /// That something is always so: bytes that are always the same,
     /// records that walk, a number that is the size of its stream.
     Always,
+    /// That a value is one of some, of which `once` are those of one view
+    /// alone.
+    OneOf { once: usize },
+    /// That a value is between two others.
+    Within,
 }
 
 impl Says {
@@ -405,6 +424,17 @@ impl Says {
     fn shown(self) -> Shown {
         match self {
             Says::There | Says::Always => Shown::Always,
+            Says::OneOf { once } => Shown::OneOf { once },
+            Says::Within => Shown::Within,
+        }
+    }
+
+    /// Whether it says something of what the bytes are, that the gate
+    /// weighs against the bits which say it.
+    fn of_the_bytes(self) -> bool {
+        match self {
+            Says::There => false,
+            Says::Always | Says::OneOf { .. } | Says::Within => true,
         }
     }
 }
@@ -701,6 +731,24 @@ pub(crate) fn whole_bits(values: impl Iterator<Item = u64>, width: u32) -> f64 {
     values.map(|value| coder.take(value)).sum()
 }
 
+/// The same when the description allows so many values of the width.
+fn among_bits(values: &[u64], width: u32, count: u128) -> f64 {
+    let mut coder = Whole::among(width, count);
+    values.iter().map(|value| coder.take(*value)).sum()
+}
+
+/// The field that a leaf is, when it is a number or bits, to say more of
+/// it, and how many bits it has.
+fn again(leaf: &Leaf) -> Option<(Attr, u32)> {
+    let bytes = leaf.views.first()?.bytes.len();
+    let field = match leaf.context.is {
+        Is::Bytes => return None,
+        Is::Number(prim) => shape::number(prim),
+        Is::Bits { width, .. } => shape::bits(width),
+    };
+    Some((field, leaf.context.is.width(bytes)))
+}
+
 /// Whether numbers take two values at least.
 fn varies(values: &[u64]) -> bool {
     values
@@ -828,10 +876,7 @@ fn of_leaf(
         // The gate, the same for every move: what a claim determines, and
         // what the bytes of the leaf do not show without it, is more than
         // what it takes to say it.
-        let gated = match draft.claims {
-            Some(Says::Always) => true,
-            Some(Says::There) | None => false,
-        };
+        let gated = draft.claims.is_some_and(Says::of_the_bytes);
         let shown = draft
             .shown
             .map_or(draft.determines, |shown| shown.min(draft.determines));
@@ -966,6 +1011,8 @@ pub(crate) mod testing {
             bytes: 1,
             between: 0,
             determined: 0.0,
+            sizes: false,
+            allowed: None,
             at: values.iter().map(|value| Some((*value, 0))).collect(),
         }
     }
@@ -1108,7 +1155,7 @@ mod tests {
         let names: Vec<&str> = Kind::ALL.iter().map(|kind| kind.name()).collect();
         let expected = [
             "prefix", "suffix", "chain", "case", "cut", "number", "whole", "bits", "sized",
-            "switch",
+            "switch", "constant", "oneof", "within",
         ];
         assert_eq!(names, expected);
         // A kind is told by its name, and the kinds are in the order of
@@ -1124,13 +1171,14 @@ mod tests {
             let takes = MOVES.iter().filter(|(_, engine)| engine.takes(is));
             takes.map(|(kind, _)| kind.name()).collect()
         };
-        assert_eq!(takes(Is::Bytes), expected);
+        assert_eq!(takes(Is::Bytes), expected[..11]);
         let number = Is::Number(Prim::from_name("u1").unwrap());
-        assert_eq!(takes(number), ["whole", "bits"]);
-        assert_eq!(takes(Is::Bits { taken: 0, width: 4 }), ["whole", "bits"]);
+        let of_number = ["whole", "bits", "constant", "oneof", "within"];
+        assert_eq!(takes(number), of_number);
+        assert_eq!(takes(Is::Bits { taken: 0, width: 4 }), of_number);
         let parts = |(_, engine): &(Kind, &dyn Move)| engine.parts().get();
         let parts: Vec<usize> = MOVES.iter().map(parts).collect();
-        assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1]);
+        assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
     }
 
     /// An engine that counts a bound, whichever it lists.
@@ -1245,12 +1293,14 @@ mod tests {
         expected.insert(Kind::Chain, parts.iter().sum());
         assert_eq!(all.refused, expected);
         // A leaf that is a number: the moves that take plain bytes only
-        // draft nothing, whichever part of the work asks.
+        // draft nothing, whichever part of the work asks. Its views are the
+        // same, and a constant is drafted.
         leaf.context.is = Is::Number(Prim::from_name("u1").unwrap());
-        assert!(drafted(&leaf, Part::Together).is_empty());
+        let constant = BTreeMap::from([(Kind::Constant, 1)]);
+        assert_eq!(drafted(&leaf, Part::Together), constant);
         assert!(drafted(&leaf, Part::Of(chain, 0)).is_empty());
         let all = proposals(&library, std::slice::from_ref(&leaf), &sums, threads).unwrap();
-        assert!(all.refused.is_empty());
+        assert_eq!(all.refused, constant);
     }
 
     #[test]
@@ -1259,12 +1309,12 @@ mod tests {
         let names: std::collections::BTreeSet<&str> = bounds.iter().map(|one| one.name).collect();
         let counts: std::collections::BTreeSet<&str> =
             bounds.iter().map(|one| one.reached).collect();
-        assert_eq!((bounds.len(), names.len(), counts.len()), (11, 11, 11));
+        assert_eq!((bounds.len(), names.len(), counts.len()), (12, 12, 12));
         // The times a bound is reached are counted under its own name, and
         // added up.
         let mut reached = Reached::none(&bounds);
         assert!(bounds.iter().all(|one| reached.of(one.reached) == 0));
-        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 11);
+        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 12);
         reached.at(&VALUES);
         reached.at(&VALUES);
         reached.at(&DEPTH);

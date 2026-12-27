@@ -138,6 +138,77 @@ pub(crate) fn given(attr: Attr, equal: Expr) -> Attr {
     }
 }
 
+/// A field that has to be one of some values.
+pub(crate) fn one_of(attr: Attr, values: &[u64]) -> Attr {
+    let any_of = values.iter().map(|value| Expr::Int(i128::from(*value)));
+    let valid = Valid {
+        any_of: any_of.collect(),
+        ..Valid::default()
+    };
+    Attr {
+        valid: Some(valid),
+        ..attr
+    }
+}
+
+/// A field that has to be worth `least` at least and `most` at most.
+pub(crate) fn within(attr: Attr, least: u64, most: u64) -> Attr {
+    let bound = |value: u64| Some(Expr::Int(i128::from(value)));
+    let valid = Valid {
+        min: bound(least),
+        max: bound(most),
+        ..Valid::default()
+    };
+    Attr {
+        valid: Some(valid),
+        ..attr
+    }
+}
+
+/// The values that a field may be worth, when it has to be one of some:
+/// those of [`one_of`], or those of [`within`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Allowed {
+    Listed(Vec<u64>),
+    Within(u64, u64),
+}
+
+impl Allowed {
+    /// How many values there are.
+    pub(crate) fn count(&self) -> u128 {
+        self.between(0, u64::MAX)
+    }
+
+    /// How many are from `least` to `most`.
+    pub(crate) fn between(&self, least: u64, most: u64) -> u128 {
+        match self {
+            Allowed::Listed(values) => {
+                let fits = |value: &&u64| (least..=most).contains(value);
+                values.iter().filter(fits).count() as u128
+            }
+            Allowed::Within(low, high) => {
+                let (least, most) = (least.max(*low), most.min(*high));
+                let more = most.checked_sub(least);
+                more.map_or(0, |more| u128::from(more) + 1)
+            }
+        }
+    }
+}
+
+/// What a move said that a field has to be one of, when one did.
+pub(crate) fn allowed(attr: &Attr) -> Option<Allowed> {
+    let value = |bound: &Expr| literal(bound).and_then(|value| u64::try_from(value).ok());
+    let valid = attr.valid.as_ref()?;
+    match (&valid.min, &valid.max) {
+        (Some(least), Some(most)) => Some(Allowed::Within(value(least)?, value(most)?)),
+        _ if valid.any_of.is_empty() => None,
+        _ => {
+            let listed: Option<Vec<u64>> = valid.any_of.iter().map(value).collect();
+            Some(Allowed::Listed(listed?))
+        }
+    }
+}
+
 /// `_io.size`: how many bytes the stream has.
 pub(crate) fn size() -> Expr {
     Expr::Member(Box::new(Expr::Name("_io".into())), "size".into())

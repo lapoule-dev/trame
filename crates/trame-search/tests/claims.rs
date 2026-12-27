@@ -391,14 +391,16 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     let start = &found.nodes[0];
     assert_eq!((start.claims.len(), start.predicted_read), (0, 1.0));
     // A candidate has the claims of the one it was made from, and one more
-    // when its move is a prefix, a suffix or a chain. The files that count
+    // when its move is a claim: here every move but a cut, a case, a number
+    // on bytes of a fixed size and bits on one. The files that count
     // are the thirty-two seen, not the two that are kept out. The claim
     // is of the kind of the move, but for a constant at the first byte of
     // every file, which is a signature.
     let mut claiming = 0;
     for node in &found.nodes[1..] {
         let parent = &found.nodes[node.parent.unwrap()];
-        let own = matches!(node.kind, "prefix" | "suffix" | "chain");
+        let claims = ["prefix", "suffix", "chain", "constant", "oneof", "within"];
+        let own = claims.contains(&node.kind);
         let (before, last) = node.claims.split_at(node.claims.len() - usize::from(own));
         // The field of a claim takes another name when a move puts fields
         // before it: the rest is as it was.
@@ -406,7 +408,9 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         let [before, of_parent] = [before, &parent.claims].map(|of| of.iter().map(same));
         assert!(before.eq(of_parent), "{}", node.words);
         for claim in last {
-            let kind = match node.words.starts_with("null/f0: starts with") {
+            let at_the_start = ["null/f0: starts with", "null/f0: always the"];
+            let at_the_start = at_the_start.iter().any(|at| node.words.starts_with(at));
+            let kind = match at_the_start {
                 true => "signature",
                 false => node.kind,
             };
@@ -426,7 +430,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         let node = found.nodes.iter().find(is);
         node.unwrap_or_else(|| panic!("no move {words}")).id
     };
-    let magic = "null/f0: starts with the 5 bytes 4d 41 47 49 43";
+    let magic = "null/f0: always the 5 bytes 4d 41 47 49 43";
     let records = "null/f0: after 5 bytes, records of a tag of one byte, a length u2be and \
                    length - 2 bytes, to the end";
     let ident = "null::t1::t2_176/f0: starts with the 6 bytes 49 44 45 4e 54 3a";
@@ -469,7 +473,11 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         );
     }
     let best = &found.kept[0];
-    assert_eq!((best.id, best.score.held.possible), (last.id, 2));
+    // The best makes the same claims, and one of the tags of the records.
+    assert_eq!(best.score.held.possible, 2);
+    let mut kinds: Vec<&str> = best.claims.iter().map(|one| one.kind.name()).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["chain", "oneof", "prefix", "signature"]);
     // Three bodies of six bytes in each of the files that have them.
     let second = json!({
         "kind": "prefix",

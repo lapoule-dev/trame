@@ -45,7 +45,8 @@ fn files(count: usize) -> Vec<Vec<u8>> {
 const RECORDS: &str = "null/f0: after 4 bytes, records of a tag of one byte, a length u2be and \
                        length - 2 bytes, until the tag 0xee";
 const BODIES: &str = "null::t1/f2: the bodies of the tag 0xa0 apart";
-const SIGNATURE: &str = "null/f0: starts with the 4 bytes 7f 10 5a c3";
+const TAGS: &str = "null::t1/tag: one of 160, 161, 238";
+const SIGNATURE: &str = "null/f0: always the 4 bytes 7f 10 5a c3";
 const INSIDE: &str = "null/f2: starts with the 6 bytes 31 41 59 26 53 58";
 
 fn searched(seen: &[Vec<u8>], budget: usize, each: usize, threads: usize) -> Found {
@@ -120,25 +121,22 @@ fn the_moves_of_a_candidate_are_verified_half_for_each_code_in_the_order_of_the_
     }
     assert!(pairs >= 10, "{pairs}");
     // The first in turn is the structure. On the candidate that says the
-    // records and the bodies of one tag, two moves add much structure, and
-    // one of the list of the compression is between them.
+    // records and the bodies of one tag, the two lists are taken from in
+    // turn.
     let records = child(&found, 0, RECORDS).expect("the records");
     let bodies = child(&found, records.id, BODIES).expect("the bodies");
     let made = |node: &&Node| node.parent == Some(bodies.id);
     let made: Vec<&Node> = found.nodes.iter().filter(made).collect();
     let codes: Vec<Option<Code>> = made.iter().map(|node| node.verified_for).collect();
     let (structure, compression) = (Some(Code::Structure), Some(Code::Compression));
-    assert_eq!(codes, [structure, compression, structure]);
-    // Of the two, the signature is first: it adds fewer bits of structure
-    // than the six bytes inside, and risks nothing. Eight files show the
+    assert_eq!(codes[..4], [structure, compression, structure, compression]);
+    // The signature is verified before the six bytes inside, though it adds
+    // fewer bits, under both codes: it risks nothing. Eight files show the
     // six bytes: 1 in 100 of the new files is expected to break them, and
     // what the candidate saves is more than a hundred times what they add
     // over the signature.
-    assert_eq!(
-        (made[0].words.as_str(), made[2].words.as_str()),
-        (SIGNATURE, INSIDE)
-    );
-    let (signature, inside) = (made[0], made[2]);
+    let signature = child(&found, bodies.id, SIGNATURE).expect("the signature");
+    let inside = child(&found, bodies.id, INSIDE).expect("the bytes inside");
     for code in Code::ALL {
         assert!(signature.estimated.under(code) < inside.estimated.under(code));
     }
@@ -218,9 +216,10 @@ fn each_code_has_its_turn_when_one_move_of_each_candidate_is_verified() {
     let seen = files(48);
     // One move of each candidate is verified, and four in all: the first
     // for the structure, the next for the compression, and so on. The first
-    // determines a part of each length. On what is found then, that the six
-    // bytes are always the same is worth more than the signature, though a
-    // file may break it: forty-eight files show it.
+    // determines a part of each length. On what is found then, the claims
+    // that many views show are worth more than the signature, though a file
+    // may break them: the tags of all the records, then the six bytes that
+    // are the same in forty-eight files.
     let found = searched(&seen, 4, 1, 1);
     let said = |node: &Node| (node.verified_for, node.parent, node.words.clone());
     let said: Vec<_> = found.nodes[1..].iter().map(said).collect();
@@ -229,8 +228,8 @@ fn each_code_has_its_turn_when_one_move_of_each_candidate_is_verified() {
     let expected = [
         (structure, Some(0), RECORDS.to_string()),
         (compression, Some(1), bodies),
-        (structure, Some(2), INSIDE.to_string()),
-        (compression, Some(3), SIGNATURE.to_string()),
+        (structure, Some(2), TAGS.to_string()),
+        (compression, Some(3), INSIDE.to_string()),
     ];
     assert_eq!(said, expected);
     assert_eq!(found.kept[0].id, 4);
@@ -336,6 +335,7 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
         ("max_constant", 1024),
         ("max_cut", 8),
         ("max_depth", 8),
+        ("max_listed", 64),
         ("max_records", 65536),
         ("seconds", 1200),
         ("sized_at_once", 4),
@@ -352,8 +352,8 @@ fn the_bounds_of_the_moves_are_told_by_name_each_with_the_times_it_was_reached()
     // How many times each was reached: the count of each is there, those
     // that were never reached too.
     let counts = [
-        "before", "bits", "cases", "constant", "cut", "depth", "records", "sized", "stops",
-        "switched", "values",
+        "before", "bits", "cases", "constant", "cut", "depth", "listed", "records", "sized",
+        "stops", "switched", "values",
     ];
     assert_eq!(names(&said["reached"]), counts);
     for count in counts {

@@ -263,23 +263,24 @@ fn a_search_counts_a_number_that_claims_the_width_with_its_files() {
 
 #[test]
 fn a_claim_that_many_files_obey_is_made() {
-    // Files that start with five times eight bytes of two values, then a
-    // byte that is always the same, and go on with any bytes.
+    // Files that start with five times eight bytes of two values, then
+    // three bytes that are always the same, and go on with any bytes.
     let mut random = Random::new(7);
     let file = |random: &mut Random| {
         let pairs: [&[u8]; 5] = [&[0, 1], &[2, 3], &[4, 5], &[6, 7], &[8, 9]];
         let twos = pairs.map(|pair| random.among(pair, 8)).concat();
-        [&twos[..], &[0x55], &random.bytes(30)].concat()
+        [&twos[..], &[0x55, 0x66, 0x77], &random.bytes(30)].concat()
     };
     let seen: Vec<Vec<u8>> = (0..48).map(|_| file(&mut random)).collect();
     let found = searched(&seen, &[], 100);
-    // The best candidate says that byte as a constant. It is one byte of
-    // seventy-one, and all that the cuts save is lost on a file that breaks
-    // it; forty-eight files obey it, and each counts its eight bits.
+    // The best candidate says these bytes as a constant. They are three
+    // bytes of seventy-three, and all that the cuts save is lost on a file
+    // that breaks them; forty-eight files obey, and each counts for their
+    // twenty-four bits.
     let best = &found.nodes[found.kept[0].id];
     let said = &found.kept[0].outline;
-    assert!(said.contains("f5: constant 55\n"), "{said}");
-    let words = "null/f5: starts with the 1 bytes 55";
+    assert!(said.contains("f5: constant 55 66 77\n"), "{said}");
+    let words = "null/f5: starts with the 3 bytes 55 66 77";
     assert_eq!(claims_of(best), [(Kind::Prefix, words, 48)]);
     let made = |node: &&trame_search::Node| node.words == words;
     let made = found.nodes.iter().find(made).expect("the claim");
@@ -287,7 +288,7 @@ fn a_claim_that_many_files_obey_is_made() {
     let added = made.gains.structure - parent.gains.structure;
     let described = |node: &trame_search::Node| node.score["description_bits"].as_f64();
     let grown = described(made).unwrap() - described(parent).unwrap();
-    assert!((added - (8.0 * 48.0 - grown)).abs() < 1e-6, "{added}");
+    assert!((added - (24.0 * 48.0 - grown)).abs() < 1e-6, "{added}");
     assert!(made.value_bits > parent.value_bits);
 }
 
@@ -507,12 +508,20 @@ fn what_every_file_starts_with_is_claimed_as_its_signature() {
     let found = searched(&seen, &[], 100);
     let best = &found.nodes[found.kept[0].id];
     // The best candidate says them, as a signature, with the files that
-    // show it. It is not counted in the share of new files read: the
-    // candidate is expected to save all that it saves.
+    // show it. It is not counted in the share of new files read, as its
+    // other claims are: that the last two of the forty bytes are there, in
+    // bits, and one of few values.
     let words = "null/f0: starts with the 2 bytes 53 47";
-    assert_eq!(claims_of(best), [(Kind::Signature, words, 48)]);
-    assert_eq!(best.predicted_read, 1.0);
-    assert_eq!(best.value_bits, best.gains.mean());
+    let claims = claims_of(best);
+    assert_eq!(claims[0], (Kind::Signature, words, 48));
+    let kinds: Vec<Kind> = claims[1..].iter().map(|(kind, _, _)| *kind).collect();
+    assert_eq!(kinds, [Kind::Bits, Kind::OneOf]);
+    assert_eq!(best.predicted_read, predicted_read(&best.claims[1..]));
+    // Alone, it reads every new file by what is expected.
+    let alone = |node: &&trame_search::Node| node.parent == Some(0) && node.words == words;
+    let alone = found.nodes.iter().find(alone).expect("the signature");
+    assert_eq!(alone.predicted_read, 1.0);
+    assert_eq!(alone.value_bits, alone.gains.mean());
     let said = &found.kept[0].outline;
     assert!(
         said.starts_with("f0: signature 53 47\nf1: bytes ["),
@@ -530,7 +539,7 @@ fn what_every_file_starts_with_is_claimed_as_its_signature() {
         "determined_bits_a_file": 16.0,
         "share": 1.0,
     });
-    assert_eq!(printed["kept"][0]["claims"], json!([claim]));
+    assert_eq!(printed["kept"][0]["claims"][0], claim);
     // The move is a prefix as another, and its claim a signature.
     let is = |node: &&trame_search::Node| node.words == words;
     let signature = found.nodes.iter().find(is).expect("the signature");
@@ -694,10 +703,10 @@ fn one_file_shows_no_signature_and_an_inner_body_has_none() {
         (Kind::Prefix, Some(Kind::Prefix))
     );
     // The first byte, cut apart, is still at the start of every file.
-    let first = the_move_on(&cut.library, &seen, "null/f0: starts with the 1 bytes 53");
-    let first = first.expect("a prefix");
+    let first = the_move_on(&cut.library, &seen, "null/f0: always the 1 bytes 53");
+    let first = first.expect("a constant");
     assert_eq!(
         (first.kind, first.claims()),
-        (Kind::Prefix, Some(Kind::Signature))
+        (Kind::Constant, Some(Kind::Signature))
     );
 }

@@ -2,12 +2,15 @@
 //! with, as `contents`, and the rest.
 //!
 //! It is proposed only when two views at least show the same bytes: with
-//! one view nothing says that its bytes are constant. It is a claim: bytes
+//! one view nothing says that its bytes are constant. Where the description
+//! fixes the size of the leaf and the run is all of it, it is a constant
+//! ([`crate::moves::constant`]) and no prefix. It is a claim: bytes
 //! that are always the same. At an end of the file in every file seen, it
 //! is a signature ([`crate::moves`]).
 
 use crate::moves::{
-    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, hex, shared, starts, then_rest,
+    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, constant, hex, shared, starts,
+    then_rest,
 };
 use crate::outline::Signed;
 use crate::shape;
@@ -33,7 +36,8 @@ impl Move for Engine {
 fn prefix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let leaf = seen.leaf;
     let shared = shared(leaf, starts, reached);
-    let Some(first) = leaf.views.first().filter(|_| shared > 0) else {
+    let is_prefix = shared > 0 && !constant::takes_whole(leaf, shared);
+    let Some(first) = leaf.views.first().filter(|_| is_prefix) else {
         return Vec::new();
     };
     let constant = &first.bytes[..shared];
