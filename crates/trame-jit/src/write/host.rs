@@ -997,18 +997,33 @@ unsafe extern "C" fn enter(
     let (state, host) = unsafe { of(context) };
     // SAFETY: as above.
     let state = unsafe { &mut *state };
+    state.pause(host, at as usize);
     // SAFETY: the record that `open` just gave, and that of what holds it.
+    let holds = unsafe { state.type_of(&*((*(record as *const Record)).by as *const Record)) };
+    // What undoes layers is worked out from the values, where the field
+    // of the structure is: the reference is told of it first.
+    let is_layered = state.program.writing.rules[holds].windows[number as usize].is_layered();
+    if is_layered {
+        state.hand_over(host);
+        if let Err(why) = state.tell(host, record as *mut Record) {
+            return state.refuse(why);
+        }
+    }
+    // SAFETY: the same records, of which no other reference is left.
     let (one, by) = unsafe {
         let one = &mut *(record as *mut Record);
         let by = one.by as *const Record;
         (one, &*by)
     };
-    state.pause(host, at as usize);
     let window = &state.program.writing.rules[state.type_of(by)].windows[number as usize];
     let stood = Stood::whole(state.context.window as usize, at as usize);
     match host.enter(window, one.at, usize::try_from(long).ok(), stood) {
         Ok(inner) => {
             one.window = inner as u32;
+            // It was told of before it had a window of its own.
+            if is_layered {
+                host.is_in(one.at, inner);
+            }
             state.resume(host, inner, 0);
             0
         }

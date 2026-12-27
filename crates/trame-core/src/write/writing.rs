@@ -98,6 +98,17 @@ pub struct Leaf {
 pub struct Window {
     pub(super) extent: Option<Extent>,
     pub(super) undo: Option<Undo>,
+    /// Whether the field is under layers: what undoes them is worked out
+    /// from the values where the window is opened.
+    pub(super) is_layered: bool,
+}
+
+impl Window {
+    /// Whether what undoes it is worked out from the values: who opens it
+    /// is then to know the structure, and the one that holds it.
+    pub fn is_layered(&self) -> bool {
+        self.is_layered
+    }
 }
 
 /// What the code of a type depends on.

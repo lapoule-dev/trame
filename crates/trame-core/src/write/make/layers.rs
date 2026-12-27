@@ -8,10 +8,11 @@
 //! where the field stands. The streams of what is made are then those that
 //! a run finds.
 
-use super::{Maker, Refused, Undo};
-use crate::computed::Slot;
+use super::{Maker, NONE, Refused, Undo};
+use crate::computed::{At, Slot};
 use crate::expr::Expr;
 use crate::write::layers::{Coded, DEEPEST, too_deep};
+use crate::write::writing::Window;
 
 impl<'a> Maker<'_, 'a> {
     /// What undoes each of what decodes a field, the first that decodes
@@ -35,6 +36,28 @@ impl<'a> Maker<'_, 'a> {
             }
         }
         Ok(all)
+    }
+
+    /// What undoes what decodes a structure that code writes in a window:
+    /// what its rule says, and for one under layers what `make` works out
+    /// for its field, where it stands.
+    pub(super) fn undoes_of(
+        &self,
+        window: &Window,
+        value: At,
+        stands: usize,
+    ) -> Result<Vec<Undo>, Refused> {
+        // The structure is known here only when it is under layers.
+        let held = match window.is_layered {
+            true => self.values.held_by(value),
+            false => None,
+        };
+        let Some((by, place, index)) = held else {
+            return Ok(window.undo.clone().into_iter().collect());
+        };
+        let slot = self.values.slot(by, place).expect("a field that is read");
+        let slot = index.map_or(slot, |index| slot.element(index));
+        self.undoes(slot, NONE, stands)
     }
 
     /// How many layers the bytes of a window are under: no more than
@@ -80,5 +103,24 @@ impl<'a> Maker<'_, 'a> {
             self.close(*outer, node, 0)?;
         }
         Ok(around.first().copied().unwrap_or(window))
+    }
+
+    /// Closes the windows that one which is over stands in, the inner one
+    /// first, up to the one that holds them all. Gives the last that was
+    /// closed: the one that is over when it stands there itself.
+    pub(super) fn close_up_to(
+        &mut self,
+        window: usize,
+        holder: usize,
+        node: usize,
+    ) -> Result<usize, Refused> {
+        let mut last = window;
+        while let Some((around, _)) = self.windows[last].stands
+            && around != holder
+        {
+            self.close(around, node, 0)?;
+            last = around;
+        }
+        Ok(last)
     }
 }

@@ -134,9 +134,8 @@ impl<'a> Draft<'_, '_, 'a> {
 
     /// A field that code writes.
     fn one(&mut self, attr: &'a Attr, place: usize) -> Option<One> {
-        // It is told where it is under another structure. What is under
-        // layers is for the reference to encode.
-        if attr.parent.is_some() || attr.is_layered() {
+        // It is told where it is under another structure.
+        if attr.parent.is_some() {
             return None;
         }
         let mut asks = handed(attr).into_iter().chain(said(attr));
@@ -252,6 +251,9 @@ impl<'a> Draft<'_, '_, 'a> {
     }
 
     fn number(&mut self, attr: &'a Attr, place: usize, number: Number) -> Option<Item> {
+        if attr.is_layered() {
+            return None;
+        }
         let endian = self.of.tree.endian(self.ty);
         let mut found = |prim: Prim| {
             let field = self.field(place, |of| *of == Reading::Number(prim))?;
@@ -285,7 +287,7 @@ impl<'a> Draft<'_, '_, 'a> {
     }
 
     fn leaf(&mut self, attr: &'a Attr, place: usize, what: &What) -> Option<Item> {
-        if attr.process.is_some() {
+        if attr.is_decoded() {
             return None;
         }
         let is = |of: &Reading| match (what, of) {
@@ -374,7 +376,7 @@ impl<'a> Draft<'_, '_, 'a> {
                 };
                 let room = match &attr.extent {
                     // How long what it decodes to is, nothing says.
-                    _ if undo.is_some() => Room::Open,
+                    _ if undo.is_some() || attr.is_layered() => Room::Open,
                     Some(Extent::Sized {
                         size: Size::ToEnd, ..
                     }) => Room::Left,
@@ -387,6 +389,7 @@ impl<'a> Draft<'_, '_, 'a> {
                 self.windows.push(Window {
                     extent: attr.extent.clone(),
                     undo,
+                    is_layered: attr.is_layered(),
                 });
                 Some((self.windows.len() - 1, room))
             }
