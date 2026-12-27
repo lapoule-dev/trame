@@ -60,6 +60,21 @@ impl<'c> Column<'c> {
         (!is_past).then_some(all)
     }
 
+    /// Whether one of them is a float that is no number.
+    pub(crate) fn has_nan(self) -> bool {
+        fn any<const N: usize>(bytes: &[u8], is_nan: impl Fn([u8; N]) -> bool) -> bool {
+            let all = bytes.as_chunks().0.iter();
+            all.fold(false, |any, one| any | is_nan(*one))
+        }
+        match self.prim {
+            Prim::F32Le => any(self.bytes, |one| f32::from_le_bytes(one).is_nan()),
+            Prim::F32Be => any(self.bytes, |one| f32::from_be_bytes(one).is_nan()),
+            Prim::F64Le => any(self.bytes, |one| f64::from_le_bytes(one).is_nan()),
+            Prim::F64Be => any(self.bytes, |one| f64::from_be_bytes(one).is_nan()),
+            _ => false,
+        }
+    }
+
     /// All of them when they are floats.
     pub(crate) fn floats(self) -> Option<Vec<f64>> {
         let singles = |all: Vec<f32>| all.into_iter().map(f64::from).collect();

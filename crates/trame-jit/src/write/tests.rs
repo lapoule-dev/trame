@@ -22,6 +22,7 @@ use crate::pack::Packing;
 use crate::tests::store::{Dir, counts};
 
 mod columns;
+mod windows;
 
 /// The writer of a description, and its code.
 struct Both {

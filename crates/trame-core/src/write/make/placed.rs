@@ -57,8 +57,7 @@ impl<'a> Maker<'_, 'a> {
     fn placed(&mut self, here: &Here<'_>, levels: usize) -> Result<usize, Refused> {
         let file = self.open(None, None, None, None);
         // What is before it is there already.
-        self.windows[file].bytes = vec![0; here.at];
-        self.windows[file].said = vec![0xff; here.at];
+        self.windows.add(file, 0, &vec![0; here.at], None);
         let mut cursor = Cursor::start(file, here.at);
         let (mut at, mut list) = (FIRST, None);
         for (nth, step) in here.steps.iter().enumerate() {

@@ -154,15 +154,14 @@ impl Rest {
         }
         // Where the end of the file is said, it is made that long.
         let is_in_place = bytes.iter().all(|one| one.over == one.bytes.len());
-        if is_in_place {
-            made.resize(self.long, 0);
-        }
         let mut from = 0;
         if is_in_place {
+            made.resize(self.long, 0);
             for one in bytes {
-                let at = one.at.checked_sub(from).map(|_| one.at)?;
-                from = at.checked_add(one.over)?;
-                made.get_mut(at..from)?.copy_from_slice(&one.bytes);
+                // They are in order.
+                one.at.checked_sub(from)?;
+                from = one.at.checked_add(one.over)?;
+                made.get_mut(one.at..from)?.copy_from_slice(&one.bytes);
             }
             return Some(made);
         }

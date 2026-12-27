@@ -527,12 +527,14 @@ impl State<'_> {
         let page = host.page(window);
         self.context.window = window as u64;
         self.context.long = page.long.map_or(-1, |long| long as i64);
-        let long = page.bytes.len();
+        let base = page.base;
+        let long = page.bytes.len() - base;
         self.long = long;
         let mut limit = 0;
-        if !page.is_closed && at <= long {
+        if page.is_open && at <= long {
             let near = long.min(at + LOOKED_AT);
-            let said = page.said[at..near].iter().position(|mask| *mask != 0);
+            let mut said = page.said[base + at..base + near].iter();
+            let said = said.position(|mask| *mask != 0);
             limit = match said {
                 Some(past) => at + past,
                 None if near < long => near,
@@ -547,17 +549,20 @@ impl State<'_> {
                         None => long.max(ROOM),
                     };
                     for one in [&mut *page.bytes, &mut *page.said] {
-                        if one.capacity() - long < more.min(ROOM) {
+                        if one.capacity() - one.len() < more.min(ROOM) {
                             one.reserve(more);
                         }
                     }
-                    page.bytes.capacity().min(page.said.capacity())
+                    page.bytes.capacity().min(page.said.capacity()) - base
                 }
             };
         }
         self.context.limit = limit as u64;
-        self.context.bytes = page.bytes.as_mut_ptr();
-        self.context.said = page.said.as_mut_ptr();
+        // SAFETY: a window starts at one of these, or where they end.
+        unsafe {
+            self.context.bytes = page.bytes.as_mut_ptr().add(base);
+            self.context.said = page.said.as_mut_ptr().add(base);
+        }
         let next = host.nodes() + self.noted.len();
         self.context.noted = self.noted.as_mut_ptr();
         self.context.first = host.nodes() as u64;
@@ -577,8 +582,8 @@ impl State<'_> {
             // code wrote every byte from where it was let in, which was in
             // the window, to this place.
             unsafe {
-                page.bytes.set_len(at);
-                page.said.set_len(at);
+                page.bytes.set_len(page.base + at);
+                page.said.set_len(page.base + at);
             }
             self.long = at;
         }
@@ -917,15 +922,14 @@ unsafe extern "C" fn leaf(
             |state, host, stood| {
                 let cell = state.cells[value as usize];
                 if plain != 0 && cell.kind & plain != 0 {
-                    let page = host.page(stood.window);
-                    if !page.is_closed && stood.at == page.bytes.len() {
+                    let mut page = host.page(stood.window);
+                    if page.is_open && page.base + stood.at == page.bytes.len() {
                         // SAFETY: the bytes of a value, which nothing writes
                         // while the file is made.
                         let bytes =
                             std::slice::from_raw_parts(cell.word as *const u8, cell.long as usize);
-                        page.bytes.extend_from_slice(bytes);
-                        page.said.resize(page.bytes.len(), 0xff);
-                        let end = page.bytes.len();
+                        page.add(bytes);
+                        let end = stood.at + bytes.len();
                         return Ok((end, end));
                     }
                 }
@@ -933,7 +937,8 @@ unsafe extern "C" fn leaf(
                 let (_, end) = host.value(leaf.field, value as u32, room, stood)?;
                 if leaf.is_whole && plain == kind::BYTES && end - stood.at <= TOLD {
                     // An expression may ask for them.
-                    let bytes = &host.page(stood.window).bytes[stood.at..end];
+                    let page = host.page(stood.window);
+                    let bytes = &page.bytes[page.base..][stood.at..end];
                     let bytes: Box<[u8]> = bytes.into();
                     if cell.kind & kind::TEXT != 0 {
                         state.cells[value as usize] = Cell {
