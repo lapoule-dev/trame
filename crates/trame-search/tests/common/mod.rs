@@ -8,7 +8,8 @@ use std::num::NonZero;
 use trame_core::model::Library;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal, Proposed, proposals};
-use trame_search::views::{Sums, fields};
+use trame_search::views::{Sums, determined, fields, tell};
+use trame_search::{Code, Gains};
 
 pub const ONE: NonZero<usize> = NonZero::<usize>::MIN;
 
@@ -81,7 +82,13 @@ pub fn slices(files: &[Vec<u8>]) -> Vec<&[u8]> {
 /// What the engines propose for a description on files.
 pub fn proposed(library: &Library, files: &[Vec<u8>]) -> Proposed {
     let files = slices(files);
-    let leaves = fields(library, &files, ONE).unwrap();
+    let mut leaves = fields(library, &files, ONE).unwrap();
+    let on = Files {
+        seen: &files,
+        held: &[],
+    };
+    let determined = determined(&score(library, &on).unwrap());
+    tell(&mut leaves, &determined);
     proposals(library, &leaves, &Sums::of(&files), ONE).unwrap()
 }
 
@@ -89,7 +96,7 @@ pub fn proposed(library: &Library, files: &[Vec<u8>]) -> Proposed {
 pub fn gaining(library: &Library, files: &[Vec<u8>], kind: Kind) -> Vec<Proposal> {
     let moves = proposed(library, files).moves.into_iter();
     moves
-        .filter(|one| one.kind == kind && one.estimate > 0.0)
+        .filter(|one| one.kind == kind && one.adds.compression > 0.0)
         .collect()
 }
 
@@ -104,15 +111,28 @@ pub fn sum(library: &Library, files: &[Vec<u8>]) -> f64 {
     score.data_bits + score.description_bits
 }
 
-/// Holds that a move gives a candidate, and that it gains the bits that it
-/// was estimated to gain.
+/// What a description that is possible gains under each of the two codes.
+pub fn gains(library: &Library, files: &[Vec<u8>]) -> Gains {
+    let files = slices(files);
+    let files = Files {
+        seen: &files,
+        held: &[],
+    };
+    Gains::of(&score(library, &files).unwrap())
+}
+
+/// Holds that a move gives a candidate, and that it adds the bits that it
+/// was estimated to add, under each of the two codes.
 #[track_caller]
 pub fn holds(from: &Library, proposal: &Proposal, files: &[Vec<u8>]) {
-    let gained = sum(from, files) - sum(&proposal.library, files);
-    let apart = (gained - proposal.estimate).abs();
-    assert!(
-        apart < 1e-6 * gained.abs().max(1.0),
-        "{gained} gained, {} estimated",
-        proposal.estimate
-    );
+    let (before, after) = (gains(from, files), gains(&proposal.library, files));
+    for code in Code::ALL {
+        let added = after.under(code) - before.under(code);
+        let estimated = proposal.adds.under(code);
+        assert!(
+            (added - estimated).abs() < 1e-6 * added.abs().max(1.0),
+            "{code:?}, {}: {added} added, {estimated} estimated",
+            proposal.words
+        );
+    }
 }

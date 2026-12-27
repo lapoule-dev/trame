@@ -6,7 +6,6 @@
 //! It claims nothing.
 
 use crate::moves::{Bound, CUT, Change, Draft, MAX_CUT, Move, Reached, Seen, keeps, then_rest};
-use crate::outline::Signed;
 use crate::shape::{self, Reach};
 
 /// The move, as the table of the moves has it.
@@ -45,14 +44,11 @@ fn cut(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
             true => keeps(leaf, apart, first as u64),
             false => shape::when_room(apart, first as u64),
         };
-        Draft {
-            words: format!("its first {first} bytes apart"),
-            change: Change::Parts(then_rest(leaf, vec![apart], first)),
-            after: firsts.bits() + seen.bits_without(&firsts),
-            claims: None,
-            signed: Signed::default(),
-            shown: None,
-        }
+        Draft::new(
+            format!("its first {first} bytes apart"),
+            Change::Parts(then_rest(leaf, vec![apart], first)),
+            firsts.bits() + seen.bits_without(&firsts),
+        )
     };
     (1..=most).map(draft).collect()
 }

@@ -8,18 +8,24 @@
 //! leaf, when the views all have as many. It is a claim: a file where the
 //! leaf is shorter than that is refused.
 //!
+//! A size is never less than nothing in a view seen: it is not proposed. A
+//! file never seen whose number says less than nothing is refused. A number
+//! that a move makes has 32 bits at most, so that no product of one passes
+//! the 64 bits that the engine counts in, seen or not.
+//!
 //! It holds in every view seen, and a relation needs something that
 //! varies: a number that takes one value is the size of nothing. Nothing
 //! here knows a format: the move looks at the fields that the moves before
 //! it made, whatever they are.
 
 use trame_core::expr::{BinOp, Expr};
+use trame_score::code::Whole;
+use trame_score::fit::{Fit, Tail, Takes};
 
 use crate::moves::before::{firsts, numbers};
-use crate::moves::{Bound, Change, Draft, Kind, Move, Reached, Seen};
-use crate::outline::Signed;
-use crate::shape;
-use crate::views::{Is, View};
+use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen};
+use crate::shape::{self, Allowed, Reach};
+use crate::views::{Before, Is, View};
 
 /// What a number may be multiplied by to be a size.
 pub const TIMES: [u64; 4] = [1, 2, 4, 8];
@@ -46,6 +52,68 @@ impl Move for Engine {
     fn drafts(&self, seen: &Seen, _part: usize, reached: &mut Reached) -> Vec<Draft> {
         sized(seen, reached)
     }
+}
+
+/// What the description would determine more of the numbers before the
+/// leaf, in bits, all views together.
+///
+/// The number that sizes the part is, in each view, one of the values for
+/// which the part fits in what is left of the stream after it, with what
+/// the fields around the part take at least ([`trame_score::fit`]). Nothing
+/// more of a number that sizes something else already: the first thing that
+/// it sizes is what tells its values.
+///
+/// A number that sizes the leaf itself sizes nothing more once the leaf is
+/// two: what is left of the leaf is as many bytes as two numbers say. What
+/// was determined of it is lost, but for what its own `valid` determines.
+///
+/// Of a number that has to be one of some values, those of them that fit
+/// are counted.
+fn determines(seen: &Seen, before: &Before, (times, less): (u64, u64)) -> f64 {
+    let context = &seen.leaf.context;
+    let sizes_the_leaf = |one: &&Before| match &seen.leaf.reach {
+        Reach::Worked(size) => shape::names(size, &one.name),
+        Reach::ToEnd | Reach::Fixed(_) => false,
+    };
+    // The bits of a value before anything is sized by it.
+    let free = |one: &Before| {
+        let width = one.is.width(one.bytes);
+        let count = one.allowed.as_ref().map(Allowed::count);
+        count.map_or(f64::from(width), |count| Whole::among_bits(width, count))
+    };
+    let by_its_valid = |one: &Before| {
+        let width = f64::from(one.is.width(one.bytes));
+        (width - free(one)) * one.at.len() as f64
+    };
+    let sizing = context.before.iter().filter(sizes_the_leaf);
+    let lost: f64 = sizing.map(|one| one.determined - by_its_valid(one)).sum();
+    let width = before.is.width(before.bytes);
+    let sizes = (i128::from(times), -i128::from(less));
+    let sized = match before.allowed {
+        Some(_) => before.sizes,
+        None => before.determined > 0.0 && !sizes_the_leaf(&before),
+    };
+    let Some(fit) = Fit::sizes(width, false, sizes, 1).filter(|_| !sized) else {
+        return -lost;
+    };
+    let least = |least: u64| Takes {
+        least,
+        ..Takes::UNKNOWN
+    };
+    let fit = fit.around(least(before.between), least(context.after));
+    let ends = before.at.iter().flatten().map(|at| at.1 + before.bytes);
+    let streams = context.streams.iter().map(|(start, len)| start + len);
+    let left = ends.zip(streams).map(|(from, to)| to.saturating_sub(from));
+    let bits = left.map(|left| match &before.allowed {
+        None => f64::from(width) - fit.free_bits(left as u64, Tail::Any),
+        Some(allowed) => {
+            // From no byte to all those that nothing else takes.
+            let most = (left as u64).saturating_sub(before.between + context.after);
+            let count = allowed.between(less.div_ceil(times), (most + less) / times);
+            free(before) - Whole::among_bits(width, count)
+        }
+    });
+    bits.sum::<f64>() - lost
 }
 
 /// The first `a * N + b` bytes of the leaf, as a leaf of their own: the
@@ -110,19 +178,20 @@ fn sized(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
                 };
                 let size = shape::less(size, less);
                 drafts.push(Draft {
-                    words: format!(
-                        "its first {} bytes apart{}",
-                        crate::outline::told(&size),
-                        number.told()
-                    ),
-                    change: Change::Sized {
-                        size,
-                        number: number.change(),
-                    },
-                    after: counts.bits() + seen.bits_without(&counts) + number.more,
-                    claims: Some(Kind::Sized),
-                    signed: Signed::default(),
-                    shown: None,
+                    determines: determines(seen, before, (times, less)),
+                    claims: Some(Says::There),
+                    ..Draft::new(
+                        format!(
+                            "its first {} bytes apart{}",
+                            crate::outline::told(&size),
+                            number.told()
+                        ),
+                        Change::Sized {
+                            size,
+                            number: number.change(),
+                        },
+                        counts.bits() + seen.bits_without(&counts) + number.more,
+                    )
                 });
             }
         }

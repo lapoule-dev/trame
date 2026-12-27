@@ -4,20 +4,20 @@
 //! comes what is around it: the stream that holds each view, where its
 //! sequence starts, and what the fields read before it are worth there.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::num::NonZero;
 use std::ops::ControlFlow;
 
-use std::fmt;
-
 use trame_cli::{Engine, Parser, batch};
-use trame_core::expr::Expr;
 use trame_core::lower::Reading;
-use trame_core::model::{Attr, Extent, Library, Number, Repeat, Type, What};
-use trame_core::plan::Parsed;
+use trame_core::model::{Attr, Extent, Library, Number, Size, Type, What};
+use trame_core::plan::{self, Parsed};
 use trame_core::prim::{Kind, Order, Prim};
+use trame_score::Score;
 use trame_score::code::counted_bits;
 
-use crate::shape::{self, NoRule, Place, Reach, TAG, cases, has_room, reach, type_at};
+use crate::shape::{self, Allowed, NoRule, Place, Reach, TAG, cases, has_room, reach, type_at};
 
 /// The bytes of a leaf at one place where it was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +214,16 @@ pub struct Before {
     pub room: bool,
     /// How many bytes it is read from.
     pub bytes: usize,
+    /// How many bytes the fields between it and the leaf take at least.
+    pub between: u64,
+    /// The bits that the description determines of it already
+    /// ([`determined`]): more than none when it sizes something, or has to
+    /// be worth something.
+    pub determined: f64,
+    /// Whether another field than the leaf has as many bytes as it says.
+    pub sizes: bool,
+    /// The values that it may be worth, when a move said so.
+    pub allowed: Option<Allowed>,
     /// For each view of the leaf, what it is worth there, its bytes read
     /// the first highest, and where it starts in the file. Nothing where it
     /// was not read, or not from the file.
@@ -239,6 +249,14 @@ pub struct Leaf<'f> {
     pub cases: usize,
     /// What it is, and what is around it.
     pub context: Context,
+    /// The bits of its views that the description determines already
+    /// ([`determined`]): more than none for a number that says how far
+    /// something after it goes.
+    pub determined: f64,
+    /// Whether it is bits that some of the files have at one place of their
+    /// bytes, and others at another. It has no views then, and no move looks
+    /// at it: it would be told what one place of the two shows.
+    pub two_places: bool,
     /// In the order of the files, and of the walk in each.
     pub views: Vec<View<'f>>,
 }
@@ -252,15 +270,14 @@ pub struct Context {
     /// a field read before it in its sequence: which of
     /// [`Context::before`].
     pub on: Option<usize>,
-    /// Whether an expression of its sequence names it: such a field keeps
-    /// its place and its value.
-    pub named: bool,
     /// How many fields of bits there are in a row where it is: those next
     /// to it on either side, and itself when it is one.
     pub row: usize,
     /// The fields read before it in its sequence that a size or a case may
     /// depend on, the nearest [`MAX_BEFORE`] at most, in their order.
     pub before: Vec<Before>,
+    /// How many bytes the fields after it in its sequence take at least.
+    pub after: u64,
     /// Whether it has more such fields before it than [`MAX_BEFORE`].
     pub more_before: bool,
     /// For each view, the stream that holds it: where the stream starts in
@@ -292,6 +309,39 @@ impl Leaf<'_> {
             .iter()
             .map(|view| self.context.is.value(view.bytes));
         values.collect()
+    }
+}
+
+/// What a description determines of each of its fields in the files seen,
+/// in bits, by the path of the field: those of which it determines
+/// something.
+pub type Determined = BTreeMap<String, f64>;
+
+/// What a description determines of its fields, by its score on the files.
+pub fn determined(score: &Score) -> Determined {
+    let mut all = Determined::new();
+    for field in &score.fields {
+        if field.determined_bits > 0.0 {
+            // Bits are a field of the plan for each place that they may
+            // take in their bytes.
+            *all.entry(field.path.clone()).or_default() += field.determined_bits;
+        }
+    }
+    all
+}
+
+/// Tells the leaves of a description what it determines of them, and of the
+/// fields before them. Until it is told, a leaf is taken as one of which
+/// nothing is determined: that is so of plain bytes, and of a number that
+/// sizes nothing.
+pub fn tell(leaves: &mut [Leaf], determined: &Determined) {
+    for leaf in leaves {
+        let types = leaf.path.rsplit_once('/').map_or("", |(types, _)| types);
+        for before in &mut leaf.context.before {
+            let path = format!("{types}/{}", before.name);
+            before.determined = determined.get(&path).copied().unwrap_or(0.0);
+        }
+        leaf.determined = determined.get(&leaf.path).copied().unwrap_or(0.0);
     }
 }
 
@@ -374,8 +424,11 @@ fn made(attr: &Attr, reading: &Reading, given: bool) -> Option<Is> {
 pub enum NoLeaves {
     /// The description gives no parser: why, in words.
     NoParser(String),
-    /// A file is not read: which, among the files.
+    /// A file is not what the description says: which, among the files.
     NotRead(usize),
+    /// The engine gave up on a file: which, and why. It says nothing of
+    /// whether the file is what the description says.
+    GaveUp(usize, plan::Error),
     /// The description says something that a search has no rule for.
     NoRule(NoRule),
 }
@@ -385,33 +438,13 @@ impl fmt::Display for NoLeaves {
         match self {
             NoLeaves::NoParser(why) => write!(f, "no parser: {why}"),
             NoLeaves::NotRead(file) => write!(f, "file {file} is not read"),
+            NoLeaves::GaveUp(file, why) => write!(f, "the engine gave up on file {file}: {why}"),
             NoLeaves::NoRule(why) => write!(f, "{why}"),
         }
     }
 }
 
 impl std::error::Error for NoLeaves {}
-
-/// The names that the expressions of each type of a description are made
-/// of, by the type: `first::nested`.
-///
-/// What a search has no rule for is an error here, wherever the
-/// description says it, as it is when a move names the fields again: a
-/// copy is named, to find it.
-fn named(library: &Library) -> Result<Vec<(String, Vec<String>)>, NoRule> {
-    shape::name(&mut library.clone())?;
-    let mut all = Vec::new();
-    let first = library.roots.first();
-    let mut todo: Vec<(String, &Type)> = first.map(|ty| (ty.id.clone(), ty)).into_iter().collect();
-    while let Some((at, ty)) = todo.pop() {
-        for nested in &ty.types {
-            todo.push((format!("{at}::{}", nested.id), nested));
-        }
-        let names = shape::named_in(ty, &at)?;
-        all.push((at, names));
-    }
-    Ok(all)
-}
 
 /// The leaves of plain bytes of a description, with their views in these
 /// files. A file that the description does not read is an error: a
@@ -445,7 +478,10 @@ pub fn fields<'f>(
     files: &[&'f [u8]],
     threads: NonZero<usize>,
 ) -> Result<Vec<Leaf<'f>>, NoLeaves> {
-    let named = named(library).map_err(NoLeaves::NoRule)?;
+    // What a search has no rule for is an error here, wherever the
+    // description says it, as it is when a move names the fields again: a
+    // copy is named, to find it.
+    shape::name(&mut library.clone()).map_err(NoLeaves::NoRule)?;
     let no_parser = |error: trame_cli::Error| NoLeaves::NoParser(error.to_string());
     let parser = Parser::new(library, Engine::Reference).map_err(no_parser)?;
     let lowered = parser.lowered();
@@ -499,6 +535,16 @@ pub fn fields<'f>(
                 Is::Bytes | Is::Bits { .. } => None,
             }
         });
+        let sized_by = |name: &str| {
+            let name = name.to_string();
+            move |other: &Attr| match &other.extent {
+                Some(Extent::Sized {
+                    size: Size::Bytes(size),
+                    ..
+                }) => shape::names(size, &name),
+                Some(Extent::Sized { .. } | Extent::Terminated(_)) | None => false,
+            }
+        };
         // The fields before it that a size or a case may depend on.
         let types = path.rsplit_once('/').map_or("", |(types, _)| types);
         let mut before = Vec::new();
@@ -527,6 +573,10 @@ pub fn fields<'f>(
                         is,
                         room: other.cond.is_some(),
                         bytes: 0,
+                        between: ty.seq[at + 1..place.attr].iter().map(shape::least).sum(),
+                        determined: 0.0,
+                        sizes: ty.seq[..place.attr].iter().any(sized_by(name)),
+                        allowed: shape::allowed(other),
                         at: Vec::new(),
                     },
                 ));
@@ -543,11 +593,7 @@ pub fn fields<'f>(
             Is::Bytes | Is::Number(_) => place.attr + 1,
         };
         let row = back + ty.seq[after..].iter().take_while(bits).count();
-        // The names that the expressions of its sequence are made of.
-        let names = named.iter().find(|(at, _)| at == types);
-        let names = names.map_or(&[][..], |(_, names)| &names[..]);
-        let named = |id: &String| names.contains(id) || stops(library, &place, id);
-        let named = attr.id.as_ref().is_some_and(named);
+        let after = ty.seq[place.attr + 1..].iter().map(shape::least).sum();
         leaf_of[field] = Some(leaves.len());
         leaves.push((
             Leaf {
@@ -560,11 +606,13 @@ pub fn fields<'f>(
                 context: Context {
                     is,
                     on,
-                    named,
                     row,
+                    after,
                     more_before,
                     ..Context::default()
                 },
+                determined: 0.0,
+                two_places: false,
                 views: Vec::new(),
             },
             before,
@@ -597,58 +645,49 @@ pub fn fields<'f>(
     batch::in_order(
         files.len(),
         threads,
-        |file| parser.fields(files[file]).ok().flatten(),
+        |file| read(file, parser.fields(files[file])),
         |file, parsed| match parsed {
-            Some(parsed) => {
+            Ok(parsed) => {
                 found(file, files[file], &parsed, &plan, &mut leaves);
                 ControlFlow::Continue(())
             }
-            None => {
-                unread = Some(file);
+            Err(why) => {
+                unread = Some(why);
                 ControlFlow::Break(())
             }
         },
     );
-    if let Some(file) = unread {
-        return Err(NoLeaves::NotRead(file));
+    if let Some(why) = unread {
+        return Err(why);
     }
     // Bits are a field of the plan for each place that they may take in
-    // their bytes: the leaf is the one that was read. Bits read at two
-    // places are no leaf: no move would see all their views.
-    let read = |path: &String| {
-        let same = |leaf: &&Leaf| leaf.path == *path && !leaf.views.is_empty();
-        leaves.iter().filter(same).count()
-    };
-    let many: Vec<usize> = leaves.iter().map(|leaf| read(&leaf.path)).collect();
-    let mut many = many.into_iter();
-    leaves.retain(|leaf| match many.next() {
-        Some(0) | None => true,
+    // their bytes: the leaf is the one that was read. Of bits read at two
+    // places the first is kept, without its views: a move would not see
+    // them all.
+    let mut read = BTreeMap::<String, usize>::new();
+    for leaf in leaves.iter().filter(|leaf| !leaf.views.is_empty()) {
+        *read.entry(leaf.path.clone()).or_default() += 1;
+    }
+    let mut told = BTreeSet::new();
+    leaves.retain_mut(|leaf| match read.get(&leaf.path) {
+        None => true,
         Some(1) => !leaf.views.is_empty(),
-        Some(_) => false,
+        Some(_) => {
+            leaf.two_places = true;
+            leaf.views.clear();
+            told.insert(leaf.path.clone())
+        }
     });
     Ok(leaves)
 }
 
-/// Whether the type of a place is read until one of its fields is worth
-/// something: the field that reads it, in the type above, is repeated
-/// until an expression that names `_.id`.
-fn stops(library: &Library, place: &Place, id: &str) -> bool {
-    fn within(expr: &Expr, id: &str) -> bool {
-        let last = |(of, name): (&Expr, &str)| name == id && shape::a_name(of) == Some("_");
-        shape::member(expr).is_some_and(last)
-            || expr.parts().into_iter().any(|part| within(part, id))
+/// What an engine found in a file, or why there is nothing.
+fn read(file: usize, parsed: Result<Option<Parsed>, plan::Error>) -> Result<Parsed, NoLeaves> {
+    match parsed {
+        Ok(Some(parsed)) => Ok(parsed),
+        Ok(None) => Err(NoLeaves::NotRead(file)),
+        Err(why) => Err(NoLeaves::GaveUp(file, why)),
     }
-    let Some((this, above)) = place.types.split_last() else {
-        return false;
-    };
-    let reads = |attr: &&Attr| {
-        shape::structure_of(&attr.what).is_some_and(|path| path.last() == Some(this))
-    };
-    let until = |attr: &Attr| match &attr.repeat {
-        Some(Repeat::Until(until)) => within(until, id),
-        Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Many { .. }) | None => false,
-    };
-    type_at(library, above).is_some_and(|ty| ty.seq.iter().filter(reads).any(until))
 }
 
 /// What is known of the fields of a plan, to find the views of the leaves.
@@ -826,6 +865,34 @@ mod tests {
         // A file that the sums do not know is read.
         let other = View { file: 7, ..view };
         assert_eq!(sums.all(&other), Counts::of(view.bytes));
+    }
+
+    #[test]
+    fn an_engine_that_gives_up_is_not_told_as_a_file_that_is_not_read() {
+        // A byte, then the same structure again when there is room: as deep
+        // as the file is long.
+        let again = shape::when_room(Attr::new(shape::user("t0")), 1);
+        let nested = |fields| shape::Parts {
+            seq: fields,
+            types: Vec::new(),
+        };
+        let byte = shape::number(Prim::from_name("u1").unwrap());
+        let deep = nested(vec![shape::named("f0", byte), shape::named("f1", again)]);
+        let first = shape::Parts {
+            seq: vec![shape::named("f0", Attr::new(shape::user("t0")))],
+            types: vec![shape::ty("t0", deep)],
+        };
+        let library = Library::alone(shape::ty("null", first));
+        let (short, long) = ([7; 3], [7; 2 * plan::MAX_DEPTH]);
+        let one = NonZero::new(1).unwrap();
+        let why = fields(&library, &[&short, &long], one).unwrap_err();
+        assert_eq!(why, NoLeaves::GaveUp(1, plan::Error::TooDeep));
+        let told = why.to_string();
+        assert!(told.starts_with("the engine gave up on file 1: "), "{told}");
+        // The bytes of a file that has none are not there: that one is not
+        // read.
+        let why = fields(&library, &[&short, &[]], one).unwrap_err();
+        assert_eq!(why, NoLeaves::NotRead(1));
     }
 
     #[test]

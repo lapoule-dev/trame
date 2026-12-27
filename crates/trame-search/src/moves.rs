@@ -4,12 +4,16 @@
 //!
 //! No move knows a format. Each is an engine of proposal: it looks at the
 //! views of one leaf and gives drafts, the fields that would take the place
-//! of the leaf, with what the same bytes would cost then. The estimate uses
-//! the coders of the scorer ([`trame_score::code`]) on the views, as the
-//! scorer will on the files: the coders are exchangeable, so the bits of
-//! the data are those that the scorer finds, when the candidate is
-//! possible. The bits of the description are counted on the candidate
-//! itself ([`trame_score::description_bits`]).
+//! of the leaf, with what the same bytes would cost then, and what the
+//! description would determine of them. A move is estimated under both codes
+//! of the scorer ([`Proposal::adds`]). Under the code that learns, the
+//! estimate uses the coders of the scorer ([`trame_score::code`]) on the
+//! views, as the scorer will on the files: the coders are exchangeable, so
+//! the bits of the data are those that the scorer finds, when the candidate
+//! is possible. Under the code of what the description allows, what a view
+//! determines does not depend on the others, and is summed over the views.
+//! The bits of the description are counted on the candidate itself
+//! ([`trame_score::description_bits`]), and are paid under both.
 //!
 //! | Move | What the leaf becomes |
 //! |---|---|
@@ -23,11 +27,15 @@
 //! | bits | two fields of bits, on one byte or two, a number or bits |
 //! | sized | its first bytes, as many as a field before it says, and the rest |
 //! | switch | bytes read by the value of a field before it: one value apart |
+//! | constant | bytes of a fixed size as `contents`, or a number or bits that have to be worth a value |
+//! | one of | a number or bits that have to be one of some values |
+//! | within | a number or bits that have to be between two values |
 //!
-//! The last four depend on what is around the leaf, the stream that holds
-//! it and the fields read before it in its sequence. A number or bits that
-//! a move made is a leaf still, for the moves that take one: `whole` and
-//! `bits`.
+//! `whole`, `bits`, `sized` and `switch` depend on what is around the leaf,
+//! the stream that holds it and the fields read before it in its sequence.
+//! A number or bits that a move made is a leaf still, for the moves that
+//! take one: `whole`, `bits`, and the last three. It is one no more when it
+//! has to be worth something.
 //!
 //! Each move is a module of its own, which says what it does and what it
 //! claims, behind one interface, the trait `Move`: from a leaf with its
@@ -36,19 +44,58 @@
 //! which kind, the words that tell it in the ledger and in the claims,
 //! and the ends of the file that the outline marks as a signature. The
 //! moves are in one table, which gives each its kind and its name, and
-//! which the search walks for every leaf: a move more is a file more and
-//! a line more in the table. The ledger, the bounds of the report and the
-//! outline read what the table and the drafts say, and name no move.
+//! which the search walks for every leaf. The ledger, the bounds of the
+//! report and the outline read what the table and the drafts say, and name
+//! no move.
 //!
-//! A move claims only what the views show. A chain is proposed only when
-//! the length of its records takes two values at least, all views
-//! together: nothing shows that a number which never varies is a length. A
-//! prefix or a suffix is proposed only when two views at least show the
-//! same bytes: with one view nothing says that its bytes are constant. A
-//! chain is proposed only when its walking is worth more than saying it:
-//! the surprise of its walks, under a null model of bytes that have no such
-//! structure, is more than the bits that the description grows by. That
-//! null model is a first one, to confirm: the module of the chain says it.
+//! # A move more
+//!
+//! What is written:
+//!
+//! - a module with an `Engine`, and its line in the table (`moves!`), whose
+//!   kind is the name of the module without a capital;
+//! - a line of the table above, and what it claims below;
+//! - its name in the tests that hold the table, and the name of each new
+//!   bound in `each_bound_has_a_name_and_a_count_of_its_own` and in
+//!   `tests/order.rs`;
+//! - when none of the changes says what the leaf becomes (`Change`), a
+//!   variant, its arm in `of_leaf` and its builder in `shape.rs`;
+//! - when it writes something of the model that no move wrote, a rule for
+//!   it in `shape.rs` (the expressions that it holds and the types that it
+//!   reads), in `views.rs` (what is a leaf still) and in the outline. A
+//!   search stops with [`NoRule`] at the first description that says
+//!   something without one: it does not go on without it.
+//!
+//! What an engine is to know:
+//!
+//! - it is called on every leaf that it takes, also on what a leaf read by
+//!   the value of a field is when no case is taken (`Leaf::cases`), and on
+//!   a leaf that is there only when there is room for it (`Leaf::room`).
+//!   The shapes refuse to put fields in the place of the first, to size a
+//!   part of either or to read either by a field, and to cut a field that
+//!   an expression names. What they refuse is counted
+//!   ([`Proposed::refused`]) and is no error: an engine that knows it
+//!   drafts nothing there;
+//! - `Draft::after` and `Draft::determines` are what the scorer will
+//!   pay and determine. The moves are taken in the order that they give:
+//!   an estimate that is wrong hides a move without a word. The tests hold
+//!   them to the scorer for every draft (`common::holds`), under both
+//!   codes, and a new move is put through them;
+//! - whether the description reads the leaf once in a file (`Seen::once`)
+//!   is set by the walk: a `Seen` made by hand says that it does not;
+//! - `drafts` returns no error, and time is not looked at while it runs:
+//!   each of its loops has a bound of its own, listed by `bounds` when it
+//!   can leave something out, and counted when it did.
+//!
+//! A move claims only what the views show. A chain is proposed only when the
+//! length of its records takes two values at least, all views together:
+//! nothing shows that a number which never varies is a length. A prefix, a
+//! suffix or a constant is proposed only when two views at least show the
+//! same bytes: with one view nothing says that its bytes are constant. And a
+//! claim is proposed only when what it determines over all the views is more
+//! than the bits that say it ([`Proposed::withheld`]): the gate is the same
+//! for every move, and is that of the scorer, under which bytes that have no
+//! structure show an evidence of `k` bits once in `2^k` at most.
 //!
 //! A field cut out refuses no file. A cut made in a leaf whose size the
 //! description does not fix says nothing of how long the leaf is: no file
@@ -63,11 +110,12 @@
 //!
 //! A move is a **claim** when it says of every file something that a file
 //! never seen may not have ([`Proposal::claims`]): bytes that are always the
-//! same, records that walk, and a number put on a leaf whose size the
-//! description does not fix, which claims the width. Every view of that
-//! leaf had as many bytes as the number, and nothing in the description
-//! says so: a file where the leaf has fewer is refused. A number put on
-//! bytes of a fixed size claims nothing: it reads the same bytes.
+//! same, records that walk, values that are some or in a range, and a number
+//! put on a leaf whose size the description does not fix, which claims the
+//! width. Every view of that leaf had as many bytes as the number, and
+//! nothing in the description says so: a file where the leaf has fewer is
+//! refused. A number put on bytes of a fixed size claims nothing: it reads
+//! the same bytes.
 //!
 //! A constant at an end of the file is a claim of its own kind, a
 //! **signature** ([`Kind::Signature`]): a constant that starts at the
@@ -83,7 +131,6 @@
 //! bodies of records all start with, wherever the bodies are in the files
 //! seen.
 
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::num::NonZero;
 use std::ops::ControlFlow;
@@ -91,26 +138,31 @@ use std::ops::ControlFlow;
 use serde::{Serialize, Serializer};
 use trame_cli::batch;
 use trame_core::expr::Expr;
-use trame_core::model::{Attr, Library};
+use trame_core::model::{Attr, Library, What};
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 use trame_score::description_bits;
 
+use crate::claim::{Claim, Shown, Support};
 use crate::outline::Signed;
-use crate::shape::{self, NoRule, Parts, Reach};
+use crate::shape::{self, NoRule, Parts, Place, Reach};
 use crate::views::{Counts, Is, Leaf, Sums, View};
+use crate::worth::Gains;
 
 mod before;
 pub mod bits;
 pub mod case;
 pub mod chain;
+pub mod constant;
 pub mod cut;
 pub mod number;
+pub mod oneof;
 pub mod prefix;
 pub mod sized;
 pub mod suffix;
 pub mod switch;
 pub mod whole;
+pub mod within;
 
 /// The table of the moves: one line for each, the name of its kind and the
 /// module that holds it. The lines are in the order that two moves which
@@ -173,6 +225,12 @@ moves! {
     Sized => sized,
     /// Read by the value of a field before.
     Switch => switch,
+    /// A field that is always worth the same.
+    Constant => constant,
+    /// A number or bits that are one of some values.
+    OneOf => oneof,
+    /// A number or bits that stay in a range.
+    Within => within,
 }
 
 impl Serialize for Kind {
@@ -199,8 +257,8 @@ pub(crate) trait Move: Sync {
     /// In how many parts the work of the move on one leaf is done: one,
     /// unless the move says more. Each part of a move that has more is
     /// done apart, on a thread of its own when there is one.
-    fn parts(&self) -> usize {
-        1
+    fn parts(&self) -> NonZero<usize> {
+        NonZero::<usize>::MIN
     }
 
     /// What the move proposes for a leaf, from its views and what is
@@ -345,6 +403,42 @@ pub(crate) enum Change {
     },
 }
 
+/// What a move claims of every file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Says {
+    /// That a field is there, or how many bytes it has: so many, or as many
+    /// as a number says. It says nothing of what they are.
+    There,
+    /// That something is always so: bytes that are always the same,
+    /// records that walk, a number that is the size of its stream.
+    Always,
+    /// That a value is one of some, of which `once` are those of one view
+    /// alone.
+    OneOf { once: usize },
+    /// That a value is between two others.
+    Within,
+}
+
+impl Says {
+    /// What the views show of it.
+    fn shown(self) -> Shown {
+        match self {
+            Says::There | Says::Always => Shown::Always,
+            Says::OneOf { once } => Shown::OneOf { once },
+            Says::Within => Shown::Within,
+        }
+    }
+
+    /// Whether it says something of what the bytes are, that the gate
+    /// weighs against the bits which say it.
+    fn of_the_bytes(self) -> bool {
+        match self {
+            Says::There => false,
+            Says::Always | Says::OneOf { .. } | Says::Within => true,
+        }
+    }
+}
+
 /// What an engine proposes for a leaf. Its move is the one whose engine
 /// gave it: the table says which.
 pub(crate) struct Draft {
@@ -352,20 +446,93 @@ pub(crate) struct Draft {
     /// tell the move in the ledger of a search and in the claims.
     pub words: String,
     pub change: Change,
-    /// The bits that the bytes of the leaf would take.
+    /// The bits that the bytes of the leaf would take, under the code that
+    /// learns.
     pub after: f64,
-    /// The kind of its claim, when it claims of every file something that
-    /// a file never seen may not have.
-    pub claims: Option<Kind>,
+    /// The bits, over all the views, that the description would determine
+    /// of the leaf and of the fields before it that the change speaks of,
+    /// and that it does not determine of the fields before it as they are.
+    /// What it determines of the leaf already ([`Leaf::determined`]) is
+    /// taken off apart.
+    ///
+    /// What the change does to the other numbers of the sequence is not
+    /// counted: a number that sizes something before the leaf has a few
+    /// values fewer that fit when the fields after it take more bytes at
+    /// least. The scorer counts it, and the estimate is a little less.
+    pub determines: f64,
+    /// What it claims of every file, that a file never seen may not have,
+    /// when it does. The kind of the claim is that of the move, by the
+    /// table, or [`Kind::Signature`] for one that is signed.
+    pub claims: Option<Says>,
+    /// Which of the fields that take the place of the leaf
+    /// ([`Change::Parts`]) the claim speaks of.
+    pub at: usize,
     /// The ends of the file where the constant that it claims is, when it
-    /// is a signature.
+    /// is a signature: the change puts a constant there, or it is none.
     pub signed: Signed,
-    /// For a move that is proposed only when what the views show is worth
-    /// more than saying it: the surprise of what they show, in bits. The
-    /// move is withheld, and is not counted as proposed, unless this is
-    /// more than the bits that the description grows by
-    /// ([`Proposed::withheld`]).
+    /// For a claim that ties a number to how many bytes follow it: how
+    /// surprising it is that the number does in the views, in bits, by the
+    /// values that the bytes of the leaf take at any place. The scorer counts
+    /// what such a number determines against bytes of any value; where most
+    /// bytes are worth little, any of them is a size that fits, and nothing
+    /// is shown. The gate takes the least of the two
+    /// ([`Proposed::withheld`]). It stands in for a scorer that would count
+    /// against the bytes as the files have them, and is to go when the
+    /// scorer does.
     pub shown: Option<f64>,
+}
+
+impl Draft {
+    /// A change that claims nothing and determines nothing.
+    fn new(words: String, change: Change, after: f64) -> Draft {
+        Draft {
+            words,
+            change,
+            after,
+            determines: 0.0,
+            claims: None,
+            at: 0,
+            signed: Signed::default(),
+            shown: None,
+        }
+    }
+
+    /// The ends of the file where it puts a constant that it says is a
+    /// signature. The risk of a signature is not counted: what is no
+    /// constant, or claims nothing, is never one, whatever the engine says.
+    fn signs(&self) -> Signed {
+        let fields = match &self.change {
+            Change::Parts(parts) => &parts.seq[..],
+            Change::Fields(fields) => fields,
+            Change::Case(_) | Change::Sized { .. } | Change::Switch { .. } => &[],
+        };
+        let constant = |attr: Option<&Attr>| {
+            let magic = |attr: &Attr| matches!(attr.what, What::Magic(_));
+            self.claims.is_some() && attr.is_some_and(magic)
+        };
+        Signed {
+            start: self.signed.start && constant(fields.first()),
+            end: self.signed.end && constant(fields.last()),
+        }
+    }
+}
+
+/// What a move drafts for a leaf, in one part of its work: nothing when it
+/// takes no such leaf. A bound that the move counts and does not list
+/// would be told without what it is: it is an error of the move.
+fn drafts_of(engine: &dyn Move, seen: &Seen, part: usize, reached: &mut Reached) -> Vec<Draft> {
+    if !engine.takes(seen.leaf.context.is) {
+        return Vec::new();
+    }
+    let mut own = Reached::default();
+    let drafts = engine.drafts(seen, part, &mut own);
+    let listed = |count: &&str| engine.bounds().iter().any(|bound| bound.reached == *count);
+    debug_assert!(
+        own.0.keys().all(listed),
+        "a move counts a bound that it does not list: {own:?}"
+    );
+    reached.add(&own);
+    drafts
 }
 
 /// A candidate that a move proposes: it is not known to be possible yet.
@@ -375,20 +542,35 @@ pub struct Proposal {
     /// The leaf, and what the move does to it, in words.
     pub words: String,
     pub library: Library,
-    /// The bits it would gain in all, data and description.
-    pub estimate: f64,
-    /// How many of the files seen have one view at least of the leaf that
-    /// it changes.
-    pub files: usize,
-    /// The kind of its claim, when the move claims of every file something
-    /// that a file never seen may not have: bytes that are always the same,
-    /// records that walk, the width of a leaf whose size the description
-    /// does not fix. It is the kind of the move, or
-    /// [`Kind::Signature`] for a constant at an end of the file.
-    pub claims: Option<Kind>,
+    /// The bits that it is estimated to add to what the candidate gains,
+    /// under each of the two codes of the scorer: what the bytes of the leaf
+    /// take less, and what the description determines more of them, each
+    /// less the bits that the description grows by.
+    pub adds: Gains,
+    /// The place of the leaf that it changes, in the description before.
+    pub place: Place,
+    /// Its claim, when the move claims of every file something that a file
+    /// never seen may not have: bytes that are always the same, records
+    /// that walk, the width of a leaf whose size the description does not
+    /// fix.
+    pub claim: Option<Claim>,
     /// The ends of the file where the constant that it claims is, when it
     /// is a signature: the outline of the candidate says so there.
     pub signed: Signed,
+}
+
+impl Proposal {
+    /// The kind of its claim: that of the move, or [`Kind::Signature`] for a
+    /// constant at an end of the file.
+    pub fn claims(&self) -> Option<Kind> {
+        self.claim.as_ref().map(|claim| claim.kind)
+    }
+
+    /// The share of new files that are expected to obey its claim: all of
+    /// them when it claims nothing.
+    pub fn share(&self) -> f64 {
+        self.claim.as_ref().map_or(1.0, |claim| claim.share)
+    }
 }
 
 /// A leaf as an engine sees it.
@@ -397,9 +579,6 @@ pub(crate) struct Seen<'a, 'f> {
     pub sums: &'a Sums,
     /// How many bytes of each value its views have in all.
     pub all: Counts,
-    /// How many places of its views hold each pair of bytes, the first byte
-    /// highest: counted when it is first asked for.
-    pub pairs: OnceCell<Vec<u64>>,
     /// Whether the description reads the leaf once in a file, and no more
     /// ([`shape::once`]): what an end of the file needs to be a signature.
     pub once: bool,
@@ -411,44 +590,11 @@ impl<'a, 'f> Seen<'a, 'f> {
         for view in &leaf.views {
             all.add(&sums.all(view));
         }
-        let pairs = OnceCell::new();
         Seen {
             leaf,
             sums,
             all,
-            pairs,
             once: false,
-        }
-    }
-
-    /// The share of the places of the views, all together, where bytes read
-    /// as a tag of this width, one byte or two, are worth this value. A
-    /// place is where so many bytes start in a view. One when there is no
-    /// place.
-    pub(crate) fn share(&self, width: usize, value: u64) -> f64 {
-        let views = self.leaf.views.iter();
-        let places: usize = views
-            .map(|view| (view.bytes.len() + 1).saturating_sub(width))
-            .sum();
-        let at = usize::try_from(value).ok();
-        let worth = match width {
-            1 => at.and_then(|at| self.all.0.get(at).copied()),
-            _ => {
-                let count = || {
-                    let mut pairs = vec![0u64; 1 << 16];
-                    for view in &self.leaf.views {
-                        for pair in view.bytes.windows(2) {
-                            pairs[usize::from(pair[0]) << 8 | usize::from(pair[1])] += 1;
-                        }
-                    }
-                    pairs
-                };
-                at.and_then(|at| self.pairs.get_or_init(count).get(at).copied())
-            }
-        };
-        match places {
-            0 => 1.0,
-            places => worth.unwrap_or(0) as f64 / places as f64,
         }
     }
 }
@@ -474,13 +620,6 @@ impl Seen<'_, '_> {
         self.in_every_file() && self.leaf.views.iter().all(ends)
     }
 
-    /// The kind of the claim of a constant: a signature at an end of the
-    /// file, and the kind of its move anywhere else.
-    fn constant(&self, kind: Kind, signed: Signed) -> Option<Kind> {
-        let at_end = signed.start || signed.end;
-        Some(if at_end { Kind::Signature } else { kind })
-    }
-
     /// How many bytes of each value the views have in a part of each.
     fn counts(&self, part: impl Fn(&[u8]) -> &[u8]) -> Counts {
         let mut counts = Counts::default();
@@ -499,6 +638,12 @@ impl Seen<'_, '_> {
             (Is::Bytes, _) | (_, None) => self.all.bits(),
             (is, Some(values)) => whole_bits(values.into_iter(), is.width(width)),
         }
+    }
+
+    /// The bits of so many bytes of each view, all views together: what a
+    /// description determines that fixes them, or gives them.
+    pub(crate) fn bits_of(&self, bytes: usize) -> f64 {
+        8.0 * bytes as f64 * self.leaf.views.len() as f64
     }
 
     /// What the bytes of the views cost but for these.
@@ -588,6 +733,24 @@ pub(crate) fn whole_bits(values: impl Iterator<Item = u64>, width: u32) -> f64 {
     values.map(|value| coder.take(value)).sum()
 }
 
+/// The same when the description allows so many values of the width.
+fn among_bits(values: &[u64], width: u32, count: u128) -> f64 {
+    let mut coder = Whole::among(width, count);
+    values.iter().map(|value| coder.take(*value)).sum()
+}
+
+/// The field that a leaf is, when it is a number or bits, to say more of
+/// it, and how many bits it has.
+fn again(leaf: &Leaf) -> Option<(Attr, u32)> {
+    let bytes = leaf.views.first()?.bytes.len();
+    let field = match leaf.context.is {
+        Is::Bytes => return None,
+        Is::Number(prim) => shape::number(prim),
+        Is::Bits { width, .. } => shape::bits(width),
+    };
+    Some((field, leaf.context.is.width(bytes)))
+}
+
 /// Whether numbers take two values at least.
 fn varies(values: &[u64]) -> bool {
     values
@@ -598,20 +761,33 @@ fn varies(values: &[u64]) -> bool {
 /// What the engines made of the leaves of a candidate.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Proposed {
-    /// The moves, the one that would gain the most bits in all first: each
-    /// is a candidate, not known to be possible. Many would lose bits.
+    /// The moves, the one that would gain the most bits under the code that
+    /// learns first: each is a candidate, not known to be possible. Many
+    /// would lose bits.
     pub moves: Vec<Proposal>,
     /// How many moves each engine proposed: those of [`Proposed::moves`],
     /// each of which may be verified.
     pub drafted: BTreeMap<Kind, u64>,
     /// How many changes each engine drafted that the shapes refused: the
-    /// place was not that of a leaf that takes the change. They are no
-    /// moves, and are not counted as proposed. None is expected: an
-    /// engine drafts what the shapes take.
+    /// place was not that of a leaf that takes the change, or an expression
+    /// names the field that it would cut. They are no moves, and are not
+    /// counted as proposed.
     pub refused: BTreeMap<Kind, u64>,
     /// How many more each engine would have proposed, that were withheld:
-    /// what the views show was not worth the bits that say it
-    /// (the surprise of a chain, in [`chain`]).
+    /// claims that are not estimated to add to the evidence of the
+    /// description. The gate is one for every move: over all the views,
+    /// what the claim determines is not more than the bits that the
+    /// description grows by to say it. It is what keeps from being said a
+    /// rule that one file shows, or two. A claim that ties a number to how
+    /// many bytes follow it goes through the same gate a second time, with
+    /// what the bytes of the leaf do not show without it (`Draft::shown`).
+    ///
+    /// A claim that a field is there, or has so many bytes, says nothing of
+    /// what they are: it has no such gate, and is judged by its value. So
+    /// is a part that a number sizes. What the number is known to be is
+    /// counted by the scorer for the first thing alone that it sizes, when
+    /// nothing else is in the size: a part inside a body that is sized
+    /// already is true and determines less.
     pub withheld: BTreeMap<Kind, u64>,
     pub reached: Reached,
 }
@@ -647,32 +823,36 @@ fn of_leaf(
     }
     let mut seen = Seen::new(leaf, sums);
     seen.once = shape::once(library, &leaf.place);
-    let is = leaf.context.is;
-    // The drafts of one part of a move of the table, when the move takes
-    // such a leaf: each is of the kind that the table gives the move.
+    // The drafts of one part of a move of the table: each is of the kind
+    // that the table gives the move.
     let mut drafts = Vec::new();
     let mut draft = |(kind, engine): &(Kind, &dyn Move), part: usize, reached: &mut Reached| {
-        if engine.takes(is) {
-            let of_move = engine.drafts(&seen, part, reached);
-            drafts.extend(of_move.into_iter().map(|draft| (*kind, draft)));
-        }
+        let of_move = drafts_of(*engine, &seen, part, reached);
+        drafts.extend(of_move.into_iter().map(|draft| (*kind, draft)));
     };
     match part {
         Part::Together => {
-            let together = |(_, engine): &&(Kind, &dyn Move)| engine.parts() == 1;
+            let together = |(_, engine): &&(Kind, &dyn Move)| engine.parts().get() == 1;
             for line in MOVES.iter().filter(together) {
                 draft(line, 0, reached);
             }
-            if is == Is::Bytes && leaf.context.more_before {
+            if leaf.context.is == Is::Bytes && leaf.context.more_before {
                 reached.at(&BEFORE);
             }
         }
         Part::Of(line, part) => draft(&MOVES[line], part, reached),
     }
     let before = seen.now();
-    let files = leaf.files();
+    let support = Support {
+        seen: sums.files(),
+        files: leaf.files(),
+        views: leaf.views.len(),
+    };
     for (kind, draft) in drafts {
         let place = &leaf.place;
+        let signed = draft.signs();
+        let before_it = library;
+        let put = matches!(draft.change, Change::Parts(_));
         let library = match draft.change {
             Change::Parts(parts) => shape::put(library, place, parts),
             Change::Case(value) => shape::with_case(library, place, value),
@@ -691,20 +871,57 @@ fn of_leaf(
             continue;
         };
         let grown = description_bits(&library) - described;
-        // What the views show is not worth saying.
-        if draft.shown.is_some_and(|shown| shown <= grown) {
+        let adds = Gains {
+            structure: draft.determines - leaf.determined - grown,
+            compression: before - draft.after - grown,
+        };
+        // The gate, the same for every move: what a claim determines, and
+        // what the bytes of the leaf do not show without it, is more than
+        // what it takes to say it.
+        let gated = draft.claims.is_some_and(Says::of_the_bytes);
+        let shown = draft
+            .shown
+            .map_or(draft.determines, |shown| shown.min(draft.determines));
+        if gated && shown - leaf.determined <= grown {
             *proposed.withheld.entry(kind).or_default() += 1;
             continue;
         }
         *proposed.drafted.entry(kind).or_default() += 1;
+        let words = format!("{}: {}", leaf.path, draft.words);
+        let claim = |says: Says| {
+            let place = match put {
+                true => shape::put_at(before_it, &library, place, draft.at),
+                false => Some(place.clone()),
+            };
+            let (kind, shown) = match signed.start || signed.end {
+                true => (Kind::Signature, Shown::Rule),
+                false => (kind, says.shown()),
+            };
+            let of_field = place.and_then(|place| Some((shape::path(&library, &place)?, place)));
+            let (field, place) = of_field.ok_or_else(|| NoRule {
+                what: "a claim that speaks of no field",
+                at: words.clone(),
+            })?;
+            Ok(Claim {
+                kind,
+                field,
+                words: words.clone(),
+                files: support.files,
+                views: support.views,
+                determined_bits_a_file: (draft.determines - leaf.determined) / support.files as f64,
+                share: shown.share(support),
+                place,
+            })
+        };
+        let claim = draft.claims.map(claim).transpose()?;
         proposed.moves.push(Proposal {
             kind,
-            words: format!("{}: {}", leaf.path, draft.words),
-            estimate: before - draft.after - grown,
+            words,
+            adds,
+            place: place.clone(),
             library,
-            files,
-            claims: draft.claims,
-            signed: draft.signed,
+            claim,
+            signed,
         });
     }
     Ok(proposed)
@@ -728,7 +945,7 @@ pub fn proposals(
         work.push((leaf, Part::Together));
         for (line, (_, engine)) in MOVES.iter().enumerate() {
             let parts = match engine.takes(leaf.context.is) {
-                true => engine.parts(),
+                true => engine.parts().get(),
                 false => 0,
             };
             if parts > 1 {
@@ -770,7 +987,7 @@ pub fn proposals(
     // The same files give the same order: what gains as much is told apart
     // by its move, then by its words.
     all.moves.sort_by(|one, other| {
-        let by_gain = other.estimate.total_cmp(&one.estimate);
+        let by_gain = other.adds.compression.total_cmp(&one.adds.compression);
         by_gain.then_with(|| (one.kind, &one.words).cmp(&(other.kind, &other.words)))
     });
     Ok(all)
@@ -794,14 +1011,19 @@ pub(crate) mod testing {
             is: Is::Number(Prim::from_name("u1").unwrap()),
             room: false,
             bytes: 1,
+            between: 0,
+            determined: 0.0,
+            sizes: false,
+            allowed: None,
             at: values.iter().map(|value| Some((*value, 0))).collect(),
         }
     }
 
-    /// The body of a record, found once: its tag is 7, and its length 9.
+    /// The body of a record, found in two files that are the same: its tag is
+    /// 7, and its length 9.
     pub(crate) fn body(bytes: &[u8]) -> Leaf<'_> {
-        let view = View {
-            file: 0,
+        let view = |file| View {
+            file,
             start: 0,
             bytes,
             tag: Some(7),
@@ -818,10 +1040,15 @@ pub(crate) mod testing {
             tag,
             cases: 0,
             context: Context {
-                before: vec![before(0, shape::TAG, &[7]), before(1, shape::LENGTH, &[9])],
+                before: vec![
+                    before(0, shape::TAG, &[7, 7]),
+                    before(1, shape::LENGTH, &[9, 9]),
+                ],
                 ..Context::default()
             },
-            views: vec![view],
+            determined: 0.0,
+            two_places: false,
+            views: [0, 1].map(view).into(),
         }
     }
 }
@@ -855,6 +1082,8 @@ mod tests {
             tag: None,
             cases: 0,
             context: Context::default(),
+            determined: 0.0,
+            two_places: false,
             views: views.iter().map(view).collect(),
         }
     }
@@ -928,7 +1157,7 @@ mod tests {
         let names: Vec<&str> = Kind::ALL.iter().map(|kind| kind.name()).collect();
         let expected = [
             "prefix", "suffix", "chain", "case", "cut", "number", "whole", "bits", "sized",
-            "switch",
+            "switch", "constant", "oneof", "within",
         ];
         assert_eq!(names, expected);
         // A kind is told by its name, and the kinds are in the order of
@@ -944,12 +1173,88 @@ mod tests {
             let takes = MOVES.iter().filter(|(_, engine)| engine.takes(is));
             takes.map(|(kind, _)| kind.name()).collect()
         };
-        assert_eq!(takes(Is::Bytes), expected);
+        assert_eq!(takes(Is::Bytes), expected[..11]);
         let number = Is::Number(Prim::from_name("u1").unwrap());
-        assert_eq!(takes(number), ["whole", "bits"]);
-        assert_eq!(takes(Is::Bits { taken: 0, width: 4 }), ["whole", "bits"]);
-        let parts: Vec<usize> = MOVES.iter().map(|(_, engine)| engine.parts()).collect();
-        assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1]);
+        let of_number = ["whole", "bits", "constant", "oneof", "within"];
+        assert_eq!(takes(number), of_number);
+        assert_eq!(takes(Is::Bits { taken: 0, width: 4 }), of_number);
+        let parts = |(_, engine): &(Kind, &dyn Move)| engine.parts().get();
+        let parts: Vec<usize> = MOVES.iter().map(parts).collect();
+        assert_eq!(parts, [1, 1, MAX_CUT + 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    }
+
+    /// An engine that counts a bound, whichever it lists.
+    struct Counts(&'static [Bound]);
+
+    impl Move for Counts {
+        fn bounds(&self) -> &'static [Bound] {
+            self.0
+        }
+
+        fn drafts(&self, _seen: &Seen, _part: usize, reached: &mut Reached) -> Vec<Draft> {
+            reached.at(&VALUES);
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_bound_that_a_move_counts_is_one_that_it_lists() {
+        let sums = Sums::of(&[b"abc", b"abc"]);
+        let leaf = body(b"abc");
+        let seen = Seen::new(&leaf, &sums);
+        let mut reached = Reached::default();
+        drafts_of(&Counts(&[CUT, VALUES]), &seen, 0, &mut reached);
+        drafts_of(&Counts(&[VALUES]), &seen, 0, &mut reached);
+        assert_eq!(reached.of("values"), 2);
+        // Every move of the table goes through the same test, on every
+        // leaf of every test.
+        let unlisted = std::panic::catch_unwind(|| {
+            let seen = Seen::new(&leaf, &sums);
+            drafts_of(&Counts(&[CUT]), &seen, 0, &mut Reached::default());
+        });
+        assert!(unlisted.is_err());
+        // A leaf that the move does not take counts nothing.
+        let mut number = body(b"abc");
+        number.context.is = Is::Number(Prim::from_name("u1").unwrap());
+        let seen = Seen::new(&number, &sums);
+        drafts_of(&Counts(&[VALUES]), &seen, 0, &mut reached);
+        assert_eq!(reached.of("values"), 2);
+    }
+
+    #[test]
+    fn a_signature_is_a_constant_that_a_change_puts_at_an_end_and_claims() {
+        let both = Signed {
+            start: true,
+            end: true,
+        };
+        let draft = |seq: Vec<Attr>, claims: Option<Says>, signed: Signed| {
+            let types = Vec::new();
+            Draft {
+                change: Change::Parts(Parts { seq, types }),
+                claims,
+                signed,
+                ..Draft::new(String::new(), Change::Fields(Vec::new()), 0.0)
+            }
+        };
+        let ends = |draft: Draft| {
+            let signed = draft.signs();
+            (signed.start, signed.end)
+        };
+        let (constant, rest) = (shape::constant(b"ab"), shape::to_end());
+        let always = Some(Says::Always);
+        let start = vec![constant.clone(), rest.clone()];
+        assert_eq!(ends(draft(start.clone(), always, both)), (true, false));
+        assert_eq!(
+            ends(draft(vec![rest.clone(), constant.clone()], always, both)),
+            (false, true)
+        );
+        assert_eq!(ends(draft(vec![constant], always, both)), (true, true));
+        // What the engine does not say is none, nor what claims nothing,
+        // nor what is no constant.
+        let none = Signed::default();
+        assert_eq!(ends(draft(start.clone(), always, none)), (false, false));
+        assert_eq!(ends(draft(start, None, both)), (false, false));
+        assert_eq!(ends(draft(vec![rest], always, both)), (false, false));
     }
 
     #[test]
@@ -957,7 +1262,7 @@ mod tests {
         // Two records of a tag of one byte, a length of one byte and as
         // many bytes: a chain from the first byte.
         let bytes = [1u8, 2, 9, 9, 2, 3, 9, 9, 9];
-        let sums = Sums::of(&[&bytes[..]]);
+        let sums = Sums::of(&[&bytes[..]; 2]);
         // The description has no such place: the shapes refuse each
         // draft, which says what was drafted, by move.
         let library = Library::alone(Type::default());
@@ -973,7 +1278,7 @@ mod tests {
         // among them.
         let together = drafted(&leaf, Part::Together);
         let kinds: Vec<Kind> = together.keys().copied().collect();
-        assert_eq!(kinds, [Kind::Case, Kind::Cut]);
+        assert_eq!(kinds, [Kind::Prefix, Kind::Case, Kind::Cut]);
         // Each part of the chain, apart: nothing but chains.
         let parts: Vec<u64> = (0..=MAX_CUT)
             .map(|from| {
@@ -990,12 +1295,14 @@ mod tests {
         expected.insert(Kind::Chain, parts.iter().sum());
         assert_eq!(all.refused, expected);
         // A leaf that is a number: the moves that take plain bytes only
-        // draft nothing, whichever part of the work asks.
+        // draft nothing, whichever part of the work asks. Its views are the
+        // same, and a constant is drafted.
         leaf.context.is = Is::Number(Prim::from_name("u1").unwrap());
-        assert!(drafted(&leaf, Part::Together).is_empty());
+        let constant = BTreeMap::from([(Kind::Constant, 1)]);
+        assert_eq!(drafted(&leaf, Part::Together), constant);
         assert!(drafted(&leaf, Part::Of(chain, 0)).is_empty());
         let all = proposals(&library, std::slice::from_ref(&leaf), &sums, threads).unwrap();
-        assert!(all.refused.is_empty());
+        assert_eq!(all.refused, constant);
     }
 
     #[test]
@@ -1004,12 +1311,12 @@ mod tests {
         let names: std::collections::BTreeSet<&str> = bounds.iter().map(|one| one.name).collect();
         let counts: std::collections::BTreeSet<&str> =
             bounds.iter().map(|one| one.reached).collect();
-        assert_eq!((bounds.len(), names.len(), counts.len()), (11, 11, 11));
+        assert_eq!((bounds.len(), names.len(), counts.len()), (12, 12, 12));
         // The times a bound is reached are counted under its own name, and
         // added up.
         let mut reached = Reached::none(&bounds);
         assert!(bounds.iter().all(|one| reached.of(one.reached) == 0));
-        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 11);
+        assert_eq!(serde_json::json!(reached).as_object().unwrap().len(), 12);
         reached.at(&VALUES);
         reached.at(&VALUES);
         reached.at(&DEPTH);
@@ -1027,7 +1334,7 @@ mod tests {
     #[test]
     fn a_leaf_as_deep_as_the_bound_is_left_as_it_is() {
         let bytes = *b"abcabc";
-        let sums = Sums::of(&[&bytes[..]]);
+        let sums = Sums::of(&[&bytes[..]; 2]);
         let library = Library::alone(Type::default());
         let mut leaf = body(&bytes);
         leaf.place.types = vec!["t1".to_string(); MAX_DEPTH];
@@ -1048,7 +1355,8 @@ mod tests {
         // Its moves are drafted. The description has no such place: the
         // shapes refuse each, which is counted apart, and none is a move
         // that is proposed.
-        let refused = BTreeMap::from([(Kind::Case, 1), (Kind::Cut, 5)]);
+        let refused = [(Kind::Prefix, 1), (Kind::Case, 1), (Kind::Cut, 5)];
+        let refused = BTreeMap::from(refused);
         assert_eq!(proposed.refused, refused);
         assert_eq!((proposed.drafted.len(), proposed.moves.len()), (0, 0));
     }

@@ -76,6 +76,25 @@ fn a_search_prints_its_tree_and_what_it_keeps() {
     let claims = kept[0]["claims"].as_array().unwrap();
     assert!(claims.iter().any(|claim| claim["kind"] == json!("chain")));
     assert!(claims.iter().all(|claim| claim["files"] == json!(48)));
+    // Each tells its field, what it says, what shows it, what it determines
+    // of a file and its share.
+    let mut names = [
+        "kind",
+        "field",
+        "move",
+        "files",
+        "views",
+        "determined_bits_a_file",
+        "share",
+    ];
+    names.sort_unstable();
+    for claim in claims {
+        let told: Vec<&String> = claim.as_object().unwrap().keys().collect();
+        assert_eq!(told, names);
+        assert!(claim["field"].as_str().unwrap().starts_with("null"));
+        let share = claim["share"].as_f64().unwrap();
+        assert!(share > 0.9 && share <= 1.0, "{claim}");
+    }
     let predicted = kept[0]["predicted_read"].as_f64().unwrap();
     assert!(predicted > 0.0 && predicted < 1.0, "{predicted}");
     assert!(kept[0]["spans"][0].as_array().unwrap().len() == 5);

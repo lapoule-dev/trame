@@ -10,14 +10,14 @@ use trame_bench::battery::figures::{Figures, Stands};
 use trame_bench::battery::format::{Format, Made, parser, read};
 use trame_bench::battery::labels::{Inside, Part};
 use trame_bench::battery::measure::{
-    Boundaries, Reach, Searched, TIME, TIME_LIMIT, best_of, each, limits, saved, searched, share,
-    told_apart,
+    Boundaries, Lack, NoScore, Reach, Searched, TIME, TIME_LIMIT, best_of, each, limits, saved,
+    scored, searched, share, told_apart,
 };
 use trame_bench::battery::none;
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::run::{
-    self, Against, Asked, Document, Failed, Measured, Of, OfNone, Over, Run, bodies, mean, means,
-    unpriced,
+    self, Against, Asked, Document, Failed, GaveUp, Measured, Of, OfNone, Over, Run, bodies, mean,
+    means, unpriced,
 };
 use trame_bench::battery::say::{constant, named, num, to_end, ty};
 use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
@@ -29,6 +29,7 @@ use trame_testing::tag;
 
 use crate::command::{Scratch, battery};
 use crate::figures::figures;
+use crate::leaves::endless;
 
 /// Fields that follow one another from the first byte, by where each ends.
 fn fields(ends: &[usize]) -> Vec<Part> {
@@ -357,7 +358,9 @@ fn measured(held_read: usize, saved: f64) -> Measured {
             ("determined, seen", 10.0 * saved),
         ]),
         wrong_refused: 10,
+        gave_up: GaveUp::default(),
         no_score: None,
+        lack: None,
     }
 }
 
@@ -659,6 +662,7 @@ fn the_table_says_what_was_found_in_the_files_of_no_format() {
         seen: 20,
         held: 313,
         held_read: 313,
+        gave_up: GaveUp::default(),
         stopped: "nothing left".into(),
         verified: 4,
         is_null: outline.is_none(),
@@ -752,6 +756,7 @@ pub fn unmeasured() -> Document {
         seen: 20,
         held: 313,
         held_read: 313,
+        gave_up: GaveUp::default(),
         stopped: "budget".into(),
         verified: 9,
         is_null: false,
@@ -939,7 +944,8 @@ fn what_has_no_score_is_told_with_why_and_nothing_is_counted_in_its_place() {
     assert!(whole.failures().is_empty() && whole.no_price().is_empty());
     assert!(!whole.table().contains("have no score"));
     let text = serde_json::to_string(&whole).unwrap();
-    for name in ["no_score", "failed", "unpriced"] {
+    assert!(!whole.table().contains("given up on"));
+    for name in ["no_score", "failed", "unpriced", "lack", "gave_up"] {
         assert!(!text.contains(name), "{text}");
     }
 }
@@ -993,6 +999,114 @@ fn the_command_fails_when_something_has_no_measure_and_prints_the_rest() {
     let whole = self::document();
     let (table, told, code) = table_of(&serde_json::to_string(&whole).unwrap());
     assert_eq!((table, told.as_str(), code), (whole.table(), "", Some(0)));
+}
+
+/// A truth that has no score for another reason than a price is a failure:
+/// an error of the scorer says nothing of the truth, and hides among the
+/// constructs that have no price when nobody tells it apart.
+#[test]
+fn an_error_of_the_scorer_is_a_failure_and_no_lack_of_a_price() {
+    let no = |construct: &str| {
+        let what = trame_score::Unscored {
+            construct: construct.into(),
+            at: "t/n".into(),
+        };
+        NoScore::from(trame_score::NoScore::from(what))
+    };
+    let price = no("a relation: a checksum");
+    let error = no("a value that was not counted (an error of the scorer)");
+    assert_eq!((price.lack, error.lack), (Lack::Rule, Lack::Error));
+    assert_eq!(
+        error.why,
+        "the scorer has no rule for a value that was not counted (an error of the scorer), in t/n"
+    );
+    // Files: one that is not read, and one that was given up on.
+    let on = |file: &[u8]| {
+        let files = trame_score::Files {
+            seen: &[b"\x01", file],
+            held: &[],
+        };
+        scored(&endless(), &files).unwrap_err()
+    };
+    let (refused, gave_up) = (on(b"\x01\x01"), on(b"\0"));
+    assert_eq!((refused.lack, gave_up.lack), (Lack::File, Lack::End));
+
+    for lack in [Lack::Error, Lack::End, Lack::File] {
+        let mut document = document();
+        let run = &mut document.formats[0].runs[1];
+        run.truth.no_score = Some("why, in b_1_1/f0".into());
+        run.truth.lack = Some(lack);
+        document.unpriced = unpriced(&document.formats);
+        assert_eq!(document.no_price(), Vec::<String>::new());
+        let says = lack.says();
+        let told = format!("b_1_1, 5 seen: the truth has no score: {says}: why, in b_1_1/f0");
+        assert_eq!(document.failures(), [told]);
+        // It is a failure of the sealed battery too, which names nothing.
+        let sealed = document.sealed();
+        let [failed] = &sealed.failures()[..] else {
+            panic!("{:?}", sealed.failures());
+        };
+        assert!(failed.contains("the truth has no score") && !failed.contains("b_1_1"));
+        assert!(!serde_json::to_string(&sealed).unwrap().contains("f0"));
+    }
+    let mut document = document();
+    document.formats[0].runs[1].truth.no_score = Some(price.why);
+    document.formats[0].runs[1].truth.lack = Some(price.lack);
+    assert_eq!(unpriced(&document.formats).len(), 1);
+    assert_eq!(document.failures(), Vec::<String>::new());
+}
+
+/// What was given up on is not read and not refused, and is told apart.
+#[test]
+fn what_the_engine_gave_up_on_is_counted_apart() {
+    let (library, reader) = (endless(), parser(&endless()).unwrap());
+    // Read, refused, and given up on.
+    let files: [&[u8]; 6] = [b"\x01", b"\x02", b"\x03\x03", b"\0", b"\0a", b"\0b"];
+    let measured = run::measured(&library, &reader, &[b"\x07"], &files, &files[2..]);
+    assert_eq!((measured.held_read, measured.wrong_refused), (2, 1));
+    let gave_up = GaveUp {
+        held: 3,
+        wrong: 3,
+        unscored: 0,
+    };
+    assert_eq!((measured.gave_up, measured.gave_up.all()), (gave_up, 6));
+    assert!(measured.no_score.is_none());
+
+    let mut document = document();
+    document.formats[0].runs[1].candidate.gave_up = gave_up;
+    document.formats[1].runs[1].truth.gave_up = GaveUp {
+        unscored: 2,
+        ..GaveUp::default()
+    };
+    document.means = means(&document.formats);
+    let of = |document: &Document| -> Vec<(String, usize, usize)> {
+        let some = document.means.iter().filter(|mean| mean.gave_up > 0);
+        some.map(|mean| (mean.family.clone(), mean.seen, mean.gave_up))
+            .collect()
+    };
+    let told = |family: &str, gave_up: usize| (family.to_string(), 5, gave_up);
+    let expected = [told("b", 6), told("a", 2), told("all", 8)];
+    assert_eq!(of(&document), expected);
+    let table = document.table();
+    assert!(
+        table.contains("candidates and truths together: 8 with 5 seen."),
+        "{table}"
+    );
+    assert!(
+        table.contains("| b_1_1 | 5 | the candidate | 3 | 3 | 0 |"),
+        "{table}"
+    );
+    assert!(
+        table.contains("| a_1_1 | 5 | the truth | 0 | 0 | 2 |"),
+        "{table}"
+    );
+    let text = serde_json::to_string(&document).unwrap();
+    assert_eq!(serde_json::from_str::<Document>(&text).unwrap(), document);
+    // Of the sealed battery, how many in all.
+    let sealed = document.sealed();
+    assert_eq!(of(&sealed), [told("all", 8)]);
+    let table = sealed.table();
+    assert!(table.contains("8 with 5 seen.") && !table.contains("b_1_1"));
 }
 
 /// The first files of the first format of a family: those seen, those held
@@ -1299,8 +1413,13 @@ fn the_best_candidate_is_the_one_that_the_search_names() {
     let null = found.kept.iter().position(|kept| kept.id == 0).unwrap();
     assert_ne!(null, 0);
     found.kept.swap(0, null);
+    let bits = |node: &trame_search::Node| {
+        let of = |name: &str| node.score[name].as_f64().unwrap();
+        of("description_bits") + of("data_bits")
+    };
     let least = |one: &&trame_search::Node, other: &&trame_search::Node| {
-        one.sum.total_cmp(&other.sum).then(one.id.cmp(&other.id))
+        let order = bits(one).total_cmp(&bits(other));
+        order.then(one.id.cmp(&other.id))
     };
     assert_ne!(found.nodes.iter().min_by(least).unwrap().id, 0);
     let moved = Searched::of(&found).unwrap();

@@ -12,7 +12,7 @@ use trame_core::model::{
 use trame_core::prim::Prim;
 use trame_search::moves::{Kind, Proposal, proposals};
 use trame_search::views::{Sums, fields, leaves};
-use trame_search::{Limits, NoLeaves, NoRule, Signed, outline_with, search, start};
+use trame_search::{Limits, NoLeaves, NoRule, Proposed, Signed, outline_with, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -54,7 +54,11 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
     // It is found as what the leaf starts with, and it ends at the last
     // byte of every file: a signature, at the end.
     assert_eq!(
-        (trailer.kind, trailer.claims, trailer.files),
+        (
+            trailer.kind,
+            trailer.claims(),
+            trailer.claim.as_ref().unwrap().files
+        ),
         (Kind::Prefix, Some(Kind::Signature), 48)
     );
     let end = Signed {
@@ -62,12 +66,12 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
         end: true,
     };
     assert_eq!(trailer.signed, end);
-    let said = outline_with(&trailer.library, &[], trailer.signed);
+    let said = outline_with(&trailer.library, &[], &[], trailer.signed);
     assert!(said.ends_with("\nf1: signature 45 4e 44 2e\n"), "{said}");
     // The same bytes found from the end of the first leaf are one too.
     let suffix = "null/f0: ends with the 4 bytes 45 4e 44 2e";
     let suffix = the_move_on(&start(), &seen, suffix).expect("a suffix");
-    assert_eq!((suffix.claims, suffix.signed), (trailer.claims, end));
+    assert_eq!((suffix.claims(), suffix.signed), (trailer.claims(), end));
     // Files that are four bytes and no more, the same in each: what they
     // start with is at both ends.
     let same = vec![b"END.".to_vec(); 3];
@@ -77,7 +81,10 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
         start: true,
         end: true,
     };
-    assert_eq!((whole.claims, whole.signed), (Some(Kind::Signature), both));
+    assert_eq!(
+        (whole.claims(), whole.signed),
+        (Some(Kind::Signature), both)
+    );
     // A constant that the leaf starts with, and does not end with, is at
     // no end of the file: a plain claim.
     let longer: Vec<Vec<u8>> = seen
@@ -88,7 +95,7 @@ fn a_constant_that_is_the_whole_of_the_last_leaf_is_a_signature() {
     let chain = the_move_on(&start(), &longer, UNTIL).expect("the records");
     let inside = the_move_on(&chain.library, &longer, TRAILER).expect("a prefix");
     assert_eq!(
-        (inside.claims, inside.signed),
+        (inside.claims(), inside.signed),
         (Some(Kind::Prefix), Signed::default())
     );
     // A move that claims no constant is at no end.
@@ -116,7 +123,7 @@ fn a_search_does_not_count_the_risk_of_a_signature_found_after_the_records() {
     // It is expected to read the new files that the records read.
     assert_eq!(trailer.predicted_read, records.predicted_read);
     assert!(trailer.signed.end && !trailer.signed.start);
-    let said = outline_with(&trailer.library, &[], trailer.signed);
+    let said = outline_with(&trailer.library, &[], &[], trailer.signed);
     assert!(said.ends_with("\nf1: signature 45 4e 44 2e\n"), "{said}");
 }
 
@@ -366,9 +373,9 @@ fn it_is_told_when_more_values_hold_bytes_than_are_tried() {
 
 #[test]
 fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
-    // Twelve files show too little for the records up to a last tag to
-    // be worth saying: the shape is withheld, and that is counted.
-    let few = trailed(2, 12);
+    // Two files show too little for the records up to a last tag to be
+    // worth saying: the shape is withheld, and that is counted.
+    let few = trailed(2, 2);
     let on_few = proposed(&start(), &few);
     assert!(on_few.moves.iter().all(|one| one.words != UNTIL));
     let withheld = on_few.withheld.get(&Kind::Chain).copied().unwrap_or(0);
@@ -377,14 +384,16 @@ fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
     let chains = on_few.moves.iter().filter(|one| one.kind == Kind::Chain);
     let drafted = on_few.drafted.get(&Kind::Chain).copied().unwrap_or(0);
     assert_eq!(chains.count() as u64, drafted);
-    // Forty-eight files show enough: the same shape is proposed.
+    // Forty-eight files show enough: the same shape is proposed, and the
+    // other moves that claim something.
     let many = trailed(1, 48);
     let on_many = proposed(&start(), &many);
     assert!(on_many.moves.iter().any(|one| one.words == UNTIL));
-    // No other move is withheld so.
-    let others = |kind: &&Kind| **kind != Kind::Chain;
-    assert_eq!(on_few.withheld.keys().filter(others).count(), 0);
-    assert_eq!(on_many.withheld.keys().filter(others).count(), 0);
+    // The gate is the same for every move: the four bytes that two files
+    // end with are not worth saying either.
+    let kinds = |of: &Proposed| of.withheld.keys().copied().collect::<Vec<Kind>>();
+    assert_eq!(kinds(&on_few), [Kind::Suffix, Kind::Chain]);
+    assert_eq!(kinds(&on_many), [Kind::Chain]);
     // A search tells it in its ledger, by move and in all.
     let limits = Limits {
         budget: 8,
@@ -395,9 +404,12 @@ fn a_chain_that_is_not_worth_saying_is_counted_as_withheld() {
     let of_chain = found.ledger.by_move["chain"].withheld;
     assert!(of_chain >= withheld, "{:?}", found.ledger);
     let by_move: u64 = found.ledger.by_move.values().map(|one| one.withheld).sum();
-    assert_eq!((found.ledger.withheld, by_move), (of_chain, of_chain));
+    let of_suffix = found.ledger.by_move["suffix"].withheld;
+    assert!(of_suffix >= 1);
+    assert_eq!(found.ledger.withheld, by_move);
+    assert_eq!(by_move, of_chain + of_suffix);
     let ledger = serde_json::json!(found.ledger);
-    assert_eq!(ledger["withheld"].as_u64(), Some(of_chain));
+    assert_eq!(ledger["withheld"].as_u64(), Some(by_move));
     assert_eq!(
         ledger["by_move"]["chain"]["withheld"].as_u64(),
         Some(of_chain)
@@ -520,12 +532,13 @@ fn a_leaf_that_a_field_reads_is_not_made_a_number_or_bits() {
     assert!(refused.is_empty());
     // The same byte, read by the number before it: what no case takes is
     // not one field that a number or bits can take the place of. Nothing
-    // is drafted, so that the shapes refuse nothing.
+    // is drafted there, so that the shapes refuse nothing but to cut the
+    // number, which the byte is read by.
     let read_by = a_byte_after_a_number(true);
     let (bits, refused) = on_byte(&read_by, &of_bits, Kind::Bits);
-    assert_eq!((bits.len(), refused), (0, Default::default()));
+    assert_eq!((bits.len(), refused), (0, [(Kind::Bits, 1)].into()));
     let (whole, refused) = on_byte(&read_by, &of_size, Kind::Whole);
-    assert_eq!((whole.len(), refused), (0, Default::default()));
+    assert!(whole.is_empty() && !refused.contains_key(&Kind::Whole));
     // It has its leaf all the same, which a case more may be put on.
     let cases = proposed(&read_by, &of_bits).moves;
     assert!(cases.iter().any(|one| one.kind == Kind::Case));

@@ -11,7 +11,7 @@ use trame_core::model::Library;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
 use trame_search::views::leaves;
-use trame_search::{Limits, outline, predicted_read, search, start};
+use trame_search::{Claim, Limits, outline, predicted_read, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -89,7 +89,14 @@ fn constants(files: &[Vec<u8>]) -> (Option<u64>, Option<u64>) {
 #[test]
 fn one_view_shows_no_constant() {
     // One file: nothing says that another starts or ends as it does.
-    let one = vec![[&b"MAGIC"[..], &Random::new(3).bytes(40), b"END."].concat()];
+    let one = vec![
+        [
+            &b"MAGIC"[..],
+            &Random::new(3).bytes(40),
+            b"THE END OF A FILE.",
+        ]
+        .concat(),
+    ];
     assert_eq!(constants(&one), (None, None));
     // A second file that starts the same: the start is proposed, and not
     // the end, which differs.
@@ -108,11 +115,28 @@ fn one_view_shows_no_constant() {
     // And one that ends the same: the end is proposed.
     let two = vec![
         one[0].clone(),
-        [&Random::new(5).bytes(30)[..], b"END."].concat(),
+        [&Random::new(5).bytes(30)[..], b"THE END OF A FILE."].concat(),
     ];
     assert_eq!(constants(&two), (None, Some(1)));
-    let suffix = the_move(&two, "null/f0: ends with the 4 bytes 45 4e 44 2e");
+    let suffix = the_move(
+        &two,
+        "null/f0: ends with the 18 bytes 54 48 45 20 45 4e 44 20 4f 46 20 41 20 46 49 4c 45 2e",
+    );
     holds(&start(), &suffix.expect("a suffix"), &two);
+    // Four bytes that two files end with are 64 bits, and take more to say:
+    // the claim is withheld. Four files show it.
+    let ended = |files: u64| -> Vec<Vec<u8>> {
+        let file = |seed| [&Random::new(seed).bytes(30)[..], b"END."].concat();
+        (0..files).map(file).collect()
+    };
+    let withheld = |files: &[Vec<u8>]| {
+        let withheld = proposed(&start(), files).withheld;
+        withheld.get(&Kind::Suffix).copied()
+    };
+    assert_eq!(constants(&ended(2)), (None, None));
+    assert_eq!(withheld(&ended(2)), Some(1));
+    assert_eq!(constants(&ended(4)), (None, Some(1)));
+    assert_eq!(withheld(&ended(4)), None);
 }
 
 #[test]
@@ -334,12 +358,6 @@ fn a_field_that_is_absent_has_no_view() {
 /// goes on with records to its end. Sixteen of the thirty-two have three
 /// records of the tag 0xb0, whose bodies all start with `IDENT:` and go on
 /// with bytes of four values.
-///
-/// The files are as many because a chain is proposed only when its walks
-/// surprise more than saying it costs. Six records in a file of 185 bytes
-/// or so surprise by 4.95 bits, however many the records: 118.728 bits on
-/// twenty-four such files, and 158.574 on these. Saying the chain costs
-/// 119.348 bits.
 fn claimed() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let mut random = Random::new(13);
     let file = |number: usize, random: &mut Random| {
@@ -373,25 +391,33 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     let start = &found.nodes[0];
     assert_eq!((start.claims.len(), start.predicted_read), (0, 1.0));
     // A candidate has the claims of the one it was made from, and one more
-    // when its move is a prefix, a suffix or a chain. The files that count
+    // when its move is a claim: here every move but a cut, a case, a number
+    // on bytes of a fixed size and bits on one. The files that count
     // are the thirty-two seen, not the two that are kept out. The claim
     // is of the kind of the move, but for a constant at the first byte of
     // every file, which is a signature.
     let mut claiming = 0;
     for node in &found.nodes[1..] {
         let parent = &found.nodes[node.parent.unwrap()];
-        let own = matches!(node.kind, "prefix" | "suffix" | "chain");
+        let claims = ["prefix", "suffix", "chain", "constant", "oneof", "within"];
+        let own = claims.contains(&node.kind);
         let (before, last) = node.claims.split_at(node.claims.len() - usize::from(own));
-        assert_eq!(before, parent.claims, "{}", node.words);
+        // The field of a claim takes another name when a move puts fields
+        // before it: the rest is as it was.
+        let same = |claim: &Claim| (claim.kind, claim.words.clone(), claim.share);
+        let [before, of_parent] = [before, &parent.claims].map(|of| of.iter().map(same));
+        assert!(before.eq(of_parent), "{}", node.words);
         for claim in last {
-            let kind = match node.words.starts_with("null/f0: starts with") {
+            let at_the_start = ["null/f0: starts with", "null/f0: always the"];
+            let at_the_start = at_the_start.iter().any(|at| node.words.starts_with(at));
+            let kind = match at_the_start {
                 true => "signature",
                 false => node.kind,
             };
             assert_eq!((claim.kind.name(), &claim.words), (kind, &node.words));
             claiming += 1;
         }
-        assert_eq!(node.predicted_read, predicted_read(&node.claims, 32));
+        assert_eq!(node.predicted_read, predicted_read(&node.claims));
     }
     assert!(
         claiming > 10 && claiming < found.nodes.len() - 10,
@@ -404,7 +430,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         let node = found.nodes.iter().find(is);
         node.unwrap_or_else(|| panic!("no move {words}")).id
     };
-    let magic = "null/f0: starts with the 5 bytes 4d 41 47 49 43";
+    let magic = "null/f0: always the 5 bytes 4d 41 47 49 43";
     let records = "null/f0: after 5 bytes, records of a tag of one byte, a length u2be and \
                    length - 2 bytes, to the end";
     let ident = "null::t1::t2_176/f0: starts with the 6 bytes 49 44 45 4e 54 3a";
@@ -416,23 +442,23 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     // tag 0xb0, three each: the files count, not the views. The case is no
     // claim.
     let claims = &last.claims;
-    let told: Vec<(Kind, &str, usize)> = claims
+    let told: Vec<(Kind, &str, &str, usize, usize)> = claims
         .iter()
-        .map(|claim| (claim.kind, claim.words.as_str(), claim.files))
+        .map(|one| (one.kind, &*one.field, &*one.words, one.files, one.views))
         .collect();
     let expected = [
-        (Kind::Chain, records, 32),
-        (Kind::Prefix, ident, 16),
-        (Kind::Signature, magic, 32),
+        (Kind::Chain, "null/f1", records, 32, 32),
+        (Kind::Prefix, "null::t1::t2_176/f0", ident, 16, 48),
+        (Kind::Signature, "null/f0", magic, 32, 32),
     ];
     assert_eq!(told, expected);
     assert_eq!(found.nodes[case].claims, found.nodes[chain].claims);
-    // With n = 32 files seen, a claim that all show holds in a new file
-    // with 1 - (32 + 1) / ((32 + 2) * (32 + 2)) = 1123 / 1156, and one that
-    // sixteen show with 1 - (16 + 1) / ((32 + 2) * (16 + 2)) = 35 / 36.
-    // The signature is not counted: 1123 / 1156 * 35 / 36 is about 0.9445.
-    let all = 1123.0 / 1156.0;
-    assert!((last.predicted_read - all * 35.0 / 36.0).abs() < 1e-12);
+    // With 32 files seen, a claim that all show holds in a new file with
+    // 1 - 1 / (34 * 34) = 1155 / 1156. One that sixteen have the place of
+    // is there with (16 + 1) / (32 + 2), and is broken then with
+    // 1 / (18 * 18): it holds with 647 / 648. The signature is not counted.
+    let all = 1155.0 / 1156.0;
+    assert!((last.predicted_read - all * 647.0 / 648.0).abs() < 1e-12);
     assert!((found.nodes[chain].predicted_read - all).abs() < 1e-12);
     // What is kept tells the same, and so does what is printed.
     let printed = json!(found);
@@ -447,8 +473,21 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         );
     }
     let best = &found.kept[0];
-    assert_eq!((best.id, best.score.held.possible), (last.id, 2));
-    let second = json!({"kind": "prefix", "move": ident, "files": 16});
+    // The best makes the same claims, and one of the tags of the records.
+    assert_eq!(best.score.held.possible, 2);
+    let mut kinds: Vec<&str> = best.claims.iter().map(|one| one.kind.name()).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["chain", "oneof", "prefix", "signature"]);
+    // Three bodies of six bytes in each of the files that have them.
+    let second = json!({
+        "kind": "prefix",
+        "field": "null::t1::t2_176/f0",
+        "move": ident,
+        "files": 16,
+        "views": 48,
+        "determined_bits_a_file": 144.0,
+        "share": claims[1].share,
+    });
     assert_eq!(printed["nodes"][last.id]["claims"][1], second);
     assert_eq!(printed["nodes"][0]["claims"], json!([]));
     assert_eq!(printed["nodes"][0]["predicted_read"], json!(1.0));

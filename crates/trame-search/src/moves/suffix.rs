@@ -7,7 +7,7 @@
 //! signature ([`crate::moves`]).
 
 use crate::moves::{
-    Bound, CONSTANT, Change, Draft, Kind, Move, Reached, Seen, all_but, ends, hex, shared,
+    Bound, CONSTANT, Change, Draft, Move, Reached, Says, Seen, all_but, ends, hex, shared,
 };
 use crate::outline::Signed;
 use crate::shape::{self, Parts, Reach};
@@ -53,11 +53,14 @@ fn suffix(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         end: seen.at_end(),
     };
     vec![Draft {
-        words: format!("ends with the {shared} bytes {}", hex(constant)),
-        change: Change::Parts(parts),
-        after: seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
-        claims: seen.constant(Kind::Suffix, signed),
+        determines: seen.bits_of(shared),
+        claims: Some(Says::Always),
         signed,
-        shown: None,
+        at: 1,
+        ..Draft::new(
+            format!("ends with the {shared} bytes {}", hex(constant)),
+            Change::Parts(parts),
+            seen.bits_without(&seen.counts(|bytes| &bytes[bytes.len() - shared..])),
+        )
     }]
 }

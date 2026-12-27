@@ -138,8 +138,9 @@ fn records_that_fill_every_file_go_to_the_end() {
 
 #[test]
 fn every_chain_that_is_proposed_is_read_and_gains_what_it_says() {
-    // Many files walk in some ways, and more in fewer: each is read as it
-    // was walked.
+    // The files are read as they were walked, and show the records that
+    // they hold and no other: of the shapes that walk by chance, none
+    // determines as much as it takes to say.
     let mut all = 0;
     for files in [40, 80, 160] {
         let files = recorded(&mut Random::new(17), files, true);
@@ -149,7 +150,7 @@ fn every_chain_that_is_proposed_is_read_and_gains_what_it_says() {
             all += 1;
         }
     }
-    assert!(all > 6, "{all}");
+    assert_eq!(all, 3);
 }
 
 #[test]
@@ -178,7 +179,7 @@ fn a_chain_stops_at_the_first_record_of_its_last_tag() {
     // What follows the first is bytes: three records are read, not six.
     let stopped = of("until the tag 0xee");
     holds(&start(), stopped, &files);
-    assert!(of("to the end").estimate > stopped.estimate);
+    assert!(of("to the end").adds.compression > stopped.adds.compression);
 }
 
 #[test]
@@ -449,7 +450,7 @@ fn a_number_on_random_bytes_gains_its_description_and_what_chance_allows() {
     );
     // The gain is that of the description, and the little of the data.
     assert!((described - shorter - 6.830_074_998_557_69).abs() < 1e-9);
-    assert!((number.estimate - 7.506_525_834_717_948).abs() < 1e-6);
+    assert!((number.adds.compression - 7.506_525_834_717_948).abs() < 1e-6);
     holds(&cut.library, number, &files);
     // Files that are all two bytes long: the description of the number is
     // the longer one, and its coder found three bits in these 40 values.
@@ -471,8 +472,8 @@ fn a_number_on_random_bytes_gains_its_description_and_what_chance_allows() {
         "{values}"
     );
     assert!(bytes <= lengths + 16.0 * 40.0 + 1.0 && bytes >= lengths + 16.0 * 40.0);
-    assert!((number.estimate - 2.076_355_463_398_453).abs() < 1e-6);
-    assert!(number.estimate < bytes - values && bytes - values < 4.0);
+    assert!((number.adds.compression - 2.076_355_463_398_453).abs() < 1e-6);
+    assert!(number.adds.compression < bytes - values && bytes - values < 4.0);
     holds(&start(), number, &files);
 }
 

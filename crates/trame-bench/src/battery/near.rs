@@ -27,6 +27,7 @@ use trame_core::expr::{BinOp, Expr};
 use trame_core::model::{Attr, Endian, Extent, Library, Number, Repeat, Size, Type, Valid, What};
 use trame_core::prim::{Kind, Order, Prim};
 
+use super::rng::{Rng, mix};
 use super::say::{expr, extent};
 
 /// What is changed of a truth.
@@ -123,8 +124,13 @@ pub struct Neighbour {
 }
 
 /// The most neighbours of one kind that are made of a truth. Past it, as
-/// many are taken at even steps along the description.
-pub const MOST: usize = 48;
+/// many are drawn, from [`DRAW`]: at even steps along the description, a
+/// change that comes in twos, as a boundary moved each way, may be taken
+/// one way only.
+pub const MOST: usize = 16;
+
+/// The seed of the neighbours that are drawn.
+pub const DRAW: u64 = 0x7472_616d_6572;
 
 /// The most values that are said to be all those of a field, and how many
 /// bytes one has at most.
@@ -889,9 +895,22 @@ pub fn neighbours(truth: &Library, seen: &Seen) -> (Vec<Neighbour>, usize) {
         let of: Vec<&Neighbour> = (making.all.iter())
             .filter(|one| one.change == change)
             .collect();
-        let count = of.len().min(MOST);
-        more += of.len() - count;
-        kept.extend((0..count).map(|place| of[place * of.len() / count].clone()));
+        let places = drawn(of.len(), MOST, mix(DRAW, change as u64));
+        more += of.len() - places.len();
+        kept.extend(places.into_iter().map(|place| of[place].clone()));
     }
     (kept, more)
+}
+
+/// So many places of `of` at most, each as likely as another, in their
+/// order: all of them when they are no more.
+fn drawn(of: usize, most: usize, seed: u64) -> Vec<usize> {
+    let mut rng = Rng::new(seed);
+    let mut places: Vec<usize> = (0..of).collect();
+    for at in 0..most.min(of) {
+        places.swap(at, at + rng.below((of - at) as u64) as usize);
+    }
+    places.truncate(most);
+    places.sort_unstable();
+    places
 }

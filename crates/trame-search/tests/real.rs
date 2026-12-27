@@ -8,12 +8,8 @@ use std::path::{Path, PathBuf};
 use trame_cli::corpus::{manifest, store};
 use trame_score::Files;
 use trame_score::set::Set;
-use trame_search::moves::proposals;
-use trame_search::views::{Sums, leaves};
-use trame_search::{
-    Kind, Limits, Proposal, Signed, expected_saving_bits, outline, outline_with, predicted_read,
-    search,
-};
+use trame_search::claim::{Shown, Support};
+use trame_search::{Code, Kind, Limits, Signed, outline, outline_with, search, value};
 
 /// The store of the corpus, when a test is told where it is.
 fn the_store() -> Option<PathBuf> {
@@ -72,79 +68,60 @@ fn what_real_files_all_start_with_is_found_as_their_signature() {
         return;
     };
     // The first twenty files of a set of one format, and a search that
-    // verifies two candidates.
+    // verifies the three best moves of the start for each code.
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/jpeg.tsv");
     let set = Set::read(&manifest, Some(20), &place).unwrap();
     let seen = set.bytes();
     let threads = NonZero::new(2).unwrap();
     let limits = Limits {
-        budget: 2,
+        budget: 6,
         threads,
         ..Limits::default()
     };
     let found = search(&seen, &[], &limits).unwrap();
-    let best = &found.nodes[found.kept[0].id];
-    // A search takes first the moves whose candidate is estimated to be
-    // worth most. From the start, where nothing is saved yet, a constant
-    // of a few bytes is worth the few bits that it gains: with two
-    // candidates verified, the best does not say it. It is among the
-    // moves that the search proposes on that candidate: one prefix that
-    // is a signature, which the twenty files show.
-    let none = |claim: &trame_search::Claim| claim.kind != Kind::Signature;
-    assert!(best.claims.iter().all(none), "{:?}", best.claims);
-    let leaves = leaves(&best.library, &seen, threads).unwrap();
-    let proposed = proposals(&best.library, &leaves, &Sums::of(&seen), threads).unwrap();
-    let signatures: Vec<&Proposal> = proposed
-        .moves
-        .iter()
-        .filter(|one| one.claims == Some(Kind::Signature) && one.kind == Kind::Prefix)
-        .collect();
-    let [signature] = signatures[..] else {
-        panic!("{} signatures at the start", signatures.len());
+    // From the start, one of the moves that are verified for the structure
+    // is a prefix that is a signature, which the twenty files show.
+    let prefix = found.nodes.iter().find(|one| one.kind == "prefix");
+    let first = prefix.expect("what the files start with");
+    assert_eq!(
+        (first.verified_for, first.parent),
+        (Some(Code::Structure), Some(0))
+    );
+    let [signature] = &first.claims[..] else {
+        panic!("{:?}", first.claims);
     };
-    assert_eq!(signature.files, 20);
-    assert!(signature.estimate > 0.0);
+    assert_eq!((signature.kind, signature.files), (Kind::Signature, 20));
+    assert!(first.estimated.structure > 0.0 && first.estimated.compression > 0.0);
     // Its bytes are those that every file starts with: two at least.
-    let (_, hex) = signature.words.split_once(" bytes ").unwrap();
+    let (_, hex) = first.words.split_once(" bytes ").unwrap();
     let bytes: Vec<u8> = hex
         .split(' ')
         .map(|byte| u8::from_str_radix(byte, 16).unwrap())
         .collect();
-    assert!(bytes.len() >= 2, "{}", signature.words);
-    assert!(signature.words.contains(": starts with the "));
+    assert!(bytes.len() >= 2, "{}", first.words);
+    assert!(first.words.contains(": starts with the "));
     assert!(seen.iter().all(|file| file.starts_with(&bytes)));
     // The search knows nothing of them. This test does: these files are
     // JPEG files, which start with the marker of the start of an image.
     assert_eq!(bytes[..2], [0xff, 0xd8]);
-    // The candidate that says it is possible, and its outline calls it a
-    // signature.
-    let files = Files {
-        seen: &seen,
-        held: &[],
-    };
-    let score = trame_score::score(&signature.library, &files).unwrap();
+    // The outline of the candidate calls it a signature.
     let signed = Signed {
         start: true,
         end: false,
     };
-    let said = outline_with(&signature.library, &[], signed);
+    let said = outline_with(&first.library, &[], &[], signed);
     assert!(said.contains(&format!(": signature {hex}\n")), "{said}");
-    assert!(!outline(&signature.library).contains("signature"));
-    // It is worth more than the best candidate, which it was made from:
-    // its risk is not counted. As a claim like another it would be worth
-    // less, and be left behind, for all that the candidate saves would be
-    // at risk for a few bytes.
-    let (null, sum) = (found.nodes[0].sum, score.data_bits + score.description_bits);
-    let value = |kind: Kind| {
-        let mut claims = best.claims.clone();
-        claims.push(trame_search::Claim {
-            kind,
-            words: signature.words.clone(),
-            files: signature.files,
-        });
-        expected_saving_bits(predicted_read(&claims, 20), null, sum)
+    assert!(!outline(&first.library).contains("signature"));
+    // It determines the bits of these bytes in each file, and its risk is
+    // not counted: as a claim like another it would be worth less.
+    let determined = first.score["structure"]["determined_bits"].as_f64();
+    assert_eq!(determined, Some((8 * bytes.len() * 20) as f64));
+    assert_eq!(first.predicted_read, 1.0);
+    let support = Support {
+        seen: 20,
+        files: 20,
+        views: 20,
     };
-    assert!(sum < best.sum);
-    assert!(value(Kind::Signature) > best.expected_saving_bits);
-    assert!(value(Kind::Prefix) < best.expected_saving_bits);
+    let plain = value(Shown::Always.share(support), first.gains);
+    assert!(plain < first.value_bits);
 }

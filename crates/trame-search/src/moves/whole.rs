@@ -14,8 +14,7 @@
 use trame_core::expr::{BinOp, Expr};
 use trame_core::prim::Prim;
 
-use crate::moves::{Change, Draft, Kind, Move, Reached, Seen, varies};
-use crate::outline::Signed;
+use crate::moves::{Change, Draft, Move, Reached, Says, Seen, varies};
 use crate::shape;
 use crate::views::Is;
 
@@ -97,14 +96,10 @@ fn whole(seen: &Seen) -> Vec<Draft> {
         }
     };
     let number = shape::given(shape::number(prim), equal);
+    // The decoder knows the size of the stream: the number costs nothing.
     vec![Draft {
-        words,
-        change: Change::Fields(vec![number]),
-        // The decoder knows the size of the stream: the number costs
-        // nothing.
-        after: 0.0,
-        claims: Some(Kind::Whole),
-        signed: Signed::default(),
-        shown: None,
+        determines: seen.bits_of(width),
+        claims: Some(Says::Always),
+        ..Draft::new(words, Change::Fields(vec![number]), 0.0)
     }]
 }

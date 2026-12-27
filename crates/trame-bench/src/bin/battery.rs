@@ -7,7 +7,7 @@
 //! battery run OUT [--battery development|sealed] [--only NAME]
 //!     [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
 //! battery neighbours OUT [--battery development|sealed] [--only NAME]
-//!     [--seen 5,20,200] [--jobs J] [--table]
+//!     [--seen 5,20,200] [--jobs J] [--limit SECONDS] [--table]
 //! battery table < DOCUMENT
 //! ```
 //!
@@ -39,7 +39,10 @@
 //! change away from the truth of a format, keeps those that read every file
 //! seen, and tells how often the scorer has the truth above them, by the
 //! kind of the change and by each of its figures. It prints a document and
-//! a table as `run` does, and `table` reads its document too.
+//! a table as `run` does, and `table` reads its document too. A format is
+//! measured during `--limit` seconds at most, over all the counts of files
+//! seen: one that reaches it is not measured, is named as such, and makes
+//! the command fail.
 //!
 //! A search that fails, that panics or that the clock stopped, a truth that
 //! refuses a file of its format, or a best candidate that the scorer gives
@@ -62,6 +65,7 @@ use std::io::Read;
 use std::num::NonZero;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use serde::Serialize;
 use trame_bench::battery::neighbours;
@@ -73,7 +77,7 @@ use trame_cli::batch;
 const USAGE: &str = "usage: battery list [--only NAME] [--files N]
        battery write OUT [--battery development|sealed] [--only NAME]
        battery run OUT [--battery development|sealed] [--only NAME] [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
-       battery neighbours OUT [--battery development|sealed] [--only NAME] [--seen 5,20,200] [--jobs J] [--table]
+       battery neighbours OUT [--battery development|sealed] [--only NAME] [--seen 5,20,200] [--jobs J] [--limit SECONDS] [--table]
        battery table < DOCUMENT";
 
 /// Why the sealed battery is not listed.
@@ -97,6 +101,7 @@ struct Asked {
     seen: Option<Vec<usize>>,
     budget: Option<usize>,
     jobs: Option<NonZero<usize>>,
+    limit: Option<Duration>,
     table: bool,
 }
 
@@ -140,6 +145,11 @@ fn asked(args: &[String]) -> Result<Asked, String> {
             "--jobs" => {
                 let jobs = value("--jobs")?.parse();
                 asked.jobs = Some(jobs.map_err(|_| "--jobs: not a number above zero".to_string())?);
+            }
+            "--limit" => {
+                let seconds = value("--limit")?.parse();
+                let seconds = seconds.map_err(|_| "--limit: not a number of seconds")?;
+                asked.limit = Some(Duration::from_secs(seconds));
             }
             "--table" => asked.table = true,
             option if option.starts_with("--") => return Err(format!("{option}: no such option")),
@@ -300,6 +310,7 @@ fn run(args: &[String]) -> Result<Told, String> {
             let how = neighbours::Asked {
                 seen: asked.seen.unwrap_or_else(|| NEAR_SEEN.to_vec()),
                 jobs: asked.jobs.unwrap_or_else(batch::cores),
+                limit: asked.limit.unwrap_or(neighbours::LIMIT),
                 only: asked.only.clone(),
             };
             let document = neighbours::measure(Path::new(out), battery, &how)?;

@@ -10,8 +10,7 @@
 use trame_core::prim::Prim;
 use trame_score::code::Whole;
 
-use crate::moves::{Change, Draft, Kind, Move, Reached, Seen, keeps};
-use crate::outline::Signed;
+use crate::moves::{Change, Draft, Move, Reached, Says, Seen, keeps};
 use crate::shape::{self, Parts, Reach};
 
 /// The move, as the table of the moves has it.
@@ -54,17 +53,17 @@ fn number(seen: &Seen) -> Vec<Draft> {
         false => best,
     });
     let draft = |(prim, after): (Prim, f64)| Draft {
-        words: format!("a number, {}", prim.name()),
-        change: Change::Parts(Parts {
-            seq: vec![keeps(leaf, shape::number(prim), width as u64)],
-            types: Vec::new(),
-        }),
-        after,
         // Nothing but the views says that the leaf has so many bytes, when
         // the description does not fix its size: the number claims it.
-        claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Kind::Number),
-        signed: Signed::default(),
-        shown: None,
+        claims: (!matches!(leaf.reach, Reach::Fixed(_))).then_some(Says::There),
+        ..Draft::new(
+            format!("a number, {}", prim.name()),
+            Change::Parts(Parts {
+                seq: vec![keeps(leaf, shape::number(prim), width as u64)],
+                types: Vec::new(),
+            }),
+            after,
+        )
     };
     least.map(draft).into_iter().collect()
 }

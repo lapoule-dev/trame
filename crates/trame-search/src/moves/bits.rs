@@ -9,14 +9,14 @@
 //! second cannot, so the two claim that the field is there. It leaves a
 //! leaf that a field reads as it is.
 
-use crate::moves::{Bound, Change, Draft, Kind, Move, Reached, Seen, whole_bits};
-use crate::outline::Signed;
+use crate::moves::{Bound, Change, Draft, Move, Reached, Says, Seen, whole_bits};
 use crate::shape::{self, Reach};
 use crate::views::Is;
 
 /// The most fields of bits in a row: a field is not cut where the row
 /// that its two fields would be in has more. [`Reached`] counts, as
-/// `bits`, the fields that were not cut for that.
+/// `bits`, the fields that were not cut for that, and that would cost less
+/// once cut.
 pub const MAX_BITS_ROW: usize = 8;
 
 pub(crate) const ROW: Bound = Bound {
@@ -62,20 +62,12 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         Is::Bits { width, .. } if width >= 2 => (leaf.context.is, u32::from(width)),
         Is::Bytes | Is::Number(_) | Is::Bits { .. } => return Vec::new(),
     };
-    // A field that an expression names keeps its place.
-    if leaf.context.named {
-        return Vec::new();
-    }
     // The row once it is cut: one field more where it is one of bits
     // already, two where it is bytes or a number, next to a row.
     let more = match leaf.context.is {
         Is::Bits { .. } => 1,
         Is::Bytes | Is::Number(_) => 2,
     };
-    if leaf.context.row + more > MAX_BITS_ROW {
-        reached.at(&ROW);
-        return Vec::new();
-    }
     let values: Option<Vec<u64>> = leaf.views.iter().map(|view| is.value(view.bytes)).collect();
     let Some(values) = values else {
         return Vec::new();
@@ -92,6 +84,10 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let Some((after, first)) = least.filter(|(after, _)| *after < seen.now()) else {
         return Vec::new();
     };
+    if leaf.context.row + more > MAX_BITS_ROW {
+        reached.at(&ROW);
+        return Vec::new();
+    }
     // The first keeps the condition of the field. The second has none:
     // the writer could not make again bits that are there when there is
     // room for their byte, which the first took. So where the field is
@@ -99,12 +95,12 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let fields = vec![shape::bits(first as u8), shape::bits((all - first) as u8)];
     let plain = !matches!(leaf.context.is, Is::Bits { .. });
     vec![Draft {
-        words: format!("{first} bits and {} bits", all - first),
-        change: Change::Fields(fields),
-        after,
-        claims: (plain && leaf.room).then_some(Kind::Bits),
-        signed: Signed::default(),
-        shown: None,
+        claims: (plain && leaf.room).then_some(Says::There),
+        ..Draft::new(
+            format!("{first} bits and {} bits", all - first),
+            Change::Fields(fields),
+            after,
+        )
     }]
 }
 
@@ -144,6 +140,8 @@ mod tests {
                 row: MAX_BITS_ROW - 1,
                 ..Context::default()
             },
+            determined: 0.0,
+            two_places: false,
             views: views.collect(),
         };
         let mut reached = Reached::default();
@@ -155,6 +153,11 @@ mod tests {
         assert_eq!(cut(&leaf, &mut reached).len(), 1);
         assert_eq!(reached.of("bits"), 0);
         leaf.context.row = MAX_BITS_ROW;
+        assert_eq!(cut(&leaf, &mut reached), [""; 0]);
+        assert_eq!(reached.of("bits"), 1);
+        // Values that cost no less once cut lose nothing to the bound: it
+        // is not counted.
+        leaf.views.truncate(1);
         assert_eq!(cut(&leaf, &mut reached), [""; 0]);
         assert_eq!(reached.of("bits"), 1);
     }

@@ -57,7 +57,7 @@ impl std::error::Error for NoRule {}
 pub(crate) type Shaped = Result<Option<Library>, NoRule>;
 
 /// Where a leaf is in a description.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
     /// The types that hold it, by their names, below the first type.
     pub types: Vec<String>,
@@ -138,6 +138,77 @@ pub(crate) fn given(attr: Attr, equal: Expr) -> Attr {
     }
 }
 
+/// A field that has to be one of some values.
+pub(crate) fn one_of(attr: Attr, values: &[u64]) -> Attr {
+    let any_of = values.iter().map(|value| Expr::Int(i128::from(*value)));
+    let valid = Valid {
+        any_of: any_of.collect(),
+        ..Valid::default()
+    };
+    Attr {
+        valid: Some(valid),
+        ..attr
+    }
+}
+
+/// A field that has to be worth `least` at least and `most` at most.
+pub(crate) fn within(attr: Attr, least: u64, most: u64) -> Attr {
+    let bound = |value: u64| Some(Expr::Int(i128::from(value)));
+    let valid = Valid {
+        min: bound(least),
+        max: bound(most),
+        ..Valid::default()
+    };
+    Attr {
+        valid: Some(valid),
+        ..attr
+    }
+}
+
+/// The values that a field may be worth, when it has to be one of some:
+/// those of [`one_of`], or those of [`within`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Allowed {
+    Listed(Vec<u64>),
+    Within(u64, u64),
+}
+
+impl Allowed {
+    /// How many values there are.
+    pub(crate) fn count(&self) -> u128 {
+        self.between(0, u64::MAX)
+    }
+
+    /// How many are from `least` to `most`.
+    pub(crate) fn between(&self, least: u64, most: u64) -> u128 {
+        match self {
+            Allowed::Listed(values) => {
+                let fits = |value: &&u64| (least..=most).contains(value);
+                values.iter().filter(fits).count() as u128
+            }
+            Allowed::Within(low, high) => {
+                let (least, most) = (least.max(*low), most.min(*high));
+                let more = most.checked_sub(least);
+                more.map_or(0, |more| u128::from(more) + 1)
+            }
+        }
+    }
+}
+
+/// What a move said that a field has to be one of, when one did.
+pub(crate) fn allowed(attr: &Attr) -> Option<Allowed> {
+    let value = |bound: &Expr| literal(bound).and_then(|value| u64::try_from(value).ok());
+    let valid = attr.valid.as_ref()?;
+    match (&valid.min, &valid.max) {
+        (Some(least), Some(most)) => Some(Allowed::Within(value(least)?, value(most)?)),
+        _ if valid.any_of.is_empty() => None,
+        _ => {
+            let listed: Option<Vec<u64>> = valid.any_of.iter().map(value).collect();
+            Some(Allowed::Listed(listed?))
+        }
+    }
+}
+
 /// `_io.size`: how many bytes the stream has.
 pub(crate) fn size() -> Expr {
     Expr::Member(Box::new(Expr::Name("_io".into())), "size".into())
@@ -185,6 +256,17 @@ pub(crate) fn less(left: Expr, right: u64) -> Expr {
 pub(crate) fn left() -> Expr {
     let io = |name: &str| Expr::Member(Box::new(Expr::Name("_io".into())), name.into());
     Expr::Binary(BinOp::Sub, Box::new(io("size")), Box::new(io("pos")))
+}
+
+/// Whether an expression is what is left of the stream, less a number that
+/// is written or nothing: a field that starts so many bytes further has as
+/// many bytes less by the same expression.
+fn is_counted_from_here(size: &Expr) -> bool {
+    let left = left();
+    match size {
+        Expr::Binary(BinOp::Sub, all, less) if literal(less).is_some() => **all == left,
+        size => *size == left,
+    }
 }
 
 /// `_io.size - _io.pos >= count`: the stream has so many bytes left.
@@ -399,6 +481,66 @@ pub(crate) fn type_at<'a>(library: &'a Library, types: &[String]) -> Option<&'a 
     Some(ty)
 }
 
+/// The path of the field of a place: `first::nested/name`.
+pub(crate) fn path(library: &Library, place: &Place) -> Option<String> {
+    let first = &library.roots.first()?.id;
+    let name = type_at(library, &place.types)?.seq.get(place.attr)?;
+    let types: Vec<&str> = std::iter::once(first)
+        .chain(&place.types)
+        .map(String::as_str)
+        .collect();
+    Some(format!("{}/{}", types.join("::"), name.id.as_deref()?))
+}
+
+/// The structures that a field reads, by their names: the one that it
+/// always reads, or that of each case of what it is read by, with the case.
+fn structures(attr: &Attr) -> Vec<(Option<&Expr>, &str)> {
+    let named = |what| structure_of(what)?.first().map(String::as_str);
+    match switch_of(&attr.what) {
+        Some(switch) => {
+            let cases = switch.cases.iter();
+            let read = cases.filter_map(|(key, what)| Some((key.as_ref(), named(what)?)));
+            read.collect()
+        }
+        None => named(&attr.what).map(|id| (None, id)).into_iter().collect(),
+    }
+}
+
+/// The place of a field in the description that a move made, when the
+/// leaf of a place became other fields there: what comes after the leaf in
+/// its sequence is as many places further as there are fields more, and
+/// the types that these fields read take their names. The leaf itself is
+/// the first of the fields that take its place.
+pub(crate) fn follow(
+    before: &Library,
+    after: &Library,
+    leaf: &Place,
+    field: &Place,
+) -> Option<Place> {
+    let count = |library| type_at(library, &leaf.types).map(|ty| ty.seq.len());
+    let (was, now) = (count(before)?, count(after)?);
+    let moved = |types: &[String], attr: usize| match types == leaf.types && attr > leaf.attr {
+        true => (attr + now).checked_sub(was),
+        false => Some(attr),
+    };
+    let mut types: Vec<String> = Vec::new();
+    for (depth, id) in field.types.iter().enumerate() {
+        // The field that reads this type, and in which case.
+        let holder = &field.types[..depth];
+        let mut seq = type_at(before, holder)?.seq.iter().enumerate();
+        let (at, case) = seq.find_map(|(at, attr)| {
+            let mut read = structures(attr).into_iter();
+            read.find(|(_, ty)| ty == id).map(|(case, _)| (at, case))
+        })?;
+        let attr = type_at(after, &types)?.seq.get(moved(holder, at)?)?;
+        let mut read = structures(attr).into_iter();
+        let (_, id) = read.find(|(of, _)| *of == case)?;
+        types.push(id.to_string());
+    }
+    let attr = moved(&field.types, field.attr)?;
+    Some(Place { types, attr })
+}
+
 /// Whether a description reads the field of a place once in a file, and
 /// no more: its type is the first, or what one field reads that is neither
 /// repeated, nor there on a condition, nor a case of a `switch-on`, in a
@@ -511,17 +653,44 @@ pub(crate) fn reach(attr: &Attr) -> Option<Reach> {
     })
 }
 
+/// Whether the fields that take the place of a leaf are in its sequence, or
+/// those of a type of their own. Nothing for a field that is no leaf.
+fn in_sequence(attr: &Attr) -> Option<bool> {
+    let sequence = matches!(reach(attr)?, Reach::ToEnd | Reach::Fixed(_));
+    Some(sequence && attr.what == What::Bytes)
+}
+
+/// Where one of the fields is that [`put`] put in the place of a leaf, in
+/// the description that it gave: the first is 0.
+pub(crate) fn put_at(before: &Library, after: &Library, leaf: &Place, at: usize) -> Option<Place> {
+    let field = |library| type_at(library, &leaf.types)?.seq.get(leaf.attr);
+    let (types, first) = match in_sequence(field(before)?)? {
+        true => (leaf.types.clone(), leaf.attr),
+        false => {
+            // The type that is read there now, or when no case is taken.
+            let read = structures(field(after)?);
+            let (_, new) = read.into_iter().find(|(case, _)| case.is_none())?;
+            let types = leaf.types.iter().cloned().chain([new.to_string()]);
+            (types.collect(), 0)
+        }
+    };
+    let attr = first + at;
+    Some(Place { types, attr })
+}
+
 /// The description with these fields in the place of a leaf. A leaf whose
 /// size is worked out, or that is what a `switch-on` reads when no case is
 /// taken, keeps its place: the fields are those of a type of their own,
 /// read there. Nothing when the place is that of no leaf.
 pub(crate) fn put(library: &Library, place: &Place, parts: Parts) -> Shaped {
+    if is_named(library, place)? {
+        return Ok(None);
+    }
     let mut library = library.clone();
     let changed = (|| {
         let ty = type_at_mut(&mut library, &place.types)?;
         let attr = ty.seq.get(place.attr)?;
-        let in_place = matches!(reach(attr)?, Reach::ToEnd | Reach::Fixed(_));
-        if in_place && attr.what == What::Bytes {
+        if in_sequence(attr)? {
             ty.seq.splice(place.attr..=place.attr, parts.seq);
             ty.types.extend(parts.types);
         } else {
@@ -564,10 +733,14 @@ fn shaped(mut library: Library, changed: Option<()>) -> Shaped {
 /// bits in the place of a leaf, in its sequence. The first keeps the
 /// condition of the field. One field in the place of one is the same
 /// field, which keeps its name: the expressions that name it name it
-/// still. They keep nothing else of it. The field is plain bytes, a number
-/// or bits: bytes that are read by a field are more than the leaf that
-/// their other values are.
+/// still. Several are not, and are refused in the place of a field that an
+/// expression names ([`is_named`]). They keep nothing else of it. The field is plain bytes, a number or bits:
+/// bytes that are read by a field are more than the leaf that their other
+/// values are.
 pub(crate) fn replace(library: &Library, place: &Place, mut fields: Vec<Attr>) -> Shaped {
+    if fields.len() > 1 && is_named(library, place)? {
+        return Ok(None);
+    }
     let mut library = library.clone();
     let changed = (|| {
         let ty = type_at_mut(&mut library, &place.types)?;
@@ -610,7 +783,9 @@ fn number_at(ty: &mut Type, number: Option<(usize, Prim)>) -> Option<()> {
 /// The description with the first bytes of a leaf of plain bytes as a leaf
 /// of their own, as many as an expression says: the two are in the place
 /// of the leaf, in its sequence, where the expression can name the fields
-/// read before. What is left is the size of the leaf less the expression.
+/// read before. What is left is the size of the leaf less the expression,
+/// or the size of the leaf as it is when that is counted from where the
+/// field starts (`_io.size - _io.pos - 4`): it starts later by as much.
 /// A field of plain bytes that the expression names becomes the number
 /// that it is read as.
 pub(crate) fn with_sized(
@@ -619,6 +794,9 @@ pub(crate) fn with_sized(
     size: &Expr,
     number: Option<(usize, Prim)>,
 ) -> Shaped {
+    if is_named(library, place)? {
+        return Ok(None);
+    }
     let mut library = library.clone();
     let changed = (|| {
         let ty = type_at_mut(&mut library, &place.types)?;
@@ -627,6 +805,10 @@ pub(crate) fn with_sized(
         let rest = match reach(attr).filter(|_| attr.what == What::Bytes && attr.cond.is_none())? {
             Reach::ToEnd => to_end(),
             Reach::Fixed(count) => worked(less(Expr::Int(i128::from(count)))),
+            Reach::Worked(all) if is_counted_from_here(&all) => worked(all),
+            // Of any other size that speaks of the stream, nothing says
+            // what it is worth further on.
+            Reach::Worked(all) if names(&all, "_io") => return None,
             Reach::Worked(all) => worked(less(all)),
         };
         ty.seq
@@ -651,6 +833,9 @@ pub(crate) fn with_switch(
     skip: usize,
     number: Option<(usize, Prim)>,
 ) -> Shaped {
+    if is_named(library, place)? {
+        return Ok(None);
+    }
     let mut library = library.clone();
     let changed = (|| {
         let ty = type_at_mut(&mut library, &place.types)?;
@@ -689,6 +874,9 @@ pub(crate) fn with_switch(
 /// read there when the tag of the record is worth `value` are a type of
 /// their own, which is bytes to the end.
 pub(crate) fn with_case(library: &Library, place: &Place, value: u64) -> Shaped {
+    if is_named(library, place)? {
+        return Ok(None);
+    }
     let mut library = library.clone();
     let changed = (|| {
         let ty = type_at_mut(&mut library, &place.types)?;
@@ -731,6 +919,41 @@ pub(crate) fn with_case(library: &Library, place: &Place, value: u64) -> Shaped 
         Some(())
     })();
     shaped(library, changed)
+}
+
+/// How many bytes a field takes at least in the stream of its sequence, as
+/// the scorer counts them to know what is left for a part that a number
+/// sizes ([`trame_score::fit`]): fixed bytes, a constant and a number their
+/// length, and nothing what may be absent, what is repeated, and bytes of
+/// any other size. Bits share the bytes of those before them.
+pub(crate) fn least(attr: &Attr) -> u64 {
+    if attr.cond.is_some() || attr.repeat.is_some() {
+        return 0;
+    }
+    match (&attr.extent, &attr.what) {
+        (
+            Some(Extent::Sized {
+                size: Size::Bytes(size),
+                ..
+            }),
+            _,
+        ) => literal(size).map_or(0, |size| u64::try_from(size).unwrap_or(0)),
+        (Some(Extent::Sized { .. } | Extent::Terminated(_)), _) => 0,
+        (None, What::Number(number)) => number.size() as u64,
+        (None, What::Magic(bytes)) => bytes.len() as u64,
+        (
+            None,
+            What::Bytes
+            | What::Str { .. }
+            | What::Bits { .. }
+            | What::User { .. }
+            | What::Composite { .. }
+            | What::TypeParam(_)
+            | What::Switch(_)
+            | What::Opaque
+            | What::Text(_),
+        ) => 0,
+    }
 }
 
 /// How many cases the `switch-on` of a field has, that of no case aside.
@@ -905,7 +1128,7 @@ fn exprs_mut(attr: &mut Attr) -> Result<Vec<&mut Expr>, &'static str> {
 /// those of its fields that an expression names are among them. They are
 /// read from a copy of the sequence, so that the places where an
 /// expression stands are those where a name is changed, and no others.
-pub(crate) fn named_in(ty: &Type, at: &str) -> Result<Vec<String>, NoRule> {
+fn named_in(ty: &Type, at: &str) -> Result<Vec<String>, NoRule> {
     let mut names = Vec::new();
     for mut attr in ty.seq.iter().cloned() {
         let field = field_at(at, &attr);
@@ -918,6 +1141,56 @@ pub(crate) fn named_in(ty: &Type, at: &str) -> Result<Vec<String>, NoRule> {
         }
     }
     Ok(names)
+}
+
+/// Whether an expression names a field of its sequence.
+pub(crate) fn names(expr: &Expr, id: &str) -> bool {
+    a_name(expr) == Some(id) || expr.parts().into_iter().any(|part| names(part, id))
+}
+
+/// Whether an expression names the field of a place: one of its sequence,
+/// or what stops the repeat of the field that reads its type, in the type
+/// above. No other names it: what does has no rule ([`name`]).
+///
+/// Such a field stays one number or one field of bits where it is: every
+/// other change of it is refused, in the functions that make the changes,
+/// whichever move drafts one. Fields that took its place would have other
+/// names, and the expression would go on naming what is no more there, or
+/// what has the name now.
+fn is_named(library: &Library, place: &Place) -> Result<bool, NoRule> {
+    let Some(ty) = type_at(library, &place.types) else {
+        return Ok(false);
+    };
+    let Some(id) = ty.seq.get(place.attr).and_then(|attr| attr.id.as_ref()) else {
+        return Ok(false);
+    };
+    let first = library.roots.first().map(|ty| &ty.id);
+    let types: Vec<&str> = first
+        .into_iter()
+        .chain(&place.types)
+        .map(String::as_str)
+        .collect();
+    Ok(named_in(ty, &types.join("::"))?.contains(id) || stops(library, place, id))
+}
+
+/// Whether the type of a place is read until one of its fields is worth
+/// something: the field that reads it, in the type above, is repeated
+/// until an expression that names `_.id`.
+fn stops(library: &Library, place: &Place, id: &str) -> bool {
+    fn within(expr: &Expr, id: &str) -> bool {
+        let last = |(of, name): (&Expr, &str)| name == id && a_name(of) == Some("_");
+        member(expr).is_some_and(last) || expr.parts().into_iter().any(|part| within(part, id))
+    }
+    let Some((this, above)) = place.types.split_last() else {
+        return false;
+    };
+    let reads =
+        |attr: &&Attr| structure_of(&attr.what).is_some_and(|path| path.last() == Some(this));
+    let until = |attr: &Attr| match &attr.repeat {
+        Some(Repeat::Until(until)) => within(until, id),
+        Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Many { .. }) | None => false,
+    };
+    type_at(library, above).is_some_and(|ty| ty.seq.iter().filter(reads).any(until))
 }
 
 /// Where a field is: `first::nested/name`.
@@ -1292,8 +1565,68 @@ mod tests {
         assert_eq!(ids(&chain), [TAG, LENGTH, "f2"]);
         let whole = replace(&chain, &length, vec![size]).unwrap();
         assert_eq!(ids(&whole), [TAG, LENGTH, "f2"]);
-        let two = replace(&chain, &length, vec![bits(3), bits(13)]).unwrap();
-        assert_eq!(ids(&two), [TAG, "f1", "f2", "f3"]);
+        assert_eq!(replace(&chain, &length, vec![bits(3), bits(13)]), None);
+        // Nothing names the tag of a chain that goes to the end.
+        let tag = Place {
+            types: vec!["t0".into()],
+            attr: 0,
+        };
+        let two = replace(&chain, &tag, vec![bits(3), bits(5)]).unwrap();
+        assert_eq!(ids(&two), ["f0", "f1", LENGTH, "f3"]);
+    }
+
+    #[test]
+    fn a_field_that_an_expression_names_is_changed_by_one_field_in_its_place_only() {
+        let one = Prim::from_name("u1").unwrap();
+        // Bytes that the size of the next names: every change of them that
+        // would put another field there, or that would make a structure of
+        // them, is refused.
+        let library = |size: &str| {
+            let sized = worked(parse(size).unwrap());
+            of(vec![number(one), bytes(2), sized, to_end()])
+        };
+        let changes = |library: &Library| {
+            let parts = || Parts {
+                seq: vec![bytes(1), bytes(1)],
+                types: Vec::new(),
+            };
+            let size = parse("f0").unwrap();
+            [
+                replace(library, &at(1), vec![bits(8), bits(8)]),
+                put(library, &at(1), parts()),
+                with_sized(library, &at(1), &size, None),
+                with_switch(library, &at(1), "f0", 3, 0, None),
+                with_switch(library, &at(1), "f0", 3, 1, None),
+                super::with_case(library, &at(1), 3).unwrap(),
+            ]
+        };
+        for changed in changes(&library("f1 + 1")) {
+            assert_eq!(changed, None);
+        }
+        // Named by nothing, each is made.
+        for changed in changes(&library("f0 + 1")) {
+            assert!(changed.is_some());
+        }
+        // One number in its place is the same field.
+        let two = number(Prim::from_name("u2be").unwrap());
+        assert!(replace(&library("f1 + 1"), &at(1), vec![two]).is_some());
+        // The tag that stops the records is named in the type above.
+        let record = |until: Option<u64>| Chain {
+            tag: 1,
+            length: Prim::from_name("u2be").unwrap(),
+            counted: 2,
+            until,
+        };
+        let tag = Place {
+            types: vec!["t0".into()],
+            attr: 0,
+        };
+        for (until, cut) in [(None, true), (Some(7), false)] {
+            let mut chain = Library::alone(ty("null", record(until).parts()));
+            name(&mut chain);
+            let two = replace(&chain, &tag, vec![bits(3), bits(5)]);
+            assert_eq!(two.is_some(), cut, "{until:?}");
+        }
     }
 
     #[test]
@@ -1307,6 +1640,13 @@ mod tests {
             (to_end(), to_end()),
             (bytes(40), rest("40 - (4 * f0 - 1)")),
             (rest("f0 + 9"), rest("f0 + 9 - (4 * f0 - 1)")),
+            // What is left of the stream from where a field starts is less
+            // by as much where the rest starts, by the same words.
+            (
+                rest("_io.size - _io.pos - 4"),
+                rest("_io.size - _io.pos - 4"),
+            ),
+            (rest("_io.size - _io.pos"), rest("_io.size - _io.pos")),
         ];
         for (leaf, left) in leaves {
             let library = of(vec![bytes(1), leaf]);
@@ -1343,6 +1683,11 @@ mod tests {
         assert_eq!(with_sized(&library, &at(3), &size, Some((0, two))), None);
         assert!(with_sized(&library, &at(3), &size, Some((0, one))).is_some());
         assert_eq!(with_sized(&library, &at(9), &size, None), None);
+        // Nor of a leaf whose size speaks of the stream in another way.
+        for all in ["_io.size - 4", "2 * (_io.size - _io.pos)"] {
+            let library = of(vec![number(one), rest(all)]);
+            assert_eq!(with_sized(&library, &at(1), &size, None), None);
+        }
     }
 
     #[test]
@@ -1925,17 +2270,12 @@ mod tests {
             seq: vec![bytes(2), bytes(6)],
             types: Vec::new(),
         };
-        // Each change names the description again: it sees the cast, and
-        // the two fields put in the place of one move the field that
-        // holds it.
-        let moved = Err(NoRule {
-            what: "a cast to a type in an expression",
-            at: "null/f3".into(),
-        });
-        assert_eq!(super::put(&library, &at(1), parts()), moved);
+        // Each change looks for what names the field, or names the
+        // description again: it sees the cast.
+        assert_eq!(super::put(&library, &at(1), parts()), no_rule);
         assert_eq!(super::replace(&library, &at(0), vec![bits(8)]), no_rule);
         let number = Some((0, one));
-        assert_eq!(super::with_sized(&library, &at(1), &size, number), moved);
+        assert_eq!(super::with_sized(&library, &at(1), &size, number), no_rule);
         let switched = super::with_switch(&library, &at(1), "f0", 7, 0, number);
         assert_eq!(switched, no_rule);
         assert_eq!(super::with_case(&library, &at(1), 7), no_rule);
@@ -1946,6 +2286,119 @@ mod tests {
         let switched = super::with_switch(&library, &at(9), "f0", 7, 0, None);
         assert_eq!(switched, Ok(None));
         assert_eq!(super::with_case(&library, &at(9), 7), Ok(None));
+    }
+
+    #[test]
+    fn a_field_is_followed_when_a_leaf_before_it_becomes_several() {
+        // Each field that is followed has a size of its own. The first type
+        // reads records, whose body is read by the value of another field,
+        // in a type of its own when it is 5.
+        let case = Parts {
+            seq: vec![bytes(19), to_end()],
+            types: Vec::new(),
+        };
+        let tag = Attr {
+            what: What::Number(Number::Exact(Prim::from_name("u1").unwrap())),
+            ..named("tag", bytes(1))
+        };
+        let body = Attr {
+            what: What::Switch(Switch {
+                on: Expr::Name("tag".into()),
+                cases: vec![(Some(Expr::Int(5)), user("case")), (None, What::Bytes)],
+            }),
+            ..worked(Expr::Int(30))
+        };
+        let record = Parts {
+            seq: vec![
+                bytes(17),
+                Attr {
+                    extent: None,
+                    ..tag
+                },
+                body,
+                to_end(),
+            ],
+            types: vec![ty("case", case)],
+        };
+        let records = Attr {
+            what: user("record"),
+            ..bytes(60)
+        };
+        let first = Parts {
+            seq: vec![bytes(11), worked(left()), records, bytes(13), to_end()],
+            types: vec![ty("record", record)],
+        };
+        let mut library = Library::alone(ty("null", first));
+        name(&mut library);
+        let at = |types: &[&str], attr: usize| Place {
+            types: types.iter().map(|id| id.to_string()).collect(),
+            attr,
+        };
+        let fields = [
+            (at(&[], 0), 11),
+            (at(&[], 3), 13),
+            (at(&["t2"], 0), 17),
+            (at(&["t2", "t2_5"], 0), 19),
+        ];
+        let size = |library: &Library, place: &Place| {
+            let field = type_at(library, &place.types).unwrap().seq.get(place.attr);
+            fixed(field.unwrap()).unwrap()
+        };
+        assert!(
+            fields
+                .iter()
+                .all(|(of, count)| size(&library, of) == *count)
+        );
+        let parts = || Parts {
+            seq: vec![bytes(1), bytes(2), to_end()],
+            types: Vec::new(),
+        };
+        let leaves = [
+            at(&[], 0),
+            at(&[], 1),
+            at(&[], 4),
+            at(&["t2"], 0),
+            at(&["t2"], 2),
+            at(&["t2"], 3),
+            at(&["t2", "t2_5"], 1),
+        ];
+        for leaf in &leaves {
+            let sized = |attr: &Attr| reach(attr) == Some(Reach::Worked(Expr::Int(30)));
+            let of = &type_at(&library, &leaf.types).unwrap().seq[leaf.attr];
+            let changed = [
+                put(&library, leaf, parts()),
+                with_sized(&library, leaf, &Expr::Int(1), None),
+                sized(of).then(|| with_case(&library, leaf, 3)).flatten(),
+                sized(of).then(|| with_case(&library, leaf, 9)).flatten(),
+            ];
+            assert!(changed[0].is_some());
+            for after in changed.iter().flatten() {
+                for (field, count) in fields.iter().filter(|(field, _)| field != leaf) {
+                    let now = follow(&library, after, leaf, field).expect("the field");
+                    assert_eq!(size(after, &now), *count, "{leaf:?} {field:?}");
+                }
+            }
+            // Where the second of the fields that were put is.
+            let after = changed[0].as_ref().unwrap();
+            let second = put_at(&library, after, leaf, 1).expect("the field");
+            assert_eq!(size(after, &second), 2, "{leaf:?}");
+        }
+        // The fields after the leaf are two places further, and the type
+        // that one of them reads has another name.
+        let after = put(&library, &at(&[], 0), parts()).unwrap();
+        let of = |field: &Place| follow(&library, &after, &at(&[], 0), field);
+        assert_eq!(of(&at(&[], 3)), Some(at(&[], 5)));
+        assert_eq!(of(&at(&["t2", "t2_5"], 0)), Some(at(&["t4", "t2_5"], 0)));
+        let path = |place: &Place| super::path(&after, place);
+        assert_eq!(
+            path(&at(&["t4", "t2_5"], 0)).as_deref(),
+            Some("null::t4::t2_5/f0")
+        );
+        // A field that is in no type of the description, and one of a type
+        // that has fewer: nothing, and not another field.
+        assert_eq!(of(&at(&["t9"], 0)), None);
+        assert_eq!(path(&at(&[], 9)), None);
+        assert_eq!(path(&at(&["t9"], 0)), None);
     }
 
     #[test]

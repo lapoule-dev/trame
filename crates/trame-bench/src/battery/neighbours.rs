@@ -26,20 +26,28 @@ use std::num::NonZero;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use trame_cli::{Parser, batch};
 use trame_score::Files;
 
 use super::figures::{Figure, Figures, Stands, ranking};
-use super::format::{found, parser, read, refused};
-use super::measure::scored;
+use super::format::{Unread, found, not_own, parser, read};
+use super::measure::{Lack, scored};
 use super::near::{Change, Neighbour, Seen as Values, neighbours};
 use super::run::{
     ALL, Failed, NO_PRICE, PANICKED, SEALED_FORMAT, SEALED_WHOLE, Sets, TWICE, Unpriced, files_of,
     formats, twice, words,
 };
 use super::table::Battery;
+
+/// How long the neighbours of one format are measured, over all the counts
+/// of files seen, when nothing is said.
+pub const LIMIT: Duration = Duration::from_secs(600);
+
+/// What is said first of a format that the clock stopped.
+pub const CLOCK: &str = "the neighbours were stopped by the clock";
 
 /// What is asked of the measure.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +56,11 @@ pub struct Asked {
     pub seen: Vec<usize>,
     /// How many formats are measured at the same time.
     pub jobs: NonZero<usize>,
+    /// How long one format is measured at most. What a format that reaches
+    /// it had by then is not the same on another machine: the count of
+    /// files seen where it stops is in no table, and is told as a failure,
+    /// with those after it.
+    pub limit: Duration,
     /// One format alone.
     pub only: Option<String>,
 }
@@ -61,12 +74,23 @@ pub struct Near {
     pub at: String,
     /// How many of the files kept out it reads.
     pub held_read: usize,
+    /// How many of them the engine or the scorer gave up on: whether it
+    /// reads them is not known.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub held_gave_up: usize,
     /// How far the truth is ahead of it by each figure, in bits: below 0
     /// where it is behind, and nothing when the scorer gave no score.
     pub ahead: Figures,
     /// Why it gave none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_score: Option<String>,
+    /// What it lacks, as a kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lack: Option<Lack>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// What became of the neighbours of one kind that a truth has.
@@ -79,6 +103,10 @@ pub struct Tried {
     pub no_description: usize,
     /// How many do not read a file seen.
     pub not_read: usize,
+    /// How many read those that the engine did not give up on, which is one
+    /// at least.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gave_up: usize,
 }
 
 /// The neighbours of a truth on a count of files seen.
@@ -128,6 +156,9 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sealed_opened: bool,
     pub seen: Vec<usize>,
+    /// How long a format is measured at most: one that reached it says so,
+    /// among what could not be measured.
+    pub time_limit_seconds: u64,
     /// The formats whose truth has a score. None of the sealed battery.
     pub formats: Vec<Of>,
     /// Over all the formats, by the kind of the change and by the count of
@@ -142,7 +173,7 @@ pub struct Document {
 }
 
 /// What the files seen have in each field of a truth.
-fn values(truth: &Parser, seen: &[&[u8]]) -> Result<Values, String> {
+fn values(truth: &Parser, seen: &[&[u8]]) -> Result<Values, Unread> {
     let mut values = Values::new();
     for file in seen {
         for leaf in read(truth, file)? {
@@ -157,6 +188,7 @@ fn values(truth: &Parser, seen: &[&[u8]]) -> Result<Values, String> {
 enum Is {
     NoDescription,
     NotRead,
+    GaveUp,
     Near(Near),
 }
 
@@ -164,21 +196,47 @@ fn is(neighbour: &Neighbour, truth: &Figures, files: &Files<'_>) -> Is {
     let Ok(with) = parser(&neighbour.library) else {
         return Is::NoDescription;
     };
-    if files.seen.iter().any(|file| found(&with, file).is_err()) {
-        return Is::NotRead;
-    }
+    // The scorer reads each file as the engine does and makes it again, and
+    // stops at the first one seen that is not so: the files are read a
+    // second time only for what it does not tell.
     let score = scored(&neighbour.library, files);
-    let read = |file: &&&[u8]| found(&with, file).is_ok();
-    Is::Near(Near {
+    let near = |held_read: usize, held_gave_up: usize| Near {
         change: neighbour.change.name().into(),
         at: neighbour.at.clone(),
-        held_read: files.held.iter().filter(read).count(),
-        // Every file kept out is in the score, those it refuses too.
+        held_read,
+        held_gave_up,
+        // Every file kept out is in the score, those it does not read too.
         ahead: (score.as_ref())
             .map(|score| truth.ahead_of(&Figures::of(score, 0)))
             .unwrap_or_default(),
-        no_score: score.err(),
-    })
+        lack: score.as_ref().err().map(|no| no.lack),
+        no_score: score.as_ref().err().map(|no| no.why.clone()),
+    };
+    match &score {
+        Ok(score) => return Is::Near(near(score.held.possible, score.held.gave_up)),
+        Err(no) if no.lack == Lack::File => return Is::NotRead,
+        Err(_) => {}
+    }
+    let mut gave_up = false;
+    for file in files.seen {
+        match found(&with, file) {
+            Ok(_) => {}
+            Err(Unread::Refused(_)) => return Is::NotRead,
+            Err(Unread::GaveUp(_)) => gave_up = true,
+        }
+    }
+    if gave_up {
+        return Is::GaveUp;
+    }
+    let (mut held_read, mut held_gave_up) = (0, 0);
+    for file in files.held {
+        match found(&with, file) {
+            Ok(_) => held_read += 1,
+            Err(Unread::Refused(_)) => {}
+            Err(Unread::GaveUp(_)) => held_gave_up += 1,
+        }
+    }
+    Is::Near(near(held_read, held_gave_up))
 }
 
 /// What one count of files seen of a format gives.
@@ -187,8 +245,9 @@ enum Done {
     Unpriced(String),
 }
 
-/// The neighbours of a truth on the first files seen of its format.
-fn run_of(files: &Sets, seen: usize) -> Result<Done, String> {
+/// The neighbours of a truth on the first files seen of its format, until
+/// the clock says that it is late.
+fn run_of(files: &Sets, seen: usize, late: &dyn Fn() -> bool) -> Result<Done, String> {
     let all = files.seen.bytes();
     let seen_files = all.get(..seen).ok_or(format!(
         "{} files are seen, and {seen} are asked for",
@@ -196,9 +255,8 @@ fn run_of(files: &Sets, seen: usize) -> Result<Done, String> {
     ))?;
     let held = files.held.bytes();
     let truth = parser(&files.truth).map_err(|why| format!("the truth gives no parser: {why}"))?;
-    let mut own = seen_files.iter().chain(&held);
-    if let Some(why) = own.find_map(|file| refused(&truth, file)) {
-        return Err(format!("the truth refuses a file of its format: {why}"));
+    if let Some(why) = not_own(&truth, seen_files.iter().chain(&held)) {
+        return Err(why);
     }
     let on = Files {
         seen: seen_files,
@@ -206,22 +264,31 @@ fn run_of(files: &Sets, seen: usize) -> Result<Done, String> {
     };
     let score = match scored(&files.truth, &on) {
         Ok(score) => Figures::of(&score, 0),
-        Err(why) => return Ok(Done::Unpriced(why)),
+        Err(no) if no.lack == Lack::Rule => return Ok(Done::Unpriced(no.why)),
+        Err(no) => {
+            let (lack, why) = (no.lack.says(), no.why);
+            return Err(format!("the truth has no score: {lack}: {why}"));
+        }
     };
-    let (all, more) = neighbours(&files.truth, &values(&truth, seen_files)?);
+    let values = values(&truth, seen_files).map_err(|why| why.to_string())?;
+    let (all, more) = neighbours(&files.truth, &values);
     let mut run = Run {
         seen,
         tried: BTreeMap::new(),
         more,
         near: Vec::new(),
     };
-    for neighbour in &all {
+    for (at, neighbour) in all.iter().enumerate() {
+        if late() {
+            return Err(format!("{CLOCK}: {at} of {} were measured", all.len()));
+        }
         let tried = run.tried.entry(neighbour.change.name().into());
         let tried = tried.or_default();
         tried.made += 1;
         match is(neighbour, &score, &on) {
             Is::NoDescription => tried.no_description += 1,
             Is::NotRead => tried.not_read += 1,
+            Is::GaveUp => tried.gave_up += 1,
             Is::Near(near) => run.near.push(near),
         }
     }
@@ -258,25 +325,35 @@ pub fn measure(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, 
             runs: Vec::new(),
         });
     }
-    let counts = asked.seen.len().max(1);
-    let one = |at: usize| -> Result<Result<Done, String>, String> {
-        let files = files_of(out, battery, &formats[at / counts].0).map_err(unread)?;
-        let piece = || run_of(&files, asked.seen[at % counts]);
-        let done = catch_unwind(AssertUnwindSafe(piece));
-        Ok(done.unwrap_or_else(|panic| Err(format!("{PANICKED}: {}", words(&*panic)))))
+    // A format is measured on one thread, on each count of files seen in
+    // turn, and all of them share its time.
+    let one = |at: usize| -> Result<Vec<Result<Done, String>>, String> {
+        let files = files_of(out, battery, &formats[at].0).map_err(unread)?;
+        let start = Instant::now();
+        let late = || start.elapsed() >= asked.limit;
+        let on = |seen: &usize| {
+            let piece = || run_of(&files, *seen, &late);
+            let done = catch_unwind(AssertUnwindSafe(piece));
+            done.unwrap_or_else(|panic| Err(format!("{PANICKED}: {}", words(&*panic))))
+        };
+        Ok(asked.seen.iter().map(on).collect())
     };
     let (mut unpriced, mut failed): (Vec<Unpriced>, Vec<Failed>) = (Vec::new(), Vec::new());
     let mut broken = None;
-    batch::in_order(
-        formats.len() * asked.seen.len(),
-        asked.jobs,
-        one,
-        |at, done| {
-            let format = &formats[at / counts].0;
+    batch::in_order(formats.len(), asked.jobs, one, |at, done| {
+        let format = &formats[at].0;
+        let done = match done {
+            Ok(done) => done,
+            Err(why) => {
+                broken = Some(why);
+                return ControlFlow::Break(());
+            }
+        };
+        for (seen, done) in asked.seen.iter().zip(done) {
             match done {
-                Ok(Ok(Done::Run(run))) => of[at / counts].runs.push(run),
+                Ok(Done::Run(run)) => of[at].runs.push(run),
                 // Said once for a format, whatever the count of files seen.
-                Ok(Ok(Done::Unpriced(why))) => {
+                Ok(Done::Unpriced(why)) => {
                     if unpriced.last().is_none_or(|last| last.of != *format) {
                         unpriced.push(Unpriced {
                             of: format.clone(),
@@ -284,19 +361,15 @@ pub fn measure(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, 
                         });
                     }
                 }
-                Ok(Err(why)) => failed.push(Failed {
+                Err(why) => failed.push(Failed {
                     of: format.clone(),
-                    seen: asked.seen[at % counts],
+                    seen: *seen,
                     why,
                 }),
-                Err(why) => {
-                    broken = Some(why);
-                    return ControlFlow::Break(());
-                }
             }
-            ControlFlow::Continue(())
-        },
-    );
+        }
+        ControlFlow::Continue(())
+    });
     if let Some(why) = broken {
         return Err(why);
     }
@@ -305,6 +378,7 @@ pub fn measure(out: &Path, battery: Battery, asked: &Asked) -> Result<Document, 
         battery: battery.name().into(),
         sealed_opened: battery == Battery::Sealed,
         seen: asked.seen.clone(),
+        time_limit_seconds: asked.limit.as_secs(),
         kinds: kinds(&of, &asked.seen),
         formats: of,
         unpriced,
@@ -337,6 +411,7 @@ pub fn kinds(formats: &[Of], seen: &[usize]) -> Vec<Kind> {
                     tried.made += some.made;
                     tried.no_description += some.no_description;
                     tried.not_read += some.not_read;
+                    tried.gave_up += some.gave_up;
                 }
                 of += usize::from(tried.made > before);
             }
@@ -405,8 +480,9 @@ impl Document {
         }
         let _ = writeln!(
             text,
-            "Battery `{}`. A neighbour is a description made from the truth of a format by one change. Of the formats that have one of a kind: \"Made\" counts them; \"No description\" those that name a field that the change took away; \"Not read\" those that do not read a file seen; \"No score\" those that say what the scorer has no price for; \"Kept\" the others, which the truth is set against by each figure of the scorer. A neighbour that says as much of the files as the truth in fewer words is ahead of it, and is counted as the others are. The figures: {}.\n",
+            "Battery `{}`. A neighbour is a description made from the truth of a format by one change. Of the formats that have one of a kind: \"Made\" counts them; \"No description\" those that name a field that the change took away; \"Not read\" those that do not read a file seen; \"Given up on\" those of which that is not known, since the engine gave up on one; \"No score\" those that the scorer gives none, for the reasons that are listed below; \"Kept\" the others, which the truth is set against by each figure of the scorer. A format is measured during {} seconds at most: one that reaches it is listed with what gave nothing to measure, and is in no count. A neighbour that says as much of the files as the truth in fewer words is ahead of it, and is counted as the others are. The figures: {}.\n",
             self.battery,
+            self.time_limit_seconds,
             ranking()
                 .map(|figure| format!("\"{}\" is {}", figure.name, figure.says))
                 .collect::<Vec<_>>()
@@ -419,20 +495,21 @@ impl Document {
         let figures = ranking().count();
         let _ = writeln!(
             text,
-            "The share of the neighbours kept that the truth is ahead of, in a hundred, by each figure:\n\n| Change | Seen | Formats | Made | No description | Not read | No score | Kept |{}\n|{}",
+            "The share of the neighbours kept that the truth is ahead of, in a hundred, by each figure:\n\n| Change | Seen | Formats | Made | No description | Not read | Given up on | No score | Kept |{}\n|{}",
             names(""),
-            "---|".repeat(8 + figures)
+            "---|".repeat(9 + figures)
         );
         for kind in &self.kinds {
             let _ = write!(
                 text,
-                "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 kind.change,
                 kind.seen,
                 kind.formats,
                 kind.tried.made,
                 kind.tried.no_description,
                 kind.tried.not_read,
+                kind.tried.gave_up,
                 kind.no_score,
                 kind.kept,
             );
@@ -460,6 +537,7 @@ impl Document {
             text.push('\n');
         }
         if !self.sealed_opened {
+            self.lacks(&mut text);
             self.furthest(&mut text);
         }
         if !self.unpriced.is_empty() {
@@ -482,6 +560,43 @@ impl Document {
             let _ = writeln!(text, "| {} | {} | {why} |", one.of, one.seen);
         }
         text
+    }
+
+    /// Why some neighbours have no score, and how many have files kept out
+    /// that were given up on: nothing when there is none.
+    fn lacks(&self, text: &mut String) {
+        let near = || {
+            let runs = self.formats.iter().flat_map(|of| &of.runs);
+            runs.flat_map(|run| run.near.iter().map(|near| (run.seen, near)))
+        };
+        let mut lacks: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+        for (_, near) in near() {
+            if let Some(why) = &near.no_score {
+                let lack = near.lack.map_or("", Lack::says);
+                *lacks.entry((lack, why)).or_default() += 1;
+            }
+        }
+        if !lacks.is_empty() {
+            let _ = writeln!(
+                text,
+                "\nWhy neighbours have no score, over every count of files seen:\n\n| What | Why | Neighbours |\n|---|---|---|"
+            );
+        }
+        for ((lack, why), count) in lacks {
+            let _ = writeln!(text, "| {lack} | {} | {count} |", why.replace('|', "\\|"));
+        }
+        for seen in &self.seen {
+            let of = near().filter(|(at, near)| at == seen && near.held_gave_up > 0);
+            let files: Vec<usize> = of.map(|(_, near)| near.held_gave_up).collect();
+            if !files.is_empty() {
+                let _ = writeln!(
+                    text,
+                    "\nWith {seen} files seen, {} neighbours have files kept out that were given up on, {} in all: they save nothing under these, and whether they are read is not known.",
+                    files.len(),
+                    files.iter().sum::<usize>()
+                );
+            }
+        }
     }
 
     /// The neighbours that are the furthest ahead of their truth, by each
@@ -539,5 +654,52 @@ fn bits(bits: Option<f64>) -> String {
     match text.as_str() {
         "-0.0" => "0.0".into(),
         _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trame_core::model::{Library, Type};
+
+    use super::*;
+    use crate::battery::say::{num, ty, user, when};
+
+    /// A description that reads a number, then a type that has no end when
+    /// the number is zero.
+    fn endless(number: &str) -> Library {
+        let fields = vec![num("a", number), when(user("b", "loops"), "a == 0")];
+        Library::alone(Type {
+            types: vec![ty("loops", vec![user("c", "loops")])],
+            ..ty("t", fields)
+        })
+    }
+
+    /// A neighbour that the engine gives up on for a file seen is not one
+    /// that does not read it, and the files kept out that it gives up on
+    /// are counted beside those that are read.
+    #[test]
+    fn what_is_given_up_on_is_neither_read_nor_not_read() {
+        let neighbour = |number: &str| Neighbour {
+            change: Change::Order,
+            at: "t/a".into(),
+            library: endless(number),
+        };
+        let on = |number: &str, seen: &[&[u8]], held: &[&[u8]]| {
+            is(
+                &neighbour(number),
+                &Figures::default(),
+                &Files { seen, held },
+            )
+        };
+        assert!(matches!(on("u1", &[b"\x01", b"\0"], &[]), Is::GaveUp));
+        // One file that is not read is enough to know.
+        let seen: [&[u8]; 2] = [b"\0", b"\x01\x01"];
+        assert!(matches!(on("u1", &seen, &[]), Is::NotRead));
+        let held: [&[u8]; 4] = [b"\x02", b"\0", b"\x03", b"no"];
+        let Is::Near(near) = on("u1", &[b"\x01"], &held) else {
+            panic!("a neighbour that reads the file seen");
+        };
+        assert_eq!((near.held_read, near.held_gave_up), (2, 1));
+        assert_eq!((near.no_score, near.lack), (None, None));
     }
 }
