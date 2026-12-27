@@ -18,12 +18,14 @@
 //! - [`run`]: the search run on a battery that was written, and measured;
 //! - [`near`]: descriptions that are one change away from a truth;
 //! - [`told`]: how the files of a format tell a description from its truth;
-//! - [`neighbours`]: the truths of a battery against their neighbours.
+//! - [`neighbours`]: the truths of a battery against their neighbours;
+//! - [`chance`]: the evidence of descriptions on bytes that chance made.
 //!
 //! No format of the battery is an existing one. The two syntaxes of text
 //! that the model knows as descriptions are the truth of the formats of
 //! text that hold records in them ([`families::text`]).
 
+pub mod chance;
 pub mod families;
 pub mod figures;
 pub mod format;

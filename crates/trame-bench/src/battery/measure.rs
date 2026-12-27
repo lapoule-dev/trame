@@ -60,6 +60,7 @@ use std::num::NonZero;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use trame_cli::Parser;
 use trame_core::model::Library;
 use trame_score::{Files, Score};
 use trame_search::{Found, Limits, Node, Stopped};
@@ -258,6 +259,20 @@ impl From<trame_score::NoScore> for NoScore {
 pub fn scored(library: &Library, files: &Files<'_>) -> Result<Score, NoScore> {
     let one = NonZero::<usize>::MIN;
     trame_score::score_on(library, files, one).map_err(NoScore::from)
+}
+
+/// The score over the files that a description reads of some, which pays
+/// for saying which: none where it reads none of them.
+pub fn where_read(parser: &Parser, files: &[&[u8]]) -> Result<Option<Score>, NoScore> {
+    let files = Files {
+        seen: files,
+        held: &[],
+    };
+    let partial = trame_score::score_parser(parser, &files);
+    let score = partial
+        .map_err(|why| NoScore::from(trame_score::NoScore::from(why)))?
+        .score;
+    Ok((score.files > 0).then_some(score))
 }
 
 /// What a search that the clock stopped says stopped it.

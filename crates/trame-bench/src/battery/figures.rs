@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use trame_score::Score;
 use trame_score::code::which_bits;
 
+use super::chance::Chance;
+
 /// One figure, of which more is better.
 pub struct Figure {
     pub name: &'static str,
@@ -24,6 +26,9 @@ pub struct Figure {
     /// Whether it is one that descriptions are ranked by, and that the
     /// truth is set against others by.
     pub ranks: bool,
+    /// The bytes that its bound speaks of, when it has one: on these, that
+    /// some description has `k` bits of it has a chance of `2^-k` at most.
+    pub chance: Option<Chance>,
     /// The figure from a score, and from how many files kept out are not
     /// in the score because the description does not accept them. None on
     /// no file.
@@ -46,24 +51,28 @@ pub const FIGURES: [Figure; 6] = [
         name: "bits, seen",
         says: "the bits that the files seen take less than under the null, less those of the description",
         ranks: true,
+        chance: None,
         of: |score, _| Some(score.null_bits - score.data_bits - score.description_bits),
     },
     Figure {
         name: "bits, held",
         says: "the bits that the files kept out take less than under the null, coded after the files seen; a file that the description refuses saves nothing",
         ranks: true,
+        chance: None,
         of: |score, refused| held(score, refused, score.held.null_bits - score.held.bits),
     },
     Figure {
         name: "evidence, seen",
         says: "what the description determines of the files seen, less its own bits",
         ranks: true,
+        chance: Some(Chance::Uniform),
         of: |score, _| Some(score.structure.evidence_bits),
     },
     Figure {
         name: "evidence, held",
         says: "what the description determines of the files kept out, less the bits that say which of them it reads",
         ranks: true,
+        chance: None,
         // Which of all of them, and not only of those that the scorer was
         // given.
         of: |score, refused| {
@@ -76,12 +85,14 @@ pub const FIGURES: [Figure; 6] = [
         name: "determined, seen",
         says: "the bits that the description determines of a file seen, in the mean",
         ranks: false,
+        chance: None,
         of: |score, _| each(score.structure.determined_bits, score.files),
     },
     Figure {
         name: "determined, held",
         says: "the same of a file kept out, nothing for one that the description refuses",
         ranks: false,
+        chance: None,
         of: |score, refused| {
             let files = score.held.files + refused;
             each(score.held.structure.determined_bits, files)

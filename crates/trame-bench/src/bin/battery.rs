@@ -8,6 +8,8 @@
 //!     [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
 //! battery neighbours OUT [--battery development|sealed] [--only NAME]
 //!     [--seen 5,20,200] [--jobs J] [--limit SECONDS] [--table]
+//! battery chance OUT [--only NAME] [--seen 5,20,200] [--budget N] [--jobs J]
+//!     [--limit SECONDS] [--table]
 //! battery table < DOCUMENT
 //! ```
 //!
@@ -44,6 +46,12 @@
 //! seen: one that reaches it is not measured, is named as such, and makes
 //! the command fail.
 //!
+//! `chance` tries what the evidence promises: it puts bytes that chance made
+//! in the files seen, and scores the truth, the best candidate of the search
+//! and the neighbours of the truth on them. An evidence that the bound of
+//! the scorer does not allow is named, and makes the command fail. The
+//! sealed battery is not opened for it.
+//!
 //! A search that fails, that panics or that the clock stopped, a truth that
 //! refuses a file of its format, or a best candidate that the scorer gives
 //! no score, is told in the document with why, and nothing is counted in
@@ -68,16 +76,17 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use serde::Serialize;
-use trame_bench::battery::neighbours;
 use trame_bench::battery::run::{self, Document};
 use trame_bench::battery::table::{Battery, Entry};
 use trame_bench::battery::written;
+use trame_bench::battery::{chance, neighbours};
 use trame_cli::batch;
 
 const USAGE: &str = "usage: battery list [--only NAME] [--files N]
        battery write OUT [--battery development|sealed] [--only NAME]
        battery run OUT [--battery development|sealed] [--only NAME] [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
        battery neighbours OUT [--battery development|sealed] [--only NAME] [--seen 5,20,200] [--jobs J] [--limit SECONDS] [--table]
+       battery chance OUT [--only NAME] [--seen 5,20,200] [--budget N] [--jobs J] [--limit SECONDS] [--table]
        battery table < DOCUMENT";
 
 /// Why the sealed battery is not listed.
@@ -227,6 +236,8 @@ struct Told {
     no_price: Vec<String>,
     /// What it could not measure, which makes the command fail.
     unmeasured: Vec<String>,
+    /// What the scorer promises and does not hold, which does too.
+    faults: Vec<String>,
 }
 
 impl Told {
@@ -242,6 +253,7 @@ impl Told {
             text,
             no_price: document.no_price(),
             unmeasured: document.failures(),
+            ..Told::default()
         }
     }
 
@@ -250,6 +262,16 @@ impl Told {
             text,
             no_price: document.no_price(),
             unmeasured: document.failures(),
+            ..Told::default()
+        }
+    }
+
+    fn chance(document: &chance::Document, text: String) -> Told {
+        Told {
+            text,
+            no_price: document.no_price(),
+            unmeasured: document.failures(),
+            faults: document.faults.clone(),
         }
     }
 }
@@ -259,7 +281,7 @@ fn json(document: &impl Serialize) -> Result<String, String> {
     Ok(text + "\n")
 }
 
-/// The table of a document, of a run or of neighbours. Whatever a document
+/// The table of a document, whichever command made it. Whatever a document
 /// of the sealed battery holds, no format of it is told.
 fn table(text: &str) -> serde_json::Result<Told> {
     let value: serde_json::Value = serde_json::from_str(text)?;
@@ -270,6 +292,10 @@ fn table(text: &str) -> serde_json::Result<Told> {
             false => document,
         };
         return Ok(Told::near(&document, document.table()));
+    }
+    if value.get("draws").is_some() {
+        let document: chance::Document = serde_json::from_value(value)?;
+        return Ok(Told::chance(&document, document.table()));
     }
     let document: Document = serde_json::from_value(value)?;
     let document = match document.sealed_opened {
@@ -320,6 +346,23 @@ fn run(args: &[String]) -> Result<Told, String> {
             };
             Ok(Told::near(&document, text))
         }
+        ("chance", Some(out)) => {
+            let how = chance::Asked {
+                seen: asked.seen.unwrap_or_else(|| NEAR_SEEN.to_vec()),
+                budget: asked
+                    .budget
+                    .unwrap_or(trame_search::Limits::default().budget),
+                jobs: asked.jobs.unwrap_or_else(batch::cores),
+                limit: asked.limit.unwrap_or(neighbours::LIMIT),
+                only: asked.only.clone(),
+            };
+            let document = chance::measure(Path::new(out), battery, &how)?;
+            let text = match asked.table {
+                true => document.table(),
+                false => json(&document)?,
+            };
+            Ok(Told::chance(&document, text))
+        }
         ("table", None) => {
             let mut text = String::new();
             let read = std::io::stdin().read_to_string(&mut text);
@@ -341,7 +384,10 @@ fn main() -> ExitCode {
             for one in &told.unmeasured {
                 eprintln!("not measured: {one}");
             }
-            match told.unmeasured.is_empty() {
+            for one in &told.faults {
+                eprintln!("above the bound: {one}");
+            }
+            match told.unmeasured.is_empty() && told.faults.is_empty() {
                 true => ExitCode::SUCCESS,
                 false => ExitCode::FAILURE,
             }
