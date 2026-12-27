@@ -62,10 +62,6 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         Is::Bits { width, .. } if width >= 2 => (leaf.context.is, u32::from(width)),
         Is::Bytes | Is::Number(_) | Is::Bits { .. } => return Vec::new(),
     };
-    // A field that an expression names keeps its place.
-    if leaf.context.named {
-        return Vec::new();
-    }
     // The row once it is cut: one field more where it is one of bits
     // already, two where it is bytes or a number, next to a row.
     let more = match leaf.context.is {

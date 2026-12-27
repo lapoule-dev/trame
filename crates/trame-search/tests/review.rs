@@ -520,12 +520,13 @@ fn a_leaf_that_a_field_reads_is_not_made_a_number_or_bits() {
     assert!(refused.is_empty());
     // The same byte, read by the number before it: what no case takes is
     // not one field that a number or bits can take the place of. Nothing
-    // is drafted, so that the shapes refuse nothing.
+    // is drafted there, so that the shapes refuse nothing but to cut the
+    // number, which the byte is read by.
     let read_by = a_byte_after_a_number(true);
     let (bits, refused) = on_byte(&read_by, &of_bits, Kind::Bits);
-    assert_eq!((bits.len(), refused), (0, Default::default()));
+    assert_eq!((bits.len(), refused), (0, [(Kind::Bits, 1)].into()));
     let (whole, refused) = on_byte(&read_by, &of_size, Kind::Whole);
-    assert_eq!((whole.len(), refused), (0, Default::default()));
+    assert!(whole.is_empty() && !refused.contains_key(&Kind::Whole));
     // It has its leaf all the same, which a case more may be put on.
     let cases = proposed(&read_by, &of_bits).moves;
     assert!(cases.iter().any(|one| one.kind == Kind::Case));

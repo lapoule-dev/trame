@@ -10,9 +10,8 @@ use std::ops::ControlFlow;
 use std::fmt;
 
 use trame_cli::{Engine, Parser, batch};
-use trame_core::expr::Expr;
 use trame_core::lower::Reading;
-use trame_core::model::{Attr, Extent, Library, Number, Repeat, Type, What};
+use trame_core::model::{Attr, Extent, Library, Number, Type, What};
 use trame_core::plan::Parsed;
 use trame_core::prim::{Kind, Order, Prim};
 use trame_score::code::counted_bits;
@@ -252,9 +251,6 @@ pub struct Context {
     /// a field read before it in its sequence: which of
     /// [`Context::before`].
     pub on: Option<usize>,
-    /// Whether an expression of its sequence names it: such a field keeps
-    /// its place and its value.
-    pub named: bool,
     /// How many fields of bits there are in a row where it is: those next
     /// to it on either side, and itself when it is one.
     pub row: usize,
@@ -392,27 +388,6 @@ impl fmt::Display for NoLeaves {
 
 impl std::error::Error for NoLeaves {}
 
-/// The names that the expressions of each type of a description are made
-/// of, by the type: `first::nested`.
-///
-/// What a search has no rule for is an error here, wherever the
-/// description says it, as it is when a move names the fields again: a
-/// copy is named, to find it.
-fn named(library: &Library) -> Result<Vec<(String, Vec<String>)>, NoRule> {
-    shape::name(&mut library.clone())?;
-    let mut all = Vec::new();
-    let first = library.roots.first();
-    let mut todo: Vec<(String, &Type)> = first.map(|ty| (ty.id.clone(), ty)).into_iter().collect();
-    while let Some((at, ty)) = todo.pop() {
-        for nested in &ty.types {
-            todo.push((format!("{at}::{}", nested.id), nested));
-        }
-        let names = shape::named_in(ty, &at)?;
-        all.push((at, names));
-    }
-    Ok(all)
-}
-
 /// The leaves of plain bytes of a description, with their views in these
 /// files. A file that the description does not read is an error: a
 /// candidate reads every file.
@@ -445,7 +420,10 @@ pub fn fields<'f>(
     files: &[&'f [u8]],
     threads: NonZero<usize>,
 ) -> Result<Vec<Leaf<'f>>, NoLeaves> {
-    let named = named(library).map_err(NoLeaves::NoRule)?;
+    // What a search has no rule for is an error here, wherever the
+    // description says it, as it is when a move names the fields again: a
+    // copy is named, to find it.
+    shape::name(&mut library.clone()).map_err(NoLeaves::NoRule)?;
     let no_parser = |error: trame_cli::Error| NoLeaves::NoParser(error.to_string());
     let parser = Parser::new(library, Engine::Reference).map_err(no_parser)?;
     let lowered = parser.lowered();
@@ -543,11 +521,6 @@ pub fn fields<'f>(
             Is::Bytes | Is::Number(_) => place.attr + 1,
         };
         let row = back + ty.seq[after..].iter().take_while(bits).count();
-        // The names that the expressions of its sequence are made of.
-        let names = named.iter().find(|(at, _)| at == types);
-        let names = names.map_or(&[][..], |(_, names)| &names[..]);
-        let named = |id: &String| names.contains(id) || stops(library, &place, id);
-        let named = attr.id.as_ref().is_some_and(named);
         leaf_of[field] = Some(leaves.len());
         leaves.push((
             Leaf {
@@ -560,7 +533,6 @@ pub fn fields<'f>(
                 context: Context {
                     is,
                     on,
-                    named,
                     row,
                     more_before,
                     ..Context::default()
@@ -627,28 +599,6 @@ pub fn fields<'f>(
         Some(_) => false,
     });
     Ok(leaves)
-}
-
-/// Whether the type of a place is read until one of its fields is worth
-/// something: the field that reads it, in the type above, is repeated
-/// until an expression that names `_.id`.
-fn stops(library: &Library, place: &Place, id: &str) -> bool {
-    fn within(expr: &Expr, id: &str) -> bool {
-        let last = |(of, name): (&Expr, &str)| name == id && shape::a_name(of) == Some("_");
-        shape::member(expr).is_some_and(last)
-            || expr.parts().into_iter().any(|part| within(part, id))
-    }
-    let Some((this, above)) = place.types.split_last() else {
-        return false;
-    };
-    let reads = |attr: &&Attr| {
-        shape::structure_of(&attr.what).is_some_and(|path| path.last() == Some(this))
-    };
-    let until = |attr: &Attr| match &attr.repeat {
-        Some(Repeat::Until(until)) => within(until, id),
-        Some(Repeat::Times(_) | Repeat::ToEnd | Repeat::Many { .. }) | None => false,
-    };
-    type_at(library, above).is_some_and(|ty| ty.seq.iter().filter(reads).any(until))
 }
 
 /// What is known of the fields of a plan, to find the views of the leaves.

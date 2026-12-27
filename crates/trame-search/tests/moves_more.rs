@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use common::{ONE, Random, holds, proposed, record, slices};
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Extent, Library, Size, Type, What};
@@ -141,8 +143,7 @@ fn a_leaf_comes_with_its_stream_and_what_the_fields_before_it_are_worth() {
     // sequence name: they are fields, and no leaves of plain bytes.
     let tag = leaf("null::t0/tag");
     assert_eq!((tag.context.is, tag.views.len()), (u1, 120));
-    assert!(tag.context.named && leaf("null::t0/length").context.named);
-    assert!(!rest.context.named && !body.context.named);
+    assert_eq!(leaf("null::t0/length").context.is, u2be);
     let plain = leaves(&cut.library, &slices(&seen), ONE).unwrap();
     let paths: Vec<&str> = plain.iter().map(|leaf| leaf.path.as_str()).collect();
     let bytes = ["null::t0/f2", "null::t0::t2_160/f0", "null::t0::t2_160/f1"];
@@ -351,6 +352,9 @@ fn the_length_of_a_record_that_is_the_size_of_its_stream_keeps_its_name() {
     let bits = of_kind(&chain.library, &seen, Kind::Bits);
     let of_length = |words: &String| words.starts_with("null::t0/length: ");
     assert!(!bits.iter().any(of_length), "{bits:?}");
+    // The shapes refuse it, which is counted.
+    let refused = proposed(&chain.library, &seen).refused;
+    assert_eq!(refused, BTreeMap::from([(Kind::Bits, 1)]));
 }
 
 #[test]
@@ -361,22 +365,11 @@ fn the_tag_that_stops_a_chain_keeps_its_place() {
     let words = "null/f0: after 2 bytes, records of a tag of one byte, a length u2be and \
                  length - 2 bytes, until the tag 0xee";
     let chain = the_moves(&seen, &[words]);
-    let fields = trame_search::views::fields(&chain.library, &slices(&seen), ONE).unwrap();
-    let named = |path: &str| {
-        let leaf = fields.iter().find(|leaf| leaf.path == path);
-        leaf.unwrap_or_else(|| panic!("no leaf {path}"))
-            .context
-            .named
-    };
-    assert!(named("null::t1/tag") && named("null::t1/length"));
-    assert!(!named("null::t1/f2") && !named("null/f0"));
-    let moves = proposed(&chain.library, &seen).moves;
-    let of_tag = |one: &Proposal| one.words.starts_with("null::t1/tag: ");
-    assert!(
-        !moves
-            .iter()
-            .any(|one| one.kind == Kind::Bits && of_tag(one))
-    );
+    let proposed_there = proposed(&chain.library, &seen);
+    let cut = |one: &Proposal| one.kind == Kind::Bits && one.words.starts_with("null::t1/");
+    assert!(!proposed_there.moves.iter().any(cut));
+    // The shapes refuse the cut that is drafted there.
+    assert_eq!(proposed_there.refused, BTreeMap::from([(Kind::Bits, 1)]));
     // In a chain that goes to the end, nothing names the tag.
     let seen = common::recorded(&mut Random::new(5), 48, false);
     let ended: Vec<Vec<u8>> = seen
@@ -386,9 +379,8 @@ fn the_tag_that_stops_a_chain_keeps_its_place() {
     let words =
         "null/f0: records of a tag of one byte, a length u2be and length - 2 bytes, to the end";
     let chain = the_moves(&ended, &[words]);
-    let fields = trame_search::views::fields(&chain.library, &slices(&ended), ONE).unwrap();
-    let tag = fields.iter().find(|leaf| leaf.path == "null::t0/tag");
-    assert!(!tag.expect("the tag").context.named);
+    let refused = proposed(&chain.library, &ended).refused;
+    assert_eq!(refused, BTreeMap::from([(Kind::Bits, 1)]));
 }
 
 #[test]
