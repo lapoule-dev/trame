@@ -4,6 +4,14 @@
 //! A text of tab-separated values, one file a line, after a line that names
 //! the columns ([`HEADER`]). A line that starts with `#` is a comment. Any
 //! other line that does not name a file is an error that gives its number.
+//!
+//! A line may name a part of a file in place of a whole file: a packet in
+//! a capture. Its path is then the path of the file, `#`, the offset of the
+//! first byte of the part, `+`, and the count of its bytes, both in decimal:
+//! `tests/some.pcap#1234+56`. Its size and its hash are those of the part.
+//! So the path of a whole file cannot hold `#`: what follows the first `#`
+//! of a path is a part or an error, never the rest of a file name. Several
+//! lines may take different parts of one file.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -23,7 +31,9 @@ pub struct Entry {
     pub source: String,
     /// The full id of the commit it is read at.
     pub commit: String,
-    /// Where it is in that commit.
+    /// Where it is in that commit: the path of a file, and after it, when
+    /// the entry is a part of that file, `#`, its offset, `+`, its count
+    /// ([`Entry::within`]).
     pub path: String,
     /// Its licence as the source states it: an SPDX identifier or
     /// expression, or `unstated`.
@@ -32,6 +42,70 @@ pub struct Entry {
     pub size: u64,
     /// Of its content.
     pub hash: Hash,
+}
+
+/// A run of bytes of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// Where its first byte is, counted from the start of the file.
+    pub offset: u64,
+    /// How many bytes it has.
+    pub count: u64,
+}
+
+impl Entry {
+    /// The path of the file that holds the entry, and where the entry is in
+    /// that file when it is not the whole of it. An error for an entry that
+    /// no manifest may hold: one whose path is not a part after `#`, or
+    /// whose part has not its size.
+    pub fn within(&self) -> Result<(&str, Option<Part>), String> {
+        let (file, part) = within(&self.path)?;
+        sized(part, self.size)?;
+        Ok((file, part))
+    }
+}
+
+/// The size of a line is that of its part.
+fn sized(part: Option<Part>, size: u64) -> Result<(), String> {
+    match part {
+        Some(part) if part.count != size => Err(format!(
+            "the part has {} bytes, and the size says {size}",
+            part.count
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What a path of a manifest names: a file, and a part of it or the whole.
+fn within(path: &str) -> Result<(&str, Option<Part>), String> {
+    let Some((file, part)) = path.split_once('#') else {
+        return Ok((path, None));
+    };
+    let numbers = part.split_once('+').and_then(|(offset, count)| {
+        let (offset, count) = (number(offset)?, number(count)?);
+        Some(Part { offset, count })
+    });
+    let Some(part) = numbers else {
+        return Err(format!(
+            "not a part of a file: {path:?}: after `#` come the offset of its \
+             first byte, `+` and the count of its bytes, in decimal"
+        ));
+    };
+    // Where it ends is a number too.
+    if part.offset.checked_add(part.count).is_none() {
+        return Err(format!(
+            "not a part of a file: {path:?}: it ends past any size"
+        ));
+    }
+    Ok((file, Some(part)))
+}
+
+/// A number written with decimal digits and nothing else.
+fn number(text: &str) -> Option<u64> {
+    match text.bytes().all(|byte| byte.is_ascii_digit()) {
+        true => text.parse().ok(),
+        false => None,
+    }
 }
 
 /// Why a text is not a manifest.
@@ -101,18 +175,16 @@ fn entry(line: &str) -> Result<Entry, String> {
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(hex) {
         return Err(format!("not a full commit id: {commit:?}"));
     }
-    if !below(path) {
+    let (file, part) = within(path)?;
+    if !below(file) {
         return Err(format!("not a path in a repository: {path:?}"));
     }
     let spdx = |byte: u8| byte.is_ascii_alphanumeric() || b".-+() ".contains(&byte);
     if licence.trim().is_empty() || !licence.bytes().all(spdx) {
         return Err(format!("not a licence identifier: {licence:?}"));
     }
-    let size = match size.bytes().all(|byte| byte.is_ascii_digit()) {
-        true => size.parse().ok(),
-        false => None,
-    };
-    let size = size.ok_or("not a size in bytes")?;
+    let size = number(size).ok_or("not a size in bytes")?;
+    sized(part, size)?;
     let hash = digest(hash).ok_or_else(|| format!("not a BLAKE3 hash: {hash:?}"))?;
     Ok(Entry {
         kind: kind.into(),

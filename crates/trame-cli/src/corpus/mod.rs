@@ -15,7 +15,9 @@
 //! `fetch` puts in the store the files it does not hold, or holds wrong,
 //! from their source repositories, with the `git` command. `check` says
 //! which files are missing or differ. `list` gives the types and how many
-//! files each has.
+//! files each has. A line of the manifest may name a part of a file
+//! ([`manifest`]): the store holds the part as it holds a file, and `fetch`
+//! reads a file once for all the lines that take a part of it.
 //!
 //! `read` reads every file the manifest names with the description of its
 //! type, the file of that name under DESCRIPTIONS, with the reference engine
@@ -217,34 +219,39 @@ fn args(given: &[OsString]) -> Option<(Command, &Path)> {
     Some((command, Path::new(manifest)))
 }
 
-/// The line of one file, or nothing, and whether the file went well.
-fn one(command: &Command, entry: &Entry) -> (Option<String>, bool) {
+/// What is told of one file, or nothing, and whether the file went well.
+type Told = (Option<String>, bool);
+
+/// How a file is named: in the store, and where it comes from.
+fn names(entry: &Entry) -> (String, String) {
     let name = format!("{}/{}", entry.kind, entry.hash);
-    let from = format!("{} of {}", entry.path, entry.source);
-    let failed = |why: &dyn std::fmt::Display| {
-        eprintln!("trame corpus: {name} ({from}): {why}");
-        (None, false)
-    };
-    match command {
-        Command::Fetch(store) => match store::fetch(store, entry) {
-            Ok(true) => (Some(format!("fetched {name}")), true),
-            Ok(false) => (None, true),
-            Err(error) => failed(&error),
-        },
-        Command::Check(store) => match store::state(store, entry) {
-            Ok(State::Right) => (None, true),
-            Ok(State::Missing) => (Some(format!("missing {name} ({from})")), false),
-            Ok(State::Differs) => (Some(format!("differs {name} ({from})")), false),
-            Err(error) => failed(&error),
-        },
-        // Not of one file at a time: see `report`.
-        Command::List
-        | Command::Read { .. }
-        | Command::Make { .. }
-        | Command::Each { .. }
-        | Command::Write { .. }
-        | Command::Relations { .. }
-        | Command::Times { .. } => (None, true),
+    (name, format!("{} of {}", entry.path, entry.source))
+}
+
+/// What failed of one file, to standard error.
+fn failed(entry: &Entry, why: &dyn std::fmt::Display) -> Told {
+    let (name, from) = names(entry);
+    eprintln!("trame corpus: {name} ({from}): {why}");
+    (None, false)
+}
+
+/// The line of one file that `fetch` looked at, from what the fetch gave.
+fn fetched(entry: &Entry, fetched: Result<bool, store::Error>) -> Told {
+    match fetched {
+        Ok(true) => (Some(format!("fetched {}", names(entry).0)), true),
+        Ok(false) => (None, true),
+        Err(error) => failed(entry, &error),
+    }
+}
+
+/// The line of one file that `check` looks at.
+fn checked(store: &Path, entry: &Entry) -> Told {
+    let (name, from) = names(entry);
+    match store::state(store, entry) {
+        Ok(State::Right) => (None, true),
+        Ok(State::Missing) => (Some(format!("missing {name} ({from})")), false),
+        Ok(State::Differs) => (Some(format!("differs {name} ({from})")), false),
+        Err(error) => failed(entry, &error),
     }
 }
 
@@ -281,9 +288,23 @@ fn run(command: &Command, entries: &[Entry], out: &mut impl Write) -> io::Result
         }
         return Ok(true);
     }
+    let told: Box<dyn Iterator<Item = Told>> = match command {
+        Command::Fetch(store) => {
+            let all = entries.iter().zip(store::fetch(store, entries));
+            Box::new(all.map(|(entry, given)| fetched(entry, given)))
+        }
+        Command::Check(store) => Box::new(entries.iter().map(|entry| checked(store, entry))),
+        // Not of one file at a time: see `report`.
+        Command::List
+        | Command::Read { .. }
+        | Command::Make { .. }
+        | Command::Each { .. }
+        | Command::Write { .. }
+        | Command::Relations { .. }
+        | Command::Times { .. } => Box::new(entries.iter().map(|_| (None, true))),
+    };
     let mut right = 0;
-    for entry in entries {
-        let (line, went) = one(command, entry);
+    for (line, went) in told {
         right += usize::from(went);
         if let Some(line) = line {
             writeln!(out, "{line}")?;
