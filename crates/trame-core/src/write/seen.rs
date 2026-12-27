@@ -7,7 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{Rule, Rules, Unheld, Writer, rules, sums};
+use super::{Refused, Rule, Rules, Unheld, Writer, rules, sums};
 use crate::computed::{
     Leaf, Looked, Of, Read, Reads, Related, Sought, Spans, Values, Worked, most_work,
 };
@@ -207,15 +207,24 @@ impl Writer<'_> {
         Seen::new(file, values, looked, sought, has_relations)
     }
 
-    /// Looks at a file with how each of its fields was read.
+    /// Looks at a file with how each of its fields was read. Not at one
+    /// whose steps ran out before each structure was known for what it is:
+    /// that one is refused, with the first that is not.
     pub(super) fn look<T>(
         &self,
         input: &[u8],
         parsed: &Parsed,
         with: impl for<'v> FnOnce(&Values<'v, Spans<'v>>, &[Option<Read<'v>>]) -> T,
-    ) -> T {
+    ) -> Result<T, Refused> {
         let values = self.values(input, parsed);
-        let reads = values.all_read();
-        with(&values, &reads)
+        let (reads, lost) = values.all_known();
+        match lost {
+            Some(field) => Err(Refused::TooMuch {
+                field: Some(field),
+                number: None,
+                name: None,
+            }),
+            None => Ok(with(&values, &reads)),
+        }
     }
 }

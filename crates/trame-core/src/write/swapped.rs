@@ -902,7 +902,7 @@ impl Writer<'_> {
             let start = |kid: &usize| Some(values.counted(*kid, reads[*kid].as_ref()?)?.start);
             let near = held.iter().skip(nth).take(2);
             near.map(start).collect::<Vec<Option<u64>>>()
-        });
+        })?;
         let start = |nth: usize| match starts.get(nth) {
             Some(Some(start)) => Ok(*start),
             Some(None) => Err(Refused::Overlap { field: held[nth] }),
@@ -1000,7 +1000,7 @@ impl Writer<'_> {
                 gone,
                 place: first..last,
             })
-        })
+        })?
     }
 
     /// The end of a field, with what ends it.
