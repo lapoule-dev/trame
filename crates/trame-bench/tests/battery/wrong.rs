@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::num::NonZero;
 
 use trame_bench::battery::families::{self, Family};
-use trame_bench::battery::format::{Format, MAX_FILE, Made};
+use trame_bench::battery::format::{Fault, Format, MAX_FILE, Made, accepted, read, refused};
 use trame_bench::battery::labels::Kind;
 use trame_bench::battery::none;
 use trame_bench::battery::piece::Role;
@@ -196,16 +196,30 @@ fn a_tag_that_no_file_has_is_put_where_a_tag_is() {
 #[test]
 fn the_truth_refuses_what_it_does_not_read_and_what_does_not_hold() {
     let format = families::format(Family::Checked, 1, 0x1b1).unwrap();
+    let truth = format.reader();
     for file in files(&format, 6) {
         assert!(!format.refuses(&file.bytes));
+        assert_eq!(refused(truth, &file.bytes), None);
+        assert_eq!(accepted(truth, &file.bytes), Ok(file.leaves.clone()));
         // A checksum that is wrong: the file is read to its last byte and
-        // written again the same, and is refused all the same.
+        // written again the same, and is refused all the same, with why.
         let mut rng = Rng::new(3);
         let (_, bytes) = (format.changed(Sort::Checksum, &file, &Tags::new(), &mut rng)).unwrap();
-        assert!(format.leaves(&bytes).is_ok());
+        assert!(read(truth, &bytes).is_ok());
         assert!(format.refuses(&bytes));
+        let why = refused(truth, &bytes).unwrap();
+        assert!(
+            why.starts_with("it states of it what does not hold: "),
+            "{why}"
+        );
+        // Such a file is not one of the format: the truth is asked whether
+        // it refuses a file that is made, not only whether it reads it.
+        assert_eq!(format.leaves(&bytes), Err(Fault::NotPossible(why)));
         // A file that stops early is not read.
-        assert!(format.refuses(&file.bytes[..file.bytes.len() / 2]));
+        let half = &file.bytes[..file.bytes.len() / 2];
+        assert!(format.refuses(half));
+        let why = refused(truth, half).unwrap();
+        assert!(why.starts_with("it does not read it: "), "{why}");
         assert!(format.refuses(&[]));
     }
 }

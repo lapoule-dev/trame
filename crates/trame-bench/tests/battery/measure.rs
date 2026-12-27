@@ -6,7 +6,7 @@ use std::num::NonZero;
 use std::process::{Command, Stdio};
 
 use trame_bench::battery::families::Family;
-use trame_bench::battery::format::parser;
+use trame_bench::battery::format::{parser, read};
 use trame_bench::battery::labels::{Inside, Part};
 use trame_bench::battery::measure::{
     Boundaries, Reach, Searched, TIME, TIME_LIMIT, best_of, each, limits, saved, searched, share,
@@ -20,6 +20,7 @@ use trame_bench::battery::run::{
 use trame_bench::battery::say::{constant, named, num, to_end, ty};
 use trame_bench::battery::table::{Battery, DEVELOPMENT, Entry};
 use trame_bench::battery::written;
+use trame_bench::battery::wrong::Wrong;
 use trame_cli::Parser;
 use trame_core::model::{Attr, Library, What};
 use trame_score::set::Set;
@@ -883,7 +884,8 @@ fn a_description_is_measured_on_the_held_files_that_it_does_not_refuse() {
     let wrong = format.wrong(&files[20..], &tags, 16);
     // Among the wrong files, some that are read to their last byte and
     // are refused for what does not hold in them.
-    let unheld = wrong.iter().filter(|one| format.leaves(&one.bytes).is_ok());
+    let reads = |one: &&Wrong| read(format.reader(), &one.bytes).is_ok();
+    let unheld = wrong.iter().filter(reads);
     assert!(unheld.count() > 0);
     let seen: Vec<&[u8]> = files[..10].iter().map(|file| &file.bytes[..]).collect();
     let real: Vec<&[u8]> = files[10..20].iter().map(|file| &file.bytes[..]).collect();
@@ -1422,7 +1424,45 @@ fn a_run_measures_the_search_and_the_truth_on_what_was_written() {
     assert_eq!(seen, [1, 5]);
     for one in &unread.failed {
         assert_eq!(one.of, "plain_1_101");
-        let why = "the truth does not read a file of its format: file 0: ";
+        let why = "the truth refuses a file of its format: it does not read it: file 0: ";
+        assert!(one.why.starts_with(why), "{}", one.why);
+    }
+}
+
+#[tag(slow)]
+#[test]
+fn nothing_is_measured_against_a_truth_that_reads_a_file_and_refuses_it() {
+    let scratch = Scratch::new();
+    let battery = Battery::Development;
+    let checked = |entry: &&Entry| entry.family == Family::Checked && entry.level == 1;
+    let entry = *DEVELOPMENT.iter().find(checked).unwrap();
+    let threads = NonZero::new(2).unwrap();
+    written::write_entries(&scratch.0, battery, &[entry], None, threads).unwrap();
+    // In the place of the held files, the wrong files whose checksum does
+    // not hold: the truth reads each to its last byte, and refuses it.
+    let here = written::root(&scratch.0, battery).join(entry.name());
+    let wrong = std::fs::read_to_string(here.join("wrong.tsv")).unwrap();
+    let unheld = |line: &&str| line.starts_with("type\t") || line.contains("\twrong/checksum/");
+    let lines: Vec<&str> = wrong.lines().filter(unheld).collect();
+    assert!(lines.len() > 5);
+    std::fs::write(here.join("held.tsv"), lines.join("\n") + "\n").unwrap();
+    let store = written::store_of(&scratch.0, battery);
+    let held = Set::read(&here.join("held.tsv"), None, &store).unwrap();
+    let format = entry.format().unwrap();
+    assert!(
+        held.bytes()
+            .iter()
+            .all(|file| read(format.reader(), file).is_ok())
+    );
+    let how = Asked {
+        budget: 2,
+        ..asked(&[1, 5], 2, Some(&entry.name()))
+    };
+    let document = run::run(&scratch.0, battery, &how).unwrap();
+    assert!(document.formats[0].runs.is_empty() && document.means.is_empty());
+    assert_eq!(document.failed.len(), 2);
+    for one in &document.failed {
+        let why = "the truth refuses a file of its format: it states of it what does not hold: ";
         assert!(one.why.starts_with(why), "{}", one.why);
     }
 }

@@ -23,7 +23,7 @@ use trame_core::model::{self, Library};
 use trame_score::Files;
 use trame_score::set::Set;
 
-use super::format::{encoded, parser, read, refuses};
+use super::format::{encoded, parser, refused, refuses};
 use super::labels::fields;
 use super::measure::{
     Boundaries, Reach, Searched, TIME, TIME_LIMIT, each, saved, scored, searched, share, told_apart,
@@ -419,15 +419,14 @@ fn run_of(files: &Sets, seen: usize, reach: &Reach, search: Search<'_>) -> Resul
         all.len()
     ))?;
     let (held, wrong) = (files.held.bytes(), files.wrong.bytes());
-    // The truth reads the files of its format, by construction. Where it
-    // does not, what reads says why in its own words, as the scorer does
+    // The truth refuses no file of its format, by construction: it reads
+    // each, and what it states of it holds. Where it does not, why is
+    // told, in the words of what reads when it is that, as the scorer's
     // of a construct that it has no rule for, and nothing is measured
     // against a truth that is none.
     let truth = parser(&files.truth).map_err(|why| format!("the truth gives no parser: {why}"))?;
-    if let Some(why) = held.iter().find_map(|file| read(&truth, file).err()) {
-        return Err(format!(
-            "the truth does not read a file of its format: {why}"
-        ));
+    if let Some(why) = held.iter().find_map(|file| refused(&truth, file)) {
+        return Err(format!("the truth refuses a file of its format: {why}"));
     }
     let Searched {
         best,

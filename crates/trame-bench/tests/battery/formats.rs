@@ -5,7 +5,7 @@
 use std::num::NonZero;
 
 use trame_bench::battery::families::{self, Family, sized};
-use trame_bench::battery::format::{Fault, Format, MAX_FILE, TRIES};
+use trame_bench::battery::format::{Fault, Format, MAX_FILE, TRIES, refused};
 use trame_bench::battery::piece::{Bound, MAX_DEPTH, Names, Piece, joined};
 use trame_bench::battery::rng::Rng;
 use trame_bench::battery::say::{constant, named, to_end};
@@ -19,7 +19,8 @@ fn threads(count: usize) -> NonZero<usize> {
 }
 
 /// The first files of every format of a family are possible: made by the
-/// writer, read by the truth to the last byte, written again the same.
+/// writer, read by the truth to the last byte, written again the same, and
+/// not refused by the truth for what it states of them.
 fn twenty_are_possible(family: Family) {
     let mut formats = 0;
     for entry in DEVELOPMENT.iter().filter(|entry| entry.family == family) {
@@ -32,6 +33,10 @@ fn twenty_are_possible(family: Family) {
             let file = file.unwrap_or_else(|why| panic!("{} {index}: {why}", format.name));
             assert!(file.bytes.len() <= MAX_FILE);
             assert!(!file.leaves.is_empty(), "{} {index}", format.name);
+            // The truth does not refuse it: it reads it, and what it
+            // states of it holds.
+            let why = refused(format.reader(), &file.bytes);
+            assert_eq!(why, None, "{} {index}", format.name);
         }
         formats += 1;
     }
