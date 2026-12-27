@@ -20,8 +20,8 @@ use trame_codec::sums::{self, Sum};
 use super::names::{Member, Scope};
 use super::streams::taken_from;
 use super::{
-    At, Evaluated, FIRST, Handle, Holding, Leaf, Place, Read, Source, Spans, Values, When, invalid,
-    unsupported,
+    At, Evaluated, FIRST, Handle, Holding, Leaf, Place, Reads, Source, Spans, Values, When,
+    invalid, unsupported,
 };
 use crate::expr::{EvalError, Expr, MAX_DEPTH, Value};
 use crate::hash::Hash;
@@ -95,22 +95,15 @@ impl Named<'_> {
 
 impl<'a> Values<'a, Spans<'a>> {
     /// The relations of the fields of the run, in their order.
-    pub(crate) fn related(&self, reads: &[Option<Read<'a>>]) -> Vec<Related<'a>> {
+    pub(crate) fn related(&self, reads: &Reads<'a>) -> Vec<Related<'a>> {
         let spans = self.source();
         let mut all = Vec::new();
-        for (index, read) in reads.iter().enumerate() {
-            let related = read.as_ref();
-            let related = related.and_then(|read| Some((read, read.attr().relation.as_ref()?)));
-            let Some((read, relation)) = related else {
+        for met in reads {
+            let (index, read) = (met.index, &met.read);
+            let Some(relation) = read.attr().relation.as_ref() else {
                 continue;
             };
             let at = index as At + 1;
-            // The number of the structure that holds a field that has none:
-            // the first structure is no field.
-            let holder = || {
-                let by = (read.held().by as usize).checked_sub(1)?;
-                reads.get(by)?.as_ref()?.held().index
-            };
             let one = Related {
                 leaf: (index, None),
                 relation,
@@ -121,7 +114,8 @@ impl<'a> Values<'a, Spans<'a>> {
                 place: Place {
                     within: read.held().by,
                     field: None,
-                    index: read.held().index.or_else(holder),
+                    // That of the structure that holds a field that has none.
+                    index: read.held().index.or(met.holder),
                     added: false,
                     when: When::Unknown,
                 },

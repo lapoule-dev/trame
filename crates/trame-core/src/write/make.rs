@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::beside::{Original, gaps, gathered};
 use super::given::{DEEPEST, Given};
@@ -182,10 +183,10 @@ struct Maker<'m, 'a> {
     /// What writes the structures, when it is code.
     run: Option<Rc<dyn code::Run + 'm>>,
     values: Values<'a, Given<'m>>,
-    fields: Fields,
+    fields: Arc<Fields>,
     /// The types of the composites that are given others, by the name that
     /// the plan has for each, and those that structures are of.
-    uses: HashMap<String, usize>,
+    uses: Arc<HashMap<String, usize>>,
     used: RefCell<HashMap<At, usize>>,
     /// The types, when something in them is text, and which are nothing else.
     texts: Option<Types<'a>>,
@@ -261,7 +262,7 @@ pub(super) fn fields_of(library: &Library, lowered: &Lowered) -> Fields {
 
 /// The types of the composites that are given others, by the name that the
 /// plan has for each: numbers after those of the types of the library.
-fn uses(library: &Library, lowered: &Lowered) -> HashMap<String, usize> {
+pub(super) fn uses(library: &Library, lowered: &Lowered) -> HashMap<String, usize> {
     let mut all = HashMap::new();
     let first = Tree::with_opaque(library).nodes().len();
     for name in &lowered.plan.fields {
@@ -493,7 +494,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             why: format!("values nest deeper than {DEEPEST}"),
         })?;
         let count = given.how_many();
-        let known = std::sync::Arc::clone(&writer.known);
+        let known = Arc::clone(&writer.known);
         let steps = most_work(count * 8, count);
         let beside = with.left.map_or(HashMap::new(), |left| given.beside(left));
         let from = with.from;
@@ -504,10 +505,10 @@ impl<'m, 'a> Maker<'m, 'a> {
             writer,
             run: None,
             values: Values::new(writer.library, known, given, unread, steps),
-            fields: fields_of(writer.library, writer.lowered),
-            uses: uses(writer.library, writer.lowered),
+            fields: writer.kept.fields(writer.library, writer.lowered),
+            uses: writer.kept.uses(writer.library, writer.lowered),
             used: RefCell::default(),
-            texts: text::has_text(writer.library).then(|| Types::new(writer.library)),
+            texts: (writer.kept.has_text(writer.library)).then(|| Types::new(writer.library)),
             are_text: HashMap::new(),
             windows: Vec::new(),
             nodes: Vec::new(),

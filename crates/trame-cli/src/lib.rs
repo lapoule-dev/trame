@@ -107,6 +107,7 @@ pub use trame_core::contents::{Column, Contents, Event, Item, Kind};
 pub use trame_core::found::Found;
 pub use trame_core::lower::{LeftOut, Misfit, Missing, Unexplained, Unfit, Value};
 pub use trame_core::plan::{Arg, BothWays, Function, Functions, Left, NotRead, Reader};
+use trame_core::write::Kept;
 pub use trame_core::write::{Among, Change, Comes, Dropped, Other, Put, Rest, Unsaid};
 pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
@@ -486,6 +487,8 @@ pub struct Parser {
     stored: Option<&'static [u8]>,
     /// The description, read from there when something first needs it.
     described: OnceLock<Option<Library>>,
+    /// What is known of it, for all the files that are written.
+    writes: OnceLock<Arc<Kept>>,
     /// What each parameter of its first type was given, and by what name.
     given: Vec<trame_core::expr::Value>,
     params: Vec<(String, Value)>,
@@ -675,6 +678,7 @@ impl Parser {
             library,
             stored: None,
             described: OnceLock::new(),
+            writes: OnceLock::new(),
             given,
             params: Vec::new(),
             warnings: Vec::new(),

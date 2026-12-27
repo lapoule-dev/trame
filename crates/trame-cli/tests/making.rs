@@ -342,6 +342,11 @@ fn a_number_that_is_not_given_takes_the_fewest_bytes() {
         => {n: {g: [{v: 1}, {v: 0}]}, t: bb} => 8100bb
         => {n: {g: [{v: 1}]}, t: X300} => t would take 300 bytes, and its size is 1: what says it cannot say that
         => {n: {g: []}, t: bb} => n.g: it has one element at least, for which (not _.more) holds
+        ## What is not given after it is still what it was, once it is longer.
+        seq: [{id: n, type: n}, {id: m, type: u1}, {id: k, type: u1}, {id: t, size: n.v}, {id: u, size: m}], types: {n: {seq: [{id: g, type: g, repeat: until, repeat-until: not _.more}],
+          instances: {v: {value: 'g[0].v + (g.size > 1 ? g[1].v << 7 : 0)'}},
+          types: {g: {seq: [{id: more, type: b1}, {id: v, type: b7}]}}}} => {k: 9, t: X300, u: cccc} => ac020209X300cccc
+        => {t: X300, u: cccc} => k: it is not given
         ## Nothing says what it is.
         seq: [{id: l, type: e, repeat: until, repeat-until: _.last}], types: {e: {seq: [{id: last, type: b1}, {id: v, type: b7}]}} => {} => l: it is not given
         ";

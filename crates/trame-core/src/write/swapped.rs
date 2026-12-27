@@ -14,8 +14,8 @@ use super::make::{self, Here, join};
 use super::same::Same;
 use super::spliced::{Moved, Splice};
 use super::{
-    Change, Dropped, Edit, File, Left, Other, Put, Refused, Step, Unmade, Unsaid, Writer, Written,
-    given_unheld, layout, steps, sums,
+    Change, Dropped, Edit, File, Free, Left, Other, Put, Refused, Step, Unmade, Unsaid, Writer,
+    Written, given_unheld, layout, steps, sums,
 };
 use crate::computed::{At, FIRST, Leaf, Read};
 use crate::contents::{Item, bits};
@@ -259,10 +259,9 @@ struct Now<'d> {
     /// The elements of each list that has others, by its place in the file
     /// that was read.
     lists: HashMap<usize, Vec<Entry>>,
-    /// The fields that came with a value, and those that nobody gave one.
+    /// The fields that came with a value, and what nobody gave.
     given: HashSet<usize>,
-    free: Vec<usize>,
-    no_lists: Vec<usize>,
+    free: Free,
     /// The texts that came.
     texts: Vec<usize>,
     came: Vec<Arrived<'d>>,
@@ -455,8 +454,7 @@ impl Writer<'_> {
             moves: Vec::new(),
             lists: HashMap::new(),
             given: HashSet::new(),
-            free: Vec::new(),
-            no_lists: Vec::new(),
+            free: Free::default(),
             texts: Vec::new(),
             came: Vec::new(),
             unheld: HashMap::new(),
@@ -503,7 +501,7 @@ impl Writer<'_> {
             None => (input, parsed),
         };
         if !now.unheld.is_empty() {
-            let mut all = self.not_held(bytes, fields).1;
+            let mut all = self.seen((bytes, fields)).not_held().1;
             all.retain(|(one, _)| {
                 let known = now.unheld.get(&(one.field, one.number));
                 let is = |put: &Result<Put, String>| put.as_ref().ok().map(sums::said);
@@ -515,17 +513,13 @@ impl Writer<'_> {
         }
         let edits = std::mem::take(&mut now.edits);
         let kept = |field: usize| now.given.contains(&field);
-        let (mut written, moves) = self.settled((bytes, fields), edits, true, was, &kept)?;
+        let settled = self.settled((bytes, fields), edits, true, was, (&kept, &now.free));
+        let (settled, moves) = settled?;
         for moved in &moves {
-            moved.fields(&mut now.free);
-            moved.fields(&mut now.no_lists);
+            now.free.moved(moved);
             moved.fields(&mut now.texts);
         }
-        let said = self.said(&mut written, (&now.free, &now.no_lists), true);
-        said.map_err(|refused| {
-            let fields = written.fields.clone();
-            Box::new(Unmade { refused, fields })
-        })?;
+        let mut written = settled.written(|| (bytes.to_vec(), fields.clone()));
         now.moves.extend(moves);
         let to = |field: usize| (now.moves.iter()).try_fold(field, |field, moved| moved.to(field));
         let known = changes.iter().filter_map(|one| to(one.field));
@@ -545,7 +539,7 @@ impl Writer<'_> {
         }
         written.followed.extend(others);
         // What nobody gave is told with what followed: it is worked out too.
-        written.followed.extend(&now.free);
+        written.followed.extend(&now.free.fields);
         written.followed.sort_unstable();
         written.followed.dedup();
         let mut edited = Edited {
@@ -846,16 +840,17 @@ impl Writer<'_> {
             *all = all.iter().filter_map(|field| moved.to(*field)).collect();
         };
         to(&mut now.given);
-        moved.fields(&mut now.free);
-        moved.fields(&mut now.no_lists);
+        now.free.moved(&moved);
         moved.fields(&mut now.texts);
         if let Some(made) = made {
             let given = made.given.iter().enumerate();
             let given = given.filter_map(|(field, value)| value.map(|_| at.at + field));
             now.given.extend(given);
-            now.free.extend(made.free.iter().map(|field| at.at + field));
+            now.free
+                .fields
+                .extend(made.free.iter().map(|field| at.at + field));
             let lists = made.lists.iter().map(|field| at.at + field);
-            now.no_lists.extend(lists);
+            now.free.lists.extend(lists);
             now.texts
                 .extend(made.texts.iter().map(|field| at.at + field));
             now.texts.sort_unstable();

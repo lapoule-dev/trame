@@ -62,6 +62,21 @@ fn a_library_is_stored_and_read_again_the_same_with_the_same_hashes() {
 
 #[tag(drawn)]
 #[test]
+fn a_tree_is_the_same_with_the_names_of_another_of_its_library() {
+    let opaque = Cell::new(0);
+    drawn(1000, 400, |c| {
+        let library = libraries::library(c);
+        let tree = Tree::with_opaque(&library);
+        let again = Tree::with_names(&library, tree.names());
+        assert_eq!(format!("{again:?}"), format!("{tree:?}"));
+        let last = tree.nodes().len() - 1;
+        opaque.set(opaque.get() + usize::from(tree.opaque(last).is_some()));
+    });
+    assert!(opaque.get() > 20, "{opaque:?}");
+}
+
+#[tag(drawn)]
+#[test]
 fn the_check_of_a_library_ends_within_its_bound() {
     let (sound, short) = (Cell::new(0), Cell::new(0));
     drawn(1000, 400, |c| {
