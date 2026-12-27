@@ -14,9 +14,9 @@
 //! What was written has to be read as it was meant. A reader takes the first
 //! alternative that reads and the longest run, and looks ahead: each time
 //! something is written that rests on what follows, that waits until there is
-//! enough of it to tell ([`Wait`]). When it turns out wrong, the choice that
-//! led there takes another alternative, and what came after it is written
-//! again.
+//! enough of it to tell ([`Wait`]). What turns out not to go with what was
+//! before it is written in another way. When it has none, the choice that led
+//! there takes another alternative, and what came after it is written again.
 //!
 //! That is what the [`Printer`] does, which writes any description that has a
 //! way, or says which value has none. Most texts ask for less: they are
@@ -42,9 +42,11 @@ use crate::plan::ByteSet;
 mod ahead;
 mod straight;
 mod types;
+mod waits;
 mod worth;
 
 use ahead::Ahead;
+use waits::{Wait, Waits};
 use worth::Is;
 
 pub(super) use types::{Given, Types};
@@ -63,6 +65,15 @@ const STACK: usize = 128 << 20;
 /// How many pieces are looked at for a value or a byte of the values, and for
 /// a text that has none.
 const WORK: (u64, u64) = (2_000, 200_000);
+
+/// How many pieces may be looked at for this.
+fn work(data: Option<&Put>) -> u64 {
+    let count = data.map_or(0, worth::count);
+    WORK.1.saturating_add(WORK.0.saturating_mul(count))
+}
+
+/// How many bytes that are guessed are as much as one piece.
+const LONG: u64 = 1024;
 
 /// The types of a library of which a file is text and nothing else, so that
 /// it can be written here.
@@ -377,23 +388,6 @@ impl Banned {
     }
 }
 
-/// Something that rests on what follows a place.
-#[derive(Clone)]
-struct Wait<'a> {
-    at: usize,
-    has: Has<'a>,
-    frame: Rc<Frame<'a>>,
-    /// The innermost choice that it was written in.
-    by: Option<Taken>,
-    /// Whether it says that what was written may be read as something else.
-    /// Without that, a value is better written in another way.
-    doubt: bool,
-    /// How many choices had been made.
-    made: u64,
-    /// How many bytes there were when it was last looked at.
-    seen: usize,
-}
-
 /// What has to be so of the bytes at a place.
 #[derive(Clone)]
 enum Has<'a> {
@@ -417,20 +411,26 @@ enum Fail {
     /// choice led to: another way here is looked for first, and then another
     /// one there.
     Against(Taken),
-    /// A choice that was made before has to be another: the number of that
-    /// choice.
-    Again(u64),
     /// Nothing can be written.
     Never(&'static str),
 }
 
 type Done = Result<(), Fail>;
 
+/// Of two choices that something went against, the last one: another way is
+/// looked for there first.
+fn last_of(one: Option<Taken>, other: Taken) -> Taken {
+    match one {
+        Some(one) if one.choice > other.choice => one,
+        _ => other,
+    }
+}
+
 const TOO_DEEP: &str = "its types nest too deep to be written";
 
 /// The alternative that was the best until now: how good it is, what it
 /// wrote, and what was left then.
-type Best<'a, 'v> = (Rank, Vec<u8>, (Level<'v>, Vec<Wait<'a>>, usize));
+type Best<'a, 'v> = (Rank, Vec<u8>, (Level<'v>, Waits<'a>, usize));
 
 /// Whether nothing was taken, whether it could be read as something else, how
 /// many numbers have a base, and how many bytes there are: the least is best.
@@ -444,8 +444,19 @@ struct Save<'a, 'v> {
     out: usize,
     levels: usize,
     top: Level<'v>,
-    waits: Vec<Wait<'a>>,
+    waits: Waits<'a>,
     based: usize,
+}
+
+/// How it is before a field of a type, or an element of one.
+#[derive(Clone)]
+struct Start<'a, 'v> {
+    save: Save<'a, 'v>,
+    frame: Rc<Frame<'a>>,
+    /// Which guess it is at, when it is one.
+    guess: usize,
+    /// How many alternatives had turned out wrong.
+    bans: usize,
 }
 
 struct Printer<'t, 'a, 'v> {
@@ -454,7 +465,7 @@ struct Printer<'t, 'a, 'v> {
     /// Whether nothing follows what is written.
     ended: bool,
     levels: Vec<Level<'v>>,
-    waits: Vec<Wait<'a>>,
+    waits: Waits<'a>,
     /// The alternatives that turned out wrong.
     banned: Banned,
     /// The choices that are being made, one inside the other.
@@ -480,16 +491,14 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             out: Vec::new(),
             ended: false,
             levels: Vec::new(),
-            waits: Vec::new(),
+            waits: Waits::default(),
             banned: Banned::default(),
             taken: Vec::new(),
             made: 0,
             nested: 0,
             deep: 0,
             based: 0,
-            work: WORK
-                .1
-                .saturating_add(WORK.0.saturating_mul(data.map_or(0, worth::count))),
+            work: work(data),
             stuck: None,
         }
     }
@@ -526,15 +535,15 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                 self.ended = true;
                 self.look()
             });
+            if self.again(&written, start.made).is_some() {
+                self.ended = false;
+                self.back_to(&start);
+                continue;
+            }
             let why = match written {
                 Ok(()) => return Ok(self.out),
-                Err(Fail::Again(_)) => {
-                    self.ended = false;
-                    self.back_to(&start);
-                    continue;
-                }
-                Err(Fail::No | Fail::Against(_)) => "the description has no way to write it",
                 Err(Fail::Never(why)) => why,
+                Err(_) => "the description has no way to write it",
             };
             let path = self.stuck.map_or(String::new(), |(_, path)| path);
             return refused(&path, why);
@@ -614,68 +623,75 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
 
     fn put(&mut self, bytes: &[u8]) -> Done {
         self.out.extend(bytes);
-        self.look()
+        match bytes.is_empty() {
+            true => Ok(()),
+            false => self.look(),
+        }
     }
 
+    /// Asks for something of what follows a place, unless it is known already.
     fn wait(&mut self, has: Has<'a>, frame: &Rc<Frame<'a>>, at: usize, doubt: bool) -> Done {
-        self.waits.push(Wait {
+        let wait = Wait {
             at,
             has,
             frame: Rc::clone(frame),
             by: self.taken.last().copied(),
             doubt,
             made: self.made,
-            seen: usize::MAX,
-        });
-        self.look()
+        };
+        let ahead = Ahead::new(self.types, &self.out, self.ended);
+        let is = ahead.is_so(&wait);
+        self.work = self.work.saturating_sub(ahead.steps());
+        match is {
+            Some(true) => Ok(()),
+            Some(false) => self.against(wait.by),
+            None => {
+                self.waits.push(wait);
+                Ok(())
+            }
+        }
     }
 
-    /// Looks again at what waits for more bytes. What turns out wrong is so
-    /// because of a choice, which will not be made again.
+    /// Looks at all that waits, now that there are more bytes, or no more to
+    /// come.
     fn look(&mut self) -> Done {
-        let (now, ended) = (self.out.len(), self.ended);
-        if self.waits.iter().all(|wait| wait.seen == now) && !ended {
-            return Ok(());
-        }
-        let ahead = Ahead::new(self.types, &self.out, ended);
-        let last = self.taken.last().copied();
+        let ahead = Ahead::new(self.types, &self.out, self.ended);
         let mut wrong = None;
-        self.waits.retain_mut(|wait| {
-            if wrong.is_some() || wait.seen == now && !ended {
+        self.waits.retain(|wait| {
+            if wrong.is_some() {
                 return true;
             }
-            wait.seen = now;
-            match ahead.is_so(wait) {
-                Some(true) => false,
-                Some(false) => {
-                    wrong = Some((wait.by, wait.doubt || wait.by == last));
-                    false
-                }
-                None => true,
+            let is = ahead.is_so(wait);
+            if is == Some(false) {
+                wrong = Some(wait.by);
             }
+            is.is_none()
         });
         self.work = self.work.saturating_sub(ahead.steps());
         match wrong {
             None => Ok(()),
-            Some((None, _)) => self.no(),
-            Some((Some(taken), true)) => Err(self.other_than(taken)),
-            Some((Some(taken), false)) => Err(Fail::Against(taken)),
+            Some(by) => self.against(by),
         }
     }
 
-    /// The same, where what was written since so many choices can be written
-    /// again: what does not go with it is there, or before.
-    fn settled(&mut self, written: Done, since: u64) -> Done {
+    /// What turns out wrong is so because of a choice, when there is one.
+    fn against(&mut self, by: Option<Taken>) -> Done {
+        match by {
+            None => self.no(),
+            Some(taken) => Err(Fail::Against(taken)),
+        }
+    }
+
+    /// The choice that has to be another, where what was written since so many
+    /// can be written again. It will not take the same alternative.
+    fn again(&mut self, written: &Done, since: u64) -> Option<u64> {
         match written {
-            Err(Fail::Against(taken)) if taken.choice > since => Err(self.other_than(taken)),
-            written => written,
+            Err(Fail::Against(taken)) if taken.choice > since => {
+                self.banned.add((taken.at, taken.alternative));
+                Some(taken.choice)
+            }
+            _ => None,
         }
-    }
-
-    /// Has a choice that was made take another alternative.
-    fn other_than(&mut self, taken: Taken) -> Fail {
-        self.banned.add((taken.at, taken.alternative));
-        Fail::Again(taken.choice)
     }
 
     /// The fields of a type, in their order.
@@ -707,49 +723,67 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             let what = &seq[place].what;
             seq[place].id.is_some() && matches!(what, What::Text(Text::Ahead(_)))
         };
-        // Before each field, and which guess it is at when it is one.
-        let mut starts: Vec<(Save<'a, 'v>, Rc<Frame<'a>>, usize)> = Vec::with_capacity(seq.len());
+        // Before each field.
+        let mut starts: Vec<Start<'a, 'v>> = Vec::with_capacity(seq.len());
         let (mut place, mut guess) = (0, 0);
+        let mut against = None;
         while let Some(attr) = seq.get(place) {
             starts.truncate(place);
-            starts.push((self.save(), Rc::clone(&frame), guess));
+            let is_wrong = |guess| {
+                let at = (self.out.len(), std::ptr::from_ref(attr), self.nested);
+                is_guess(place) && self.banned.all.contains(&(at, guess))
+            };
+            while is_wrong(guess) {
+                guess += 1;
+            }
+            starts.push(Start {
+                save: self.save(),
+                frame: Rc::clone(&frame),
+                guess,
+                bans: self.banned.order.len(),
+            });
             let written = match &attr.what {
                 What::Text(Text::Ahead(what)) if attr.id.is_some() => {
                     self.guess(attr, what, &mut frame, guess)
                 }
                 _ => self.attr(attr, &mut frame),
             };
-            guess = 0;
-            let from = match self.settled(written, starts[0].0.made) {
-                Ok(()) => {
-                    place += 1;
-                    continue;
-                }
-                Err(Fail::Again(choice)) if choice > starts[0].0.made => {
-                    let from = starts.iter().rposition(|(save, ..)| save.made < choice);
+            let first = starts[0].save.made;
+            let next = |start: &Start| start.guess + 1;
+            let from = match self.again(&written, first) {
+                Some(choice) => {
+                    let from = starts.iter().rposition(|start| start.save.made < choice);
                     let from = from.expect("the first, at least");
+                    let start = &starts[from];
                     // It may be what was guessed that is wrong.
-                    if is_guess(from) && starts[from].0.made + 1 == choice {
-                        guess = starts[from].2 + 1;
+                    match is_guess(from) && start.save.made + 1 == choice {
+                        true => (from, next(start)),
+                        false => (from, start.guess),
                     }
-                    from
                 }
-                // What was guessed last may have been something else.
-                Err(Fail::No) => match (0..place).rev().find(|place| is_guess(*place)) {
-                    Some(last) => {
-                        guess = starts[last].2 + 1;
-                        last
+                None => {
+                    match written {
+                        Ok(()) => {
+                            (place, guess) = (place + 1, 0);
+                            continue;
+                        }
+                        Err(Fail::Never(why)) => return Err(Fail::Never(why)),
+                        Err(Fail::Against(before)) => against = Some(last_of(against, before)),
+                        Err(Fail::No) => {}
                     }
-                    None => return Err(Fail::No),
-                },
-                Err(why) => return Err(why),
+                    // What was guessed last may have been something else.
+                    let Some(last) = (0..place).rev().find(|place| is_guess(*place)) else {
+                        return Err(against.map_or(Fail::No, Fail::Against));
+                    };
+                    // What was wrong after the one before may not be after it.
+                    self.banned.back_to(starts[last].bans);
+                    (last, next(&starts[last]))
+                }
             };
-            place = from;
-            let (save, was, at) = starts[from].clone();
-            // The same guess as before, unless that is what was wrong.
-            guess = guess.max(at);
-            self.back_to(&save);
-            frame = was;
+            (place, guess) = from;
+            let start = starts[place].clone();
+            self.back_to(&start.save);
+            frame = start.frame;
         }
         Ok(())
     }
@@ -775,6 +809,8 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
         if long > most {
             return self.no();
         }
+        // An expression that asks for its length has all of it.
+        self.work_on(long as u64 / LONG)?;
         let found = match self.found(what, long, frame, 0) {
             Some(found) => found,
             None => return Err(Fail::Never("what it reads ahead cannot be guessed")),
@@ -816,8 +852,8 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
     }
 
     /// Counts what is written, which nothing else may bound.
-    fn work_on(&mut self) -> Done {
-        match self.work.checked_sub(1) {
+    fn work_on(&mut self, work: u64) -> Done {
+        match self.work.checked_sub(work) {
             Some(work) => self.work = work,
             None => return Err(Fail::Never("there are too many ways to write it")),
         }
@@ -826,7 +862,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
 
     /// Writes a field of a sequence, or an alternative.
     fn attr(&mut self, attr: &'a Attr, frame: &mut Rc<Frame<'a>>) -> Done {
-        self.work_on()?;
+        self.work_on(1)?;
         match frame.holds(attr) {
             Some(true) => {}
             Some(false) => return Ok(()),
@@ -975,7 +1011,8 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             Meaning::Number { base } => {
                 let is_value = !matches!(is, Is::Char(_));
                 self.based += usize::from(*base != 10 && is_value);
-                let start = self.save();
+                let (start, bans) = (self.save(), self.banned.order.len());
+                let mut against = None;
                 for rank in 0.. {
                     let mut digits = Vec::new();
                     if !worth::digits(&mut digits, &is, *base, rank) {
@@ -983,9 +1020,15 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                     }
                     let holds = Holds::Bytes(digits.into());
                     match self.with(holds, |printer| write(printer, attr, frame)) {
-                        Err(Fail::No) => self.back_to(&start),
+                        Err(Fail::No) => {}
+                        Err(Fail::Against(before)) => against = Some(last_of(against, before)),
                         written => return written,
                     }
+                    self.back_to(&start);
+                    self.banned.back_to(bans);
+                }
+                if let Some(before) = against {
+                    return Err(Fail::Against(before));
                 }
                 None
             }
@@ -1005,7 +1048,7 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                     return Err(Fail::Never("its number of elements is not known"));
                 };
                 for _ in 0..times {
-                    self.work_on()?;
+                    self.work_on(1)?;
                     self.once(attr, frame)?;
                 }
                 return Ok(());
@@ -1024,26 +1067,57 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             if is_enough && self.top().is_whole() {
                 break;
             }
-            self.work_on()?;
+            self.work_on(1)?;
             starts.truncate(count);
             starts.push(self.save());
             let done = self.top().done;
             let written = self.once(attr, frame);
-            match self.settled(written, starts[0].made) {
-                Ok(()) if !is_enough || self.top().done > done => count += 1,
-                Ok(()) | Err(Fail::No) if is_enough => {
-                    self.back_to(&starts[count]);
-                    break;
+            let is_over = match &written {
+                Ok(()) => is_enough && self.top().done == done,
+                Err(Fail::No) => is_enough,
+                Err(Fail::Against(before)) if before.choice <= starts[count].made => {
+                    is_enough && !self.takes(attr, frame, &starts[count])?
                 }
-                Err(Fail::Again(choice)) if choice > starts[0].made => {
-                    let from = starts.iter().rposition(|save| save.made < choice);
-                    count = from.expect("the first, at least");
-                    self.back_to(&starts[count].clone());
-                }
-                written => return written,
+                Err(_) => false,
+            };
+            if is_over {
+                self.back_to(&starts[count]);
+                break;
             }
+            if let Some(choice) = self.again(&written, starts[0].made) {
+                let from = starts.iter().rposition(|save| save.made < choice);
+                count = from.expect("the first, at least");
+                self.back_to(&starts[count].clone());
+                continue;
+            }
+            written?;
+            count += 1;
         }
         self.wait(Has::NoMore(attr), &Rc::clone(frame), self.out.len(), false)
+    }
+
+    /// Whether a field takes something of what is left where nothing is before
+    /// it. When it does not, it does not matter what it goes against.
+    fn takes(
+        &mut self,
+        attr: &'a Attr,
+        frame: &Rc<Frame<'a>>,
+        start: &Save<'a, 'v>,
+    ) -> Result<bool, Fail> {
+        self.back_to(start);
+        self.waits = Waits::default();
+        let (done, bans) = (self.top().done, self.banned.order.len());
+        let taken = std::mem::take(&mut self.taken);
+        let written = self.once(attr, &mut Rc::clone(frame));
+        let is_more = self.top().done > done;
+        self.taken = taken;
+        self.back_to(start);
+        self.banned.back_to(bans);
+        match written {
+            Ok(()) => Ok(is_more),
+            Err(Fail::Never(why)) => Err(Fail::Never(why)),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Writes a field once.
@@ -1148,9 +1222,9 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
             self.taken.pop();
             match written {
                 Ok(()) => {
-                    let doubts = |wait: &Wait| wait.doubt && wait.made >= choice;
+                    let mut since = self.waits.iter().take_while(|wait| wait.made >= choice);
                     let is_idle = !is_whole && self.top().done == start.top.done;
-                    let is_doubtful = self.waits.iter().any(doubts);
+                    let is_doubtful = since.any(|wait| wait.doubt);
                     let based = self.based - start.based;
                     let long = self.out.len() - start.out;
                     let rank = match is_alone || is_idle {
@@ -1166,19 +1240,17 @@ impl<'t, 'a, 'v> Printer<'t, 'a, 'v> {
                         best = Some((rank, bytes, taken));
                     }
                 }
-                Err(Fail::Again(before)) if before < choice => return Err(Fail::Again(before)),
                 Err(Fail::Never(why)) => return Err(Fail::Never(why)),
-                Err(Fail::Against(before)) => {
-                    let last = against.filter(|one| one.choice > before.choice);
-                    against = last.or(Some(before));
+                Err(Fail::Against(before)) if before.choice < choice => {
+                    against = Some(last_of(against, before));
                 }
-                Err(Fail::No | Fail::Again(_)) => {}
+                Err(Fail::No | Fail::Against(_)) => {}
             }
             self.back_to(&start);
             self.banned.back_to(bans);
         }
         let Some((_, bytes, (top, waits, based))) = best else {
-            return match against.filter(|one| one.choice < choice) {
+            return match against {
                 Some(before) => Err(Fail::Against(before)),
                 None => self.no(),
             };
