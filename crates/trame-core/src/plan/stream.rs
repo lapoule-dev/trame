@@ -35,6 +35,10 @@ const INPUT_BYTES: u64 = 16;
 /// stand.
 pub const NO_LAYER: i64 = -1;
 
+/// The number of a layer where the value that chooses it is that of no case.
+/// It is the number of no codec, and nothing is decoded.
+pub const NO_CASE: i64 = -2;
+
 /// How [`Op::Decode`](super::Op::Decode) gets the bytes of its stream from
 /// those of its view.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

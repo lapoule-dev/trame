@@ -360,6 +360,16 @@ impl<'a> Check<'_, 'a> {
             }
             Some(Process::Zlib) | None => {}
         });
+        self.under(key("-layers"), |check| {
+            for (index, layer) in attr.layers.iter().enumerate() {
+                let Some(choice) = layer.codec.choice() else {
+                    continue;
+                };
+                check.under(Step::Item(index), |check| {
+                    check.switch(choice, |_, _, _| {});
+                });
+            }
+        });
         self.enum_of(attr.enum_name.as_ref());
         if attr.enum_name.is_some() {
             let cases = match &attr.what {

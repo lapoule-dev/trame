@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use super::hash::{Hashes, cast_target, components, of_the_language, sizeof_target};
 use super::tree::Tree;
 use super::{
-    Attr, Endian, Enum, Extent, InstanceBody, Level, Number, Path, Process, Quantity, Relation,
+    Attr, Endian, Enum, Extent, InstanceBody, Layer, Number, Path, Process, Quantity, Relation,
     Repeat, Size, Switch, Text, Type, ValueType, What,
 };
 use crate::expr::Expr;
@@ -431,16 +431,10 @@ impl<'a> Reader<'_, 'a> {
         if let Some(relation) = relation {
             self.relation(relation);
         }
-        // A layer names what its settings do, when the structure states
-        // them.
-        for layer in layers {
-            let settings = match &layer.level {
-                Level::Exact(settings) => settings.as_slice(),
-                Level::Tree | Level::Frozen => &[],
-            };
-            for setting in settings {
-                self.option(&setting.value);
-            }
+        // A layer names what chooses its codec, and what its settings do
+        // when the structure states them.
+        for expr in layers.iter().flat_map(Layer::exprs) {
+            self.expr(expr);
         }
     }
 

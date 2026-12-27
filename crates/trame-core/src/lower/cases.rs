@@ -18,7 +18,8 @@
 //! for the cases that are bytes, a string or a structure. Kaitai reads a
 //! number or bits from the stream of the field, as if the field said
 //! nothing: what follows is right after the number, and the size is not
-//! even worked out.
+//! even worked out. Under a layer it is read as any other case is, in what
+//! the bytes decode to.
 
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::model::{Attr, What};
@@ -155,7 +156,7 @@ impl Lowerer<'_> {
 /// bytes: a number or bits.
 pub(super) fn as_it_stands(attr: &Attr, case: &What) -> bool {
     let number = matches!(case, What::Number(_) | What::Bits { .. });
-    number && matches!(attr.what, What::Switch(_))
+    number && matches!(attr.what, What::Switch(_)) && !attr.is_layered()
 }
 
 /// Whether a field is a choice with such a case.

@@ -1,6 +1,7 @@
 //! Fields: what the plan says of each, an attribute with its condition and
 //! its repetition, and one element of it.
 
+use crate::encoding::Charset;
 use crate::model::{Attr, Enum, Extent, Number, Repeat, Size, Switch, What};
 use crate::plan::build::{
     ahead, as_long_as, at, case, field, lit, num, set, skip, slot, sub, switch_or, times,
@@ -9,13 +10,12 @@ use crate::plan::{Num, Op};
 use crate::prim::Kind;
 
 use super::bits::{Bits, Rounds};
-use super::bytes::{cut, measured, text, up_to};
+use super::bytes::{cut, cut_by_zero, measured, text, up_to};
 use super::cases::as_it_stands;
 use super::floats::{unnamed, widened};
 use super::instances::Away;
 use super::numbers::word;
 use super::parents::otherwise;
-use super::process::decodes;
 use super::scope::{It, Scope};
 use super::skipped::may_skip;
 use super::unsigned::{Span, either_way, held_as, read_unsigned, signs_apart};
@@ -121,9 +121,7 @@ impl<'a> Lowerer<'a> {
         if attr.parent.is_some() && otherwise(&attr.what) {
             self.refuse(scope, "attr/parent");
         }
-        if !attr.layers.is_empty() {
-            self.refuse(scope, "enrich/layer");
-        }
+        self.layers(scope, attr);
         if let Some(process) = &attr.process {
             self.process(scope, attr, process);
         }
@@ -219,7 +217,7 @@ impl<'a> Lowerer<'a> {
         let mut one = match (text(sort), &attr.what) {
             // Each type of a choice looks where its own string ends.
             (Some(_), What::Switch(_)) => Vec::new(),
-            (Some(_), what) if !decodes(attr) => self.recognised(scope, attr, what),
+            (Some(_), what) if !attr.is_decoded() => self.recognised(scope, attr, what),
             _ => Vec::new(),
         };
         one.extend(self.element(scope, attr, &attr.what, value.or(bits)));
@@ -370,6 +368,10 @@ impl<'a> Lowerer<'a> {
         value: Option<usize>,
     ) -> Vec<Op> {
         match what {
+            What::Magic(fixed) if attr.is_layered() => {
+                let reading = Reading::Bytes(Cut::default());
+                self.decoded_bytes(scope, attr, reading, Some(fixed))
+            }
             What::Magic(fixed) => {
                 let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
                 vec![field(id, lit(fixed))]
@@ -393,6 +395,12 @@ impl<'a> Lowerer<'a> {
                 encoding,
             } => {
                 let encoding = encoding.clone().or_else(|| self.encoding(scope.ty));
+                if attr.is_layered() {
+                    let cut = cut_by_zero(encoding.as_deref(), *zero_ended);
+                    let encoding = encoding.map(Charset::from);
+                    let reading = Reading::Text { encoding, cut };
+                    return self.decoded_bytes(scope, attr, reading, None);
+                }
                 self.raw(scope, attr, Some((encoding, *zero_ended)))
             }
             What::Bits { .. } => self.bits(scope, attr, what, value),
@@ -462,20 +470,43 @@ impl<'a> Lowerer<'a> {
     }
 
     fn bytes(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
-        if !decodes(attr) {
-            return self.raw(scope, attr, None);
+        match attr.is_decoded() {
+            true => self.decoded_bytes(scope, attr, Reading::Bytes(Cut::default()), None),
+            false => self.raw(scope, attr, None),
         }
-        let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
+    }
+
+    /// Bytes or a string that the bytes of a field decode to, or these
+    /// bytes and no others.
+    fn decoded_bytes(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        reading: Reading,
+        fixed: Option<&[u8]>,
+    ) -> Vec<Op> {
+        let (encoding, cut) = match &reading {
+            Reading::Text { encoding, cut } => {
+                let name = encoding.as_ref().map(Charset::name);
+                (name.map(String::from), *cut)
+            }
+            Reading::Bytes(cut) => (None, *cut),
+            _ => (None, Cut::default()),
+        };
+        let id = self.field(scope, attr, reading);
         // What is asked of them is asked of the decoded bytes: all of the
         // stream they are.
         let mut before = Vec::new();
         scope.flush(&mut before);
         let mut read = match scope.again {
-            None => self.recognised_decoded(scope, attr),
+            None => self.recognised_decoded(scope, attr, encoding.as_deref(), cut),
             // It was looked at when it was first read.
             Some(_) => Vec::new(),
         };
-        read.push(self.counted_bytes(scope, Num::Left, &Cut::default()));
+        read.push(match fixed {
+            Some(fixed) => lit(fixed),
+            None => self.counted_bytes(scope, Num::Left, &cut),
+        });
         let read = match read.len() {
             1 => read.remove(0),
             _ => Op::Seq(read),
@@ -503,7 +534,7 @@ impl<'a> Lowerer<'a> {
         // They are none of what the types of the choice read: what is asked
         // of that is not asked of them.
         let id = self.field(scope, attr, Reading::Bytes(Cut::default()));
-        if decodes(attr) {
+        if attr.is_decoded() {
             ops.extend(self.fitted(scope, &whole, id, Vec::new(), skip(Num::Left)));
             return ops;
         }
@@ -522,7 +553,7 @@ impl<'a> Lowerer<'a> {
         mut before: Vec<Op>,
         read: Op,
     ) -> Vec<Op> {
-        if decodes(attr) {
+        if attr.is_decoded() {
             return self.decoded(scope, attr, id, before, read);
         }
         // A structure need not fill the bytes it is given.

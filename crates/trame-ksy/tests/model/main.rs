@@ -5,5 +5,6 @@
 
 mod drawn;
 mod hash;
+mod layers;
 mod store;
 mod strings;

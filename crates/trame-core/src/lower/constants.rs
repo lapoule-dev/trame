@@ -228,11 +228,17 @@ impl Lowerer<'_> {
         self.recognised_in(scope, attr, encoding.as_deref(), (len, cut))
     }
 
-    /// The same of bytes that are decoded before they are read, looked for
-    /// in the stream that they are.
-    pub(super) fn recognised_decoded(&mut self, scope: &mut Scope, attr: &Attr) -> Vec<Op> {
+    /// The same of bytes that are decoded before they are read, or of a
+    /// string that they decode to, looked for in the stream that they are.
+    pub(super) fn recognised_decoded(
+        &mut self,
+        scope: &mut Scope,
+        attr: &Attr,
+        encoding: Option<&str>,
+        cut: Cut,
+    ) -> Vec<Op> {
         match self.looks_ahead(scope, attr) {
-            true => self.recognised_in(scope, attr, None, (Num::Left, Cut::default())),
+            true => self.recognised_in(scope, attr, encoding, (Num::Left, cut)),
             false => Vec::new(),
         }
     }

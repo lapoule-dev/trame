@@ -63,7 +63,7 @@ use std::rc::Rc;
 
 use crate::expr::{BinOp, Expr};
 use crate::model::{
-    Attr, Endian, Extent, Instance, InstanceBody, Process, Repeat, Size, Type, Valid, What,
+    Attr, Endian, Extent, Instance, InstanceBody, Process, Repeat, Size, Switch, Type, Valid, What,
 };
 use crate::plan::Num;
 use crate::plan::build::{check, set, slot};
@@ -269,6 +269,8 @@ pub(super) fn said(attr: &Attr) -> Vec<(Said, &Expr)> {
         all.extend(one.chain(any_of).map(|valid| (Said::Valid, valid)));
     }
     all.extend(attr.parent.iter().map(|parent| (Said::Later, parent)));
+    let codecs = attr.codec_choices().flat_map(Switch::exprs);
+    all.extend(codecs.map(|expr| (Said::Later, expr)));
     all
 }
 
@@ -299,7 +301,8 @@ fn is_other(attr: &Attr) -> bool {
             _ => {}
         }
     }
-    !attr.layers.is_empty()
+    // A layer stands over counted bytes, as a `process` does.
+    false
 }
 
 impl<'a> Asks<'a> {

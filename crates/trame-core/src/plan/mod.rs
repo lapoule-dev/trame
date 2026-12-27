@@ -210,8 +210,8 @@ pub use run::{
 pub use same::{Opened, Same};
 pub(crate) use stream::stream_at;
 pub use stream::{
-    Around, Codec, Decoder, How, MAX_KEY, NO_LAYER, Over, Stream, Streams, Typed, Undecoded,
-    bytes_at, most_decoded,
+    Around, Codec, Decoder, How, MAX_KEY, NO_CASE, NO_LAYER, Over, Stream, Streams, Typed,
+    Undecoded, bytes_at, most_decoded,
 };
 pub use unit::Unit;
 

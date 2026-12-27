@@ -375,7 +375,7 @@ impl Draw<'_> {
                 false => first.clone(),
             };
             Region {
-                decoded: draw.c.one_in(4).then(|| draw.layer().codec),
+                decoded: draw.c.one_in(4).then(|| draw.codec()),
                 ..Region::between(first, last)
             }
         };
@@ -405,7 +405,7 @@ impl Draw<'_> {
         }
     }
 
-    fn layer(&mut self) -> Layer {
+    fn codec(&mut self) -> Codec {
         const CODECS: [Codec; 12] = [
             Codec::Zlib,
             Codec::Hex,
@@ -420,6 +420,10 @@ impl Draw<'_> {
             Codec::Json,
             Codec::Yaml,
         ];
+        self.c.pick(&CODECS)
+    }
+
+    fn layer(&mut self) -> Layer {
         const KNOBS: [Knob; 8] = [
             Knob::Effort,
             Knob::Upper,
@@ -431,7 +435,10 @@ impl Draw<'_> {
             Knob::Strategy,
         ];
         Layer {
-            codec: self.c.pick(&CODECS),
+            codec: match self.c.one_in(4) {
+                false => self.codec().into(),
+                true => (self.switch(|draw| draw.seldom(3, Self::codec))).into(),
+            },
             level: match self.c.below(4) {
                 0 => Level::Frozen,
                 1 => Level::Tree,

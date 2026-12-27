@@ -138,7 +138,7 @@ fn changes(node: Node) -> Vec<Box<dyn FnOnce() + '_>> {
             }
             for layer in &mut attr.layers {
                 let (codec, level) = (&mut layer.codec, &mut layer.level);
-                all.push(Box::new(move || *codec = Codec::Lz4));
+                all.push(Box::new(move || *codec = Codec::Lz4.into()));
                 all.push(Box::new(move || *level = Level::Frozen));
             }
             if let Some(Repeat::Many { min }) = &mut attr.repeat {
@@ -285,11 +285,11 @@ fn the_lowering_says_which_enrichments_are_in_the_way() {
         names
     };
     for (name, expected) in [
-        ("png", &["enrich/layer"][..]),
+        ("png", &[][..]),
         ("json", &[]),
         ("yaml", &[]),
         ("lines", &[]),
-        ("record in json", &["enrich/layer"]),
+        ("record in json", &["enrich/layer that is json"]),
         ("names", &[]),
         ("part known", &["enrich/opaque"]),
         ("lists", &[]),

@@ -289,9 +289,9 @@ impl<'a, S: Source> Values<'a, S> {
                 Some(held) if spans.is_open(at) => held,
                 held => break (range.end, kept_of(spans, range, held).end),
             };
-            let taken = match (&held.attr.process, &held.attr.extent) {
-                (Some(_), _) => spans.stream_of(range.start),
-                (None, Some(Extent::Sized { size, .. })) => match size {
+            let taken = match (held.attr.is_decoded(), &held.attr.extent) {
+                (true, _) => spans.stream_of(range.start),
+                (false, Some(Extent::Sized { size, .. })) => match size {
                     Size::Bytes(size) => Some(self.so_many(size, at, held, range.start)?),
                     Size::ToEnd => None,
                 },

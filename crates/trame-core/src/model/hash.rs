@@ -48,15 +48,18 @@ use super::enrich::to_bitmap;
 use super::store::{MAX_TEXT_DEPTH, MAX_TYPE_ARG_DEPTH};
 use super::tree::Tree;
 use super::{
-    Alphabet, Attr, Codec, Constant, Endian, Enum, Extent, Instance, InstanceBody, Knob, Layer,
-    Level, Library, Meaning, Number, Own, Param, Path, Process, Quantity, Region, Relation, Repeat,
-    Setting, Size, Switch, Terminator, Text, Valid, ValueType, What,
+    Alphabet, Attr, Codec, Coding, Constant, Endian, Enum, Extent, Instance, InstanceBody, Knob,
+    Layer, Level, Library, Meaning, Number, Own, Param, Path, Process, Quantity, Region, Relation,
+    Repeat, Setting, Size, Switch, Terminator, Text, Valid, ValueType, What,
 };
 use crate::expr::{BinOp, Expr, UnOp};
 use crate::hash::Hash;
 use crate::prim::{Kind, Order, Prim};
 
 const VERSION: &[u8] = b"trame node 1\n";
+
+/// Before a codec that a value chooses, where the tag of a fixed one stands.
+const CHOSEN_CODEC: u8 = 11;
 
 /// The hash of each type of a [`Tree`], at the same indices.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -915,7 +918,7 @@ impl<'a> Writer<'_, 'a> {
             level,
             evidence: _,
         } = layer;
-        self.codec(*codec);
+        self.coding(codec);
         match level {
             Level::Exact(settings) => {
                 self.tag(0);
@@ -923,6 +926,20 @@ impl<'a> Writer<'_, 'a> {
             }
             Level::Tree => self.tag(1),
             Level::Frozen => self.tag(2),
+        }
+    }
+
+    /// A codec that is fixed is written as one was before any could be
+    /// chosen: the tag of a choice is that of no codec.
+    fn coding(&mut self, coding: &Coding) {
+        match coding {
+            Coding::Fixed(codec) => self.codec(*codec),
+            Coding::Switch(choice) => {
+                self.tag(CHOSEN_CODEC);
+                self.switch(choice, |writer, codec| {
+                    writer.option(codec.as_ref(), |writer, codec| writer.codec(*codec));
+                });
+            }
         }
     }
 

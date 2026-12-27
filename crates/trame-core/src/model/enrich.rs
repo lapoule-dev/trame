@@ -2,11 +2,12 @@
 //!
 //! Text is read, and so is a composite: the lowering writes each as a
 //! plan. A relation changes nothing of how a file is read: it is checked
-//! once the file is, and followed by who writes one ([`crate::write`]).
-//! Nothing else here is read or written yet: the lowering refuses each of
-//! the others by name.
+//! once the file is, and followed by who writes one ([`crate::write`]). A
+//! layer of bytes is decoded as a `process` is. Nothing else here is read
+//! yet: the lowering refuses each of the others by name, and a layer that is
+//! a syntax.
 
-use super::{Attr, InstanceBody, Library, Type, What};
+use super::{Attr, InstanceBody, Library, Switch, Type, What};
 use crate::expr::{BinOp, Expr};
 use crate::plan::ByteSet;
 use serde::{Deserialize, Serialize};
@@ -287,19 +288,91 @@ pub enum Constant {
 /// format of its own and what is needed to encode again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
-    pub codec: Codec,
+    pub codec: Coding,
     pub level: Level,
     pub evidence: Option<Evidence>,
 }
 
 impl Layer {
     /// A layer nothing is known of but what it is.
-    pub fn new(codec: Codec, level: Level) -> Layer {
+    pub fn new(codec: impl Into<Coding>, level: Level) -> Layer {
         Layer {
-            codec,
+            codec: codec.into(),
             level,
             evidence: None,
         }
+    }
+
+    /// The expressions that it says, in the order they are written: what the
+    /// codec is chosen by, the keys of its cases, then its settings.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let settings = match &self.level {
+            Level::Exact(settings) => settings.as_slice(),
+            Level::Tree | Level::Frozen => &[],
+        };
+        let values = settings.iter().filter_map(|one| one.value.as_ref());
+        let choice = self.codec.choice().into_iter();
+        choice.flat_map(Switch::exprs).chain(values)
+    }
+}
+
+impl Attr {
+    /// What chooses the codecs of its layers, where one does.
+    pub fn codec_choices(&self) -> impl Iterator<Item = &Switch<Option<Codec>>> {
+        self.layers.iter().filter_map(|layer| layer.codec.choice())
+    }
+
+    pub(crate) fn codec_choices_mut(&mut self) -> impl Iterator<Item = &mut Switch<Option<Codec>>> {
+        self.layers
+            .iter_mut()
+            .filter_map(|layer| match &mut layer.codec {
+                Coding::Fixed(_) => None,
+                Coding::Switch(choice) => Some(choice),
+            })
+    }
+}
+
+/// What a layer is decoded by, fixed or chosen by a value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Coding {
+    Fixed(Codec),
+    /// One of several codecs of bytes, or none (`None`): the bytes are then
+    /// read as they stand. Where no case is that of the value and none is
+    /// said for any other, nothing says what the bytes are in: there is no
+    /// match.
+    Switch(Switch<Option<Codec>>),
+}
+
+impl Coding {
+    /// What chooses the codec, unless it is fixed.
+    pub fn choice(&self) -> Option<&Switch<Option<Codec>>> {
+        match self {
+            Coding::Fixed(_) => None,
+            Coding::Switch(choice) => Some(choice),
+        }
+    }
+
+    /// The codecs that it may be.
+    pub fn codecs(&self) -> impl Iterator<Item = Codec> {
+        let (fixed, cases) = match self {
+            Coding::Fixed(codec) => (Some(*codec), &[][..]),
+            Coding::Switch(choice) => (None, &choice.cases[..]),
+        };
+        fixed
+            .into_iter()
+            .chain(cases.iter().filter_map(|(_, one)| *one))
+    }
+}
+
+impl From<Codec> for Coding {
+    fn from(codec: Codec) -> Coding {
+        Coding::Fixed(codec)
+    }
+}
+
+impl From<Switch<Option<Codec>>> for Coding {
+    fn from(choice: Switch<Option<Codec>>) -> Coding {
+        Coding::Switch(choice)
     }
 }
 
