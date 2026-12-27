@@ -13,7 +13,8 @@ use crate::shape;
 use crate::views::{Counts, View};
 
 /// The most cases that a `switch-on` gets: [`Reached`] counts, as `cases`,
-/// the leaves that got no case more, having as many.
+/// the leaves that got no case more, having as many, though a value was
+/// there to make one of.
 pub const MAX_CASES: usize = 64;
 
 pub(crate) const CASES: Bound = Bound {
@@ -53,15 +54,17 @@ fn case(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     if !by_tag && on.is_none() {
         return Vec::new();
     }
-    if leaf.cases >= MAX_CASES {
-        reached.at(&CASES);
-        return Vec::new();
-    }
     let value = |(at, view): (usize, &View)| match on {
         Some(on) => on.at.get(at).copied().flatten().map(|at| at.0),
         None => view.tag,
     };
     let again = twice(leaf.views.iter().enumerate().filter_map(value));
+    if leaf.cases >= MAX_CASES {
+        if !again.is_empty() {
+            reached.at(&CASES);
+        }
+        return Vec::new();
+    }
     let mut held = BTreeMap::<u64, (usize, Counts)>::new();
     for (at, view) in leaf.views.iter().enumerate() {
         let value = value((at, view));
@@ -114,6 +117,9 @@ mod tests {
         assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (0, 1));
         // The same for a leaf that is read by another field.
         leaf.context.on = Some(1);
+        assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (0, 2));
+        // With no value that two views have, there was no case to make.
+        leaf.views.truncate(1);
         assert_eq!((cases(&leaf, &mut reached), reached.of("cases")), (0, 2));
     }
 

@@ -16,7 +16,8 @@ use crate::views::Is;
 
 /// The most fields of bits in a row: a field is not cut where the row
 /// that its two fields would be in has more. [`Reached`] counts, as
-/// `bits`, the fields that were not cut for that.
+/// `bits`, the fields that were not cut for that, and that would cost less
+/// once cut.
 pub const MAX_BITS_ROW: usize = 8;
 
 pub(crate) const ROW: Bound = Bound {
@@ -68,10 +69,6 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
         Is::Bits { .. } => 1,
         Is::Bytes | Is::Number(_) => 2,
     };
-    if leaf.context.row + more > MAX_BITS_ROW {
-        reached.at(&ROW);
-        return Vec::new();
-    }
     let values: Option<Vec<u64>> = leaf.views.iter().map(|view| is.value(view.bytes)).collect();
     let Some(values) = values else {
         return Vec::new();
@@ -88,6 +85,10 @@ fn bits(seen: &Seen, reached: &mut Reached) -> Vec<Draft> {
     let Some((after, first)) = least.filter(|(after, _)| *after < seen.now()) else {
         return Vec::new();
     };
+    if leaf.context.row + more > MAX_BITS_ROW {
+        reached.at(&ROW);
+        return Vec::new();
+    }
     // The first keeps the condition of the field. The second has none:
     // the writer could not make again bits that are there when there is
     // room for their byte, which the first took. So where the field is
@@ -153,6 +154,11 @@ mod tests {
         assert_eq!(cut(&leaf, &mut reached).len(), 1);
         assert_eq!(reached.of("bits"), 0);
         leaf.context.row = MAX_BITS_ROW;
+        assert_eq!(cut(&leaf, &mut reached), [""; 0]);
+        assert_eq!(reached.of("bits"), 1);
+        // Values that cost no less once cut lose nothing to the bound: it
+        // is not counted.
+        leaf.views.truncate(1);
         assert_eq!(cut(&leaf, &mut reached), [""; 0]);
         assert_eq!(reached.of("bits"), 1);
     }
