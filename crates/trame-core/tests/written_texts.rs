@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 
-use trame_core::contents::{Item, contents};
+use trame_core::contents::{Item, Kind, contents};
 use trame_core::lower::{Lowered, lower};
 use trame_core::model::{Attr, Constant, Library, Meaning, Param, Repeat, Text, Type, What, known};
 use trame_core::plan::{ByteSet, Error, run};
@@ -107,12 +107,18 @@ impl<'a> Both<'a> {
             // too, which nobody gave.
             Put::Map(texts) if !self.quick.is_text() => texts.iter().try_for_each(|(name, one)| {
                 let read = read.root().get(name).expect("a field of the file");
-                match one {
-                    Put::Bytes(one) => {
+                match (one, read.kind()) {
+                    (Put::Bytes(one), _) => {
                         assert_eq!(read.as_bytes(), Some(&one[..]), "{}", shown());
                         Ok(())
                     }
-                    one => same(&self.text, &as_read(one, read), read).map(|_| ()),
+                    // A mark that is an alternative of a field, and no type
+                    // of its own, is read as its bytes.
+                    (Put::Str(one) | Put::Word(one), Kind::Bytes(read)) => {
+                        assert_eq!(one.as_bytes(), read, "{}", shown());
+                        Ok(())
+                    }
+                    (one, _) => same(&self.text, &as_read(one, read), read).map(|_| ()),
                 }
             }),
             data => same(made, data, read.root()).map(|_| ()),
@@ -1233,6 +1239,31 @@ fn what_the_quick_way_does_not_see_is_left_to_the_reference() {
     let all = ["none", "quoted", "first"];
     let first = made(after(&[letter]), &all, vec![word()], "ab");
     assert_eq!(first, "ab");
+}
+
+/// A field of a file that is no text may be a mark or a digit: it is written
+/// from the characters of the mark, whichever way it is written.
+#[test]
+fn a_mark_that_is_a_field_of_a_file_is_written_from_its_characters() {
+    let digit = Attr::new(What::Text(Text::Run {
+        set: ByteSet::span(b'0', b'9'),
+        min: 1,
+        max: Some(1),
+    }));
+    let either = choice(vec![digit, literal("no")]);
+    let library = Library::alone(ty(
+        "file",
+        vec![named("long", number("u1")), named("last", either.what)],
+    ));
+    let lowered = lowered(&library);
+    let both = Both::new(&library, &lowered);
+    let made = |last: &str| {
+        let last = ("last".into(), Put::Str(last.into()));
+        both.made(&Put::Map(vec![("long".into(), Put::Int(1)), last]))
+    };
+    assert_eq!(made("no").unwrap(), b"\x01no");
+    assert_eq!(made("7").unwrap(), b"\x017");
+    assert!(made("on").unwrap_err().contains(NO_WAY));
 }
 
 /// A number that goes against something before it is written in another way,
