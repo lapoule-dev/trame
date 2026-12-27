@@ -131,7 +131,8 @@
 //! same file, to the last byte. When values are changed, moved or taken out,
 //! the rest of each structure goes with it. What has no room any more, or is
 //! of a value that is another, is an error, or left out with `--adjust` and
-//! named.
+//! named. So is the length of the file, its `size` there, when the file that
+//! the values make is of another: it is the length that was asked for.
 //!
 //! Of a file of Parquet, the path is a row and the name of a column
 //! (`[3].price`, and `[3].tags.list.element[0]` within a list), or that of the

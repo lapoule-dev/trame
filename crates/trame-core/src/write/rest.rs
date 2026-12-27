@@ -14,8 +14,9 @@ use crate::plan::{Parsed, Span, run};
 /// from them is the same to the last byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rest {
-    /// How long the file is.
-    pub long: usize,
+    /// How long the file is, when that is said: it is refused when it is
+    /// not. Nothing is asked of its length otherwise.
+    pub long: Option<usize>,
     /// What decodes to other bytes, and that encoding these does not give
     /// back: the hash of what it decodes to, then the bytes of the file.
     pub encoded: Vec<(Hash, Vec<u8>)>,
@@ -153,7 +154,8 @@ impl Rest {
     /// others, and when the length that is said for it is not one that it can
     /// have: shorter than what they make, where no piece says which bytes go,
     /// longer by more than [`ROOM`] zeros that nothing says, or another than
-    /// the pieces make it where they say which bytes go and come.
+    /// the pieces make it where they say which bytes go and come. Where no
+    /// piece is given nothing is added: it is the length of what they make.
     pub(super) fn put_in(&self, made: Vec<u8>) -> Result<Vec<u8>, Refused> {
         self.put_within(made, ROOM)
     }
@@ -161,34 +163,42 @@ impl Rest {
     /// The same, with so many zeros at most that nothing says.
     fn put_within(&self, mut made: Vec<u8>, room: usize) -> Result<Vec<u8>, Refused> {
         let Some((of, bytes)) = &self.other else {
-            return Ok(made);
+            // The file is what was made, which is as long as is said.
+            return match self.long.filter(|long| *long != made.len()) {
+                Some(given) => Err(Refused::Length {
+                    given,
+                    made: made.len(),
+                    most: made.len(),
+                }),
+                None => Ok(made),
+            };
         };
         if Hash::of(&made) != *of {
             return Err(Refused::OtherRest);
         }
         let is_in_place = bytes.iter().all(|one| one.over == one.bytes.len());
-        if is_in_place {
+        if let (true, Some(long)) = (is_in_place, self.long) {
             // Where the end of the file is said, it is made that long. What
             // is added is given by a piece, or is a zero.
             let given: usize = bytes.iter().map(|one| one.bytes.len()).sum();
             let most = made.len().saturating_add(given).saturating_add(room);
-            if self.long < made.len() || self.long > most {
+            if long < made.len() || long > most {
                 return Err(Refused::Length {
-                    given: self.long,
+                    given: long,
                     made: made.len(),
                     most,
                 });
             }
-            made.resize(self.long, 0);
+            made.resize(long, 0);
         }
         let file = self.pieces_in(made, bytes, is_in_place);
         let file = file.ok_or(Refused::OtherRest)?;
         // Pieces that are not as long as what they stand for say how long
         // the file is.
-        match file.len() == self.long {
-            true => Ok(file),
-            false => Err(Refused::Pieces {
-                given: self.long,
+        match self.long.filter(|long| *long != file.len()) {
+            None => Ok(file),
+            Some(given) => Err(Refused::Pieces {
+                given,
                 made: file.len(),
             }),
         }
@@ -207,7 +217,7 @@ impl Rest {
             }
             return Some(made);
         }
-        let mut file = Vec::with_capacity(self.long.min(made.len()));
+        let mut file = Vec::with_capacity(self.long.map_or(0, |long| long.min(made.len())));
         for one in bytes {
             file.extend(made.get(from..one.at)?);
             file.extend(&one.bytes);
@@ -326,7 +336,7 @@ mod tests {
 
     fn rest(made: &[u8], long: usize, bytes: Vec<Piece>) -> Rest {
         Rest {
-            long,
+            long: Some(long),
             encoded: Vec::new(),
             left: Left::default(),
             other: Some((Hash::of(made), bytes)),
@@ -383,6 +393,44 @@ mod tests {
         let most = made.len() + ROOM;
         assert_eq!(far(most + 1), refused(most + 1, most));
         assert_eq!(far(usize::MAX), refused(usize::MAX, most));
+    }
+
+    /// With no piece, the length that is said is that of what was made:
+    /// nothing is added to it, and nothing goes. None that is said asks for
+    /// none, with pieces too.
+    #[test]
+    fn a_length_said_alone_is_that_of_what_was_made() {
+        let made = b"abcdef";
+        let put = |long: Option<usize>| {
+            let other = None;
+            let alone = Rest {
+                long,
+                other,
+                ..rest(made, 0, vec![])
+            };
+            alone.put_in(made.to_vec())
+        };
+        let refused = |given| {
+            let (made, most) = (made.len(), made.len());
+            Err(Refused::Length { given, made, most })
+        };
+        assert_eq!(put(Some(6)).unwrap(), made);
+        assert_eq!(put(None).unwrap(), made);
+        for other in [0, 5, 7, usize::MAX] {
+            assert_eq!(put(Some(other)), refused(other));
+        }
+        let with = |bytes: Vec<Piece>| {
+            let long = None;
+            let pieces = Rest {
+                long,
+                ..rest(made, 0, bytes)
+            };
+            pieces.put_in(made.to_vec())
+        };
+        assert_eq!(with(vec![piece(1, 1, b"X")]).unwrap(), b"aXcdef");
+        let two = vec![piece(0, 0, b"__"), piece(2, 3, b"X")];
+        assert_eq!(with(two).unwrap(), b"__abXf");
+        assert_eq!(with(vec![piece(7, 1, b"X")]), Err(Refused::OtherRest));
     }
 
     /// Runs that are more together than a length says are as long as the

@@ -131,9 +131,28 @@ fn what_no_value_says_follows_its_structure() {
             }
         }
         let text = format!(r#"{{"n":{},"boxes":[{}{end}"#, boxes.len(), parts.join(","));
+        // The length that is given is that of the file as it is now.
+        let (was, is) = (input.len(), file(&boxes).len());
+        let size = |long: usize| format!(r#""_rest":{{"size":{long}"#);
+        let now = text.replacen(&size(was), &size(is), 1);
         for parser in &parsers {
-            let made = made(parser, &text, false);
-            assert_eq!(made, Ok((file(&boxes), vec![])), "{text}");
+            let made_now = made(parser, &now, false);
+            assert_eq!(made_now, Ok((file(&boxes), vec![])), "{now}");
+            // The one that it had is refused, or left out and told.
+            let mut told = vec![];
+            if was != is {
+                let why = match was < is {
+                    true => "which of them go is not said",
+                    false => "what follows them is not said",
+                };
+                let bytes = if is == 1 { "byte" } else { "bytes" };
+                let why = format!("{was} is given, and the values make {is} {bytes}: {why}");
+                let refused = Err(format!("_rest.size: {why}"));
+                assert_eq!(made(parser, &text, false), refused, "{text}");
+                told.push(format!("_rest: its size: {why}"));
+            }
+            let made = made(parser, &text, true);
+            assert_eq!(made, Ok((file(&boxes), told)), "{text}");
         }
     });
 }
@@ -212,26 +231,31 @@ fn it_goes_where_the_structure_goes() {
     makes(
         r#"
         seq: [{id: a, type: u1}] => 01 02 03 => "a":1 -> "a":9 => 090203
-        ## The file may be of another length.
+        ## The file may be of another length, when that is the one that is given
+        ## for it, or none is: the one that it had is refused, or left out and
+        ## told.
         seq: [{id: n, type: u1}, {id: s, size: n, type: s}, {id: t, type: u1}], types: {s: {seq: [{id: b, type: u1}]}} => 03 01 0203 04 05 => "b":1 -> "b":9 => 030902030405
-        => 03 01 0203 04 05 => "0203" -> "020304" ; "n":3 -> "n":4 => 04010203040405
-        => 03 01 0203 04 05 => "0203" -> 6 ; "n":3, ->  => 07010000000000000405
+        => 03 01 0203 04 05 => "0203" -> "020304" ; "n":3 -> "n":4 ; "size":6 -> "size":7 => 04010203040405
+        => 03 01 0203 04 05 => "0203" -> "020304" ; "n":3 -> "n":4 ; "size":6, ->  => 04010203040405
+        => 03 01 0203 04 05 => "0203" -> "020304" ; "n":3 -> "n":4 => _rest.size: 6 is given, and the values make 7 bytes: which of them go is not said / 04010203040405, _rest: its size: 6 is given, and the values make 7 bytes: which of them go is not said
+        => 03 01 0203 04 05 => "0203" -> 6 ; "n":3, ->  ; "size":6 -> "size":10 => 07010000000000000405
         ## There is room for what is given, or it is refused.
-        => 03 01 0203 04 05 => "n":3 -> "n":4 => s._rest: 2 bytes that no value says are given, and there is room for 3 bytes / 04010000000405, s._rest: 2 bytes that no value says are given, and there is room for 3 bytes, 3 unsaid from 1 in `s`
-        => 03 01 0203 04 05 => "n":3 -> "n":2 => s._rest: 2 bytes that no value says are given, and there is room for 1 byte / 0201000405, s._rest: 2 bytes that no value says are given, and there is room for 1 byte, 1 unsaid from 1 in `s`
+        => 03 01 0203 04 05 => "n":3 -> "n":4 ; "size":6 -> "size":7 => s._rest: 2 bytes that no value says are given, and there is room for 3 bytes / 04010000000405, s._rest: 2 bytes that no value says are given, and there is room for 3 bytes, 3 unsaid from 1 in `s`
+        => 03 01 0203 04 05 => "n":3 -> "n":2 ; "size":6 -> "size":5 => s._rest: 2 bytes that no value says are given, and there is room for 1 byte / 0201000405, s._rest: 2 bytes that no value says are given, and there is room for 1 byte, 1 unsaid from 1 in `s`
         => 03 01 0203 04 05 => ,"_rest":{"after":"0203"} ->  => 030100000405, 2 unsaid from 1 in `s`
         ## A structure that is not there any more takes its bytes with it.
-        seq: [{id: n, type: u1}, {id: s, size: 3, type: s, if: n == 1}, {id: t, type: u1}], types: {s: {seq: [{id: b, type: u1}]}} => 01 01 0203 04 05 => "s":{"b":1,"_rest":{"after":"0203"}}, ->  ; "n":1 -> "n":0 => 000405
+        seq: [{id: n, type: u1}, {id: s, size: 3, type: s, if: n == 1}, {id: t, type: u1}], types: {s: {seq: [{id: b, type: u1}]}} => 01 01 0203 04 05 => "s":{"b":1,"_rest":{"after":"0203"}}, ->  ; "n":1 -> "n":0 ; "size":6 -> "size":3 => 000405
+        => 01 01 0203 04 05 => "s":{"b":1,"_rest":{"after":"0203"}}, ->  ; "n":1 -> "n":0 => _rest.size: 6 is given, and the values make 3 bytes: what follows them is not said / 000405, _rest: its size: 6 is given, and the values make 3 bytes: what follows them is not said
         ## In what is decoded too, which is then encoded anew.
-        seq: [{id: n, type: u1}, {id: z, size: n, process: zlib, type: s}], types: {s: {seq: [{id: b, type: u1}]}} => 0f 7801 01 0400fbff 05060708 0040001b => "b":5 -> "b":6 => n: 15 is given, and 12 follows from the rest / 0c789c636363e700000044001c, n: 12, not 15
-        => 0f 7801 01 0400fbff 05060708 0040001b => "b":5 -> "b":6 ; "n":15, ->  => 0c789c636363e700000044001c
-        => 0f 7801 01 0400fbff 05060708 0040001b => ,"_rest":{"after":"060708"} ->  ; "n":15, ->  => 09789c63050000060006
+        seq: [{id: n, type: u1}, {id: z, size: n, process: zlib, type: s}], types: {s: {seq: [{id: b, type: u1}]}} => 0f 7801 01 0400fbff 05060708 0040001b => "b":5 -> "b":6 ; "size":16 -> "size":13 => n: 15 is given, and 12 follows from the rest / 0c789c636363e700000044001c, n: 12, not 15
+        => 0f 7801 01 0400fbff 05060708 0040001b => "b":5 -> "b":6 ; "n":15, ->  ; "size":16 -> "size":13 => 0c789c636363e700000044001c
+        => 0f 7801 01 0400fbff 05060708 0040001b => ,"_rest":{"after":"060708"} ->  ; "n":15, ->  ; "size":16 -> "size":10 => 09789c63050000060006
         seq: [{id: x, size: 4, process: xor(255), type: s}], types: {s: {seq: [{id: b, type: u1}]}} => fe fd fc fb => "b":1 -> "b":2 => fdfdfcfb
         ## Gaps, when what is around them moves.
         seq: [{id: p, type: u1}], instances: {b: {pos: p, type: u1}} => 03 0a 0b 07 0c => "b":7 -> "b":8 => 030a0b080c
         => 03 0a 0b 07 0c => "p":3 -> "p":4 => _rest: 2 + 1 bytes that no value says are given, and there is room for 3 bytes / 0400000007, _rest: 2 + 1 bytes that no value says are given, and there is room for 3 bytes, 3 unsaid from 1 in ``
-        => 03 0a 0b 07 0c => "p":3 -> "p":4 ; "0a0b" -> "0a0b0d" => 040a0b0d070c
-        => 03 0a 0b 07 0c => "p":3 -> "p":1 => _rest: 2 + 1 bytes that no value says are given, and there is room for none / 0107, _rest: 2 + 1 bytes that no value says are given, and there is room for none
+        => 03 0a 0b 07 0c => "p":3 -> "p":4 ; "0a0b" -> "0a0b0d" ; "size":5 -> "size":6 => 040a0b0d070c
+        => 03 0a 0b 07 0c => "p":3 -> "p":1 ; "size":5 -> "size":2 => _rest: 2 + 1 bytes that no value says are given, and there is room for none / 0107, _rest: 2 + 1 bytes that no value says are given, and there is room for none
         "#,
     );
 }
@@ -271,7 +295,7 @@ fn what_did_not_hold_stays_while_it_is_the_same() {
         => 0100 0900 01 02 => "b":[1,2] -> "b":[1,4] => n[1]: 9 is given, and 4 follows from the rest / 010004000104, n[1]: 4, not 9
         ## It goes where its structure goes.
         seq: [{id: l, type: l, repeat: eos}], types: {l: {seq: [{id: b, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: b}}]}} => 0101 0205 => => {"l":[{"b":1,"c":1},{"b":2,"c":5,"_rest":{"unheld":{"c":["5","2"]}}}],"_rest":{"size":4}}
-        => 0101 0205 => {"b":1,"c":1}, ->  => 0205, does not hold: l[0].c is 0x05, and should be 0x02
+        => 0101 0205 => {"b":1,"c":1}, ->  ; "size":4 -> "size":2 => 0205, does not hold: l[0].c is 0x05, and should be 0x02
         ## They are told in the order that the file is read in, whatever order it is made in.
         seq: [{id: b, size: p.k}, {id: c, type: u1, -relation: {checksum: sum, field: b}}], types: {t: {seq: [{id: k, type: u1}, {id: s, type: u1, -relation: {checksum: sum, field: k}}]}}, instances: {p: {pos: 3, type: t}} => 0102 07 02 09 => "k":2 -> "k":2 => 0102070209, does not hold: p.s is 0x09, and should be 0x02, does not hold: c is 0x07, and should be 0x03
         ## What cannot be worked out is told each time.
@@ -325,6 +349,10 @@ fn what_stands_at_a_place_of_the_file_goes_with_no_other_values() {
     let text = text.replace("\"a\":1", "\"a\":3");
     let why = "_rest: its bytes go with other values, by where they are in the file";
     assert_eq!(made(&parser, &text, false), Err(why.into()));
-    let without = (br#"{"a":3,"b":[2]}"#.to_vec(), vec![why.into()]);
+    // The file is not as long without them: its length goes too.
+    let long = "_rest: its size: 22 is given, and the values make 15 bytes: \
+        what follows them is not said";
+    let told = vec![why.into(), long.into()];
+    let without = (br#"{"a":3,"b":[2]}"#.to_vec(), told);
     assert_eq!(made(&parser, &text, true), Ok(without));
 }

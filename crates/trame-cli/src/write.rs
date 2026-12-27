@@ -399,19 +399,29 @@ impl Parser {
         let mut dropped = Vec::new();
         // The bytes that are given by their place in the file go when they
         // are of other values, and when the file is not as long with them as
-        // it is said to be.
-        let unplaced = |why: &Unmade| match &why.refused {
-            Refused::OtherRest => Some(OTHER.to_string()),
-            long => not_long(long).map(|why| format!("its bytes, with its size: {why}")),
-        };
-        if let (Err(why), Some(rest), true) = (&made, how.rest, how.adjust)
-            && let Some(why) = unplaced(why)
-        {
+        // it is said to be. The length that is said goes when the file does
+        // not have it: once with them, and once alone at most.
+        let mut left: Option<Rest> = None;
+        for _ in 0..2 {
+            let (Err(why), Some(rest), true) = (&made, left.as_ref().or(how.rest), how.adjust)
+            else {
+                break;
+            };
+            let (why, long) = match (&why.refused, not_long(&why.refused)) {
+                (Refused::OtherRest, _) => (OTHER.to_string(), rest.long),
+                (_, Some(why)) if rest.other.is_some() => {
+                    (format!("its bytes, with its size: {why}"), None)
+                }
+                (_, Some(why)) => (format!("its size: {why}"), None),
+                (_, None) => break,
+            };
             let rest = Rest {
                 other: None,
+                long,
                 ..rest.clone()
             };
             made = writer.make(data, Some(&rest));
+            left = Some(rest);
             let path = String::new();
             dropped.push(Dropped {
                 path,
@@ -625,9 +635,11 @@ fn not_long(refused: &Refused) -> Option<String> {
     let bytes = |made: &usize| if *made == 1 { "byte" } else { "bytes" };
     match refused {
         Refused::Length { given, made, most } => {
-            let why = match given < made {
-                true => "which of them go is not said".to_string(),
-                false => format!("it is {most} at most"),
+            let why = match (given < made, most == made) {
+                (true, _) => "which of them go is not said".to_string(),
+                // Nothing is added to them.
+                (false, true) => "what follows them is not said".to_string(),
+                (false, false) => format!("it is {most} at most"),
             };
             let bytes = bytes(made);
             Some(format!(
