@@ -58,7 +58,7 @@ for each subject. Read the pages that your task is about, and no others.
 
 ### The rest
 
-- [formats.md](brief/formats.md): the known formats in one graph, from any file down to each, and why an arrow stands.
+- [formats.md](brief/formats.md): the known formats in one graph, from any file down to each, and why an arrow stands; what describing ours to the end showed (point 126).
 - [corpus.md](brief/corpus.md): the files of tests by type, their manifest, how they are read (section 9; points 33, 35, 63).
 - [research/README.md](research/README.md): the research that comes before the design of the judge: theorems to check again, hypotheses, metrics.
 - [judge.md](brief/judge.md): gates, cost in bits, relations, held-out records, null inputs; designed with the maintainer in [design/judge.md](design/judge.md) (section 6; points 11, 110).

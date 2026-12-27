@@ -70,3 +70,43 @@ To confirm.
 The graph is made by `family` (`crates/trame-bench`), whose `page` command
 writes a page to go through it. The numbers are in
 `reports/2026-12-24-format-tree.md`.
+
+## Point 126. What describing our formats to the end showed
+
+The descriptions of `formats/` read their formats to the end (2026-12-26):
+in each, every byte of a file is in a named field, and what is left as bytes
+is what is compressed, encrypted or media, or what a description cannot say
+yet. HDF5 alone leaves bytes that no field names; PDF is not described.
+
+`reports/2026-12-26-formats-whole.md` holds what the work showed, row by
+row, with the command that shows each:
+
+- what slows reading: the key of a `switch-on` that is a computed instance,
+  the lowering of large descriptions, a pack of formats nearly sixteen times
+  larger. This is work for the optimiser of plans (section 5.11);
+- what a description cannot say: a field read by a syntax whose values are
+  referred to (the JSON header of Safetensors, the schema of Avro), a
+  compressed stream that says how many bytes its decoder took (a pack of
+  Git). This is work for the layers (section 5.6);
+- what writing does not follow yet: a number written in groups of bits given
+  by its worth, a form that gets wider, padding and lengths in text worked
+  out when they are not given, lists tied by their index (section 5.10);
+- messages that mislead: a relation that cannot be worked out is told as one
+  that "does not hold";
+- checksums that trame does not have: XXH32, XXH64, two CRC-64, lookup3.
+
+To confirm, each with the other way it could go, in the same report: what a
+field is worth said by `-relation` in our own `.ksy`; a box or a block of an
+unknown kind given as bytes; an HDF5 object given in full under each of its
+names; `iso_media` no longer above `avif` in the graph, since it now reads
+boxes within boxes and at positions; the types of the boxes in a file of
+their own.
+
+Missing, and to do before these descriptions are relied on: a test for each.
+Four of the 24 have one that reads a file and follows a change (tar, 7z, xz,
+the index of Git, in `crates/trame-cli/tests/our_formats.rs`), with six rules
+broken by hand and seen to fail. The other twenty were read whole and written
+back by commands run by hand, on files that other programs made and that are
+not in the repository: the report says which program, format by format. A
+file made in the test by a crate that is proven for its format would do, as
+the benchmarks already do for Avro, PNG and WAV.
