@@ -5,7 +5,7 @@ use trame_cli::{Edit, Engine, Making, Parser, given};
 use trame_core::hash::Hash;
 use trame_core::write::{Rest, Writer};
 use trame_testing::engines::parsers;
-use trame_testing::lowering::library;
+use trame_testing::lowering::{libraries, library};
 use trame_testing::tables::{bytes, table};
 use trame_testing::tag;
 
@@ -779,6 +779,19 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
             );
             (part, vec![2, 0xff])
         }
+        // Structures that hold nothing and whose type is chosen: two are
+        // within the steps of a file, and no more are.
+        "two bare" | "four bare" => {
+            let count = if which == "two bare" { 2 } else { 4 };
+            let part = format!(
+                "seq: [{{id: n, type: u1}}, {{id: a, type: e, repeat: expr, repeat-expr: n}}], \
+                 types: {{e: {{seq: [{{id: u, type: u1}}, \
+                 {{id: v, type: {{switch-on: '\"{}\".length', cases: {{0: g, _: h}}}}}}], \
+                 types: {{g: {{seq: []}}, h: {{seq: []}}}}}}}}",
+                "a".repeat(1_500_000)
+            );
+            (part, [count].into_iter().chain(1..=count).collect())
+        }
         // Two relations are within the steps of a file, and three are not.
         // The last one does not hold.
         "two" | "three" => {
@@ -857,6 +870,12 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
         bare => r: 01 => 0261620500010201 | w: its size is said to be 5, and is 2
         bare => +a[1199].v.x 9 => a[_].v: NOT
         bare => -a[1199] => a[_].v: NOT
+        ## The one that is named is the first that no step was left for, and
+        ## not the one that goes, whether that is before it or after.
+        two bare => -a[0] => 0102
+        four bare => -a[0] => a[2].v: NOT
+        four bare => -a[3] => a[2].v: NOT
+        four bare => +a[1].v.x 9 => a[2].v: NOT
         ## A relation that did not hold is left as it is, where it is known
         ## that it did not.
         two => -a[0] => 0109
@@ -876,6 +895,48 @@ fn a_file_is_not_written_when_the_steps_run_out_after_its_rules() {
         });
         of_some(&told, input.len().saturating_sub(8))
     });
+}
+
+/// Steps may run out before anything that is said of a field is asked for:
+/// which structure of another description stands there is asked when a
+/// relation is found in it. The file is then refused with no field named: it
+/// is told of the file. A file has steps for each of its bytes: this one has
+/// enough, and none when it is shorter.
+#[tag(slow)]
+#[test]
+fn a_file_is_not_written_when_the_steps_run_out_for_none_of_its_fields() {
+    let made_of = |long: usize| {
+        let source = format!(
+            "{{meta: {{id: t, imports: [o]}}, seq: [{{id: x, \
+             type: {{switch-on: '\"{}\".length', cases: {{0: o, _: 'o::h'}}}}}}, \
+             {{id: r, size-eos: true}}]}}",
+            "a".repeat(long)
+        );
+        let other = "{meta: {id: o}, seq: [{id: v, type: u1}], types: {h: {seq: [\
+             {id: v, type: u1}, {id: c, type: u1, -relation: {checksum: sum, field: v}}]}}}";
+        libraries(&[&source, other], &[&[1], &[]])
+    };
+    let of_file = NOT.replace("of it cannot be", "of the file cannot all be");
+    let of_field = format!("x.c: {NOT}");
+    let short = [7, 7, 0xff];
+    let mut long = short.to_vec();
+    long.resize(1000, 0xff);
+    for (steps, expected) in [
+        (8, ["070701"; 3]),
+        (4_300_000, ["070701", &of_file, &of_field]),
+    ] {
+        let library = made_of(steps);
+        for engine in Engine::ALL {
+            let parser = Parser::new(&library, engine).unwrap();
+            let same = written(&parser, &long, &format!("r: 01{}", "ff".repeat(997)));
+            let told = [
+                same.replace(&"ff".repeat(997), ""),
+                written(&parser, &long, "r: 01"),
+                written(&parser, &short, "r: 01"),
+            ];
+            assert_eq!(told, expected, "{engine:?}");
+        }
+    }
 }
 
 /// The size of a field under layers is that of its bytes in the file, whatever
