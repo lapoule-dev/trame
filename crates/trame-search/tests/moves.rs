@@ -4,6 +4,8 @@
 mod common;
 
 use common::{ONE, Random, gaining, holds, proposed, record, recorded, slices};
+use trame_core::model::Library;
+use trame_score::{Files, score};
 use trame_search::moves::{Kind, MAX_CONSTANT, Proposal};
 use trame_search::views::leaves;
 use trame_search::{NoLeaves, outline, start};
@@ -398,15 +400,80 @@ fn a_number_is_bytes_of_its_width_that_come_again_whole() {
 
 #[test]
 fn random_bytes_are_no_number() {
+    // Bytes drawn at random, in files of lengths that differ: they are of
+    // no one width, and no number is drafted.
     let files = random_files(13, 40, 2);
-    let files: Vec<Vec<u8>> = files.into_iter().map(|file| file[..2].to_vec()).collect();
-    assert_eq!(gaining(&start(), &files, Kind::Number), []);
-    let files = random_files(14, 40, 32);
-    let cut = first_two(&files);
-    assert_eq!(gaining(&cut.library, &files, Kind::Number), []);
+    assert_eq!(proposed(&start(), &files).drafted.get(&Kind::Number), None);
     // Bytes that are not of one width in every file are no number.
     let files = vec![b"ab".to_vec(), b"abc".to_vec(), b"ab".to_vec()];
     assert_eq!(proposed(&start(), &files).drafted.get(&Kind::Number), None);
+}
+
+/// `data_bits` and `description_bits` of a description on files.
+fn bits_of(library: &Library, files: &[Vec<u8>]) -> (f64, f64) {
+    let files = slices(files);
+    let files = Files {
+        seen: &files,
+        held: &[],
+    };
+    let score = score(library, &files).unwrap();
+    (score.data_bits, score.description_bits)
+}
+
+/// Bytes drawn at random that are of one width in every file cost a number
+/// what they cost bytes, to what the mean of the codes of each coder
+/// allows: a value never costs more than its plain bits. The number is
+/// then drafted when it is the shorter description of the same bytes, or
+/// when its coder found a few bits in the values, as chance allows: a gain
+/// of `k` bits on bytes drawn at random comes less than once in `2^k`.
+#[test]
+fn a_number_on_random_bytes_gains_its_description_and_what_chance_allows() {
+    // Two bytes apart at the start of files of lengths that differ: the
+    // number is the shorter description of the two bytes.
+    let files = random_files(14, 40, 32);
+    let cut = first_two(&files);
+    let found = gaining(&cut.library, &files, Kind::Number);
+    let [number] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(number.words, "null/f0: a number, u2be");
+    let ((bytes, described), (values, shorter)) = (
+        bits_of(&cut.library, &files),
+        bits_of(&number.library, &files),
+    );
+    // The 40 values cost what the 80 bytes cost, to the bits of the two
+    // means: one for the bytes, `log2 3` for the number.
+    assert!(
+        (bytes - values).abs() <= 1.0 + 3f64.log2(),
+        "{bytes} and {values}"
+    );
+    // The gain is that of the description, and the little of the data.
+    assert!((described - shorter - 6.830_074_998_557_69).abs() < 1e-9);
+    assert!((number.estimate - 7.506_525_834_717_948).abs() < 1e-6);
+    holds(&cut.library, number, &files);
+    // Files that are all two bytes long: the description of the number is
+    // the longer one, and its coder found three bits in these 40 values.
+    let files = random_files(13, 40, 2);
+    let files: Vec<Vec<u8>> = files.into_iter().map(|file| file[..2].to_vec()).collect();
+    let found = gaining(&start(), &files, Kind::Number);
+    let [number] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(number.words, "null/f0: a number, u2be");
+    let ((bytes, described), (values, longer)) =
+        (bits_of(&start(), &files), bits_of(&number.library, &files));
+    assert!((longer - described - 1.169_925_001_442_312).abs() < 1e-9);
+    // No value costs more than its 16 bits, and the lengths of the files
+    // are paid the same.
+    let lengths = 40.0 * trame_score::code::length_bits(2);
+    assert!(
+        values <= lengths + 16.0 * 40.0 + 3f64.log2() + 1e-9,
+        "{values}"
+    );
+    assert!(bytes <= lengths + 16.0 * 40.0 + 1.0 && bytes >= lengths + 16.0 * 40.0);
+    assert!((number.estimate - 2.076_355_463_398_453).abs() < 1e-6);
+    assert!(number.estimate < bytes - values && bytes - values < 4.0);
+    holds(&start(), number, &files);
 }
 
 #[test]
