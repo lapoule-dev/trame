@@ -223,6 +223,10 @@ fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
         assert_eq!((by_move(|tried| tried.refused), ledger.refused), (0, 0));
         assert_eq!(ledger.not_expanded, 0);
         assert!(ledger.why_not_expanded.is_empty());
+        // Each candidate that is kept has its leaves: what the files show
+        // is told of each.
+        assert!(ledger.kept_not_told.is_empty());
+        assert!(found.kept.iter().all(|kept| !kept.spans.is_empty()));
     }
     // The moves that gain nothing, those beyond the best, and those left
     // when the budget ends are all there in one of these searches.
@@ -235,7 +239,14 @@ fn every_move_that_is_proposed_is_counted_once_more_in_the_ledger() {
     // A search that expands nothing proposes nothing.
     assert_eq!(searched(&seen, 0, 6, 1).ledger.proposed, 0);
     let said = serde_json::json!(ledger);
-    for name in ["no_gain", "at_the_stop", "refused", "why_not_expanded"] {
+    let names = [
+        "no_gain",
+        "at_the_stop",
+        "refused",
+        "why_not_expanded",
+        "kept_not_told",
+    ];
+    for name in names {
         assert!(!said[name].is_null(), "{name}");
     }
     assert_eq!(said["by_move"]["cut"]["refused"].as_u64(), Some(0));

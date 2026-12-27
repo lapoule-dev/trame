@@ -81,10 +81,13 @@
 //! threads, unless time stops the search.
 //!
 //! What a search may not exceed is stated, and reaching it is told in what
-//! it found ([`Bounds`]): the length of a constant, the records of a walk,
-//! the cases of a `switch-on`, the depth of the types, the fields of bits
-//! in a row, the sizes and the fields proposed for one leaf, the fields
-//! before a leaf that are looked at, the candidates verified, the time.
+//! it found ([`Bounds`]): the candidates verified, the time, and the
+//! bounds of the moves ([`moves::bounds`]), which are those that each move
+//! says and those of the walk over the leaves. The length of a constant,
+//! the bytes of a cut, the records of a walk and the tags that end one,
+//! the cases of a `switch-on` and the values tried at one time, the depth
+//! of the types, the fields of bits in a row, the sizes and the fields
+//! proposed for one leaf, the fields before a leaf that are looked at.
 //!
 //! Nothing here knows a format. A search builds descriptions with the types
 //! of the model and has them read by a parser: it reads no description that
@@ -215,6 +218,11 @@ pub struct Ledger {
     pub not_expanded: u64,
     /// Why they could not, and how many for each reason.
     pub why_not_expanded: BTreeMap<&'static str, u64>,
+    /// The candidates kept whose leaves could not be found again, by the
+    /// reason: nothing is told of what the files seen show of them, and
+    /// their spans are empty. None is expected, as a candidate that is
+    /// kept reads every file.
+    pub kept_not_told: BTreeMap<&'static str, u64>,
     pub by_move: BTreeMap<&'static str, Tried>,
     /// Why the candidates that are not possible are not, and how many for
     /// each reason.
@@ -592,14 +600,52 @@ fn to_expand<'f>(
     threads: NonZero<usize>,
     ledger: &mut Ledger,
 ) -> Result<Option<Vec<views::Leaf<'f>>>, NoRule> {
-    let reason = match views::fields(library, seen, threads) {
+    let leaves = found(
+        views::fields(library, seen, threads),
+        &mut ledger.why_not_expanded,
+    )?;
+    ledger.not_expanded += u64::from(leaves.is_none());
+    Ok(leaves)
+}
+
+/// The leaves of a candidate that is kept, to tell what the files seen
+/// show of each. None when they are not found again, which the ledger
+/// counts, with the reason: nothing is told then of what the files show.
+///
+/// # Errors
+///
+/// When the candidate says something that the search has no rule for.
+fn to_tell<'f>(
+    library: &Library,
+    seen: &[&'f [u8]],
+    threads: NonZero<usize>,
+    ledger: &mut Ledger,
+) -> Result<Vec<views::Leaf<'f>>, NoRule> {
+    let leaves = found(
+        views::leaves(library, seen, threads),
+        &mut ledger.kept_not_told,
+    )?;
+    Ok(leaves.unwrap_or_default())
+}
+
+/// The leaves of a candidate, when they are found. When they are not, the
+/// reason is counted: the description gives no parser, or a file is not
+/// read.
+///
+/// # Errors
+///
+/// When the candidate says something that the search has no rule for.
+fn found<T>(
+    leaves: Result<T, NoLeaves>,
+    why_not: &mut BTreeMap<&'static str, u64>,
+) -> Result<Option<T>, NoRule> {
+    let reason = match leaves {
         Ok(leaves) => return Ok(Some(leaves)),
         Err(NoLeaves::NoRule(why)) => return Err(why),
         Err(NoLeaves::NoParser(_)) => "no parser",
         Err(NoLeaves::NotRead(_)) => "not read",
     };
-    ledger.not_expanded += 1;
-    *ledger.why_not_expanded.entry(reason).or_default() += 1;
+    *why_not.entry(reason).or_default() += 1;
     Ok(None)
 }
 
@@ -756,11 +802,7 @@ fn search_from(
     };
     let mut keep = |id: &usize| {
         let library = &nodes[*id].library;
-        let leaves = match views::leaves(library, seen, threads) {
-            Ok(leaves) => leaves,
-            Err(NoLeaves::NoRule(why)) => return Err(why),
-            Err(NoLeaves::NoParser(_) | NoLeaves::NotRead(_)) => Vec::new(),
-        };
+        let leaves = to_tell(library, seen, threads, &mut ledger)?;
         let always = always::always(&leaves, &mut reached);
         let Ok(score) = whole(library) else {
             return Ok(None);
@@ -1163,6 +1205,19 @@ mod tests {
         let leaves = leaves.unwrap().expect("leaves");
         assert_eq!((leaves.len(), ledger.not_expanded), (1, 2));
         assert_eq!(ledger.why_not_expanded, why);
+        // The same for a candidate that is kept: without its leaves
+        // nothing is told of what the files show, and that is counted
+        // apart, with the reason.
+        assert!(ledger.kept_not_told.is_empty());
+        let leaves = to_tell(&start, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.len()), Ok(0));
+        assert_eq!(ledger.kept_not_told, BTreeMap::from([("not read", 1)]));
+        let leaves = to_tell(&unknown, &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.len()), Ok(0));
+        let leaves = to_tell(&self::start(), &seen, limits.threads, &mut ledger);
+        assert_eq!(leaves.map(|leaves| leaves.len()), Ok(1));
+        assert_eq!(ledger.kept_not_told, why);
+        assert_eq!((ledger.not_expanded, &ledger.why_not_expanded), (2, &why));
     }
 
     #[test]
