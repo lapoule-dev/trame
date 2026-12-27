@@ -82,8 +82,10 @@
 //! description allows where it stands, all as likely:
 //!
 //! - a value that the description fixes or gives costs nothing;
-//! - a number costs the bits that it reads, and so do bits: every value of
-//!   its width is one that the run takes, whatever uses the number after;
+//! - a number costs the bits that it reads, and so do bits. One of which a
+//!   `valid` allows some values only is one of these ([`rules`]), and one
+//!   that says how far what follows it goes is one of those that fit in what
+//!   is left of its stream ([`fit`]);
 //! - bytes cost 8 bits each, and so do the bytes that no leaf paid; the
 //!   bits that no leaf paid cost one each;
 //! - the length of the file is paid as in the first code, and is not
@@ -141,6 +143,7 @@
 pub mod code;
 mod description;
 pub mod evidence;
+pub mod fit;
 pub mod rules;
 pub mod set;
 
@@ -159,8 +162,9 @@ use trame_core::prim::{Order, Prim};
 pub use description::description_bits;
 pub use evidence::Construction;
 use evidence::{Place, Support};
-use rules::Pay;
+use fit::{Fit, Hold, Tail};
 pub use rules::{NoScore, Unscored, ruled};
+use rules::{Pay, Ruled};
 
 /// The files a description is scored on.
 #[derive(Clone, Copy, Debug)]
@@ -420,9 +424,9 @@ pub fn score_on(
     // What has no rule is told first: it is so whatever the files.
     let said = rules::Said::of(library)?;
     let parser = parser(library)?;
-    let pay = said.rules(parser.lowered())?;
+    let ruled = said.rules(parser.lowered())?;
     let places = evidence::places(library, &said, parser.lowered())?;
-    let mut partial = scored(&parser, library, (pay, places), files, threads, true);
+    let mut partial = scored(&parser, library, (ruled, places), files, threads, true);
     match partial.not_read.pop() {
         Some(first) => Err(first.into()),
         None => Ok(partial.score),
@@ -436,8 +440,8 @@ pub fn score_on(
 pub fn leaves(library: &Library, file: &[u8]) -> Result<Vec<Leaf>, NoScore> {
     let said = rules::Said::of(library)?;
     let parser = parser(library)?;
-    let pay = said.rules(parser.lowered())?;
-    Ok(told(&parser, pay, file)?)
+    let ruled = said.rules(parser.lowered())?;
+    Ok(told(&parser, ruled, file)?)
 }
 
 /// [`leaves`], for a description that a parser was made of already, as one
@@ -456,10 +460,10 @@ pub fn leaves_parser(parser: &Parser, file: &[u8]) -> Result<Vec<Leaf>, NoScore>
     }
 }
 
-fn told(parser: &Parser, pay: Vec<Pay>, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
+fn told(parser: &Parser, ruled: Ruled, file: &[u8]) -> Result<Vec<Leaf>, Impossible> {
     let parsed = possible(parser, file).map_err(|why| Impossible { file: Some(0), why })?;
     let lowered = parser.lowered();
-    let mut coding = Coding::new(lowered, pay);
+    let mut coding = Coding::new(lowered, ruled);
     coding.told = Some(Vec::new());
     coding.file(file, &parsed, &mut Counts::new(lowered.fields.len()));
     let leaf = |told: Told| Leaf {
@@ -491,9 +495,9 @@ pub fn score_where_read(library: &Library, files: &Files) -> Result<Partial, Uns
     let said = rules::Said::of(library)?;
     match parser(library) {
         Ok(parser) => {
-            let pay = said.rules(parser.lowered())?;
+            let ruled = said.rules(parser.lowered())?;
             let places = evidence::places(library, &said, parser.lowered())?;
-            let said = (pay, places);
+            let said = (ruled, places);
             Ok(scored(&parser, library, said, files, batch::cores(), false))
         }
         Err(why) => Ok(no_parser(library, why)),
@@ -507,9 +511,9 @@ pub fn score_parser(parser: &Parser, files: &Files) -> Result<Partial, Unscored>
     match parser.library() {
         Some(library) => {
             let said = rules::Said::of(library)?;
-            let pay = said.rules(parser.lowered())?;
+            let ruled = said.rules(parser.lowered())?;
             let places = evidence::places(library, &said, parser.lowered())?;
-            let said = (pay, places);
+            let said = (ruled, places);
             Ok(scored(parser, library, said, files, batch::cores(), false))
         }
         None => {
@@ -550,6 +554,8 @@ fn no_parser(library: &Library, why: Impossible) -> Partial {
         kinds: Vec::new(),
         fixed: Vec::new(),
         among: Vec::new(),
+        fits: Vec::new(),
+        holds: Vec::new(),
     };
     Partial {
         score: Counts::new(0).score(&[], library, &nothing, Held::default(), &[]),
@@ -634,13 +640,13 @@ fn not_read(parser: &Parser, input: &[u8]) -> Why {
 fn scored(
     parser: &Parser,
     library: &Library,
-    (pay, places): (Vec<Pay>, Vec<Place>),
+    (ruled, places): (Ruled, Vec<Place>),
     files: &Files,
     threads: NonZero<usize>,
     all: bool,
 ) -> Partial {
     let lowered = parser.lowered();
-    let mut coding = Coding::new(lowered, pay);
+    let mut coding = Coding::new(lowered, ruled);
     coding.places = vec![Vec::new(); lowered.fields.len()];
     for (place, said) in places.iter().enumerate() {
         for (field, _) in &said.fields {
@@ -765,6 +771,22 @@ struct Coding {
     places: Vec<Vec<usize>>,
 }
 
+/// What holds the fields that follow it in the walk, up to the last of
+/// them.
+#[derive(Clone, Copy)]
+struct Around {
+    /// The last field that it holds, by its place in the walk.
+    last: usize,
+    /// Where the stream of what it holds ends.
+    end: u64,
+    /// What may be left of that stream after the sequence of a field that
+    /// it holds.
+    tail: Tail,
+    /// When its elements go to the end of the stream: the bytes that one
+    /// takes at least.
+    rounds: Option<u64>,
+}
+
 /// Bytes that were paid together.
 struct Told {
     start: usize,
@@ -812,6 +834,9 @@ struct Tally {
     bits: f64,
     null_bits: f64,
     free_bits: f64,
+    /// For a number that sizes something: the bits of its values as those
+    /// that fit, whatever its `valid` allows.
+    fit_bits: f64,
 }
 
 impl Counts {
@@ -908,6 +933,12 @@ struct Kinds {
     /// How many values the description allows of each field, when it says
     /// so of a number or of bits.
     among: Vec<Option<u128>>,
+    /// What each field sizes, when it is a whole number that sizes a field
+    /// after it ([`fit`]).
+    fits: Vec<Option<Fit>>,
+    /// What each field is to the bytes that are left where its fields are
+    /// read.
+    holds: Vec<Hold>,
 }
 
 /// Whether a field of this kind that pays so is fixed. Only a leaf is:
@@ -933,7 +964,8 @@ impl Kinds {
     /// The bits of what a field paid for under the code of what the
     /// description allows, were it to pay so: nothing when it is fixed,
     /// the logarithm of how many for each value that is one of some, and
-    /// the bits that were read for anything else.
+    /// the bits that were read for anything else: those of the values that
+    /// fit, for a number that sizes something.
     fn free_as(&self, field: usize, pay: &Pay, tally: &Tally) -> f64 {
         let Some(kind) = self.kinds.get(field) else {
             return 0.0;
@@ -946,6 +978,7 @@ impl Kinds {
         match (is_fixed(kind, pay), is_among(kind, pay)) {
             (true, _) => 0.0,
             (false, Some(count)) => tally.paid as f64 * code::Whole::among_bits(width, count),
+            (false, None) if matches!(self.fits.get(field), Some(Some(_))) => tally.fit_bits,
             (false, None) => tally.read_bits as f64,
         }
     }
@@ -968,7 +1001,8 @@ impl Kinds {
     }
 }
 
-fn kinds(lowered: &Lowered, pay: Vec<Pay>) -> Kinds {
+fn kinds(lowered: &Lowered, ruled: Ruled) -> Kinds {
+    let Ruled { pay, fits, holds } = ruled;
     let kind = |reading: &Reading| match reading {
         Reading::Number(prim) => Kind::Number(*prim),
         Reading::Bits {
@@ -1004,6 +1038,8 @@ fn kinds(lowered: &Lowered, pay: Vec<Pay>) -> Kinds {
         fixed: kinds.iter().zip(&pay).map(fixed).collect(),
         among: kinds.iter().zip(&pay).map(among).collect(),
         kinds,
+        fits,
+        holds,
     }
 }
 
@@ -1040,8 +1076,8 @@ fn mask_of(place: usize, taken: u8, width: u8, order: Order) -> u8 {
 }
 
 impl Coding {
-    fn new(lowered: &Lowered, pay: Vec<Pay>) -> Coding {
-        Coding::of(kinds(lowered, pay))
+    fn new(lowered: &Lowered, ruled: Ruled) -> Coding {
+        Coding::of(kinds(lowered, ruled))
     }
 
     /// The coders of fields that are these to the code, when nothing was
@@ -1073,8 +1109,52 @@ impl Coding {
         self.paid.clear();
         self.paid.resize(input.len(), 0);
         let mut bits = 0.0;
-        for span in &parsed.spans {
-            bits += self.leaf(input, span, to);
+        // What holds the field being looked at, from the outside in.
+        let mut around: Vec<Around> = Vec::new();
+        for (index, span) in parsed.spans.iter().enumerate() {
+            while around.last().is_some_and(|one| one.last < index) {
+                around.pop();
+            }
+            // What is left of the stream where the field is read, and what
+            // may be left of it after the sequence of the field: nothing
+            // after that of the first type.
+            let whole = (input.len() as u64, Tail::Nothing, None);
+            let held = around.last().map(|one| (one.end, one.tail, one.rounds));
+            let (end, tail, rounds) = held.unwrap_or(whole);
+            let left = (end.saturating_sub(span.end), tail);
+            bits += self.leaf(input, span, left, to);
+            if span.inside == 0 {
+                continue;
+            }
+            let field = span.field as usize;
+            let hold = self.kinds.holds.get(field).copied().unwrap_or(Hold::Same);
+            let structure = matches!(self.kinds.kinds.get(field), Some(Kind::Structure));
+            let last = index + span.inside as usize;
+            around.push(match hold {
+                Hold::Own => Around {
+                    last,
+                    end: span.end,
+                    tail: Tail::Any,
+                    rounds: None,
+                },
+                Hold::ToEnd(least) => Around {
+                    last,
+                    end,
+                    tail: Tail::Any,
+                    rounds: Some(least),
+                },
+                // An element of what goes to the end of the stream leaves
+                // nothing after it, or one more.
+                Hold::Same => Around {
+                    last,
+                    end,
+                    tail: match rounds.filter(|_| structure) {
+                        Some(least) => Tail::Rounds(least),
+                        None => Tail::Any,
+                    },
+                    rounds: None,
+                },
+            });
         }
         // What no leaf paid, in the order of the file.
         for (at, byte) in input.iter().enumerate() {
@@ -1120,8 +1200,10 @@ impl Coding {
         to.null_bits += length + sum;
     }
 
-    /// What a field found in a file pays, when it is a leaf.
-    fn leaf(&mut self, input: &[u8], span: &Span, to: &mut Counts) -> f64 {
+    /// What a field found in a file pays, when it is a leaf: `left` is how
+    /// many bytes its stream has after it, and what may be left of the
+    /// stream after its sequence.
+    fn leaf(&mut self, input: &[u8], span: &Span, left: (u64, Tail), to: &mut Counts) -> f64 {
         let field = span.field as usize;
         let kind = match self.kinds.kinds.get(field) {
             None | Some(Kind::Nothing | Kind::Structure | Kind::Array) => {
@@ -1212,9 +1294,22 @@ impl Coding {
             Some(Some(count)) => code::Whole::among_bits(width, *count),
             _ => f64::from(width),
         };
+        // A number that sizes something is one of the values that fit in
+        // what is left.
+        let fit = self.kinds.fits.get(field).and_then(Option::as_ref);
+        let fits = |allowed: bool| fit.map(|fit| fit.count(left.0, left.1, allowed).max(1));
+        if let (Some(fit), Worth::Whole(_, value)) = (fit, &worth) {
+            debug_assert!(
+                fit.has(*value, left.0, left.1),
+                "a run read a size that is not one of those that fit: {value}"
+            );
+        }
         let free = match &worth {
             Worth::Fixed => 0.0,
-            Worth::Whole(width, _) => fresh(field, *width),
+            Worth::Whole(width, _) => match fits(true) {
+                Some(count) => code::Whole::among_bits(*width, count),
+                None => fresh(field, *width),
+            },
             Worth::Wholes(each, width, values) => fresh(*each, *width) * values.len() as f64,
             Worth::Bytes => 8.0 * bytes.len() as f64,
         };
@@ -1222,6 +1317,17 @@ impl Coding {
         let values = match &worth {
             Worth::Wholes(_, _, values) => values.len() as u64,
             Worth::Fixed | Worth::Whole(..) | Worth::Bytes => 1,
+        };
+        // What it would cost as one of those that fit, were nothing else
+        // said of it.
+        let width = match kind {
+            Kind::Number(prim) => Some(8 * prim.size() as u32),
+            Kind::Bits { width, .. } => Some(u32::from(width)),
+            _ => None,
+        };
+        let fit_bits = match (width, fits(false)) {
+            (Some(width), Some(count)) => code::Whole::among_bits(width, count),
+            _ => 0.0,
         };
         let wholes = &mut self.wholes;
         let mut whole = |field: usize, width: u32, value: u64| {
@@ -1246,6 +1352,7 @@ impl Coding {
             tally.bits += bits;
             tally.null_bits += null;
             tally.free_bits += free;
+            tally.fit_bits += fit_bits;
         }
         if let Some(told) = &mut self.told {
             told.push(Told {
@@ -1301,6 +1408,8 @@ mod tests {
         };
         let among = vec![None; kinds.len()];
         let kinds = Kinds {
+            fits: vec![None; kinds.len()],
+            holds: vec![Hold::Same; kinds.len()],
             kinds,
             fixed,
             among,
@@ -1344,6 +1453,8 @@ mod tests {
             ],
             fixed: vec![false; 4],
             among: vec![None; 4],
+            fits: vec![None; 4],
+            holds: vec![Hold::Same; 4],
         };
         let paid = |read_bits: u64, paid: u64| Tally {
             read_bits,

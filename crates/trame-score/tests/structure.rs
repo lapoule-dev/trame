@@ -101,9 +101,13 @@ fn the_files_that_a_description_reads_share_one_at_most() {
     // that say no, and those of two that say yes.
     let cond = ["{id: a, type: u1}", "{id: b, type: u1, if: a == 1}"];
     shared(&cond, [255.0 / 256.0, 1.0 / 256.0]);
-    // A size that a number says: no bytes, or one.
+    // A size that a number says: no bytes, or one. The number is the one
+    // that fills the file, and is given.
     let sized = ["{id: n, type: u1}", "{id: body, size: n}"];
-    shared(&sized, [1.0 / 256.0, 1.0 / 256.0]);
+    shared(&sized, [1.0, 1.0]);
+    // Bytes may follow: the number is one of those that fit.
+    let sized = ["{id: n, type: u1}", "{id: body, size: n}", REST];
+    shared(&sized, [1.0, 1.0]);
 }
 
 #[test]
@@ -282,7 +286,8 @@ fn a_field_is_counted_once_in_each_file_where_it_is_found() {
         let found = found.unwrap_or_else(|| panic!("{path}: {:?}", score.fields));
         (found.found, found.files, found.free_bits)
     };
-    assert_eq!(field("t/count"), (3, 3, 24.0));
+    // The count is the one whose items fill the file: it is given.
+    assert_eq!(field("t/count"), (3, 3, 0.0));
     assert_eq!(field("t::item/v"), (5, 2, 40.0));
 }
 

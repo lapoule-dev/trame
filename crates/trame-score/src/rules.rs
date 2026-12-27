@@ -123,6 +123,7 @@ use trame_core::model::{
 use trame_core::prim::Kind as NumberKind;
 
 use crate::Impossible;
+use crate::fit::{self, Fit, Hold};
 
 /// Why a description has no score whatever the files: it says something
 /// that the scorer has no rule for.
@@ -217,18 +218,18 @@ pub(crate) enum Pay {
 
 /// The values that a `valid` allows, beside those of the type.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Allowed {
-    least: Option<i128>,
-    most: Option<i128>,
+pub(crate) struct Allowed {
+    pub(crate) least: Option<i128>,
+    pub(crate) most: Option<i128>,
     /// The values of `any-of`, and those that an enum names.
-    listed: Option<Vec<i128>>,
-    named: Option<Vec<i128>>,
+    pub(crate) listed: Option<Vec<i128>>,
+    pub(crate) named: Option<Vec<i128>>,
 }
 
 impl Allowed {
     /// How many values from `low` to `high`, which are those of a type, are
     /// allowed.
-    fn count(&self, low: i128, high: i128) -> u128 {
+    pub(crate) fn count(&self, low: i128, high: i128) -> u128 {
         let low = self.least.map_or(low, |least| least.max(low));
         let high = self.most.map_or(high, |most| most.min(high));
         if low > high {
@@ -311,6 +312,23 @@ pub(crate) struct Said<'a> {
     /// What is said of the bytes of a field, with the path of the field: in
     /// the order of the types, then of their fields.
     pub(crate) stated: Vec<(String, Stated<'a>)>,
+    /// The whole numbers that size a field after them, by the same path
+    /// ([`crate::fit`]).
+    fits: HashMap<String, Fit>,
+    /// The fields that are read in bytes of their own, by the same path.
+    own: HashSet<String>,
+    /// The fields that are repeated to the end of their stream, by the
+    /// same path, with the bytes that one element takes at least.
+    to_end: HashMap<String, u64>,
+}
+
+/// What the fields of the plan of a description pay, and what each is to
+/// the bytes that are left where it is read.
+pub(crate) struct Ruled {
+    pub pay: Vec<Pay>,
+    /// For a whole number that sizes a field after it, what it sizes.
+    pub fits: Vec<Option<Fit>>,
+    pub holds: Vec<Hold>,
 }
 
 /// Whether everything that a description says has a rule. It reads no file.
@@ -325,7 +343,7 @@ pub fn ruled(library: &Library) -> Result<(), Unscored> {
 }
 
 /// What each field of the plan of a description pays.
-pub(crate) fn rules(library: &Library, lowered: &Lowered) -> Result<Vec<Pay>, Unscored> {
+pub(crate) fn rules(library: &Library, lowered: &Lowered) -> Result<Ruled, Unscored> {
     Said::of(library)?.rules(lowered)
 }
 
@@ -421,6 +439,9 @@ impl<'a> Said<'a> {
             computed: HashSet::new(),
             allowed: HashMap::new(),
             stated: Vec::new(),
+            fits: HashMap::new(),
+            own: HashSet::new(),
+            to_end: HashMap::new(),
         };
         let Some(&first) = tree.roots().first() else {
             return Ok(said);
@@ -486,6 +507,17 @@ impl<'a> Said<'a> {
                     attr,
                 };
                 self.stated.push((path.clone(), stated));
+            }
+            if let Some(fit) = Fit::of(tree, index, place) {
+                self.fits.insert(path.clone(), fit);
+            }
+            let layered = attr.process.is_some() || !attr.layers.is_empty();
+            if attr.extent.is_some() || layered || attr.joined.is_some() {
+                self.own.insert(path.clone());
+            }
+            if attr.repeat == Some(Repeat::ToEnd) {
+                self.to_end
+                    .insert(path.clone(), fit::round(tree, index, attr));
             }
             self.places.insert(path, attr);
         }
@@ -638,12 +670,35 @@ impl<'a> Said<'a> {
     }
 
     /// What each field of a plan pays.
-    pub(crate) fn rules(&self, lowered: &Lowered) -> Result<Vec<Pay>, Unscored> {
+    pub(crate) fn rules(&self, lowered: &Lowered) -> Result<Ruled, Unscored> {
         let paths = lowered.plan.fields.iter();
         let fields = paths.zip(&lowered.fields);
-        fields
-            .map(|(path, field)| self.pay(path, &field.reading))
-            .collect()
+        let mut ruled = Ruled {
+            pay: Vec::new(),
+            fits: Vec::new(),
+            holds: Vec::new(),
+        };
+        for (path, field) in fields {
+            let pay = self.pay(path, &field.reading)?;
+            let plain = plain(path);
+            let whole = matches!(field.reading, Reading::Number(_) | Reading::Bits { .. });
+            let fit = self.fits.get(&plain).filter(|_| whole);
+            let allowed = || self.allowed.get(&plain).cloned();
+            let allowed = allowed().filter(|_| matches!(pay, Pay::Among(_)));
+            ruled
+                .fits
+                .push(fit.map(|fit| fit.clone().allowing(allowed)));
+            ruled.holds.push(match field.reading {
+                Reading::Structure if self.own.contains(&plain) => Hold::Own,
+                Reading::Array => self
+                    .to_end
+                    .get(&plain)
+                    .map_or(Hold::Same, |least| Hold::ToEnd(*least)),
+                _ => Hold::Same,
+            });
+            ruled.pay.push(pay);
+        }
+        Ok(ruled)
     }
 
     /// The fields of a plan that one thing said is about, and what each
