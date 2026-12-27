@@ -36,10 +36,69 @@
 //! Two things are needed, and tests hold both: the bits of a description
 //! are those of a prefix code, and bytes with no structure are a code that
 //! wastes nothing, 8 bits a byte, the lengths of the files being given on
-//! both sides. Nothing is asked of the files: they need not be independent,
-//! nor the places of one file. The bound says that the bytes are not
-//! without structure. It does not say that the description is the right
-//! one (Bloem and de Rooij 2018).
+//! both sides.
+//!
+//! # What the bound does not say
+//!
+//! What is unlikely is that bytes with no structure look so: bytes each of
+//! which is any of 256, whatever the others are, in its file and in the
+//! other files. A large evidence says that the files are not that, and no
+//! more: it does not say that the description is the right one (Bloem and
+//! de Rooij 2018). It is not made smaller by any of these, which each have
+//! to be looked at apart:
+//!
+//! - **Files that are copies of one another.** Two copies of one file of a
+//!   hundred bytes drawn at random give 767 bits to the description that
+//!   says these hundred bytes, and ten copies 7167. The copies are what is
+//!   not chance: the format has nothing in it. The versions of one file and
+//!   files that one program wrote on one day are the same, in part. Count
+//!   one of them.
+//! - **Bytes that are not all as likely.** A thousand letters drawn at
+//!   random give 3230 bits to the description that says that each is from
+//!   `a` to `z`. So do any text, zeros in a row, and small numbers in a
+//!   table: that these bytes are few is true, and it is not a field.
+//! - **One construction chosen among many places.** What is paid for one
+//!   thing that is said is what is said, not where. When `P` places were
+//!   tried, take `log2 P` off its evidence. The evidence of the whole
+//!   description needs nothing off: it pays for its places.
+//! - **Files that were chosen after a look.** The bound is for files that
+//!   were there before any description of them. Files that are taken because
+//!   a description reads them, or left out because it does not, are chosen
+//!   by it: [`Partial`](crate::Partial) pays which ones, and whoever sorts
+//!   them by hand does not.
+//! - **Files kept out that were looked at.** Their evidence takes nothing
+//!   off for the description, since it was chosen without them. When one of
+//!   several descriptions is kept because of what these files said, it was
+//!   not.
+//! - **Two evidences.** One larger than another is no chance that the first
+//!   description is the better one. Two that are far apart say that one
+//!   gives a shorter message than the other, by so many bits.
+//!
+//! # A description that says less and shows more
+//!
+//! A description that reads all the files that another one reads, and more,
+//! says less, and in most cases determines less. It may determine more
+//! where the other one refuses a byte **late**: what is counted at a byte is
+//! what the run goes on with, and a run that needs another byte to see that
+//! this one was wrong goes on with it ([`crate::next`]).
+//!
+//! The smallest case is a number of two bytes that is 255 at most, the first
+//! byte being the high one, in a repetition of as many as are there. The
+//! first byte has to be 0. The check is made when both bytes are there, so
+//! any first byte is counted as one that may come, and the number
+//! determines nothing.
+//! A byte that is 0 or 1 and then any byte says less: it reads all these
+//! files, and as many again. It determines 7 bits.
+//!
+//! The bound holds there as elsewhere. What it needs is that the files that
+//! a description reads share one **at most**, and those of a description
+//! that refuses late share less: some of what it says is not counted, and
+//! nothing is counted that it does not say. Such a description has less
+//! evidence than it could, never more. Outside of alternatives, and of
+//! repetitions of as many as are there, a number is taken whole, and all
+//! that is said of it is counted.
+//!
+//! # The null, and files that disobey
 //!
 //! The null written as a description says nothing and pays to say so: its
 //! evidence is the opposite of its bits. A file that disobeys makes the
