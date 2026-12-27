@@ -1769,6 +1769,7 @@ dependencies = [
  "encoding_rs",
  "fast-float2",
  "faster-hex",
+ "foldhash",
  "itoa",
  "multiversion",
  "postcard",

@@ -587,11 +587,11 @@ pub(crate) enum Member {
 
 /// The members of a type by their names.
 #[derive(Debug)]
-pub(crate) struct Table(HashMap<String, Member>);
+pub(crate) struct Table(HashMap<String, Member, foldhash::fast::RandomState>);
 
 impl Table {
     pub(crate) fn new(ty: &Type, path: &str, unread: &[String]) -> Table {
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         // Of two of one name, the first is named.
         let mut add = |name: &String, member| _ = names.entry(name.clone()).or_insert(member);
         for (index, param) in ty.params.iter().enumerate() {

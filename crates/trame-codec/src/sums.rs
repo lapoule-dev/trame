@@ -169,18 +169,18 @@ pub fn sum(algorithm: Algorithm, bytes: &[u8]) -> Sum {
         Algorithm::Crc16Ccitt => CRC16_CCITT.checksum(bytes).into(),
         Algorithm::Crc16Kermit => CRC16_KERMIT.checksum(bytes).into(),
         Algorithm::Crc16X25 => CRC16_X25.checksum(bytes).into(),
-        Algorithm::Sum => added(words(bytes, u8::from_le_bytes)),
-        Algorithm::SumU2Le => added(words(bytes, u16::from_le_bytes)),
-        Algorithm::SumU2Be => added(words(bytes, u16::from_be_bytes)),
-        Algorithm::SumU4Le => added(words(bytes, u32::from_le_bytes)),
-        Algorithm::SumU4Be => added(words(bytes, u32::from_be_bytes)),
+        Algorithm::Sum => added(bytes, u8::from_le_bytes),
+        Algorithm::SumU2Le => added(bytes, u16::from_le_bytes),
+        Algorithm::SumU2Be => added(bytes, u16::from_be_bytes),
+        Algorithm::SumU4Le => added(bytes, u32::from_le_bytes),
+        Algorithm::SumU4Be => added(bytes, u32::from_be_bytes),
         Algorithm::Xor => xored(words(bytes, u8::from_le_bytes)),
         Algorithm::XorU2Le => xored(words(bytes, u16::from_le_bytes)),
         Algorithm::XorU2Be => xored(words(bytes, u16::from_be_bytes)),
         Algorithm::XorU4Le => xored(words(bytes, u32::from_le_bytes)),
         Algorithm::XorU4Be => xored(words(bytes, u32::from_be_bytes)),
         Algorithm::Internet => {
-            let mut sum = added(words(bytes, u16::from_be_bytes));
+            let mut sum = added(bytes, u16::from_be_bytes);
             while sum > 0xffff {
                 sum = (sum & 0xffff) + (sum >> 16);
             }
@@ -213,8 +213,14 @@ fn words<const N: usize, W: Into<u64>>(
     all.map(move |bytes| word(bytes).into())
 }
 
-fn added(words: impl Iterator<Item = u64>) -> u128 {
-    words.map(u128::from).sum()
+/// So many bytes at a time that the sum of their words is a number of 64 bits,
+/// and that they are whole words, but for the last.
+const AT_ONCE: usize = 1 << 16;
+
+fn added<const N: usize, W: Into<u64>>(bytes: &[u8], word: fn([u8; N]) -> W) -> u128 {
+    let some = bytes.chunks(AT_ONCE);
+    let sums = some.map(|some| words(some, word).sum::<u64>());
+    sums.map(u128::from).sum()
 }
 
 fn xored(words: impl Iterator<Item = u64>) -> u128 {

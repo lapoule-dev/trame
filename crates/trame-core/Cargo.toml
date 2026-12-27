@@ -13,6 +13,9 @@ blake3 = { version = "1.8.9", features = ["pure"] }
 encoding_rs = "0.8.44"
 # Bytes as hexadecimal.
 faster-hex = { version = "2.1.0", default-features = false, features = ["std"] }
+# The hash of maps whose keys are names: with a seed of its own, as that of
+# the standard library, and shorter.
+foldhash = "0.2.0"
 # Integers and floats as text, and floats from text.
 fast-float2 = "0.2.4"
 itoa = "1.0.19"

@@ -12,7 +12,7 @@ use trame_ksy::import::import;
 use trame_testing::descriptions::{description, file};
 use trame_testing::drawn::drawn;
 use trame_testing::looked::{Looked, alike};
-use trame_testing::lowering::library;
+use trame_testing::lowering::{libraries, library};
 use trame_testing::tables::{bytes, table};
 use trame_testing::tag;
 use trame_testing::threads::on_an_ordinary_stack;
@@ -65,6 +65,22 @@ fn asked(rest: &str, input: &[u8]) -> (usize, usize) {
     })
 }
 
+/// The root and the parent of a structure are of its own description, whatever
+/// names the one that reads it has.
+#[test]
+fn what_is_not_so_is_the_same_in_a_structure_of_another_description() {
+    let source = "{meta: {id: t}, seq: [{id: k, type: u1}, {id: h, type: o}, {id: b, size: h.k}]}";
+    let other = "{meta: {id: o}, seq: [{id: k, type: u1}, {id: a, size: _root.k}, {id: c, type: c}], \
+        types: {c: {seq: [{id: d, size: _parent.k + _root.k}]}}}";
+    let library = libraries(&[source, other], &[&[1], &[]]);
+    let parser = Parser::new(&library, Engine::Reference).unwrap();
+    let mut looked = Looked::default();
+    let input = b"\x01\x02abcdefgh";
+    let none = &Functions::default();
+    alike(&parser, &library, none, input, &mut looked);
+    assert!(looked.wrong > 0 && looked.asked == 0, "{looked:?}");
+}
+
 #[test]
 fn the_evaluator_is_asked_of_what_is_not_worked_out_without_it() {
     let lines = "
@@ -85,7 +101,13 @@ fn the_evaluator_is_asked_of_what_is_not_worked_out_without_it() {
         seq: [{id: n, type: b8}, {id: a, size: _io.pos}] => 01 'a' => 0 of 2
         # What is not: where another stream stands, or one after bits, a text, a float.
         seq: [{id: n, type: u1}, {id: a, type: t, size: 2}], types: {t: {seq: [{id: x, size: _parent._io.pos - 1}]}} => 01 'ab' => 1 of 3
+        seq: [{id: n, type: u1}, {id: a, type: t, size: 2}], types: {t: {seq: [{id: x, size: '_parent._io.pos > 0 ? 2 : 1'}]}} => 01 'ab' => 1 of 3
+        seq: [{id: a, type: b4}, {id: b, type: b4, if: _io.pos < 9}] => 12 => 1 of 2
+        seq: [{id: a, type: b4}, {id: b, type: t, if: _io.pos < 9}], types: {t: {seq: [{id: n, type: b4}]}} => 12 => 1 of 3
         seq: [{id: a, type: t, repeat: until, repeat-until: _io.eof}], types: {t: {seq: [{id: n, type: b8}]}} => 01 02 => 1 of 5
+        seq: [{id: a, type: t, repeat: until, repeat-until: _io.pos > 0}], types: {t: {seq: [{id: x, size: i}], instances: {i: {type: u1}}}} => 01 'a' => 1 of 4
+        # A list that is being read.
+        seq: [{id: a, type: t, repeat: expr, repeat-expr: 2}], types: {t: {seq: [{id: x, size: '_parent.a.size < 9 ? 1 : 2'}]}} => 'ab' => 2 of 5
         seq: [{id: a, type: strz, repeat: until, repeat-until: _io.eof}] => 'a' 00 'b' 00 => 1 of 3
         seq: [{id: n, type: str, size: 1}, {id: a, size: n.to_i}, {id: b, size: 1}] => '2' 'ab' 'c' => 1 of 3
         seq: [{id: n, type: f4}, {id: a, size: n.to_i}] => 40000000 'ab' => 1 of 2

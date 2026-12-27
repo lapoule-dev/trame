@@ -85,7 +85,9 @@ impl Stays {
         worked: &Worked,
     ) -> bool {
         match self {
-            Stays::Before(all) => (all.get(&one.leaf)).is_some_and(|old| worked.is_still(old)),
+            Stays::Before(all) => {
+                (all.get(&one.leaf)).is_some_and(|old| values.digested(one, worked).is_still(old))
+            }
             Stays::Known(all) => all.get(&one.leaf).is_some_and(|old| {
                 let wanted = worked.wanted.clone().ok().flatten();
                 let wanted = wanted.map(|worth| put(worth, one, values.text_said(one).as_deref()));
