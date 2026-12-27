@@ -6,6 +6,8 @@
 //! battery write OUT [--battery development|sealed] [--only NAME]
 //! battery run OUT [--battery development|sealed] [--only NAME]
 //!     [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
+//! battery neighbours OUT [--battery development|sealed] [--only NAME]
+//!     [--seen 5,20,200] [--jobs J] [--table]
 //! battery table < DOCUMENT
 //! ```
 //!
@@ -33,6 +35,12 @@
 //! table from a document on its standard input. Neither says anything of
 //! the time or of the machine.
 //!
+//! `neighbours` runs no search: it makes descriptions that are each one
+//! change away from the truth of a format, keeps those that read every file
+//! seen, and tells how often the scorer has the truth above them, by the
+//! kind of the change and by each of its figures. It prints a document and
+//! a table as `run` does, and `table` reads its document too.
+//!
 //! A search that fails, that panics or that the clock stopped, a truth that
 //! refuses a file of its format, or a best candidate that the scorer gives
 //! no score, is told in the document with why, and nothing is counted in
@@ -55,6 +63,8 @@ use std::num::NonZero;
 use std::path::Path;
 use std::process::ExitCode;
 
+use serde::Serialize;
+use trame_bench::battery::neighbours;
 use trame_bench::battery::run::{self, Document};
 use trame_bench::battery::table::{Battery, Entry};
 use trame_bench::battery::written;
@@ -63,6 +73,7 @@ use trame_cli::batch;
 const USAGE: &str = "usage: battery list [--only NAME] [--files N]
        battery write OUT [--battery development|sealed] [--only NAME]
        battery run OUT [--battery development|sealed] [--only NAME] [--seen 1,5,20,200] [--budget N] [--jobs J] [--table]
+       battery neighbours OUT [--battery development|sealed] [--only NAME] [--seen 5,20,200] [--jobs J] [--table]
        battery table < DOCUMENT";
 
 /// Why the sealed battery is not listed.
@@ -70,6 +81,10 @@ const SEALED_LIST: &str = "the sealed battery is not listed: its formats are tol
 
 /// How many files a search sees when nothing says it.
 const SEEN: [usize; 4] = [1, 5, 20, 200];
+
+/// The same for the neighbours of the truths: on one file, there is little
+/// that a truth can be told from.
+const NEAR_SEEN: [usize; 3] = [5, 20, 200];
 
 /// What a command line asks for.
 #[derive(Debug, Default)]
@@ -212,7 +227,15 @@ impl Told {
         }
     }
 
-    fn of(document: &Document, text: String) -> Told {
+    fn run(document: &Document, text: String) -> Told {
+        Told {
+            text,
+            no_price: document.no_price(),
+            unmeasured: document.failures(),
+        }
+    }
+
+    fn near(document: &neighbours::Document, text: String) -> Told {
         Told {
             text,
             no_price: document.no_price(),
@@ -221,9 +244,29 @@ impl Told {
     }
 }
 
-fn json(document: &Document) -> Result<String, String> {
+fn json(document: &impl Serialize) -> Result<String, String> {
     let text = serde_json::to_string_pretty(document).map_err(|error| error.to_string())?;
     Ok(text + "\n")
+}
+
+/// The table of a document, of a run or of neighbours. Whatever a document
+/// of the sealed battery holds, no format of it is told.
+fn table(text: &str) -> serde_json::Result<Told> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    if value.get("kinds").is_some() {
+        let document: neighbours::Document = serde_json::from_value(value)?;
+        let document = match document.sealed_opened {
+            true => document.sealed(),
+            false => document,
+        };
+        return Ok(Told::near(&document, document.table()));
+    }
+    let document: Document = serde_json::from_value(value)?;
+    let document = match document.sealed_opened {
+        true => document.sealed(),
+        false => document,
+    };
+    Ok(Told::run(&document, document.table()))
 }
 
 fn run(args: &[String]) -> Result<Told, String> {
@@ -251,21 +294,26 @@ fn run(args: &[String]) -> Result<Told, String> {
                 true => document.table(),
                 false => json(&document)?,
             };
-            Ok(Told::of(&document, text))
+            Ok(Told::run(&document, text))
+        }
+        ("neighbours", Some(out)) => {
+            let how = neighbours::Asked {
+                seen: asked.seen.unwrap_or_else(|| NEAR_SEEN.to_vec()),
+                jobs: asked.jobs.unwrap_or_else(batch::cores),
+                only: asked.only.clone(),
+            };
+            let document = neighbours::measure(Path::new(out), battery, &how)?;
+            let text = match asked.table {
+                true => document.table(),
+                false => json(&document)?,
+            };
+            Ok(Told::near(&document, text))
         }
         ("table", None) => {
             let mut text = String::new();
             let read = std::io::stdin().read_to_string(&mut text);
             read.map_err(|error| format!("standard input: {error}"))?;
-            let document: Document =
-                serde_json::from_str(&text).map_err(|error| format!("not a document: {error}"))?;
-            // Whatever a document of the sealed battery holds, no format
-            // of it is told.
-            let document = match document.sealed_opened {
-                true => document.sealed(),
-                false => document,
-            };
-            Ok(Told::of(&document, document.table()))
+            table(&text).map_err(|error| format!("not a document: {error}"))
         }
         _ => Err(USAGE.to_string()),
     }

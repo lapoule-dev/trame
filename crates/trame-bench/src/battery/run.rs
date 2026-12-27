@@ -199,7 +199,7 @@ pub struct Unpriced {
 }
 
 /// What is said of a format of the sealed battery whose truth has no price.
-const NO_PRICE: &str = "the truth has no score";
+pub(super) const NO_PRICE: &str = "the truth has no score";
 
 /// The formats whose truth has no score in some run, each once, with the
 /// reason that the first of these runs has. A run holds a truth that reads
@@ -240,7 +240,7 @@ fn failed(why: String) -> String {
 pub const PANICKED: &str = "the search or its measure panicked";
 
 /// The words of a panic.
-fn words(panic: &(dyn Any + Send)) -> String {
+pub(super) fn words(panic: &(dyn Any + Send)) -> String {
     let words = panic
         .downcast_ref::<&str>()
         .map(|words| (*words).to_string());
@@ -447,14 +447,14 @@ pub fn against(truth: &Parser, candidate: &Parser, held: &[&[u8]]) -> Against {
 }
 
 /// The files of a format that was written.
-struct Sets {
-    truth: Library,
-    seen: Set,
-    held: Set,
+pub(super) struct Sets {
+    pub truth: Library,
+    pub seen: Set,
+    pub held: Set,
     wrong: Set,
 }
 
-fn files_of(out: &Path, battery: Battery, format: &str) -> Result<Sets, String> {
+pub(super) fn files_of(out: &Path, battery: Battery, format: &str) -> Result<Sets, String> {
     let (here, store) = (root(out, battery).join(format), store_of(out, battery));
     let truth = here.join("truth.bin");
     let bytes = fs::read(&truth).map_err(|error| format!("{}: {error}", truth.display()))?;

@@ -7,5 +7,7 @@ mod formats;
 mod labels;
 mod leaves;
 mod measure;
+mod near;
+mod neighbours;
 mod sealed;
 mod wrong;

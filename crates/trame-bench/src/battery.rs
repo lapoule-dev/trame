@@ -15,7 +15,9 @@
 //! - [`written`]: a battery written to a directory;
 //! - [`measure`]: what is measured of a description against the truth;
 //! - [`figures`]: the figures that the scorer gives of a description;
-//! - [`run`]: the search run on a battery that was written, and measured.
+//! - [`run`]: the search run on a battery that was written, and measured;
+//! - [`near`]: descriptions that are one change away from a truth;
+//! - [`neighbours`]: the truths of a battery against these.
 //!
 //! No format of the battery is an existing one. The two syntaxes of text
 //! that the model knows as descriptions are the truth of the formats of
@@ -26,6 +28,8 @@ pub mod figures;
 pub mod format;
 pub mod labels;
 pub mod measure;
+pub mod near;
+pub mod neighbours;
 pub mod none;
 pub mod piece;
 pub mod rng;
