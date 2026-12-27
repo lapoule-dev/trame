@@ -488,6 +488,25 @@ fn the_size_of_a_number_under_a_layer_is_what_it_is_encoded_to() {
 }
 
 #[test]
+fn a_field_that_a_process_decoded_from_no_byte_is_written() {
+    for (process, stands) in [
+        ("xor(0x20)", b"\x03abc"),
+        // By what follows from it.
+        ("xor(n)", b"\x03BA@"),
+        ("rol(1)", b"\x03\xa0\x21\xa1"),
+    ] {
+        let library = library(&format!(
+            "{{meta: {{id: t}}, seq: [{{id: n, type: u1}}, \
+             {{id: a, size: n, process: {process}}}]}}"
+        ));
+        for (engine, parser) in engines(&library) {
+            let written = set(&parser, b"\0", "a", "414243");
+            assert_eq!(written.bytes, stands, "{engine}: {process}");
+        }
+    }
+}
+
+#[test]
 fn the_command_tells_a_layer_that_is_not_encoded_as_it_was() {
     let source = "{meta: {id: t, endian: le}, seq: [{id: n, type: u4}, \
          {id: a, size: n, type: p, -layers: [zlib]}, {id: z, type: u1}], \

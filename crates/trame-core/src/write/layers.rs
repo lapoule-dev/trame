@@ -337,11 +337,7 @@ pub(super) fn streams(parsed: &Parsed, last: usize, attr: &Attr) -> Option<Vec<u
         all.push(from.checked_sub(1)?);
     }
     all.reverse();
-    let is_decoded = |place: &usize| {
-        let one = &parsed.streams[*place];
-        // A layer may hold nothing: a `process` alone undoes nothing then.
-        !one.is_made() && (attr.is_layered() || !one.read.is_empty())
-    };
+    let is_decoded = |place: &usize| !parsed.streams[*place].is_made();
     (decoders != 0 && all.iter().all(is_decoded)).then_some(all)
 }
 
