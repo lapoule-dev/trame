@@ -574,6 +574,48 @@ fn a_text_that_allows_more_never_determines_more() {
     );
 }
 
+/// The smallest case where saying less determines more: a number whose high
+/// byte is wrong is refused once its low byte is there, so that any high
+/// byte is counted as one that may come. What is said is not all counted,
+/// and nothing is counted that is not said.
+#[test]
+fn a_number_that_is_refused_late_determines_less_than_it_says() {
+    let small = Attr {
+        valid: Some(Valid {
+            max: Some(Expr::Int(255)),
+            ..Valid::default()
+        }),
+        ..named("n", number("u2be"))
+    };
+    let one = |name: &str, set: ByteSet| {
+        let (min, max) = (1, Some(1));
+        named(name, text(Text::Run { set, min, max }))
+    };
+    let any = ByteSet::EMPTY.inverted();
+    let all = named("all", many(1, Attr::new(user("small"))));
+    let late = types(vec![all], vec![ty("small", vec![small])]);
+    let less = alone(vec![one("high", ByteSet::span(0, 1)), one("low", any)]);
+    let files: Vec<Vec<u8>> = (0..=u16::MAX).map(|n| n.to_be_bytes().to_vec()).collect();
+    let files: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+    let free = |library: &Library| {
+        let parser = Parser::new(library, Engine::Reference).expect("a parser");
+        free_bits_parser(&parser, &files).expect("a rule for everything")
+    };
+    let (late, less) = (free(&late), free(&less));
+    for (at, (late, less)) in late.iter().zip(&less).enumerate() {
+        // Every file that the first reads, the second does.
+        assert_eq!(*late, (at < 256).then_some(16.0), "{at}");
+        assert_eq!(*less, (at < 512).then_some(9.0), "{at}");
+    }
+    let share = |free: &[Option<f64>]| {
+        free.iter()
+            .flatten()
+            .map(|free| (-free).exp2())
+            .sum::<f64>()
+    };
+    assert_eq!((share(&late), share(&less)), (1.0 / 256.0, 1.0));
+}
+
 /// Files that a description reads are counted one by one: no file lowers
 /// what is determined, and none changes what another shows.
 #[test]

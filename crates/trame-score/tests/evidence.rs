@@ -545,6 +545,26 @@ fn random(files: usize, bytes: usize) -> Vec<Vec<u8>> {
     (0..files).map(&mut file).collect()
 }
 
+/// What the bound does not say, by the figures that the documentation
+/// gives: files that are copies, and bytes that are not all as likely, have
+/// a large evidence and no field.
+#[test]
+fn copies_and_letters_have_evidence_that_shows_no_field() {
+    let evidence = |field: &str, files: &[Vec<u8>]| {
+        let score = scored(&described(&[field]), files);
+        score.structure.evidence_bits
+    };
+    let file = random(1, 100).remove(0);
+    let bytes: Vec<String> = file.iter().map(u8::to_string).collect();
+    let copied = format!("{{id: all, contents: [{}]}}", bytes.join(", "));
+    let copies = |count: usize| evidence(&copied, &vec![file.clone(); count]).round();
+    assert_eq!([copies(1), copies(2), copies(10)], [-33.0, 767.0, 7167.0]);
+    let letters = random(1, 1000).remove(0);
+    let letters = letters.iter().map(|byte| b'a' + byte % 26).collect();
+    let said = "{id: all, type: u1, repeat: eos, valid: {min: 97, max: 122}}";
+    assert_eq!(evidence(said, &[letters]).round(), 3230.0);
+}
+
 /// A description of a few files among many: it reads those that begin with
 /// what it says, which is no evidence when any of them may.
 #[test]
