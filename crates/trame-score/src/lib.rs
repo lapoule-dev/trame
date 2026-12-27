@@ -262,9 +262,13 @@ pub struct Structure {
     /// with no structure ([`evidence`]): the chance of `k` bits or more on
     /// such bytes is `2^-k` at most. For the files seen, `determined_bits`
     /// less the bits of the description, which was chosen with them in
-    /// sight. For the files kept out, `determined_bits` less one bit a
-    /// file, which says whether the description reads it.
+    /// sight; and less `which_bits`, for the files kept out too.
     pub evidence_bits: f64,
+    /// The bits that say which of the files the description reads
+    /// ([`code::which_bits`]), where it may read some only: the files kept
+    /// out, and those of a score over the files that are read ([`Partial`]).
+    /// Nothing where a description that does not read them all has no score.
+    pub which_bits: f64,
 }
 
 /// What some bytes took.
@@ -586,7 +590,7 @@ fn no_parser(library: &Library, why: Impossible) -> Partial {
         holds: Vec::new(),
     };
     Partial {
-        score: Counts::new(0).score(&[], library, &nothing, Held::default(), &[]),
+        score: Counts::new(0).score(0.0, &[], library, &nothing, Held::default(), &[]),
         not_read: vec![why],
     }
 }
@@ -773,12 +777,17 @@ fn scored(
         bytes: held.bytes,
         bits: held.bits,
         null_bits: held.null_bits,
-        // A bit a file says whether the description reads it.
-        structure: held.structure(files.held.len() as f64),
+        structure: held.structure(0.0, code::which_bits(held.files, files.held.len())),
     };
     let paths = &lowered.plan.fields;
+    // Files that may be left out are left out by what they are: which ones
+    // is said.
+    let which_bits = match all {
+        true => 0.0,
+        false => code::which_bits(seen.files, files.seen.len()),
+    };
     Partial {
-        score: seen.score(paths, library, &coding.kinds, held, &places),
+        score: seen.score(which_bits, paths, library, &coding.kinds, held, &places),
         not_read,
     }
 }
@@ -976,20 +985,25 @@ impl Counts {
     }
 
     /// What the description determines of the files counted, and their
-    /// evidence, which is that less so many bits.
-    fn structure(&self, less: f64) -> Structure {
+    /// evidence, which is that less the bits of the description, where it
+    /// was chosen with them in sight, and those that say which of the files
+    /// it reads.
+    fn structure(&self, described: f64, which_bits: f64) -> Structure {
         let determined_bits = 8.0 * self.bytes as f64 - self.free_bits;
         Structure {
             free_bits: self.free_bits,
             determined_bits,
-            evidence_bits: determined_bits - less,
+            evidence_bits: determined_bits - described - which_bits,
+            which_bits,
         }
     }
 
     /// The score that these counts are, of a description whose plan has
-    /// these fields and that says something at these places.
+    /// these fields and that says something at these places. So many bits
+    /// say which of the files it reads.
     fn score(
         self,
+        which_bits: f64,
         paths: &[String],
         library: &Library,
         kinds: &Kinds,
@@ -1010,7 +1024,7 @@ impl Counts {
         let description_bits = description_bits(library);
         // The description was chosen with the files in sight: its bits
         // are taken from what it determines of them.
-        let structure = self.structure(description_bits);
+        let structure = self.structure(description_bits, which_bits);
         // The bits of a field under the code of what the description
         // allows, as it pays or as it would pay.
         let free = |field: usize, pay: Option<Pay>| match (self.fields.get(field), pay) {
@@ -1018,7 +1032,7 @@ impl Counts {
             (Some(tally), None) => tally.free_bits,
             (Some(tally), Some(pay)) => kinds.free_as(field, &pay, tally),
         };
-        let constructions = evidence::constructions(places, &self.places, free);
+        let constructions = evidence::constructions(places, &self.places, which_bits, free);
         Score {
             files: self.files,
             bytes: self.bytes,

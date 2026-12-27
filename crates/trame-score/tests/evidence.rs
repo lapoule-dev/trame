@@ -6,6 +6,7 @@ use trame_core::model::Library;
 use trame_score::evidence::without;
 use trame_score::{
     Construction, Files, NoScore, Score, description_bits, null, score, score_parser,
+    score_where_read,
 };
 use trame_testing::drawn::{Choices, drawn};
 use trame_testing::lowering::library;
@@ -371,7 +372,7 @@ fn one_file_shows_what_is_said_in_fewer_bits_than_it_determines() {
 }
 
 #[test]
-fn the_files_kept_out_pay_a_bit_each_and_no_description() {
+fn the_files_kept_out_pay_which_are_read_and_no_description() {
     let constant = described(&["{id: magic, contents: ABCD}", REST]);
     let seen = starting(b"ABCD", 3);
     // Two that the description reads, and one that it does not.
@@ -383,7 +384,9 @@ fn the_files_kept_out_pay_a_bit_each_and_no_description() {
     let score = score(&constant, &files).unwrap();
     assert_eq!((score.held.files, score.held.possible), (3, 2));
     assert_eq!(score.held.structure.determined_bits, 64.0);
-    assert_eq!(score.held.structure.evidence_bits, 64.0 - 3.0);
+    // Two of three: how many of four numbers, and which of three sets.
+    close(score.held.structure.which_bits, 12f64.log2());
+    close(score.held.structure.evidence_bits, 64.0 - 12f64.log2());
     // The constructions are those of the files seen.
     assert_eq!(said(&score, "t/magic", "contents").views, 3);
 }
@@ -402,16 +405,83 @@ fn every_engine_gives_the_same_evidence() {
     for engine in Engine::ALL {
         let parser = Parser::new(&library, engine).expect("a parser");
         let partial = score_parser(&parser, &files).expect("a rule for everything");
-        assert_eq!(
-            partial.score.constructions, expected.constructions,
-            "{engine:?}"
+        // Every file is read, which is said where one may be left out.
+        let which = f64::from(files.seen.len() as u32 + 1).log2();
+        let mut found = partial.score.structure;
+        close(found.which_bits, which);
+        close(
+            found.evidence_bits,
+            expected.structure.evidence_bits - which,
         );
-        assert_eq!(partial.score.structure, expected.structure, "{engine:?}");
+        (found.which_bits, found.evidence_bits) = (0.0, expected.structure.evidence_bits);
+        assert_eq!(found, expected.structure, "{engine:?}");
+        let mut found = partial.score.constructions;
+        assert_eq!(found.len(), expected.constructions.len());
+        for (one, expected) in found.iter_mut().zip(&expected.constructions) {
+            close(one.evidence_bits, expected.evidence_bits - which);
+            one.evidence_bits = expected.evidence_bits;
+        }
+        assert_eq!(found, expected.constructions, "{engine:?}");
         assert_eq!(
             partial.score.held.structure, expected.held.structure,
             "{engine:?}"
         );
     }
+}
+
+/// Files of so many bytes, all as likely.
+fn random(files: usize, bytes: usize) -> Vec<Vec<u8>> {
+    let mut state = 1u64;
+    let mut byte = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut word = state;
+        word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (word ^ (word >> 31)) as u8
+    };
+    let mut file = |_| (0..bytes).map(|_| byte()).collect();
+    (0..files).map(&mut file).collect()
+}
+
+/// A description of a few files among many: it reads those that begin with
+/// what it says, which is no evidence when any of them may.
+#[test]
+fn files_that_are_left_out_are_paid_for() {
+    let library = described(&["{id: magic, contents: [0]}", REST]);
+    let drawn = random(5000, 64);
+    let of = |files: &[Vec<u8>]| {
+        let files = Files {
+            seen: &slices(files),
+            held: &slices(files),
+        };
+        score_where_read(&library, &files)
+            .expect("a rule for everything")
+            .score
+    };
+    let score = of(&drawn);
+    let read = drawn.iter().filter(|file| file[0] == 0).count();
+    assert_eq!((score.files, score.held.possible), (read, read));
+    let structure = score.structure;
+    assert_eq!(structure.determined_bits, 8.0 * read as f64);
+    // Without what says which files they are, there would be some.
+    assert!(
+        structure.determined_bits > score.description_bits,
+        "{structure:?}"
+    );
+    assert!(structure.evidence_bits < 0.0, "{structure:?}");
+    assert!(score.held.structure.evidence_bits < 0.0);
+    let magic = said(&score, "t/magic", "contents");
+    assert!(magic.determined_bits > magic.stated_bits);
+    assert!(magic.evidence_bits < 0.0, "{magic:?}");
+    // Where one file in three does begin so, there is evidence still.
+    let mut some = drawn;
+    some.iter_mut().step_by(3).for_each(|file| file[0] = 0);
+    assert!(of(&some).structure.evidence_bits > 5000.0);
+    // No file read: the bits of the description, and of none in 5000.
+    let none = random(5000, 0);
+    let score = of(&none);
+    let evidence = score.structure.evidence_bits;
+    close(evidence, -score.description_bits - 5001f64.log2());
 }
 
 /// A field that is drawn, with the bytes of a value that it allows.

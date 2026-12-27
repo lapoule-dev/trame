@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use trame_score::Score;
+use trame_score::code::which_bits;
 
 /// One figure, of which more is better.
 pub struct Figure {
@@ -24,7 +25,8 @@ pub struct Figure {
     /// truth is set against others by.
     pub ranks: bool,
     /// The figure from a score, and from how many files kept out are not
-    /// in the score because the description refuses them. None on no file.
+    /// in the score because the description does not accept them. None on
+    /// no file.
     of: fn(&Score, usize) -> Option<f64>,
 }
 
@@ -60,12 +62,14 @@ pub const FIGURES: [Figure; 6] = [
     },
     Figure {
         name: "evidence, held",
-        says: "what the description determines of the files kept out, less a bit for each, whether it reads it or not",
+        says: "what the description determines of the files kept out, less the bits that say which of them it reads",
         ranks: true,
-        // The scorer took a bit for each of those that it was given.
+        // Which of all of them, and not only of those that the scorer was
+        // given.
         of: |score, refused| {
-            let bits = score.held.structure.evidence_bits - refused as f64;
-            held(score, refused, bits)
+            let (some, all) = (score.held.possible, score.held.files + refused);
+            let which = which_bits(some, all);
+            held(score, refused, score.held.structure.determined_bits - which)
         },
     },
     Figure {

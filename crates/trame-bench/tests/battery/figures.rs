@@ -81,7 +81,7 @@ fn the_figures_are_those_of_the_scorer_over_all_the_files() {
         ),
         ("bits, held", held.null_bits - held.bits),
         ("evidence, seen", score.structure.evidence_bits),
-        // A bit for each file kept out, read or not.
+        // Which of all the files kept out it reads, four of six.
         ("evidence, held", held.structure.evidence_bits),
         ("determined, seen", score.structure.determined_bits / 8.0),
         ("determined, held", held.structure.determined_bits / 6.0),
@@ -89,7 +89,8 @@ fn the_figures_are_those_of_the_scorer_over_all_the_files() {
     assert_eq!(truth.figures, expected);
     assert_eq!(expected.0.len(), FIGURES.len());
     let determined = held.structure.determined_bits;
-    assert_eq!(held.structure.evidence_bits, determined - 6.0);
+    let which = 7f64.log2() + 15f64.log2();
+    assert!((held.structure.evidence_bits - (determined - which)).abs() < 1e-9);
     // With no file kept out, nothing is said of them.
     let alone = run::measured(&format.truth, format.reader(), seen, &[], &[]);
     let names: Vec<&String> = alone.figures.0.keys().collect();
