@@ -16,6 +16,12 @@
 //! not shown to be a length: bytes that are always the same would walk as
 //! well, and a file where they differ would be refused.
 //!
+//! And a repetition needs something that comes again: when no view has two
+//! records, nothing is shown of one, however much the length determines. A
+//! number that says how many bytes follow it is told by the moves that say
+//! that alone. Such a chain is withheld, as any claim that the files do not
+//! show.
+//!
 //! Bytes that have no such structure walk too, now and then: a walk is read
 //! from them as from any others, and it ends somewhere. What tells a chain
 //! from those is what it determines (`determines`). At each record the
@@ -209,6 +215,13 @@ fn varies(walks: &Walks, chain: &Chain) -> bool {
     let mut lengths = read.map(|record| record.length);
     let first = lengths.next();
     lengths.any(|length| Some(length) != first)
+}
+
+/// Whether one view at least has two records that the chain reads: one after
+/// another is what a repetition is.
+fn repeats(walks: &Walks, chain: &Chain) -> bool {
+    let mut views = walks.records.iter();
+    views.any(|records| read(records, chain).len() > 1)
 }
 
 /// What the bytes of the leaf would take as this chain: what comes before
@@ -431,7 +444,10 @@ fn chains(seen: &Seen, from: usize, reached: &mut Reached) -> Vec<Draft> {
                 }
                 let known = places.take().filter(|(of, _)| *of == length);
                 let known = known.unwrap_or_else(|| (length, Places::of(views, length)));
-                let surprise = surprise(seen, &chain, &walks, &known.1);
+                let surprise = match repeats(&walks, &chain) {
+                    true => surprise(seen, &chain, &walks, &known.1),
+                    false => 0.0,
+                };
                 places = Some(known);
                 let determines = determines(seen, &chain, &walks);
                 drafts.push(Draft {

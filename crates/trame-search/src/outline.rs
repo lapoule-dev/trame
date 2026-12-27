@@ -5,9 +5,8 @@
 //! reads it, with what its value has to be: `always 4`, `one of 1, 6, 17`,
 //! `within 20 to 1500`. The outline of a candidate that is kept says more:
 //! after a field that it makes a claim of, how many files and views show
-//! it ([`Claim`]); after a leaf of plain bytes, what its views all show in
-//! the files seen, which the description does not claim
-//! ([`crate::Always`]); and of a constant at an end of the file that it is
+//! it ([`Claim`]); after a leaf, what its views all show in the files seen,
+//! which the description does not claim ([`crate::Always`]); and of a constant at an end of the file that it is
 //! a signature, when the candidate claims it as one ([`Signed`]).
 
 use std::fmt::Write;
@@ -38,8 +37,8 @@ pub fn outline(library: &Library) -> String {
 }
 
 /// The same, with what a candidate says beside its description: how many
-/// files and views show each claim, and what the views of its leaves of
-/// plain bytes all show, each at the end of the line of its field, and
+/// files and views show each claim, and what the views of its leaves all
+/// show, each at the end of the line of its field, and
 /// `signature` in the place of `constant` for the constant that is read
 /// first or last, when the candidate claims it as one.
 pub fn outline_with(
@@ -325,8 +324,9 @@ fn fields(ty: &Type, indent: usize, told: &Told, lines: &mut String) {
             | What::TypeParam(_)
             | What::Opaque
             | What::Text(_)) => {
-                let (leaf, reach) = (leaf(what), reach(attr));
-                let _ = writeln!(lines, "{pad}{name}: {leaf}{reach}{}{support}", given(attr));
+                let (leaf, reach, given) = (leaf(what), reach(attr), given(attr));
+                let of = told.of(attr);
+                let _ = writeln!(lines, "{pad}{name}: {leaf}{reach}{given}{support}{of}");
             }
         }
     }
@@ -473,6 +473,7 @@ mod tests {
             bytes: bytes.map(str::to_string),
             starts_with: starts.map(str::to_string),
             ends_with: None,
+            worth: None,
         };
         let told = [
             always("null/f0", Some("01 02 03"), None),

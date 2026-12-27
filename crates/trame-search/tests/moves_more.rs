@@ -14,7 +14,7 @@ use trame_core::prim::Prim;
 use trame_score::{Files, score};
 use trame_search::moves::{Kind, Proposal};
 use trame_search::views::{Is, Leaf, fields, leaves};
-use trame_search::{Limits, outline, search, start};
+use trame_search::{Limits, Signed, outline, outline_with, search, start};
 
 /// The move of these words on a description, when it is proposed.
 fn the_move_on(library: &Library, files: &[Vec<u8>], words: &str) -> Option<Proposal> {
@@ -1206,6 +1206,15 @@ fn the_first_bytes_of_a_leaf_are_left_out_of_its_cases_when_that_costs_less() {
                  f0 being a number, u1";
     let switch = the_moves(&seen, &[FIRST_ONE, words]);
     assert_eq!(switch.claims(), Some(Kind::Switch));
+    // The claim is told of the leaf that the byte reads, and not of the two
+    // that are left out before it.
+    let claim = switch.claim.as_ref().expect("a claim");
+    assert_eq!(claim.field, "null/f2");
+    let claims = std::slice::from_ref(claim);
+    let said = outline_with(&switch.library, claims, &[], Signed::default());
+    let left_out =
+        "f1: bytes [2], when there is room\nf2: by f0 [to the end] (90 files, 90 views)\n";
+    assert!(said.contains(left_out), "{said}");
     let lines = [
         "f0: u1, when there is room",
         "f1: bytes [2], when there is room",

@@ -850,6 +850,9 @@ fn of_leaf(
         let signed = draft.signs();
         let before_it = library;
         let put = matches!(draft.change, Change::Parts(_));
+        // The bytes that are left out of a leaf read by a field are a field
+        // of their own before it: the claim is of the one after them.
+        let left_out = matches!(draft.change, Change::Switch { skip, .. } if skip > 0);
         let library = match draft.change {
             Change::Parts(parts) => shape::put(library, place, parts),
             Change::Case(value) => shape::with_case(library, place, value),
@@ -885,7 +888,10 @@ fn of_leaf(
         let claim = |says: Says| {
             let place = match put {
                 true => shape::put_at(before_it, &library, place, draft.at),
-                false => Some(place.clone()),
+                false => Some(Place {
+                    attr: place.attr + usize::from(left_out),
+                    ..place.clone()
+                }),
             };
             let (kind, shown) = match signed.start || signed.end {
                 true => (Kind::Signature, Shown::Rule),

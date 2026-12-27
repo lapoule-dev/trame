@@ -4,7 +4,8 @@
 //! A leaf of plain bytes whose views all start with the same bytes, or all
 //! end with the same bytes, or are all the same bytes, says so in the
 //! outline of a candidate that is kept, when it has two views at least:
-//! with one view nothing is always. It is an observation on the files
+//! with one view nothing is always. So does a number, or bits, that is
+//! worth the same in every view, and of which nothing more is said. It is an observation on the files
 //! seen. The description says nothing of it: it refuses no file, costs
 //! nothing and gains nothing. A run is told as far as a constant is
 //! written, [`MAX_CONSTANT`] bytes.
@@ -12,10 +13,10 @@
 use serde::Serialize;
 
 use crate::moves::{MAX_CONSTANT, Reached, ends, hex, shared, starts};
-use crate::views::Leaf;
+use crate::views::{Is, Leaf};
 
-/// What the views of a leaf of plain bytes all show, in the files seen.
-/// The bytes are in hexadecimal.
+/// What the views of a leaf all show, in the files seen: plain bytes, or a
+/// number or bits. The bytes are in hexadecimal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Always {
     /// The field of the leaf: `first::nested/name`.
@@ -31,6 +32,9 @@ pub struct Always {
     pub starts_with: Option<String>,
     /// The bytes that every view ends with, when they are not all the same.
     pub ends_with: Option<String>,
+    /// What every view is worth, when the leaf is a number or bits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worth: Option<u64>,
 }
 
 impl Always {
@@ -46,7 +50,12 @@ impl Always {
             let bytes = bytes.as_ref()?;
             Some(format!(", {what} {bytes}"))
         });
-        said.collect()
+        // A number that has to be worth something is told in the same words
+        // but the last.
+        let worth = self.worth.map_or_else(String::new, |worth| {
+            format!(", always {worth} in the files seen")
+        });
+        said.collect::<String>() + &worth
     }
 }
 
@@ -59,6 +68,20 @@ pub(crate) fn always(leaves: &[Leaf], reached: &mut Reached) -> Vec<Always> {
         let [first, _, ..] = &leaf.views[..] else {
             return None;
         };
+        if leaf.context.is != Is::Bytes {
+            let values = leaf.values()?;
+            let worth = values.first().copied();
+            let same = values.iter().all(|value| Some(*value) == worth);
+            return same.then(|| Always {
+                path: leaf.path.clone(),
+                views: leaf.views.len(),
+                files: leaf.files(),
+                bytes: None,
+                starts_with: None,
+                ends_with: None,
+                worth,
+            });
+        }
         let first = first.bytes;
         let (start, end) = (shared(leaf, starts, reached), shared(leaf, ends, reached));
         let same = leaf.views.iter().all(|view| view.bytes == first);
@@ -71,6 +94,7 @@ pub(crate) fn always(leaves: &[Leaf], reached: &mut Reached) -> Vec<Always> {
             bytes: told(first).filter(|_| whole),
             starts_with: told(&first[..start]).filter(|_| !whole),
             ends_with: told(&first[first.len() - end..]).filter(|_| !whole),
+            worth: None,
         };
         let says =
             always.bytes.is_some() || always.starts_with.is_some() || always.ends_with.is_some();
@@ -127,6 +151,7 @@ mod tests {
             bytes: None,
             starts_with: Some("ff d8".into()),
             ends_with: Some("d9".into()),
+            worth: None,
         };
         assert_eq!(both, expected);
         assert_eq!(
@@ -163,6 +188,33 @@ mod tests {
         let shorter = told(&[b"\xff\xd8", b"\xff", b"\xff\xd8"]).unwrap();
         assert_eq!(shorter.bytes, None);
         assert_eq!(shorter.words(), ", always starts with ff");
+    }
+
+    #[test]
+    fn a_number_and_bits_that_are_worth_the_same_are_told() {
+        // Fourteen bits of two bytes, and the two that are left.
+        let files: [&[u8]; 3] = [&[7, 0], &[7, 1], &[7, 3]];
+        let bits = |path: &str, taken: u8, width: u8| {
+            let mut bits = leaf(path, &files);
+            bits.context.is = Is::Bits { taken, width };
+            bits
+        };
+        let leaves = [bits("null/f0", 0, 14), bits("null/f1", 14, 2)];
+        let told = always(&leaves, &mut Reached::default());
+        let expected = Always {
+            path: "null/f0".into(),
+            views: 3,
+            files: 3,
+            bytes: None,
+            starts_with: None,
+            ends_with: None,
+            worth: Some(448),
+        };
+        assert_eq!(told, [expected]);
+        assert_eq!(told[0].words(), ", always 448 in the files seen");
+        // With one view nothing is always.
+        let one = [leaf("null/f0", &files[..1])];
+        assert_eq!(always(&one, &mut Reached::default()), []);
     }
 
     #[test]
