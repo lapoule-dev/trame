@@ -2,6 +2,7 @@
 //! measured on them.
 
 mod command;
+mod figures;
 mod formats;
 mod labels;
 mod leaves;

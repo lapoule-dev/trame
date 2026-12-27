@@ -6,6 +6,7 @@ use std::num::NonZero;
 use std::process::{Command, Stdio};
 
 use trame_bench::battery::families::Family;
+use trame_bench::battery::figures::{Figures, Stands};
 use trame_bench::battery::format::{Format, Made, parser, read};
 use trame_bench::battery::labels::{Inside, Part};
 use trame_bench::battery::measure::{
@@ -27,6 +28,7 @@ use trame_score::set::Set;
 use trame_testing::tag;
 
 use crate::command::{Scratch, battery};
+use crate::figures::figures;
 
 /// Fields that follow one another from the first byte, by where each ends.
 fn fields(ends: &[usize]) -> Vec<Part> {
@@ -349,6 +351,11 @@ fn measured(held_read: usize, saved: f64) -> Measured {
         description_bits: Some(1000.0 * saved),
         // A file that is not read saves nothing.
         saved_held: Some(if held_read > 0 { saved / 2.0 } else { 0.0 }),
+        figures: figures(&[
+            ("bits, held", 500.0 * saved),
+            ("evidence, seen", 100.0 - 100.0 * saved),
+            ("determined, seen", 10.0 * saved),
+        ]),
         wrong_refused: 10,
         no_score: None,
     }
@@ -597,7 +604,8 @@ fn a_document_is_read_again_and_its_table_has_a_line_for_each_run() {
     let of_format = lines
         .iter()
         .filter(|line| line.starts_with("| b_") || line.starts_with("| a_"));
-    assert_eq!(of_format.count(), 6);
+    // One of its measures, and one of the figures of the scorer.
+    assert_eq!(of_format.count(), 6 + 6);
     let bits = ["Saved, seen", "Saved, held"];
     let truth = ["Truth saved, seen", "Truth saved, held", "Truth refuses"];
     let edges = ["Recall", "F1", "Fields exact"];
@@ -725,6 +733,7 @@ pub fn unmeasured() -> Document {
         saved_seen: None,
         saved_held: None,
         description_bits: None,
+        figures: Figures::default(),
         no_score: Some("no rule: a thing | of b_1_1/field".into()),
         ..run.truth.clone()
     };
@@ -733,6 +742,7 @@ pub fn unmeasured() -> Document {
         saved_seen: None,
         saved_held: None,
         description_bits: None,
+        figures: Figures::default(),
         no_score: Some("no rule: another".into()),
         ..run.candidate.clone()
     };
@@ -759,6 +769,88 @@ pub fn unmeasured() -> Document {
     document.means = means(&document.formats);
     document.unpriced = unpriced(&document.formats);
     document
+}
+
+/// The truth is set against the best candidate by each figure of the
+/// scorer, over the formats where both have it.
+#[test]
+fn how_many_formats_have_the_truth_above_is_told_by_each_figure() {
+    let document = document();
+    let mean = |document: &Document, family: &str, seen: usize| {
+        let is = |mean: &&trame_bench::battery::run::Mean| {
+            (&mean.family[..], mean.seen) == (family, seen)
+        };
+        document.means.iter().find(is).unwrap().clone()
+    };
+    // The truth saves 0.5 in each. With one file seen the candidates of b
+    // save 0.2 and 0.4, and with five 0.4 and nothing.
+    let of_b = mean(&document, "b", 1);
+    let stands = |ahead, same, behind, behind_by| Stands {
+        ahead,
+        same,
+        behind,
+        behind_by,
+    };
+    assert_eq!(of_b.truth_stands["bits, held"], stands(2, 0, 0, None));
+    // By this one it is behind, by 30 bits and by 10.
+    let behind = of_b.truth_stands["evidence, seen"];
+    assert_eq!((behind.ahead, behind.behind), (0, 2));
+    assert!(close(behind.behind_by.unwrap(), 20.0));
+    // What does not rank is not there, and a figure that none has is of
+    // nothing.
+    assert!(!of_b.truth_stands.contains_key("determined, seen"));
+    assert_eq!(of_b.truth_stands["evidence, held"].others(), 0);
+    let (found, truth) = (
+        &of_b.figures["determined, seen"],
+        &of_b.truth_figures["determined, seen"],
+    );
+    assert_eq!((found.mean, truth.mean), (Some(3.0), Some(5.0)));
+    let all = mean(&document, "all", 5).truth_stands["bits, held"];
+    assert_eq!((all.ahead, all.others()), (3, 3));
+    let table = document.table();
+    let columns = [
+        "Formats",
+        "Above by bits, held",
+        "Above by evidence, seen",
+        "Above by evidence, held",
+    ];
+    let above = |table: &str, line: &[&str]| {
+        let from = table.find("The truth against the best candidate").unwrap();
+        cells_of(&table[from..], "Family", line, &columns)
+    };
+    assert_eq!(above(&table, &["b", "1"]), ["2", "2/2", "0/2", "0/0"]);
+    assert_eq!(above(&table, &["all", "5"]), ["3", "3/3", "0/3", "0/0"]);
+    let from = table.find("The same by format").unwrap();
+    let columns = [
+        "determined, seen",
+        "Truth: determined, seen",
+        "Truth: evidence, held",
+    ];
+    assert_eq!(
+        cells_of(&table[from..], "Of", &["b_1_1", "5"], &columns),
+        ["4", "5", "-"]
+    );
+    // A format whose truth has no score, or whose candidate has none, is in
+    // none of these counts.
+    let unmeasured = unmeasured();
+    assert_eq!(
+        mean(&unmeasured, "b", 5).truth_stands["bits, held"].others(),
+        0
+    );
+    assert_eq!(
+        mean(&unmeasured, "all", 1).truth_stands["bits, held"].others(),
+        2
+    );
+    assert_eq!(above(&unmeasured.table(), &["all", "1"])[..2], ["2", "2/2"]);
+    // A document that was made before the figures were kept has none.
+    let mut old = serde_json::to_value(&document).unwrap();
+    for mean in old["means"].as_array_mut().unwrap() {
+        for name in ["figures", "truth_figures", "truth_stands"] {
+            mean.as_object_mut().unwrap().remove(name).unwrap();
+        }
+    }
+    let old: Document = serde_json::from_value(old).unwrap();
+    assert!(!old.table().contains("The truth against the best candidate"));
 }
 
 #[test]

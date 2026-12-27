@@ -10,12 +10,17 @@
 //! description that it has no price for has every other measure, and a dash
 //! for its bits.
 //!
+//! What scores the most has to be what is closest to the truth: the truth
+//! is set against the best candidate by each figure of the scorer
+//! ([`super::figures`]), and how many formats have it above is told.
+//!
 //! The result is one document, which says nothing of the time or of the
 //! machine: the same battery and the same search give the same one. A table
 //! for people is made from the document and from nothing else
 //! ([`Document::table`]).
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::num::NonZero;
@@ -29,6 +34,7 @@ use trame_core::model::{self, Library};
 use trame_score::Files;
 use trame_score::set::Set;
 
+use super::figures::{FIGURES, Figure, Figures, Stands, ranking};
 use super::format::{encoded, parser, refused, refuses};
 use super::labels::fields;
 use super::measure::{
@@ -73,6 +79,10 @@ pub struct Measured {
     /// takes for all of them. A file that it does not read saves nothing.
     /// None when there is no held file.
     pub saved_held: Option<f64>,
+    /// The figures of the scorer, on the files seen and on all the held
+    /// files: none when it gave no score.
+    #[serde(default)]
+    pub figures: Figures,
     /// How many of the wrong files it refuses.
     pub wrong_refused: usize,
     /// Why the scorer gave no score, when it gave none: its own words,
@@ -302,6 +312,15 @@ pub struct Mean {
     pub truth_saved_seen: Over,
     pub truth_saved_held: Over,
     pub truth_described: Over,
+    /// The figures of the scorer, over the same formats, by their names.
+    #[serde(default)]
+    pub figures: BTreeMap<String, Over>,
+    #[serde(default)]
+    pub truth_figures: BTreeMap<String, Over>,
+    /// How the truth stands to the best candidate over the same formats, by
+    /// each figure that ranks: how many have it above.
+    #[serde(default)]
+    pub truth_stands: BTreeMap<String, Stands>,
     pub precision: Over,
     pub recall: Over,
     pub f1: Over,
@@ -393,6 +412,9 @@ pub fn measured(
         saved_seen: seen_bits.and_then(|(bits, null)| saved(bits, null)),
         description_bits: score.as_ref().map(|score| score.description_bits),
         saved_held,
+        figures: (score.as_ref())
+            .map(|score| Figures::of(score, held.len() - read.len()))
+            .unwrap_or_default(),
         wrong_refused: wrong.iter().filter(|file| refuses(with, file)).count(),
         no_score,
     }
@@ -546,7 +568,7 @@ pub fn formats(out: &Path, battery: Battery) -> Result<Vec<(String, String, u8)>
 
 /// What one piece of work of a run gives.
 enum Done {
-    Run(usize, Run),
+    Run(usize, Box<Run>),
     None(OfNone),
     Failed(Failed),
 }
@@ -631,7 +653,7 @@ pub fn run_with(
                 (_, Some(sort)) => none_of(out, battery, sort, &reach, search).map(Done::None),
                 (format, None) => {
                     let files = files_of(out, battery, &of).map_err(unread)?;
-                    run_of(&files, seen, &reach, search).map(|run| Done::Run(format, run))
+                    run_of(&files, seen, &reach, search).map(|run| Done::Run(format, Box::new(run)))
                 }
             })
         };
@@ -644,7 +666,7 @@ pub fn run_with(
     let (mut none, mut failed, mut unread) = (Vec::new(), Vec::new(), None);
     batch::in_order(work.len(), asked.jobs, one, |_, done| {
         match done {
-            Ok(Done::Run(format, run)) => of[format].runs.push(run),
+            Ok(Done::Run(format, run)) => of[format].runs.push(*run),
             Ok(Done::None(one)) => none.push(one),
             Ok(Done::Failed(one)) => failed.push(one),
             Err(why) => {
@@ -755,6 +777,17 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 let priced = |run: &&Run| both_priced(run);
                 Over::of((runs.iter()).map(|(_, run)| Some(*run).filter(priced).and_then(value)))
             };
+            let figures = |of: &dyn Fn(&Run) -> &Measured| {
+                let one = |figure: &Figure| {
+                    let over = bits(&|run| of(run).figures.get(figure.name));
+                    (figure.name.to_string(), over)
+                };
+                FIGURES.iter().map(one).collect()
+            };
+            // One that has no score has no figure to be set against.
+            let ahead: Vec<Figures> = (runs.iter())
+                .map(|(_, run)| run.truth.figures.ahead_of(&run.candidate.figures))
+                .collect();
             // The boundaries of a format with an encoded body are apart.
             let edges = |value: &dyn Fn(&Against) -> Option<f64>| {
                 let judged = runs.iter().filter(|(of, _)| !of.encoded);
@@ -773,6 +806,9 @@ pub fn means(formats: &[Of]) -> Vec<Mean> {
                 truth_saved_seen: bits(&|run| run.truth.saved_seen),
                 truth_saved_held: bits(&|run| run.truth.saved_held),
                 truth_described: bits(&|run| run.truth.description_bits),
+                figures: figures(&|run| &run.candidate),
+                truth_figures: figures(&|run| &run.truth),
+                truth_stands: Stands::all(ahead.iter()),
                 precision: edges(&|edges| edges.precision),
                 recall: edges(&|edges| edges.recall),
                 f1: edges(&|edges| edges.f1),
@@ -894,9 +930,97 @@ impl Document {
         self
     }
 
+    /// The figures of the scorer, and how many formats have the truth above
+    /// the best candidate by each. A document of before they were kept has
+    /// none, and says nothing of them.
+    fn figures(&self, text: &mut String) {
+        if self.means.iter().all(|mean| mean.truth_stands.is_empty()) {
+            return;
+        }
+        let says = |figure: &Figure| format!("\"{}\" is {}", figure.name, figure.says);
+        let says: Vec<String> = FIGURES.iter().map(says).collect();
+        let _ = writeln!(
+            text,
+            "\nThe truth against the best candidate, by the figures of the scorer, in bits: {}. More is better. They are over the formats where both have a score, whose count is beside. \"Above\" is in how many of these the truth has more, and \"same\" in how many the two have as much.\n",
+            says.join("; ")
+        );
+        let names = |of: &str| -> String {
+            let one = |figure: &Figure| format!(" {}{} |", of, figure.name);
+            FIGURES.iter().map(one).collect()
+        };
+        let above: String = ranking()
+            .map(|figure| format!(" Above by {} | same |", figure.name))
+            .collect();
+        let rule = |columns: usize| "---|".repeat(columns);
+        let _ = writeln!(text, "| Family | Seen | Formats |{above}");
+        let _ = writeln!(text, "|{}", rule(3 + 2 * ranking().count()));
+        for mean in &self.means {
+            let _ = write!(
+                text,
+                "| {} | {} | {} |",
+                mean.family, mean.seen, mean.saved_seen.formats
+            );
+            for figure in ranking() {
+                let stands = mean.truth_stands.get(figure.name);
+                let stands = stands.copied().unwrap_or_default();
+                let _ = write!(
+                    text,
+                    " {}/{} | {} |",
+                    stands.ahead,
+                    stands.others(),
+                    stands.same
+                );
+            }
+            text.push('\n');
+        }
+        let columns = 3 + 2 * FIGURES.len();
+        let of_mean = |over: Option<&Over>| bits(over.and_then(|over| over.mean));
+        let _ = writeln!(
+            text,
+            "\nThe means of these figures:\n\n| Family | Seen | Formats |{}{}\n|{}",
+            names(""),
+            names("Truth: "),
+            rule(columns)
+        );
+        for mean in &self.means {
+            let _ = write!(
+                text,
+                "| {} | {} | {} |",
+                mean.family, mean.seen, mean.saved_seen.formats
+            );
+            for all in [&mean.figures, &mean.truth_figures] {
+                for figure in &FIGURES {
+                    let _ = write!(text, " {} |", of_mean(all.get(figure.name)));
+                }
+            }
+            text.push('\n');
+        }
+        if self.formats.is_empty() {
+            return;
+        }
+        let _ = writeln!(
+            text,
+            "\nThe same by format:\n\n| Of | Seen |{}{}\n|{}",
+            names(""),
+            names("Truth: "),
+            rule(columns - 1)
+        );
+        for of in &self.formats {
+            for run in &of.runs {
+                let _ = write!(text, "| {} | {} |", of.format, run.seen);
+                for one in [&run.candidate, &run.truth] {
+                    for figure in &FIGURES {
+                        let _ = write!(text, " {} |", bits(one.figures.get(figure.name)));
+                    }
+                }
+                text.push('\n');
+            }
+        }
+    }
+
     /// The document as a table for people: a line for each format and
-    /// count of files seen, the means by family, and the files of no
-    /// format.
+    /// count of files seen, the means by family, the figures of the scorer,
+    /// and the files of no format.
     pub fn table(&self) -> String {
         let mut text = String::new();
         if self.sealed_opened {
@@ -989,6 +1113,7 @@ impl Document {
                 cell(&mean.exact),
             );
         }
+        self.figures(&mut text);
         if !self.encoded.is_empty() {
             let named = self.formats.iter().filter(|of| of.encoded);
             let named: Vec<&str> = named.map(|of| of.format.as_str()).collect();

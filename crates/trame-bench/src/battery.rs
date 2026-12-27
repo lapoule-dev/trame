@@ -14,6 +14,7 @@
 //! - [`table`]: the formats of the battery;
 //! - [`written`]: a battery written to a directory;
 //! - [`measure`]: what is measured of a description against the truth;
+//! - [`figures`]: the figures that the scorer gives of a description;
 //! - [`run`]: the search run on a battery that was written, and measured.
 //!
 //! No format of the battery is an existing one. The two syntaxes of text
@@ -21,6 +22,7 @@
 //! text that hold records in them ([`families::text`]).
 
 pub mod families;
+pub mod figures;
 pub mod format;
 pub mod labels;
 pub mod measure;
