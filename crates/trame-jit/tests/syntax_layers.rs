@@ -242,8 +242,7 @@ fn what_is_asked_of_a_tree_is_paid_in_steps() {
         format!("{{meta: {{id: t}}, seq: [{field}], types: {{{doc}}}}}")
     };
     let (asks, asks_nothing) = (Both::new(&source("_io.size")), Both::new(&source("1")));
-    let more = |elements: usize| {
-        let text = format!("[{}0]", "0,".repeat(elements - 1));
+    let more = |text: String, elements: usize| {
         let most = most_steps(text.len());
         let (found, with) = asks.within(text.as_bytes(), most);
         assert_eq!(
@@ -254,7 +253,22 @@ fn what_is_asked_of_a_tree_is_paid_in_steps() {
         assert!(found.unwrap().is_some());
         with - without
     };
-    let (few, many) = (more(1600), more(4800));
+    let list = |elements: usize| {
+        let text = format!("[{}0]", "0,".repeat(elements - 1));
+        more(text, elements)
+    };
+    let (few, many) = (list(1600), list(4800));
     assert!(few > 100, "{few}");
     assert_eq!(many - few, 200);
+    // That of a map by its keys, each looked at as long as it is: its fields
+    // are two for each member, and there is a step for each key and for each
+    // sixteen bytes of one.
+    let map = |members: usize, wide: usize| {
+        let member = |key: usize| format!(r#""{key:0wide$}":0"#);
+        let members: Vec<String> = (0..members).map(member).collect();
+        more(format!("{{{}}}", members.join(",")), members.len())
+    };
+    let few = map(800, 5);
+    assert_eq!(map(1600, 5) - few, 100 + 800);
+    assert_eq!(map(800, 37) - few, 800 * 2);
 }
