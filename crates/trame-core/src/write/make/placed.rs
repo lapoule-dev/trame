@@ -156,7 +156,11 @@ impl<'m> Maker<'m, '_> {
     /// What was made, without what is before it.
     fn counted_from(self, from: usize, end: usize) -> Result<Made, Refused> {
         let mut later = self.windows[0].later.iter();
-        let is_read = |later: &&Later| self.values.slot(later.by, later.place).is_some();
+        // What an instance joins is what comes with it: it stands nowhere.
+        let is_read = |later: &&Later| {
+            let slot = self.values.slot(later.by, later.place);
+            slot.is_some_and(|slot| slot.attr().joined.is_none())
+        };
         if let Some(later) = later.find(is_read) {
             let (ty, of) = self.values.type_at(later.by);
             let name = self.values.name_at(ty, later.place);

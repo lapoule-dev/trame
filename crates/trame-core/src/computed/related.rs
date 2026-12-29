@@ -18,7 +18,7 @@ use std::ops::Range;
 use trame_codec::sums::{self, Sum};
 
 use super::names::{Member, Scope};
-use super::streams::taken_from;
+use super::streams::{is_only_joined, taken_from};
 use super::{
     At, Evaluated, FIRST, Handle, Holding, Leaf, Place, Reads, Source, Spans, Values, When,
     invalid, unsupported,
@@ -445,7 +445,7 @@ impl<'a> Values<'a, Spans<'a>> {
     /// what says where it ends.
     fn taken_by(&self, field: &Named<'a>) -> Result<Range<u64>, EvalError> {
         let spans = self.source();
-        if field.is_list() {
+        if field.is_list() || is_only_joined(field.held.attr) {
             return Ok(spans.range(field.at));
         }
         let Some(Range { start, .. }) = taken_from(spans, field.at, field.held.attr) else {

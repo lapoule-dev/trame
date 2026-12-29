@@ -961,6 +961,9 @@ fn followed(parser: &Parser, input: &[u8], changes: &[Change]) -> Written {
     for one in &written.chosen {
         tell("chosen", one);
     }
+    for one in &written.recoded {
+        tell("not encoded as it was", one);
+    }
     told.extend(written.unsaid.iter().map(zeros));
     Ok((written.bytes, told))
 }

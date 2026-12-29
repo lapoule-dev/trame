@@ -466,7 +466,7 @@ impl<'a> Making<'_, 'a> {
         let asks = |is_said: bool| {
             let all = [
                 (is_said, Looked::RULES),
-                (attr.process.is_some(), Looked::KEYS),
+                (attr.is_decoded(), Looked::KEYS),
                 (attr.relation.is_some(), Looked::RELATED),
                 (reads_bits, Looked::BITS),
             ];
@@ -1016,10 +1016,11 @@ impl<'a> Walk<'_, 'a> {
                 true => Some(span.start..span.end),
                 false => taken(spans, at, said.decoding),
             };
-            // Of what is decoded from nothing, nothing is said.
-            if let Some(taken) = taken
-                && !self.is_there(taken, said, from)
-            {
+            // Of what is decoded from nothing, only the evaluator says.
+            let Some(taken) = taken else {
+                return false;
+            };
+            if !self.is_there(taken, said, from) {
                 return false;
             }
         }

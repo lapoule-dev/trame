@@ -471,9 +471,10 @@ impl Host for Maker<'_, '_> {
         stood: Stood,
     ) -> Result<usize, Refused> {
         self.values.source().stand(stood.window, stood.at);
+        let undo = self.undoes_of(window, value, stood.window)?;
+        let (stands, undo, _) = self.open_each((stood.window, stood.at), undo);
         let room = self.with.rooms.get(&self.windows.how_many()).copied();
-        let stands = Some((stood.window, stood.at));
-        Ok(self.open(stands, window.undo.clone(), long.max(room), Some(value)))
+        Ok(self.open(Some(stands), undo, long.max(room), Some(value)))
     }
 
     fn is_waited_for(&self, window: usize) -> bool {
@@ -494,7 +495,8 @@ impl Host for Maker<'_, '_> {
             self.fill(window.extent.as_ref(), inner.window, long, node)?;
         }
         self.close(inner.window, node, deep)?;
-        let takes = self.windows[inner.window].takes;
+        let last = self.close_up_to(inner.window, outer.window, node)?;
+        let takes = self.windows[last].takes;
         let mut cursor = Cursor::start(outer.window, outer.at + takes);
         let long = self.windows.long(inner.window);
         if let Some(Extent::Terminated(ender)) = &window.extent {

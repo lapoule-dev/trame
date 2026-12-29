@@ -1,7 +1,7 @@
 //! Bytes that several elements of a list hold, read as one stream by every
 //! engine.
 
-use trame_cli::{Engine, Parser, given};
+use trame_cli::{Engine, Making, Parser, given};
 use trame_codec::sums::{Algorithm, Sum, sum};
 use trame_testing::engines::{agreed, parsers, read};
 use trame_testing::files::sample;
@@ -385,26 +385,45 @@ fn elements_under_layers_hold_what_they_decode_to() {
     assert_eq!(read(source, &bytes("00 05 61")), "no match");
 }
 
-/// The bytes that it joins are those of other fields, and none of the file
-/// is its own: without a word, they would be put where nothing says any.
+/// The bytes that it joins are those of other fields, wherever these stand:
+/// none of the file is its own, and a file is made with it or without it.
 #[test]
-fn an_instance_that_joins_is_not_written_and_says_so() {
+fn an_instance_that_joins_is_made_by_its_elements() {
     let source = "{meta: {id: t}, instances: {\
          parts: {pos: 4, type: part, repeat: expr, repeat-expr: 2}, \
          all: {-join: {of: parts, each: _.data}}}, \
         types: {part: {seq: [{id: len, type: u1}, {id: data, size: len}]}}}";
     let input = b"\0\0\0\0\x02ab\x01c";
-    let why = "all: what it joins is not written yet";
     for parser in parsers(source) {
+        // What is beside the values is what stands before the parts.
         let fields = parser.fields(input).unwrap().unwrap();
-        assert_eq!(parser.rest(input, &fields).unwrap_err().to_string(), why);
+        let rest = parser.rest(input, &fields).unwrap();
+        assert_eq!((rest.encoded.len(), rest.other), (0, None));
         let data = parser.data(input).unwrap().unwrap().json;
         let values = given::values(&data).unwrap().values;
-        assert_eq!(parser.make(&values).unwrap_err().to_string(), why);
+        assert_eq!(parser.make(&values).unwrap().bytes, input);
         // Not given, it follows from the parts.
         let (parts, _) = data.split_once(r#","all""#).unwrap();
         let values = given::values(&format!("{parts}}}")).unwrap().values;
         assert_eq!(parser.make(&values).unwrap().bytes, input);
+        // Given as they do not make it, it is no file.
+        let other = data.replace(r#""all":"616263""#, r#""all":"616264""#);
+        let values = given::values(&other).unwrap().values;
+        let why = parser.make(&values).map(|made| made.bytes);
+        assert_eq!(
+            why.unwrap_err().to_string(),
+            "all: 616264 is given, and 616263 follows from the rest"
+        );
+        // Unless it is asked to be worked out again, and is told then.
+        let how = Making {
+            adjust: true,
+            ..Making::default()
+        };
+        let made = parser.make_with(&values, &how).unwrap();
+        assert_eq!(made.bytes, input);
+        let others = made.others.iter();
+        let others: Vec<_> = others.map(|one| (&*one.path, &*one.is)).collect();
+        assert_eq!(others, [("all", "616263")]);
     }
 }
 

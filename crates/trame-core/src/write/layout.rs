@@ -31,6 +31,14 @@ pub(super) fn start_of(parsed: &Parsed, stream: usize) -> u64 {
     }
 }
 
+/// The stream that some bytes are in, and where they are there.
+pub(super) fn place_of(parsed: &Parsed, at: &Range<u64>) -> (usize, Range<usize>) {
+    let stream = stream_of(parsed, at.start);
+    let start = start_of(parsed, stream);
+    let place = |address: u64| (address - start) as usize;
+    (stream, place(at.start)..place(at.end))
+}
+
 pub(super) fn bytes_of<'a>(input: &'a [u8], parsed: &'a Parsed, stream: usize) -> &'a [u8] {
     match stream.checked_sub(1) {
         Some(index) => &parsed.streams[index].bytes,
@@ -299,6 +307,9 @@ pub(super) struct Source<'s> {
     /// The bytes that decode to others: nothing when it cannot be worked
     /// out. It is given nothing when they are the same.
     pub encode: Box<Encode<'s>>,
+    /// The fields that it was made of, for one that an instance joins: it
+    /// is cut over them again, and decoded from no bytes of its own.
+    pub parts: Option<&'s super::joined::Parts>,
 }
 
 pub(super) type Encode<'s> = dyn Fn(Option<&[u8]>) -> Result<Option<Vec<u8>>, Refused> + 's;
@@ -318,7 +329,16 @@ pub(super) fn lay_out(
     let mut all: Vec<(Vec<u8>, Moves)> = Vec::with_capacity(count);
     // What a stream is decoded from comes before it.
     for stream in (0..count).rev() {
-        let own = std::mem::take(&mut patches[stream]);
+        let mut own = std::mem::take(&mut patches[stream]);
+        let source = stream
+            .checked_sub(1)
+            .and_then(|index| sources[index].as_ref());
+        // What is joined, and is not changed itself, is what it is made of.
+        let parts = source.and_then(|source| Some((source.parts?, source.field)));
+        let is_asked = !own.is_empty();
+        if let (Some((parts, field)), false) = (parts, is_asked) {
+            own = parts.follow((input, parsed), stream, &patches, field);
+        }
         let first = own.first().map(|patch| patch.field);
         let new = patched(bytes_of(input, parsed, stream), own)?;
         all.push(new);
@@ -332,6 +352,12 @@ pub(super) fn lay_out(
                 None => continue,
             }
         };
+        if let Some(parts) = source.parts {
+            if let (Some(new), true) = (new, is_asked) {
+                parts.cut((input, parsed), (stream, new), &mut patches, source.field)?;
+            }
+            continue;
+        }
         let Some(bytes) = (source.encode)(new)? else {
             continue;
         };

@@ -111,7 +111,7 @@ use trame_core::write::Kept;
 pub use trame_core::write::{Among, Change, Comes, Dropped, Other, Put, Rest, Unsaid};
 pub use trame_ksy::check::Fault;
 pub use why::{Tried, Why};
-pub use write::{Edit, Made, Making, NotWritten, Rewritten};
+pub use write::{Edit, Made, Making, NotWritten, Recoded, Rewritten};
 
 use scribe::Scribe;
 use std::fmt;

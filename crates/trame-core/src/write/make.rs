@@ -37,6 +37,8 @@ use crate::plan::{Parsed, Span, Stream};
 use crate::prim::Order;
 
 pub mod code;
+mod joined;
+mod layers;
 mod placed;
 mod unplaced;
 mod window;
@@ -749,7 +751,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             Some(undo) => {
                 let known = match self.with.encoded.is_empty() {
                     true => None,
-                    false => self.with.encoded.get(&Hash::of(decoded)),
+                    false => self.with.encoded.get(&undo.key(decoded)),
                 };
                 let bytes = match known {
                     Some(bytes) => Ok(Some(bytes.to_vec())),
@@ -1097,7 +1099,9 @@ impl<'m, 'a> Maker<'m, 'a> {
         // Its position is among bytes that other fields say, and in no stream
         // of the file.
         if attr.joined.is_some() {
-            return self.no(later.holder, slot, "what it joins is not written yet");
+            // The elements say them, and what is given of it follows.
+            self.follows_from_what_it_joins(later.at);
+            return Ok(());
         }
         if is_unplaced(&of.instances[index].body) {
             return self.at_the_end(later.by, deep, |values| {
@@ -1575,8 +1579,8 @@ impl<'m, 'a> Maker<'m, 'a> {
             return Ok(());
         }
         cursor.align();
-        let undo = self.undo(slot, holder)?;
-        let is_decoded = undo.is_some();
+        let undo = self.undoes(slot, holder, cursor.window)?;
+        let is_decoded = !undo.is_empty();
         let size = self.size(slot).filter(|_| !is_decoded);
         let long = match &attr.extent {
             // All that is left of what holds it.
@@ -1585,9 +1589,10 @@ impl<'m, 'a> Maker<'m, 'a> {
             }) if !is_decoded => self.values.source().left(cursor.window, cursor.at),
             _ => size,
         };
+        let (stands, undo, around) = self.open_each((cursor.window, cursor.at), undo);
         let room = self.with.rooms.get(&self.windows.how_many()).copied();
         let long = long.max(room);
-        let window = self.open(Some((cursor.window, cursor.at)), undo, long, value);
+        let window = self.open(Some(stands), undo, long, value);
         let mut inner = Cursor::start(window, 0);
         (node.window, node.start) = (window, 0);
         let node = self.add(holder, node);
@@ -1598,8 +1603,9 @@ impl<'m, 'a> Maker<'m, 'a> {
             self.fill(attr.extent.as_ref(), window, long, node)?;
         }
         self.close(window, node, deep)?;
+        let outer = self.close_each(&around, window, node)?;
         self.nodes[node].end = self.windows.long(window);
-        cursor.at += self.windows[window].takes;
+        cursor.at += self.windows[outer].takes;
         if let Some(Extent::Terminated(ender)) = &attr.extent {
             self.ended(ender, 1, cursor, node)?;
         }
@@ -1868,9 +1874,9 @@ impl<'m, 'a> Maker<'m, 'a> {
         let of = &self.writer.lowered.fields[field as usize];
         // What is a number stands as it is, whatever is said of its bytes.
         let is_number = matches!(of.reading, Reading::Number(_));
-        let undo = match is_number {
-            true => None,
-            false => self.undo(slot, holder)?,
+        let undo = match is_number && !slot.attr().is_layered() {
+            true => Vec::new(),
+            false => self.undoes(slot, holder, cursor.window)?,
         };
         let room = match &slot.attr().extent {
             Some(Extent::Sized {
@@ -1878,7 +1884,7 @@ impl<'m, 'a> Maker<'m, 'a> {
             }) => self.values.source().left(cursor.window, cursor.at),
             _ => self.size(slot),
         };
-        let room = room.filter(|_| undo.is_none());
+        let room = room.filter(|_| undo.is_empty());
         let lowered = self.writer.lowered;
         let room = room.map(|room| (room, &mut self.room));
         let bytes = match &to {
@@ -1904,13 +1910,15 @@ impl<'m, 'a> Maker<'m, 'a> {
             holder,
             at: value,
         };
-        if undo.is_some() {
-            let window = self.open(Some((cursor.window, cursor.at)), undo, None, None);
+        if !undo.is_empty() {
+            let (stands, undo, around) = self.open_each((cursor.window, cursor.at), undo);
+            let window = self.open(Some(stands), undo, None, None);
             (node.window, node.start, node.end) = (window, 0, bytes.len());
             let node = self.add(holder, node);
             self.put(window, 0, &bytes, None, node)?;
             self.close(window, node, 0)?;
-            cursor.at += self.windows[window].takes;
+            let outer = self.close_each(&around, window, node)?;
+            cursor.at += self.windows[outer].takes;
             if let Some((ender, width)) = ender(slot.attr(), what) {
                 self.ended(&ender, width, cursor, node)?;
             }

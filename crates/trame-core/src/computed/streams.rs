@@ -959,6 +959,12 @@ pub(super) fn taken_from(spans: &Spans, at: At, attr: &Attr) -> Option<Range<u64
     taken(spans, at, Decoding::of(attr))
 }
 
+/// Whether nothing decodes the bytes that an instance joins: it takes those
+/// of the stream that they are joined in, which is decoded from none.
+pub(super) fn is_only_joined(attr: &Attr) -> bool {
+    attr.joined.is_some() && Decoding::of(attr).decoders == 0
+}
+
 /// The same, by how the field is decoded.
 pub(super) fn taken(spans: &Spans, at: At, decoding: Decoding) -> Option<Range<u64>> {
     let undecoded = (spans.field(at)).is_some_and(|field| is_undecoded(&field.reading));

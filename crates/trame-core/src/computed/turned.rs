@@ -290,7 +290,7 @@ impl<'a> Values<'a, Spans<'a>> {
     /// Where the bytes of a field stand that its size counts.
     pub(crate) fn counted(&self, index: usize, read: &Read<'a>) -> Option<Range<u64>> {
         let at = index as At + 1;
-        match read.array {
+        match read.array || super::streams::is_only_joined(read.held.attr) {
             true => Some(self.source().range(at)),
             false => super::streams::taken_from(self.source(), at, read.held.attr),
         }
@@ -302,7 +302,7 @@ impl<'a> Values<'a, Spans<'a>> {
     }
 
     /// Whether a field is a number, which is as long as it is whatever size
-    /// is said of it.
+    /// is said of it, unless that is of what it is decoded from.
     pub(crate) fn is_number(&self, index: usize) -> bool {
         let field = self.source().field(index as At + 1);
         field.is_some_and(|field| matches!(field.reading, Reading::Number(_)))
