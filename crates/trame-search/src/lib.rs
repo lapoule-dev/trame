@@ -110,7 +110,7 @@ use serde::Serialize;
 use serde_json::Value;
 use trame_cli::batch;
 use trame_core::model::Library;
-use trame_score::{Files, Impossible, Leaf, Score, Why};
+use trame_score::{Files, Leaf, NoScore, Score, Why};
 
 pub use always::Always;
 pub use moves::{Kind, Proposal, Proposed, Reached};
@@ -555,8 +555,9 @@ pub fn start() -> Library {
 /// Why a search found nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failed {
-    /// The start has no score on the files: no engine reads them.
-    NoScore(Impossible),
+    /// The start has no score on the files, as no engine reads them, or a
+    /// description says something that the scorer has no rule for.
+    NoScore(NoScore),
     /// A description says something that the search has no rule for: an
     /// expression, or what holds one, that the names of the fields are not
     /// followed through. The search stops there: it does not go on with a
@@ -575,8 +576,8 @@ impl fmt::Display for Failed {
 
 impl std::error::Error for Failed {}
 
-impl From<Impossible> for Failed {
-    fn from(why: Impossible) -> Failed {
+impl From<NoScore> for Failed {
+    fn from(why: NoScore) -> Failed {
         Failed::NoScore(why)
     }
 }
@@ -655,8 +656,10 @@ fn found<T>(
 /// # Errors
 ///
 /// When the null has no score on the files: no engine reads them. When a
-/// description says something that the search has no rule for
-/// ([`NoRule`]): the search stops there and returns it.
+/// candidate says something that the scorer has no rule for
+/// ([`NoScore::Unscored`]), or that the search has none for ([`NoRule`]): it
+/// is not counted as impossible and it is not left out. The search stops
+/// there, and returns what has no rule.
 pub fn search(seen: &[&[u8]], held: &[&[u8]], limits: &Limits) -> Result<Found, Failed> {
     search_from(start(), seen, held, limits)
 }
@@ -669,10 +672,24 @@ fn search_from(
     held: &[&[u8]],
     limits: &Limits,
 ) -> Result<Found, Failed> {
+    let threads = limits.threads;
+    search_by(start, seen, held, limits, &|library, files| {
+        trame_score::score_on(library, files, threads)
+    })
+}
+
+/// [`search_from`], with what scores a description on files.
+fn search_by(
+    start: Library,
+    seen: &[&[u8]],
+    held: &[&[u8]],
+    limits: &Limits,
+    scored: &dyn Fn(&Library, &Files) -> Result<Score, NoScore>,
+) -> Result<Found, Failed> {
     let begun = Instant::now();
     let threads = limits.threads;
     let files = Files { seen, held: &[] };
-    let score = |library: &Library| trame_score::score_on(library, &files, threads);
+    let score = |library: &Library| scored(library, &files);
     let null = score(&start)?;
     let sums = views::Sums::of(seen);
     let mut known = HashSet::from([start.hash()]);
@@ -779,11 +796,12 @@ fn search_from(
                         library: proposal.library,
                     });
                 }
-                Err(why) => {
+                Err(NoScore::Impossible(why)) => {
                     tried.impossible += 1;
                     ledger.impossible += 1;
                     *ledger.why_impossible.entry(reason(&why.why)).or_default() += 1;
                 }
+                Err(why @ NoScore::Unscored(_)) => return Err(why.into()),
             }
         }
     };
@@ -791,7 +809,7 @@ fn search_from(
     let kept = kept(&nodes, &front);
     let front_not_kept = front.iter().filter(|id| !kept.contains(id)).count();
     let files = Files { seen, held };
-    let whole = |library: &Library| trame_score::score_on(library, &files, threads);
+    let whole = |library: &Library| scored(library, &files);
     let spans = |library: &Library| {
         let leaves = seen
             .first()
@@ -881,6 +899,47 @@ mod tests {
             expected_saving_bits: expected_saving_bits(predicted_read, NULL, sum),
             ..node(id, sum, 0.0)
         }
+    }
+
+    #[test]
+    fn a_candidate_that_says_something_without_a_rule_stops_the_search() {
+        use trame_core::expr::Expr;
+        use trame_core::model::Valid;
+
+        // Files that all start with the same bytes: the search proposes a
+        // constant there.
+        let files: Vec<Vec<u8>> = (0..8u8)
+            .map(|at| [b"MARK", &[at, at + 1][..]].concat())
+            .collect();
+        let seen: Vec<&[u8]> = files.iter().map(|file| &file[..]).collect();
+        let limits = Limits {
+            budget: 20,
+            threads: NonZero::new(1).unwrap(),
+            ..Limits::default()
+        };
+        let found = search(&seen, &[], &limits).expect("every candidate has a rule");
+        assert!(found.ledger.verified > 0);
+        // The same search, where every candidate also says of its first
+        // field something that the scorer has no rule for.
+        let start = start();
+        let unruled = |library: &Library, files: &Files| {
+            let mut library = library.clone();
+            if library != start {
+                library.roots[0].seq[0].valid = Some(Valid {
+                    expr: Some(Expr::Bool(true)),
+                    ..Valid::default()
+                });
+            }
+            trame_score::score_on(&library, files, limits.threads)
+        };
+        let why = search_by(start.clone(), &seen, &[], &limits, &unruled).expect_err("no rule");
+        // It is the error of the scorer, and no candidate that is not
+        // possible.
+        let Failed::NoScore(NoScore::Unscored(why)) = why else {
+            panic!("{why}");
+        };
+        assert_eq!(why.construct, "`valid/expr`");
+        assert!(why.at.starts_with("null/"), "{why}");
     }
 
     #[test]
@@ -1177,7 +1236,7 @@ mod tests {
         let start = Library::alone(shape::ty("null", parts));
         let limits = Limits::default();
         let failed = search_from(start.clone(), &seen, &[], &limits).unwrap_err();
-        let Failed::NoScore(why) = &failed else {
+        let Failed::NoScore(NoScore::Impossible(why)) = &failed else {
             panic!("{failed:?}");
         };
         assert_eq!(why.file, Some(0));

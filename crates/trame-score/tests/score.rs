@@ -3,16 +3,36 @@
 
 use std::num::NonZero;
 
+use trame_cli::{Engine, Parser};
 use trame_core::expr::Expr;
 use trame_core::model::{Attr, Enum, Evidence, Instance, InstanceBody, Library, Type, Valid, What};
 use trame_core::prim::Order;
-use trame_score::code::{Bytes, length_bits};
-use trame_score::{Files, Impossible, Score, Why, description_bits, null, score, score_on};
+use trame_score::code::{Bytes, Whole, length_bits};
+use trame_score::{
+    Files, Impossible, NoScore, Score, Why, description_bits, free_bits_parser, null, score,
+    score_on,
+};
 use trame_testing::drawn::drawn;
+use trame_testing::lowering::library;
 use trame_testing::model::{literal, named, number, sized, ty};
 use trame_testing::tag;
 
+/// Why a description is not possible, when that is why it has no score.
 #[track_caller]
+fn impossible(why: NoScore) -> Impossible {
+    match why {
+        NoScore::Impossible(why) => why,
+        NoScore::Unscored(why) => panic!("{why}"),
+    }
+}
+
+/// What the coder of numbers of a width says of these values, one after the
+/// other: its formula is held by its own tests.
+fn whole(width: u32, values: &[u64]) -> f64 {
+    let mut coder = Whole::new(width);
+    values.iter().map(|value| coder.take(*value)).sum()
+}
+
 fn close(one: f64, other: f64) {
     assert!(
         (one - other).abs() <= 1e-9 * one.abs().max(1.0),
@@ -92,7 +112,7 @@ fn the_null_is_possible_on_any_bytes_and_pays_each_byte_in_order() {
 #[test]
 fn a_constant_that_a_file_does_not_hold_makes_the_description_impossible() {
     let files: [&[u8]; 3] = [b"AB\x01", b"AC\x01", b"XY"];
-    let Impossible { file, why } = score(&marked(), &seen(&files)).unwrap_err();
+    let Impossible { file, why } = impossible(score(&marked(), &seen(&files)).unwrap_err());
     // The first file that fails, and where: nothing of what it holds.
     assert_eq!(file, Some(1));
     let Why::NotRead { at, field, reason } = &why else {
@@ -111,7 +131,7 @@ fn a_constant_that_a_file_does_not_hold_makes_the_description_impossible() {
 fn a_description_that_reads_less_than_a_file_is_impossible() {
     let short = Library::alone(ty("short", vec![named("n", number("u2be"))]));
     let files: [&[u8]; 2] = [b"ab", b"abc"];
-    let why = score(&short, &seen(&files)).unwrap_err();
+    let why = impossible(score(&short, &seen(&files)).unwrap_err());
     assert_eq!(why.file, Some(1));
     assert_eq!(why.why, Why::Short { read: 2, of: 3 });
     assert_eq!(why.to_string(), "file 1: 2 bytes read of 3");
@@ -122,6 +142,7 @@ fn a_description_that_gives_no_parser_is_impossible() {
     // A size that names a field which is not there.
     let fields = vec![sized(named("body", What::Bytes), "missing")];
     let why = score(&Library::alone(ty("t", fields)), &seen(&[b"ab"])).unwrap_err();
+    let why = impossible(why);
     assert_eq!(why.file, None);
     assert!(matches!(why.why, Why::NoParser(_)), "{why}");
 }
@@ -137,14 +158,14 @@ fn constants_cost_nothing_and_a_number_costs_what_the_formula_says() {
         (magic.what.as_str(), magic.found, magic.bytes, magic.bits),
         ("constant", 3, 6, 0.0)
     );
-    // 5 costs its eight bits, then (1 + 1/256) / 2, and 7 is new among three.
+    // 5 costs its eight bits, then it comes back, and 7 is new among three.
     let n = field(&score, "marked/n");
-    let by_hand = 8.0 + (2.0f64 / (1.0 + 1.0 / 256.0)).log2() + (3.0f64.log2() + 8.0);
+    let by_hand = whole(8, &[5, 5, 7]);
     assert_eq!((n.what.as_str(), n.found, n.bytes), ("u1", 3, 3));
     close(n.bits, by_hand);
-    // x, y, z and z: 1/256, (1/2)/129, (1/2)/130 and (3/2)/131.
+    // x, y, z and z, by a coder of bytes of their own.
     let rest = field(&score, "marked/rest");
-    let bytes = 8.0 + 258.0f64.log2() + 260.0f64.log2() + (131.0f64 / 1.5).log2();
+    let bytes = Bytes::new().take_all(b"xyzz");
     assert_eq!(
         (rest.what.as_str(), rest.found, rest.bytes),
         ("bytes", 3, 4)
@@ -199,39 +220,21 @@ fn read_twice() -> Library {
 }
 
 #[test]
-fn two_leaves_over_the_same_bytes_do_not_pay_twice() {
+fn an_instance_that_is_read_has_no_score() {
     let files: [&[u8]; 2] = [b"abcd", b"abef"];
-    let score = score(&read_twice(), &seen(&files)).unwrap();
-    let (first, again) = (field(&score, "t/first"), field(&score, "t/again"));
-    assert_eq!((first.found, first.bytes), (2, 4));
-    // It is found, and what it finds was paid.
-    assert_eq!(
-        (again.what.as_str(), again.found, again.bytes, again.bits),
-        ("u2be", 2, 0, 0.0)
-    );
-    assert_eq!(score.repeated_leaves, 2);
-    // Each of the eight bytes is paid once, by the number or by the bytes.
-    let paid: u64 = score.fields.iter().map(|field| field.bytes).sum();
-    assert_eq!((paid, score.gaps.bytes, score.bytes), (8, 0, 8));
-    close(
-        score.data_bits,
-        score.length_bits + first.bits + field(&score, "t/rest").bits,
-    );
+    let why = score(&read_twice(), &seen(&files)).unwrap_err();
+    let why = why.unscored().expect("no rule").clone();
+    assert_eq!(why.at, "t/again");
+    assert!(why.construct.contains("an instance that is read"), "{why}");
+    // What paid the bytes of a file is not told either.
+    let why = trame_score::leaves(&read_twice(), b"abcd").unwrap_err();
+    assert_eq!(why.unscored().map(|why| why.at.as_str()), Some("t/again"));
 }
 
-/// Two bytes are read at the end of four: the two before are a gap.
+/// Four bytes that hold a structure which reads none of them.
 fn padded() -> Library {
-    let last = Instance {
-        id: "last".into(),
-        body: InstanceBody::Read {
-            pos: Some(Expr::Int(2)),
-            io: None,
-            attr: Box::new(Attr::new(number("u2be"))),
-        },
-    };
     let padded = sized(named("pad", trame_testing::model::user("nothing")), "4");
     let first = Type {
-        instances: vec![last],
         types: vec![ty("nothing", Vec::new())],
         ..ty("t", vec![padded])
     };
@@ -242,12 +245,9 @@ fn padded() -> Library {
 fn the_bytes_that_no_leaf_reads_are_paid_by_one_coder() {
     let files: [&[u8]; 2] = [b"aaXY", b"aaXY"];
     let score = score(&padded(), &seen(&files)).unwrap();
-    assert_eq!((score.gaps.bytes, field(&score, "t/last").bytes), (4, 4));
-    close(score.gaps.bits, Bytes::new().take_all(b"aaaa"));
-    close(
-        score.data_bits,
-        score.length_bits + score.gaps.bits + field(&score, "t/last").bits,
-    );
+    assert_eq!((score.gaps.bytes, score.explained_bytes), (8, 0));
+    close(score.gaps.bits, Bytes::new().take_all(b"aaXYaaXY"));
+    close(score.data_bits, score.length_bits + score.gaps.bits);
 }
 
 #[test]
@@ -262,8 +262,11 @@ fn bits_are_paid(order: Option<Order>, files: [&[u8]; 2]) {
     let bits = |id: &str, width| named(id, What::Bits { width, order });
     let library = Library::alone(ty("t", vec![bits("high", 3), bits("low", 6), rest()]));
     let score = score(&library, &seen(&files)).unwrap();
-    let high = 3.0 + (2.0f64 / 1.125).log2();
-    let low = 6.0 + (1.0 + 6.0);
+    let high = whole(3, &[5, 5]);
+    let low = match order {
+        None => whole(6, &[0b001011, 0b001010]),
+        Some(_) => whole(6, &[0b110100, 0b010100]),
+    };
     let (found_high, found_low) = (field(&score, "t/high"), field(&score, "t/low"));
     assert_eq!(
         (found_high.what.as_str(), found_low.what.as_str()),
@@ -273,7 +276,7 @@ fn bits_are_paid(order: Option<Order>, files: [&[u8]; 2]) {
     close(found_low.bits, low);
     // Seven bits of the second byte are read by no field, in each file.
     assert_eq!((score.loose_bits, score.gaps.bytes), (14, 0));
-    let z = 8.0 + (129.0f64 / 1.5).log2();
+    let z = Bytes::new().take_all(b"zz");
     close(score.data_bits, score.length_bits + high + low + 14.0 + z);
     // Nine bits are explained in each file: two bytes and a quarter in all.
     assert_eq!(score.explained_bytes, 2);
@@ -302,14 +305,56 @@ fn a_file_kept_out_that_is_not_read_is_counted_and_is_no_error() {
     // Coded after them, by the coders as the files seen left them: the two
     // lengths, 1 seen once among two, z after x and y, and 3 that is new.
     let lengths = length_bits(4) + length_bits(3);
-    let numbers = (3.0f64 / (1.0 + 1.0 / 256.0)).log2() + (4.0f64.log2() + 8.0);
-    close(score.held.bits, lengths + numbers + 260.0f64.log2());
+    let numbers = whole(8, &[1, 2, 1, 3]) - whole(8, &[1, 2]);
+    let last = Bytes::new().take_all(b"xyz") - Bytes::new().take_all(b"xy");
+    close(score.held.bits, lengths + numbers + last);
     let mut null = Bytes::new();
     null.take_all(b"AB\x01xAB\x02y");
     close(
         score.held.null_bits,
         lengths + null.take_all(b"AB\x01zAB\x03"),
     );
+}
+
+/// The engine gives up on what nests too deep: nothing says then whether
+/// the description reads the file, and it is not one that it does not read.
+#[test]
+fn a_file_that_the_engine_gives_up_on_is_told_apart() {
+    let nested = library(
+        "meta: {id: node}
+seq:
+  - {id: more, type: u1, valid: {max: 1}}
+  - {id: next, type: node, if: more == 1}
+",
+    );
+    let deep = vec![1u8; 100_000];
+    let files: [&[u8]; 3] = [&[1, 1, 0], &[7], &deep];
+    let score = score(
+        &nested,
+        &Files {
+            seen: &files[..1],
+            held: &files,
+        },
+    )
+    .unwrap();
+    let held = score.held;
+    assert_eq!((held.files, held.possible, held.gave_up), (3, 1, 1));
+    let parser = Parser::new(&nested, Engine::Reference).unwrap();
+    let free = free_bits_parser(&parser, &files[..2]).unwrap();
+    assert_eq!(free, [Some(3.0), None]);
+    let why = free_bits_parser(&parser, &files).expect_err("too deep");
+    assert!(why.gave_up());
+    let NoScore::Impossible(why) = why else {
+        panic!("{why}");
+    };
+    assert_eq!(why.file, Some(2));
+    assert!(matches!(why.why, Why::GaveUp(_)), "{why}");
+    assert!(why.gave_up());
+    // One that is not read is not one that the engine gave up on.
+    let seen = &files[1..2];
+    let files = Files { seen, held: &[] };
+    let why = trame_score::score(&nested, &files).expect_err("not read");
+    assert!(!why.gave_up(), "{why}");
 }
 
 #[tag(drawn)]
@@ -419,12 +464,13 @@ fn the_bits_of_a_description_grow_with_a_field_and_not_with_a_name() {
 
 #[test]
 fn the_bits_of_the_null_are_counted_by_the_table() {
-    // One type: no parameter, no type parameter, one field, no instance.
-    // The field: bytes among eleven, an extent that is a size to the end
-    // with no terminator and no padding, seven things that it has not, and
-    // no layer.
-    let lists = 1.0 + 1.0 + 3.0 + 1.0;
-    let field = 11.0f64.log2() + (1.0 + 1.0 + 1.0 + 1.0 + 1.0) + 7.0 + 1.0;
+    // One type, which is said. No parameter, no type parameter, one field,
+    // no instance. The field: bytes among eleven, an extent that is a size
+    // to the end with no terminator and no padding, eight things that it
+    // has not, and no layer. Nothing in it takes a byte order, a bit order
+    // or an encoding.
+    let lists = 1.0 + 1.0 + 1.0 + 3.0 + 1.0;
+    let field = 11.0f64.log2() + (1.0 + 1.0 + 1.0 + 1.0 + 1.0) + 8.0 + 1.0;
     close(description_bits(&null()), lists + field);
     let score = score(&null(), &seen(&[b"abc"])).unwrap();
     close(score.description_bits, lists + field);
@@ -452,19 +498,12 @@ fn the_leaves_of_the_first_file_take_the_bits_of_its_score() {
     let score = score(&marked(), &seen(&files)).unwrap();
     let bits: f64 = leaves.iter().map(|leaf| leaf.bits).sum();
     close(score.data_bits, score.length_bits + bits);
-    // A leaf that finds bytes already paid is not told: it paid nothing.
-    let leaves = trame_score::leaves(&read_twice(), b"abcd").unwrap();
-    let paths: Vec<&str> = leaves.iter().map(|leaf| leaf.path.as_str()).collect();
-    assert_eq!(paths, ["t/first", "t/rest"]);
     // The bytes that no leaf paid are told as a run, after the leaves.
     let leaves = trame_score::leaves(&padded(), b"aaXY").unwrap();
     let all: Vec<_> = leaves.iter().map(told).collect();
-    let expected = [(2, 4, "t/last", "u2be"), (0, 2, "", "gap")];
-    let expected =
-        expected.map(|(start, end, path, what)| (start, end, path.to_string(), what.to_string()));
-    assert_eq!(all, expected);
-    close(leaves[1].bits, Bytes::new().take_all(b"aa"));
+    assert_eq!(all, [(0, 4, String::new(), "gap".to_string())]);
+    close(leaves[0].bits, Bytes::new().take_all(b"aaXY"));
     let short = Library::alone(ty("short", vec![named("n", number("u2be"))]));
-    let why = trame_score::leaves(&short, b"abc").unwrap_err();
+    let why = impossible(trame_score::leaves(&short, b"abc").unwrap_err());
     assert_eq!(why.why, Why::Short { read: 2, of: 3 });
 }

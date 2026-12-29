@@ -13,11 +13,20 @@
 //! where an import that starts with `/` is looked for, before the directory
 //! of the description.
 //!
-//! It prints one JSON document to standard output, and ends with 0. With
+//! It prints one JSON document to standard output, and ends with 0. The
+//! score tells each thing that the description says of the bytes of a
+//! field, with its support and its evidence, the most evidence first
+//! ([`trame_score::Construction`]). With
 //! the score comes what paid the bytes of the first file seen that the
 //! description reads ([`trame_score::leaves`]): where each leaf is, its
 //! field, what it is and its bits, and no byte of the file. What is
 //! wrong with its arguments goes to standard error, and it ends with 2.
+//!
+//! A description that says something for which the scorer has no rule
+//! ([`trame_score::Unscored`]) has no score: what has none, and the field
+//! where it stands, go to standard error, nothing is printed, and it ends
+//! with 1. It ends with 3, and as much, when the scorer finds itself wrong
+//! about something that the description says ([`trame_score::Lack::Fault`]).
 
 #![forbid(unsafe_code)]
 
@@ -30,7 +39,7 @@ use serde::Serialize;
 use trame_cli::corpus::args::given;
 use trame_cli::{Engine, Parser};
 use trame_score::set::Set;
-use trame_score::{Files, Leaf, Partial, Score};
+use trame_score::{Files, Lack, Leaf, Partial, Score, Unscored};
 
 const USAGE: &str =
     "usage: trame-score [-I DIRECTORY]... DESCRIPTION.ksy SEEN.tsv COUNT HELD.tsv STORE
@@ -51,6 +60,9 @@ struct NotRead {
     /// Where it comes from.
     name: Option<String>,
     why: String,
+    /// Whether the engine gave up on it: it may be one that the
+    /// description reads.
+    gave_up: bool,
 }
 
 /// What the command prints.
@@ -72,9 +84,23 @@ struct Report {
     seconds: f64,
 }
 
-fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
+/// Why the command prints no score.
+enum Stop {
+    /// What is wrong with its arguments.
+    Arguments(String),
+    /// What the description says that the scorer has no rule for.
+    Unscored(Unscored),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Stop {
+        Stop::Arguments(why)
+    }
+}
+
+fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, Stop> {
     let [description, seen, count, held, store] = others else {
-        return Err(USAGE.into());
+        return Err(USAGE.to_string().into());
     };
     let count: usize = count.parse().map_err(|_| USAGE.to_string())?;
     let store = Path::new(store);
@@ -101,10 +127,11 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
             Some(parser.map_err(|error| format!("{}: {error}", description.display()))?)
         }
     };
-    let Partial { score, not_read } = match &parser {
+    let partial = match &parser {
         None => trame_score::score_where_read(&null, &files),
         Some(parser) => trame_score::score_parser(parser, &files),
     };
+    let Partial { score, not_read } = partial.map_err(Stop::Unscored)?;
     // The first file seen that is read, with what paid its bytes.
     let leaves = |file: usize| match &parser {
         None => trame_score::leaves(&null, seen_bytes[file]),
@@ -118,6 +145,7 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
     let not_read = not_read.into_iter().map(|one| NotRead {
         file: one.file,
         name: one.file.and_then(|file| seen.names.get(file).cloned()),
+        gave_up: one.gave_up(),
         why: one.why.to_string(),
     });
     Ok(Report {
@@ -141,13 +169,20 @@ fn run(dirs: Vec<PathBuf>, others: &[String]) -> Result<Report, String> {
 fn main() -> ExitCode {
     let report = match given(std::env::args().skip(1)) {
         Some((dirs, others)) => run(dirs, &others),
-        None => Err(USAGE.into()),
+        None => Err(USAGE.to_string().into()),
     };
     let report = match report {
         Ok(report) => report,
-        Err(why) => {
+        Err(Stop::Arguments(why)) => {
             eprintln!("{why}");
             return ExitCode::from(2);
+        }
+        Err(Stop::Unscored(why)) => {
+            eprintln!("{why}");
+            return match why.lack {
+                Lack::Rule => ExitCode::FAILURE,
+                Lack::Fault => ExitCode::from(3),
+            };
         }
     };
     let text = serde_json::to_string_pretty(&report).expect("numbers and texts");

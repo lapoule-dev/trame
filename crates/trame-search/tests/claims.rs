@@ -330,10 +330,16 @@ fn a_field_that_is_absent_has_no_view() {
     assert_eq!(rest.views[10].bytes, [0, 1]);
 }
 
-/// Twenty-four files seen and two never seen. Each starts with `MAGIC` and
-/// goes on with records to its end. Twelve of the twenty-four have three
+/// Thirty-two files seen and two never seen. Each starts with `MAGIC` and
+/// goes on with records to its end. Sixteen of the thirty-two have three
 /// records of the tag 0xb0, whose bodies all start with `IDENT:` and go on
 /// with bytes of four values.
+///
+/// The files are as many because a chain is proposed only when its walks
+/// surprise more than saying it costs. Six records in a file of 185 bytes
+/// or so surprise by 4.95 bits, however many the records: 118.728 bits on
+/// twenty-four such files, and 158.574 on these. Saying the chain costs
+/// 119.348 bits.
 fn claimed() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let mut random = Random::new(13);
     let file = |number: usize, random: &mut Random| {
@@ -349,8 +355,8 @@ fn claimed() -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         }
         file
     };
-    let seen = (0..24).map(|number| file(number, &mut random)).collect();
-    let held = [24, 25].map(|number| file(number, &mut random));
+    let seen = (0..32).map(|number| file(number, &mut random)).collect();
+    let held = [32, 33].map(|number| file(number, &mut random));
     (seen, held.to_vec())
 }
 
@@ -368,7 +374,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     assert_eq!((start.claims.len(), start.predicted_read), (0, 1.0));
     // A candidate has the claims of the one it was made from, and one more
     // when its move is a prefix, a suffix or a chain. The files that count
-    // are the twenty-four seen, not the two that are kept out. The claim
+    // are the thirty-two seen, not the two that are kept out. The claim
     // is of the kind of the move, but for a constant at the first byte of
     // every file, which is a signature.
     let mut claiming = 0;
@@ -385,7 +391,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
             assert_eq!((claim.kind.name(), &claim.words), (kind, &node.words));
             claiming += 1;
         }
-        assert_eq!(node.predicted_read, predicted_read(&node.claims, 24));
+        assert_eq!(node.predicted_read, predicted_read(&node.claims, 32));
     }
     assert!(
         claiming > 10 && claiming < found.nodes.len() - 10,
@@ -406,7 +412,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     let case = made(chain, "null::t1/f2: the bodies of the tag 0xb0 apart");
     let last = &found.nodes[made(made(case, ident), magic)];
     // The files seen all start with the constant, which is their
-    // signature, and have the records. Twelve of them have bodies of the
+    // signature, and have the records. Sixteen of them have bodies of the
     // tag 0xb0, three each: the files count, not the views. The case is no
     // claim.
     let claims = &last.claims;
@@ -415,18 +421,18 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
         .map(|claim| (claim.kind, claim.words.as_str(), claim.files))
         .collect();
     let expected = [
-        (Kind::Chain, records, 24),
-        (Kind::Prefix, ident, 12),
-        (Kind::Signature, magic, 24),
+        (Kind::Chain, records, 32),
+        (Kind::Prefix, ident, 16),
+        (Kind::Signature, magic, 32),
     ];
     assert_eq!(told, expected);
     assert_eq!(found.nodes[case].claims, found.nodes[chain].claims);
-    // With n = 24 files seen, a claim that all show holds in a new file
-    // with 1 - (24 + 1) / ((24 + 2) * (24 + 2)) = 651 / 676, and one that
-    // twelve show with 1 - (12 + 1) / ((24 + 2) * (12 + 2)) = 27 / 28.
-    // The signature is not counted: 651 / 676 * 27 / 28 is about 0.9286.
-    let all = 651.0 / 676.0;
-    assert!((last.predicted_read - all * 27.0 / 28.0).abs() < 1e-12);
+    // With n = 32 files seen, a claim that all show holds in a new file
+    // with 1 - (32 + 1) / ((32 + 2) * (32 + 2)) = 1123 / 1156, and one that
+    // sixteen show with 1 - (16 + 1) / ((32 + 2) * (16 + 2)) = 35 / 36.
+    // The signature is not counted: 1123 / 1156 * 35 / 36 is about 0.9445.
+    let all = 1123.0 / 1156.0;
+    assert!((last.predicted_read - all * 35.0 / 36.0).abs() < 1e-12);
     assert!((found.nodes[chain].predicted_read - all).abs() < 1e-12);
     // What is kept tells the same, and so does what is printed.
     let printed = json!(found);
@@ -442,7 +448,7 @@ fn a_candidate_tells_its_claims_and_the_share_of_new_files_it_is_expected_to_rea
     }
     let best = &found.kept[0];
     assert_eq!((best.id, best.score.held.possible), (last.id, 2));
-    let second = json!({"kind": "prefix", "move": ident, "files": 12});
+    let second = json!({"kind": "prefix", "move": ident, "files": 16});
     assert_eq!(printed["nodes"][last.id]["claims"][1], second);
     assert_eq!(printed["nodes"][0]["claims"], json!([]));
     assert_eq!(printed["nodes"][0]["predicted_read"], json!(1.0));
